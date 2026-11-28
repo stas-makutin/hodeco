@@ -370,9 +370,9 @@ The `.deb` and `.rpm` packages install the systemd unit and manage the account
 and permissions:
 
 ```sh
-sudo apt install ./hodeco_0.3.3_amd64.deb
+sudo apt install ./hodeco_0.3.4_amd64.deb
 # or
-sudo dnf install ./hodeco-0.3.3-1.x86_64.rpm
+sudo dnf install ./hodeco-0.3.4-1.x86_64.rpm
 ```
 
 Installation creates the `hodeco` system user and group, adds the account to

@@ -2125,7 +2125,10 @@ mod tests {
             0x01,
         ]);
         let decoded = decode(&outgoing);
-        assert_eq!(decoded.summary, "ZW_SEND_DATA · node 5 · 3 byte(s)");
+        assert_eq!(
+            decoded.summary,
+            "ZW_SEND_DATA → node 5 · SWITCH_BINARY Set · On"
+        );
         assert!(
             decoded.frames[0]
                 .fields

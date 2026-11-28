@@ -4,6 +4,25 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The JSON-RPC protocol version is listed
 separately because it can stay compatible across releases.
 
+## 0.3.4 - 2026-11-28
+
+Patch release that makes `ZW_SEND_DATA` summaries show the nested command
+instead of only the target node and byte count. There are no configuration or
+message-log format breaks.
+
+### Changed
+
+- **ZW_SEND_DATA request summary.** Outgoing messages now show the target node
+  and the nested command summary, for example
+  `ZW_SEND_DATA → node 5 · SWITCH_BINARY Set · On`.
+- **ZW_SEND_DATA_MULTI request summary.** The summary now includes the target
+  node list and the nested command summary.
+
+### Protocol
+
+- Protocol version stays `1.0`. There are no JSON-RPC request or response
+  changes in this release.
+
 ## 0.3.3 - 2026-11-28
 
 Patch release focused on Z-Wave catalog accuracy, filterable selectors,

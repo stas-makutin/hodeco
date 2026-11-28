@@ -868,7 +868,7 @@
       "id": 19,
       "name": "ZW_SEND_DATA",
       "description": "Send a command to a single node. Node 255 is the broadcast address.",
-      "requestSummary": "ZW_SEND_DATA · node {nodeId} · {dataLength} byte(s)",
+      "requestSummary": "ZW_SEND_DATA → node {nodeId} · {commandClassSummary}",
       "callback": {
         "dataLength": 2,
         "summary": "ZW_SEND_DATA callback · {txStatus}",
@@ -1007,7 +1007,7 @@
       "id": 20,
       "name": "ZW_SEND_DATA_MULTI",
       "description": "Send the same command class payload to several nodes.",
-      "requestSummary": "ZW_SEND_DATA_MULTI · {nodeCount} node(s)",
+      "requestSummary": "ZW_SEND_DATA_MULTI → nodes {nodeIds} · {commandClassSummary}",
       "callback": {
         "dataLength": 2,
         "summary": "ZW_SEND_DATA_MULTI callback · {txStatus}",
