@@ -840,19 +840,19 @@ mod tests {
     }
 
     #[test]
-    fn z_wave_display_names_are_human_readable() {
+    fn z_wave_names_match_api_constants() {
         let definitions = bundled();
         assert_eq!(
             definitions.command_class(0x25).unwrap().name,
-            "Switch Binary"
+            "SWITCH_BINARY"
         );
         assert_eq!(
             definitions.command_class(0x26).unwrap().name,
-            "Switch Multilevel"
+            "SWITCH_MULTILEVEL"
         );
         assert_eq!(
             definitions.command_class(0x2B).unwrap().name,
-            "Scene Activation"
+            "SCENE_ACTIVATION"
         );
         assert_eq!(
             definitions.command(0x26, 0x04).unwrap().name,
@@ -869,6 +869,14 @@ mod tests {
         assert_eq!(
             definitions.command(0x32, 0x04).unwrap().name,
             "Supported Report"
+        );
+        assert_eq!(
+            definitions.serial_command(0x49).unwrap().name,
+            "ZW_APPLICATION_UPDATE"
+        );
+        assert_eq!(
+            definitions.serial_command(0x13).unwrap().name,
+            "ZW_SEND_DATA"
         );
     }
 

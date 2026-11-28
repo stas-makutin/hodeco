@@ -866,6 +866,7 @@ fn show_config_dirty(app: &mut App, ctx: &Context, keep_open: &mut bool) {
 
 fn show_message(app: &mut App, ctx: &Context, dialog: &mut MessageDialog, keep_open: &mut bool) {
     let theme = app.theme;
+    let live = app.gateway.phase().is_live();
     let services = app.services.clone();
     let message = app
         .messages
@@ -880,6 +881,7 @@ fn show_message(app: &mut App, ctx: &Context, dialog: &mut MessageDialog, keep_o
         .or_else(|| dialog.message.clone());
     let mut close = false;
     let mut use_filter = false;
+    let mut resend = false;
     let mut retry = false;
 
     let keep = modal(ctx, theme, "hodeco-message-detail", 900.0, |ui| {
@@ -931,6 +933,16 @@ fn show_message(app: &mut App, ctx: &Context, dialog: &mut MessageDialog, keep_o
                         .clicked()
                     {
                         use_filter = true;
+                    }
+                    if ui
+                        .add_enabled(
+                            live && !message.payload.as_slice().is_empty(),
+                            egui::Button::new("Send again"),
+                        )
+                        .on_hover_text("Queue this payload for sending again")
+                        .clicked()
+                    {
+                        resend = true;
                     }
                     widgets::copy_with_feedback(
                         ui,
@@ -984,6 +996,9 @@ fn show_message(app: &mut App, ctx: &Context, dialog: &mut MessageDialog, keep_o
     }
     if retry {
         app.fetch_message(dialog.id);
+    }
+    if resend && let Some(message) = &message {
+        app.send_service_payload(&message.service, message.payload.as_slice().to_vec(), None);
     }
     if use_filter {
         if let Some(message) = message {

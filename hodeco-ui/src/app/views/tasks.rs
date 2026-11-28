@@ -1525,6 +1525,10 @@ fn actions_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
             )
         })
         .collect();
+    let command_items: Vec<(String, String)> = commands
+        .iter()
+        .map(|(id, name, _)| (id.clone(), name.clone()))
+        .collect();
     let services: Vec<(ServiceRef, String)> = app
         .services
         .iter()
@@ -1586,28 +1590,34 @@ fn actions_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
                 ActionKind::Command(command) => {
                     ui.horizontal(|ui| {
                         widgets::field_label(ui, app.theme, "Command");
-                        egui::ComboBox::from_id_salt(("action-command", index))
-                            .selected_text(
-                                commands
-                                    .iter()
-                                    .find(|(id, _, _)| id == &command.command)
-                                    .map(|(_, name, _)| name.clone())
-                                    .unwrap_or_else(|| {
-                                        if command.command.is_empty() {
-                                            "Select command".to_string()
-                                        } else {
-                                            command.command.clone()
-                                        }
-                                    }),
-                            )
-                            .width(240.0)
-                            .show_ui(ui, |ui| {
-                                for (id, name, _) in &commands {
-                                    if ui.selectable_label(&command.command == id, name).clicked() {
-                                        command.command = id.clone();
-                                    }
+                        let selected_text = commands
+                            .iter()
+                            .find(|(id, _, _)| id == &command.command)
+                            .map(|(_, name, _)| name.clone())
+                            .unwrap_or_else(|| {
+                                if command.command.is_empty() {
+                                    "Select command".to_string()
+                                } else {
+                                    command.command.clone()
                                 }
                             });
+                        let mut choice =
+                            (!command.command.is_empty()).then(|| command.command.clone());
+                        widgets::searchable_combo(
+                            ui,
+                            &format!("action-command-{index}"),
+                            selected_text,
+                            240.0,
+                            &mut choice,
+                            widgets::ComboOptions {
+                                any_label: None,
+                                emphasize: &[],
+                            },
+                            &command_items,
+                        );
+                        if let Some(id) = choice {
+                            command.command = id;
+                        }
                     });
                     match commands.iter().find(|(id, _, _)| id == &command.command) {
                         Some((_, _, fixed)) if !fixed.is_empty() => {
@@ -1853,32 +1863,32 @@ fn next_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
             if rule.when == NextCondition::CommandResult {
                 ui.horizontal(|ui| {
                     widgets::field_label(ui, app.theme, "Selector");
-                    egui::ComboBox::from_id_salt(("next-command", index))
-                        .selected_text(
-                            rule.command
-                                .as_ref()
-                                .and_then(|id| {
-                                    commands
-                                        .iter()
-                                        .find(|(candidate, _)| candidate == id)
-                                        .map(|(_, name)| name.clone())
-                                })
-                                .unwrap_or_else(|| "Select command".to_string()),
-                        )
-                        .width(240.0)
-                        .show_ui(ui, |ui| {
-                            for (id, name) in &commands {
-                                if ui
-                                    .selectable_label(
-                                        rule.command.as_deref() == Some(id.as_str()),
-                                        name,
-                                    )
-                                    .clicked()
-                                {
-                                    rule.command = Some(id.clone());
-                                }
-                            }
-                        });
+                    let selected_text = rule
+                        .command
+                        .as_ref()
+                        .and_then(|id| {
+                            commands
+                                .iter()
+                                .find(|(candidate, _)| candidate == id)
+                                .map(|(_, name)| name.clone())
+                        })
+                        .unwrap_or_else(|| "Select command".to_string());
+                    let mut choice = rule.command.clone();
+                    widgets::searchable_combo(
+                        ui,
+                        &format!("next-command-{index}"),
+                        selected_text,
+                        240.0,
+                        &mut choice,
+                        widgets::ComboOptions {
+                            any_label: None,
+                            emphasize: &[],
+                        },
+                        &commands,
+                    );
+                    if choice.is_some() {
+                        rule.command = choice;
+                    }
                 });
                 widgets::field_label(ui, app.theme, "Selector arguments");
                 command_args_editor(ui, &mut rule.args, "Add selector argument");
@@ -1988,30 +1998,25 @@ fn target_tasks_editor(
     width: f32,
 ) {
     let mut selected: Vec<String> = value.as_slice().to_vec();
-    egui::ComboBox::from_id_salt(id_salt)
-        .selected_text(task_selection_label(&selected, targets))
-        .width(width)
-        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-        .show_ui(ui, |ui| {
-            if targets.is_empty() {
-                ui.label("No tasks available");
-            }
-            for (id, name, enabled) in targets {
-                let label = if *enabled {
-                    name.clone()
-                } else {
-                    format!("{name} (disabled)")
-                };
-                let mut checked = selected.contains(id);
-                if ui.checkbox(&mut checked, label).changed() {
-                    if checked {
-                        selected.push(id.clone());
-                    } else {
-                        selected.retain(|candidate| candidate != id);
-                    }
-                }
-            }
-        });
+    let items: Vec<(String, String)> = targets
+        .iter()
+        .map(|(id, name, enabled)| {
+            let label = if *enabled {
+                name.clone()
+            } else {
+                format!("{name} (disabled)")
+            };
+            (id.clone(), label)
+        })
+        .collect();
+    widgets::searchable_multi_combo(
+        ui,
+        id_salt,
+        task_selection_label(&selected, targets),
+        width,
+        &mut selected,
+        &items,
+    );
     let disabled: Vec<&str> = selected
         .iter()
         .filter_map(|id| {
@@ -2259,38 +2264,47 @@ fn triggers_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
                 TaskTrigger::Schedule(schedule) => {
                     ui.horizontal(|ui| {
                         widgets::field_label(ui, app.theme, "Schedule");
-                        egui::ComboBox::from_id_salt(("trigger-schedule", index))
-                            .selected_text(
-                                schedules
-                                    .iter()
-                                    .find(|(id, _, _)| id == &schedule.schedule)
-                                    .map(|(_, name, next)| match next {
-                                        Some(next) => format!("{name} · next {next}"),
-                                        None => name.clone(),
-                                    })
-                                    .unwrap_or_else(|| {
-                                        if schedule.schedule.is_empty() {
-                                            "Select schedule".to_string()
-                                        } else {
-                                            schedule.schedule.clone()
-                                        }
-                                    }),
-                            )
-                            .width(320.0)
-                            .show_ui(ui, |ui| {
-                                for (id, name, next) in &schedules {
-                                    let label = match next {
-                                        Some(next) => format!("{name} · next {next}"),
-                                        None => name.clone(),
-                                    };
-                                    if ui
-                                        .selectable_label(&schedule.schedule == id, label)
-                                        .clicked()
-                                    {
-                                        schedule.schedule = id.clone();
-                                    }
+                        let selected_text = schedules
+                            .iter()
+                            .find(|(id, _, _)| id == &schedule.schedule)
+                            .map(|(_, name, next)| match next {
+                                Some(next) => format!("{name} · next {next}"),
+                                None => name.clone(),
+                            })
+                            .unwrap_or_else(|| {
+                                if schedule.schedule.is_empty() {
+                                    "Select schedule".to_string()
+                                } else {
+                                    schedule.schedule.clone()
                                 }
                             });
+                        let items: Vec<(String, String)> = schedules
+                            .iter()
+                            .map(|(id, name, next)| {
+                                let label = match next {
+                                    Some(next) => format!("{name} · next {next}"),
+                                    None => name.clone(),
+                                };
+                                (id.clone(), label)
+                            })
+                            .collect();
+                        let mut choice =
+                            (!schedule.schedule.is_empty()).then(|| schedule.schedule.clone());
+                        widgets::searchable_combo(
+                            ui,
+                            &format!("trigger-schedule-{index}"),
+                            selected_text,
+                            320.0,
+                            &mut choice,
+                            widgets::ComboOptions {
+                                any_label: None,
+                                emphasize: &[],
+                            },
+                            &items,
+                        );
+                        if let Some(id) = choice {
+                            schedule.schedule = id;
+                        }
                     });
                     if schedule.schedule.is_empty() {
                         ui.label(

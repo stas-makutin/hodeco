@@ -4,7 +4,54 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The JSON-RPC protocol version is listed
 separately because it can stay compatible across releases.
 
-## 0.3.2 — 2026-11-26
+## 0.3.3 - 2026-11-28
+
+Patch release focused on Z-Wave catalog accuracy, filterable selectors,
+browser clipboard behavior, and run-detail readability. There are no
+configuration or message-log format breaks.
+
+### Added
+
+- **Filterable known-node pickers.** Z-Wave `node` and `nodeList` fields now
+  show a searchable known-node dropdown in the message builder and frame-filter
+  editors. Field detection is driven by `zwave.json`; labels come from
+  `entities.json`.
+- **Filterable task-editor selectors.** Schedule, target-task, command, and
+  next-rule command pickers now use the same searchable dropdown with a fixed
+  popup height. Target tasks remain multi-select.
+- **Send again.** The message context pane and expanded message dialog can
+  requeue the current payload through its service.
+- **Z-Wave SendData response fields.** Send paths now define a typed `retVal`
+  response field in `zwave.json` instead of falling back to raw data.
+
+### Changed
+
+- **Z-Wave API names.** Serial commands use official names such as
+  `ZW_APPLICATION_UPDATE` and `ZW_SEND_DATA`. Command classes use the official
+  names without the `COMMAND_CLASS_` prefix, for example `ASSOCIATION` and
+  `SWITCH_BINARY`.
+- **Basic Set default.** The `ZW_SEND_DATA` builder starts with `BASIC` /
+  `Basic Set` instead of `SWITCH_BINARY`.
+- **Bottom-pane layout.** Long message and run values wrap, and the detail panes
+  can scroll in both directions when content still exceeds the panel.
+
+### Fixed
+
+- **Browser `Ctrl+C` in bottom panes.** Selection copying now works over plain
+  HTTP by writing the selected text through the browser copy event's
+  `clipboardData` while the event is active.
+- **Run detail debug text.** Message actions, command arguments, exit codes,
+  selector outcomes, and error stages now use readable values instead of Rust
+  `Debug` output such as `Some(...)`.
+- **ZW_SEND_DATA response value.** `0x01` is now displayed as `Success`, and
+  `0x00` as `Failure`, matching the Serial API response.
+
+### Protocol
+
+- Protocol version stays `1.0`. There are no JSON-RPC request or response
+  changes in this release.
+
+## 0.3.2 - 2026-11-26
 
 Patch release with task-builder restoration, package upgrade safety, copyable
 UI text, and more complete Z-Wave decoding. There are no configuration or

@@ -53,7 +53,7 @@ pub(crate) const LIST_MAX_HEIGHT: f32 = 270.0;
 /// The filter text is kept in egui's temporary data so callers do not need to
 /// add UI-only fields to their state. This is intended for catalogs with many
 /// entries, such as the Z-Wave command-class and command pickers.
-pub fn searchable_combo<T: Copy + PartialEq>(
+pub fn searchable_combo<T: Clone + PartialEq>(
     ui: &mut Ui,
     id_salt: &str,
     selected_text: String,
@@ -161,18 +161,22 @@ pub fn searchable_combo<T: Copy + PartialEq>(
                 list
             };
             list.show(ui, |ui| {
+                let mut shown = false;
                 if let Some(any_label) = any_label
                     && matches(any_label)
-                    && ui.selectable_label(selected.is_none(), any_label).clicked()
                 {
-                    *selected = None;
-                    filter.clear();
-                    Popup::close_id(ui.ctx(), popup_id);
+                    shown = true;
+                    if ui.selectable_label(selected.is_none(), any_label).clicked() {
+                        *selected = None;
+                        filter.clear();
+                        Popup::close_id(ui.ctx(), popup_id);
+                    }
                 }
                 for (value, label) in items {
                     if !matches(label) {
                         continue;
                     }
+                    shown = true;
                     // `RichText::strong` only changes the text colour in
                     // egui, and this theme maps that colour to normal text.
                     // Use the accent colour for a visible emphasis instead.
@@ -182,13 +186,152 @@ pub fn searchable_combo<T: Copy + PartialEq>(
                         RichText::new(label.as_str())
                     };
                     if ui
-                        .selectable_label(*selected == Some(*value), text)
+                        .selectable_label(selected.as_ref() == Some(value), text)
                         .clicked()
                     {
-                        *selected = Some(*value);
+                        *selected = Some(value.clone());
                         filter.clear();
                         Popup::close_id(ui.ctx(), popup_id);
                     }
+                }
+                if !shown {
+                    ui.label(
+                        RichText::new("No matching entries")
+                            .size(13.5)
+                            .color(ui.visuals().weak_text_color()),
+                    );
+                }
+            });
+        });
+
+    ui.data_mut(|data| data.insert_temp(filter_id, filter));
+}
+
+/// Multi-select variant of [`searchable_combo`].
+///
+/// The popup keeps the same fixed size and filter field, but each row is a
+/// checkbox and the popup stays open while selections change. Selected values
+/// that are no longer present in `items` are shown as unknown so they can be
+/// removed.
+pub fn searchable_multi_combo<T: Clone + PartialEq + std::fmt::Display>(
+    ui: &mut Ui,
+    id_salt: &str,
+    selected_text: String,
+    width: f32,
+    selected: &mut Vec<T>,
+    items: &[(T, String)],
+) {
+    let filter_id = ui.make_persistent_id((id_salt, "filter"));
+    let button_id = ui.make_persistent_id(egui::IdSalt::new(id_salt));
+    let popup_id = button_id.with("popup");
+    let was_open = Popup::is_id_open(ui.ctx(), popup_id);
+    let mut filter = ui
+        .data_mut(|data| data.get_temp::<String>(filter_id))
+        .unwrap_or_default();
+    let filter_before = filter.clone();
+
+    ComboBox::from_id_salt(id_salt)
+        .selected_text(selected_text)
+        .width(width)
+        .height(360.0)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+            const CLEAR_WIDTH: f32 = 58.0;
+            let row_width_id = ui.make_persistent_id((id_salt, "filter-row-width"));
+            let row_width = if was_open {
+                ui.data(|data| data.get_temp::<f32>(row_width_id))
+                    .unwrap_or_else(|| ui.available_width())
+            } else {
+                let width = ui.available_width();
+                ui.data_mut(|data| data.insert_temp(row_width_id, width));
+                width
+            };
+            ui.set_max_width(row_width);
+            ui.set_min_height(
+                ui.spacing().interact_size.y + ui.spacing().item_spacing.y * 2.0 + LIST_MAX_HEIGHT,
+            );
+            let mut clear_clicked = false;
+            let show_clear = !filter.is_empty();
+            ui.horizontal(|ui| {
+                let reserved = if show_clear {
+                    CLEAR_WIDTH + ui.spacing().item_spacing.x
+                } else {
+                    0.0
+                };
+                let filter_width = (row_width - reserved).max(80.0);
+                let filter_response = ui.add_sized(
+                    [filter_width, ui.spacing().interact_size.y],
+                    TextEdit::singleline(&mut filter).hint_text("Filter…"),
+                );
+                if !was_open {
+                    filter_response.request_focus();
+                }
+                if show_clear {
+                    let clear_response = ui.add_sized(
+                        [CLEAR_WIDTH, ui.spacing().interact_size.y],
+                        egui::Button::new("Clear").small(),
+                    );
+                    if clear_response.clicked() {
+                        clear_clicked = true;
+                    }
+                }
+            });
+            if clear_clicked {
+                filter.clear();
+            }
+            ui.separator();
+
+            let needle = filter.trim().to_ascii_lowercase();
+            let matches =
+                |label: &str| needle.is_empty() || label.to_ascii_lowercase().contains(&needle);
+
+            let list = ScrollArea::vertical()
+                .max_height(LIST_MAX_HEIGHT)
+                .auto_shrink([false, true]);
+            let list = if !was_open || filter != filter_before {
+                list.vertical_scroll_offset(0.0)
+            } else {
+                list
+            };
+            list.show(ui, |ui| {
+                let mut shown = false;
+                for (value, label) in items {
+                    if !matches(label) {
+                        continue;
+                    }
+                    shown = true;
+                    let mut checked = selected.contains(value);
+                    if ui.checkbox(&mut checked, label).changed() {
+                        if checked {
+                            selected.push(value.clone());
+                        } else {
+                            selected.retain(|candidate| candidate != value);
+                        }
+                    }
+                }
+                let unknown: Vec<T> = selected
+                    .iter()
+                    .filter(|value| !items.iter().any(|(item, _)| item == *value))
+                    .cloned()
+                    .collect();
+                for value in unknown {
+                    let label = format!("{value} (unknown)");
+                    if !matches(&label) {
+                        continue;
+                    }
+                    shown = true;
+                    let mut checked = true;
+                    if ui.checkbox(&mut checked, label).changed() && !checked {
+                        selected.retain(|candidate| candidate != &value);
+                    }
+                }
+                if !shown {
+                    ui.label(
+                        RichText::new("No matching entries")
+                            .size(13.5)
+                            .color(ui.visuals().weak_text_color()),
+                    );
                 }
             });
         });
@@ -758,12 +901,13 @@ pub(crate) fn row_double_clicked(response: &Response) -> bool {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn copy_text_fallback(value: &str) -> bool {
+pub(crate) fn copy_text_fallback(value: &str) -> bool {
     use wasm_bindgen::JsCast;
 
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
         return false;
     };
+    let previous_focus = document.active_element();
     let Ok(element) = document.create_element("textarea") else {
         return false;
     };
@@ -788,6 +932,11 @@ fn copy_text_fallback(value: &str) -> bool {
         .and_then(|document| document.exec_command("copy").ok())
         .unwrap_or(false);
     let _ = textarea.remove();
+    if let Some(element) =
+        previous_focus.and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
+    {
+        let _ = element.focus();
+    }
     copied
 }
 

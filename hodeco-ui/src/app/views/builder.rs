@@ -268,8 +268,8 @@ pub fn new_builder(
         service: selected_service,
         protocol: protocol.clone(),
         operation: BuilderOperation::default_for_protocol(&protocol),
-        command_class: Some(0x25),
-        command_id: Some(0x01),
+        command_class: Some(hodeco_codec::builder::CC_BASIC),
+        command_id: Some(hodeco_codec::builder::BASIC_SET),
         callback_id: "1".to_string(),
         node: String::new(),
         nodes: String::new(),
@@ -1915,6 +1915,7 @@ fn show_zcl_composer(
                 layout,
                 &mut dialog.zcl_fields,
                 &[],
+                &[],
             );
         }
     } else {
@@ -1946,8 +1947,10 @@ fn show_fields_grid(
     layout: &[LayoutField],
     states: &mut BTreeMap<String, SerialFieldState>,
     hidden: &[&str],
+    known_nodes: &[(u8, String)],
 ) {
     let computed = computed_values(layout, states);
+    let id_prefix = format!("{id_salt:?}");
     egui::Grid::new(id_salt)
         .num_columns(2)
         .spacing([14.0, 6.0])
@@ -1975,7 +1978,8 @@ fn show_fields_grid(
                     let state = states
                         .entry(field.name.clone())
                         .or_insert_with(|| default_serial_state(field));
-                    serial_field_widget(ui, field, state);
+                    let node_id = format!("{id_prefix}-{}-node", field.name);
+                    serial_field_widget(ui, field, state, known_nodes, &node_id);
                 }
                 ui.end_row();
             }
@@ -2469,14 +2473,30 @@ fn parse_serial_uint(
     Ok(value)
 }
 
-fn serial_field_widget(ui: &mut Ui, field: &FieldDef, state: &mut SerialFieldState) {
+fn serial_field_widget(
+    ui: &mut Ui,
+    field: &FieldDef,
+    state: &mut SerialFieldState,
+    known_nodes: &[(u8, String)],
+    node_picker_id: &str,
+) {
     match state {
         SerialFieldState::Text(text) => match field.kind {
             FieldType::Node => {
-                widgets::numeric_input(ui, text, "1–232, or 255 broadcast", 140.0, false);
+                ui.horizontal(|ui| {
+                    widgets::numeric_input(ui, text, "1–232, or 255 broadcast", 140.0, false);
+                    if !known_nodes.is_empty() {
+                        node_picker(ui, node_picker_id, known_nodes, text, false);
+                    }
+                });
             }
             FieldType::NodeList => {
-                widgets::numeric_input(ui, text, "e.g. 2, 3, 5", 220.0, true);
+                ui.horizontal(|ui| {
+                    widgets::numeric_input(ui, text, "e.g. 2, 3, 5", 220.0, true);
+                    if !known_nodes.is_empty() {
+                        node_picker(ui, node_picker_id, known_nodes, text, true);
+                    }
+                });
             }
             FieldType::Hex | FieldType::CommandClassData => {
                 let single_line = field.length.is_some_and(|length| length <= 4);
@@ -2627,6 +2647,7 @@ fn flags_widget(ui: &mut Ui, field: &FieldDef, value: &mut u8) {
 pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> bool {
     let mut keep_open = true;
     let theme = app.theme;
+    let known_nodes = dialog.known_nodes(&app.services);
     let task_message = matches!(&dialog.purpose, BuilderPurpose::TaskMessage { .. });
     let title = if task_message {
         "Compose message"
@@ -2796,6 +2817,7 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                                     &command.fields,
                                     &mut dialog.serial_fields,
                                     &[],
+                                    &known_nodes,
                                 );
                             }
                         }
@@ -2812,7 +2834,7 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new(
-                                "Broadcast: SendData to node 0xFF with ACK off and NO_ROUTE on.",
+                                "Broadcast: ZW_SEND_DATA to node 0xFF with ACK off and NO_ROUTE on.",
                             )
                             .size(13.5)
                             .color(app.palette().muted),
@@ -2842,6 +2864,11 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                             );
                             node_picker(
                                 ui,
+                                if multi {
+                                    "builder-node-picker-multi"
+                                } else {
+                                    "builder-node-picker-single"
+                                },
                                 &known,
                                 if multi {
                                     &mut dialog.nodes
@@ -2939,6 +2966,7 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                                             &command.fields,
                                             &mut dialog.serial_fields,
                                             &[],
+                                            &known_nodes,
                                         );
                                     }
                                 } else {
@@ -3078,7 +3106,8 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                                 .serial_fields
                                 .entry(field.name.clone())
                                 .or_insert_with(|| default_serial_state(field));
-                            serial_field_widget(ui, field, state);
+                            let node_id = format!("builder-tx-{}-node", field.name);
+                            serial_field_widget(ui, field, state, &known_nodes, &node_id);
                         }
                     }
                     if dialog.operation.uses_callback() {
@@ -3195,6 +3224,7 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                                 &command.fields,
                                 &mut display_fields,
                                 &hidden,
+                                &[],
                             );
                             for (name, state) in display_fields {
                                 if !typed_zcl || Some(name.as_str()) != payload_field.as_deref() {
@@ -3505,48 +3535,54 @@ fn zigbee_device_picker(
     chosen
 }
 
-fn node_picker(ui: &mut Ui, known: &[(u8, String)], target: &mut String, multi: bool) {
-    let label = if multi {
-        "Add known node"
+pub(crate) fn node_picker(
+    ui: &mut Ui,
+    id_salt: &str,
+    known: &[(u8, String)],
+    target: &mut String,
+    multi: bool,
+) {
+    let current = (!multi).then(|| target.trim().parse::<u8>().ok()).flatten();
+    let selected_text = if multi {
+        "Add known node".to_string()
     } else {
-        "Known node"
+        current
+            .and_then(|node| {
+                known
+                    .iter()
+                    .find(|(candidate, _)| *candidate == node)
+                    .map(|(_, label)| label.clone())
+            })
+            .unwrap_or_else(|| "Known node".to_string())
     };
-    let mut chosen = None;
-    ComboBox::from_id_salt(("builder-node-picker", multi))
-        .selected_text(label)
-        .width(180.0)
-        .show_ui(ui, |ui| {
-            if known.is_empty() {
-                ui.label(
-                    RichText::new("No catalog nodes for this service")
-                        .size(13.5)
-                        .color(ui.visuals().weak_text_color()),
-                );
-                return;
-            }
-            for (node, label) in known {
-                if ui
-                    .selectable_label(false, RichText::new(label).monospace())
-                    .clicked()
-                {
-                    chosen = Some(*node);
-                }
-            }
-        });
-    if let Some(node) = chosen {
-        if multi {
-            let mut nodes = parse_nodes(target).unwrap_or_default();
-            if !nodes.contains(&node) {
-                nodes.push(node);
-            }
-            *target = nodes
-                .iter()
-                .map(u8::to_string)
-                .collect::<Vec<_>>()
-                .join(", ");
-        } else {
-            *target = node.to_string();
+    let mut chosen = current;
+    widgets::searchable_combo(
+        ui,
+        id_salt,
+        selected_text,
+        200.0,
+        &mut chosen,
+        widgets::ComboOptions {
+            any_label: None,
+            emphasize: &[],
+        },
+        known,
+    );
+    let Some(node) = chosen else {
+        return;
+    };
+    if multi {
+        let mut nodes = parse_nodes(target).unwrap_or_default();
+        if !nodes.contains(&node) {
+            nodes.push(node);
         }
+        *target = nodes
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+    } else if current != Some(node) {
+        *target = node.to_string();
     }
 }
 
@@ -3610,6 +3646,14 @@ fn parse_nodes(text: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_builder_defaults_to_basic_set() {
+        let dialog = new_builder(None, &[], &[]);
+        assert_eq!(dialog.command_class, Some(hodeco_codec::builder::CC_BASIC));
+        assert_eq!(dialog.command_id, Some(hodeco_codec::builder::BASIC_SET));
+        assert_eq!(dialog.command_preset(), CommandPreset::BasicSet);
+    }
 
     #[test]
     fn accepts_switch_binary_values_as_booleans() {

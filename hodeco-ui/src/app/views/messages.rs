@@ -686,6 +686,8 @@ fn ui_context(app: &mut App, ui: &mut Ui) {
     let theme = app.theme;
     let palette = app.palette();
     let services = app.services.clone();
+    let live = app.gateway.phase().is_live();
+    let mut resend = false;
 
     egui::Panel::bottom("hodeco-message-context")
         .resizable(true)
@@ -722,6 +724,16 @@ fn ui_context(app: &mut App, ui: &mut Ui) {
                     if ui.button("Expand").clicked() {
                         app.open_message(message.id);
                     }
+                    if ui
+                        .add_enabled(
+                            live && !message.payload.as_slice().is_empty(),
+                            egui::Button::new("Send again"),
+                        )
+                        .on_hover_text("Queue this payload for sending again")
+                        .clicked()
+                    {
+                        resend = true;
+                    }
                     widgets::copy_with_feedback(
                         ui,
                         &hex::spaced_hex(message.payload.as_slice()),
@@ -730,9 +742,12 @@ fn ui_context(app: &mut App, ui: &mut Ui) {
                 });
             });
             ui.separator();
-            egui::ScrollArea::vertical()
+            let content_width = ui.available_width();
+            egui::ScrollArea::both()
+                .id_salt("message-context-scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    ui.set_max_width(content_width);
                     if let Some(encoding) = render_message(
                         ui,
                         theme,
@@ -745,6 +760,9 @@ fn ui_context(app: &mut App, ui: &mut Ui) {
                     }
                 });
         });
+    if resend {
+        app.send_service_payload(&message.service, message.payload.as_slice().to_vec(), None);
+    }
 }
 
 fn reset_view_for_message(app: &mut App, services: &[ServiceInfo]) {
@@ -1197,6 +1215,7 @@ fn frame_condition_editor(
 ) {
     let palette = app.palette();
     let definitions = definitions::current();
+    let known_nodes = zwave_known_nodes(app, services);
     ui.label(RichText::new("Frame type").strong());
     ComboBox::from_id_salt("condition-frame-type")
         .selected_text(spec.frame.label())
@@ -1227,7 +1246,6 @@ fn frame_condition_editor(
     }
 
     if spec.frame.uses_node() {
-        let known = zwave_known_nodes(app, services);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Node(s)").strong());
             if spec.frame == FrameKind::Broadcast {
@@ -1239,7 +1257,7 @@ fn frame_condition_editor(
                 let mut text = spec.nodes_text.clone();
                 let mut changed = widgets::numeric_input(ui, &mut text, "e.g. 2, 7", 150.0, true);
                 let current = text.trim().parse::<u8>().ok();
-                if let Some(node) = known_node_picker(ui, &known, current, multi) {
+                if let Some(node) = known_node_picker(ui, &known_nodes, current, multi) {
                     if multi {
                         let mut nodes = model::parse_node_list(&text).unwrap_or_default();
                         if !nodes.contains(&node) {
@@ -1268,7 +1286,7 @@ fn frame_condition_editor(
             if spec.frame == FrameKind::SendDataMulti {
                 ui.label(
                     RichText::new(
-                        "SendDataMulti matches the exact node set only; a single-node expansion is not added.",
+                        "ZW_SEND_DATA_MULTI matches the exact node set only; a single-node expansion is not added.",
                     )
                     .size(13.5)
                     .color(palette.muted),
@@ -1426,7 +1444,13 @@ fn frame_condition_editor(
                                     span.field.label,
                                     zcl_match_suffix(&span.field)
                                 ));
-                                command_field_widget(ui, &span.field, &mut entry.value);
+                                command_field_widget(
+                                    ui,
+                                    &span.field,
+                                    &mut entry.value,
+                                    &known_nodes,
+                                    &format!("condition-command-{}-node", span.field.name),
+                                );
                                 ui.end_row();
                             }
                         });
@@ -2344,22 +2368,18 @@ fn known_node_picker(
             .unwrap_or_else(|| "Known node".to_string())
     };
     let mut choice = None;
-    ComboBox::from_id_salt("condition-known-node")
-        .selected_text(selected_text)
-        .width(260.0)
-        .show_ui(ui, |ui| {
-            if known.is_empty() {
-                ui.label(
-                    RichText::new("No known Z-Wave nodes").color(ui.visuals().weak_text_color()),
-                );
-                return;
-            }
-            for (node, label) in known {
-                if ui.selectable_label(current == Some(*node), label).clicked() {
-                    choice = Some(*node);
-                }
-            }
-        });
+    widgets::searchable_combo(
+        ui,
+        "condition-known-node",
+        selected_text,
+        260.0,
+        &mut choice,
+        widgets::ComboOptions {
+            any_label: None,
+            emphasize: &[],
+        },
+        known,
+    );
     choice
 }
 
@@ -2444,7 +2464,13 @@ fn default_command_field_match(field: &definitions::FieldDef) -> filter::Command
     }
 }
 
-fn command_field_widget(ui: &mut Ui, field: &definitions::FieldDef, text: &mut String) {
+fn command_field_widget(
+    ui: &mut Ui,
+    field: &definitions::FieldDef,
+    text: &mut String,
+    known_nodes: &[(u8, String)],
+    node_picker_id: &str,
+) {
     match field.kind {
         definitions::FieldType::Bool => {
             let mut value = command_field_bool(text);
@@ -2513,10 +2539,20 @@ fn command_field_widget(ui: &mut Ui, field: &definitions::FieldDef, text: &mut S
             );
         }
         definitions::FieldType::Node => {
-            widgets::numeric_input(ui, text, "1–232, or 255 broadcast", 140.0, false);
+            ui.horizontal(|ui| {
+                widgets::numeric_input(ui, text, "1–232, or 255 broadcast", 140.0, false);
+                if !known_nodes.is_empty() {
+                    super::builder::node_picker(ui, node_picker_id, known_nodes, text, false);
+                }
+            });
         }
         definitions::FieldType::NodeList => {
-            widgets::numeric_input(ui, text, "e.g. 2, 3, 5", 220.0, true);
+            ui.horizontal(|ui| {
+                widgets::numeric_input(ui, text, "e.g. 2, 3, 5", 220.0, true);
+                if !known_nodes.is_empty() {
+                    super::builder::node_picker(ui, node_picker_id, known_nodes, text, true);
+                }
+            });
         }
         definitions::FieldType::Uint8
         | definitions::FieldType::Uint16
@@ -2902,7 +2938,10 @@ pub(crate) fn render_message(
                             {
                                 value = format!("{} — {}", field.value, device.display());
                             }
-                            ui.label(RichText::new(value).monospace().size(14.0));
+                            ui.add(
+                                egui::Label::new(RichText::new(value).monospace().size(14.0))
+                                    .wrap(),
+                            );
                             ui.end_row();
                         }
                     });
@@ -2951,7 +2990,7 @@ pub(crate) fn render_message(
 
 fn summary_row(ui: &mut Ui, palette: &crate::theme::Palette, label: &str, value: &str) {
     ui.label(RichText::new(label).size(13.5).color(palette.muted));
-    ui.label(RichText::new(value).monospace().size(14.0));
+    ui.add(egui::Label::new(RichText::new(value).monospace().size(14.0)).wrap());
     ui.end_row();
 }
 

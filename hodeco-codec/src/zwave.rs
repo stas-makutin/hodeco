@@ -1592,8 +1592,8 @@ mod tests {
         assert_eq!(decoded.frames.len(), 1);
         assert!(decoded.issues.is_empty());
         assert_eq!(decoded.frames[0].checksum_ok, Some(true));
-        assert_eq!(decoded.frames[0].title, "ZW_Version · Response");
-        assert_eq!(decoded.summary, "ZW_Version · Z-Wave 4.05");
+        assert_eq!(decoded.frames[0].title, "ZW_GET_VERSION · Response");
+        assert_eq!(decoded.summary, "ZW_GET_VERSION · Z-Wave 4.05");
         let fields = &decoded.frames[0].fields;
         assert!(
             fields
@@ -1741,7 +1741,7 @@ mod tests {
         let frame = request(&[SERIAL_GET_VERSION]);
         assert_eq!(compact_hex(&frame), "01030015e9");
         let decoded = decode(&frame);
-        assert_eq!(decoded.frames[0].summary, "ZW_Version request");
+        assert_eq!(decoded.frames[0].summary, "ZW_GET_VERSION request");
         assert!(decoded.issues.is_empty());
     }
 
@@ -1750,7 +1750,7 @@ mod tests {
         let frame = request(&[SERIAL_APPLICATION_COMMAND_HANDLER, 0, 4, 3, CC_BASIC, 1, 45]);
         let decoded = decode(&frame);
         assert_eq!(decoded.frames.len(), 1);
-        assert!(decoded.summary.contains("Basic Set"));
+        assert!(decoded.summary.contains("BASIC Set"));
         assert!(decoded.summary.contains("45%"));
         assert!(
             decoded.frames[0]
@@ -1762,7 +1762,7 @@ mod tests {
             decoded.frames[0]
                 .fields
                 .iter()
-                .any(|field| field.label == "Command class" && field.value == "Basic (0x20)")
+                .any(|field| field.label == "Command class" && field.value == "BASIC (0x20)")
         );
     }
 
@@ -1874,10 +1874,10 @@ mod tests {
         let decoded = decode(&frame);
         let fields = &decoded.frames[0].fields;
         assert!(fields.iter().any(|field| {
-            field.label == "Command classes" && field.value == "Switch Binary, Configuration"
+            field.label == "Command classes" && field.value == "SWITCH_BINARY, CONFIGURATION"
         }));
         assert!(fields.iter().any(|field| {
-            field.label == "Controlled command classes" && field.value == "Basic, Switch Binary"
+            field.label == "Controlled command classes" && field.value == "BASIC, SWITCH_BINARY"
         }));
     }
 
@@ -1904,12 +1904,12 @@ mod tests {
         let decoded = decode(&frame);
         let fields = &decoded.frames[0].fields;
         assert!(fields.iter().any(|field| {
-            field.label == "Command classes" && field.value == "Switch Binary, Configuration"
+            field.label == "Command classes" && field.value == "SWITCH_BINARY, CONFIGURATION"
         }));
         assert!(
             fields
                 .iter()
-                .any(|field| field.label == "Controlled command classes" && field.value == "Basic")
+                .any(|field| field.label == "Controlled command classes" && field.value == "BASIC")
         );
     }
 
@@ -1924,7 +1924,7 @@ mod tests {
                 .fields
                 .iter()
                 .any(|field| field.label == "Command classes"
-                    && field.value == "Switch Binary, Configuration")
+                    && field.value == "SWITCH_BINARY, CONFIGURATION")
         );
     }
 
@@ -1962,7 +1962,7 @@ mod tests {
         let fields = &decoded.frames[0].fields;
         assert!(fields.iter().any(|field| {
             field.label == "Supported functions"
-                && field.value == "GetInitData, ApplicationNodeInformation"
+                && field.value == "SERIAL_API_GET_INIT_DATA, SERIAL_API_APPL_NODE_INFORMATION"
         }));
     }
 
@@ -2011,7 +2011,7 @@ mod tests {
             5,
         ]);
         let decoded = decode(&frame);
-        assert_eq!(decoded.summary, "Switch Multilevel Report · 72% · 5 s");
+        assert_eq!(decoded.summary, "SWITCH_MULTILEVEL Report · 72% · 5 s");
 
         let sensor = request(&[
             SERIAL_APPLICATION_COMMAND_HANDLER,
@@ -2026,7 +2026,7 @@ mod tests {
             0xD1,
         ]);
         let decoded = decode(&sensor);
-        assert!(decoded.summary.contains("Multilevel Sensor"));
+        assert!(decoded.summary.contains("SENSOR_MULTILEVEL"));
         assert!(
             decoded.frames[0]
                 .fields
@@ -2108,7 +2108,7 @@ mod tests {
             72,
         ]);
         let decoded = decode(&frame);
-        assert_eq!(decoded.summary, "Switch Multilevel Report · 72%");
+        assert_eq!(decoded.summary, "SWITCH_MULTILEVEL Report · 72%");
         assert!(decoded.issues.is_empty());
     }
 
@@ -2125,7 +2125,7 @@ mod tests {
             0x01,
         ]);
         let decoded = decode(&outgoing);
-        assert_eq!(decoded.summary, "ZW_SendData · node 5 · 3 byte(s)");
+        assert_eq!(decoded.summary, "ZW_SEND_DATA · node 5 · 3 byte(s)");
         assert!(
             decoded.frames[0]
                 .fields
@@ -2138,12 +2138,27 @@ mod tests {
 
         let callback = request(&[SERIAL_SEND_DATA, 0x21, 0x00]);
         let decoded = decode(&callback);
-        assert_eq!(decoded.summary, "ZW_SendData callback · Complete OK (0x00)");
+        assert_eq!(
+            decoded.summary,
+            "ZW_SEND_DATA callback · Complete OK (0x00)"
+        );
         assert!(
             decoded.frames[0]
                 .fields
                 .iter()
                 .any(|field| field.label == "Callback ID" && field.value == "0x21")
+        );
+    }
+
+    #[test]
+    fn decodes_send_data_response_return_value() {
+        let decoded = decode(&response(&[SERIAL_SEND_DATA, 1]));
+        assert_eq!(decoded.summary, "ZW_SEND_DATA · Success (0x01)");
+        assert!(
+            decoded.frames[0]
+                .fields
+                .iter()
+                .any(|field| field.label == "Return value" && field.value == "Success (0x01)")
         );
     }
 
@@ -2224,7 +2239,7 @@ mod tests {
             0xbb,
         ]);
         let decoded = decode(&frame);
-        assert!(decoded.summary.contains("Basic 0x7f"));
+        assert!(decoded.summary.contains("BASIC 0x7f"));
         assert!(
             decoded.frames[0]
                 .fields
@@ -2243,7 +2258,7 @@ mod tests {
                 .iter()
                 .any(|issue| issue.contains("Value needs 1 byte"))
         );
-        assert!(decoded.summary.contains("Basic Set"));
+        assert!(decoded.summary.contains("BASIC Set"));
     }
 
     #[test]
@@ -2288,9 +2303,9 @@ mod tests {
     fn definitions_supply_command_names() {
         assert_eq!(
             serial_command_name(SERIAL_GET_VERSION).as_deref(),
-            Some("ZW_Version")
+            Some("ZW_GET_VERSION")
         );
-        assert_eq!(command_class_name(CC_METER).as_deref(), Some("Meter"));
+        assert_eq!(command_class_name(CC_METER).as_deref(), Some("METER"));
         assert_eq!(serial_command_name(0xfe), None);
     }
 }

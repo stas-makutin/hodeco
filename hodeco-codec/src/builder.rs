@@ -41,7 +41,7 @@ impl SpecialOperation {
     pub fn label(self) -> &'static str {
         match self {
             Self::RawFrame => "Raw Serial API frame",
-            Self::Broadcast => "ZW_SendData (broadcast)",
+            Self::Broadcast => "ZW_SEND_DATA (broadcast)",
         }
     }
 
@@ -64,11 +64,11 @@ impl SpecialOperation {
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum BuildError {
-    #[error("a SendData frame needs exactly one node ID")]
+    #[error("a ZW_SEND_DATA frame needs exactly one node ID")]
     InvalidNode,
     #[error("node IDs must be between {MIN_NODE_ID} and {MAX_NODE_ID} (got {0})")]
     NodeOutOfRange(u8),
-    #[error("a SendDataMulti frame needs at least one node")]
+    #[error("a ZW_SEND_DATA_MULTI frame needs at least one node")]
     NoNodes,
     #[error("too many target nodes ({0}); the limit is {MAX_NODES}")]
     TooManyNodes(usize),
@@ -139,12 +139,12 @@ pub fn complete_raw_frame(partial: &[u8]) -> Result<Vec<u8>, BuildError> {
     build_data_frame(frame_type, &partial[2..])
 }
 
-/// Builds `ZW_Version` (`0x15`) with no parameters.
+/// Builds `ZW_GET_VERSION` (`0x15`) with no parameters.
 pub fn build_get_version() -> Vec<u8> {
-    build_request(SERIAL_GET_VERSION, &[]).expect("ZW_Version always fits in a Z-Wave frame")
+    build_request(SERIAL_GET_VERSION, &[]).expect("ZW_GET_VERSION always fits in a Z-Wave frame")
 }
 
-/// Builds a `SendData` (`0x13`) request to one node.
+/// Builds a `ZW_SEND_DATA` (`0x13`) request to one node.
 pub fn build_send_data(
     node_id: u8,
     command_class_data: &[u8],
@@ -157,7 +157,7 @@ pub fn build_send_data(
     build_request(SERIAL_SEND_DATA, &params)
 }
 
-/// Builds a `SendDataMulti` (`0x14`) request to one or more unique nodes.
+/// Builds a `ZW_SEND_DATA_MULTI` (`0x14`) request to one or more unique nodes.
 pub fn build_send_data_multi(
     node_ids: &[u8],
     command_class_data: &[u8],
@@ -177,7 +177,7 @@ pub fn build_send_data_multi(
     build_request(SERIAL_SEND_DATA_MULTI, &params)
 }
 
-/// Builds a broadcast: `SendData` to node `0xFF` with ACK off and NO_ROUTE on.
+/// Builds a broadcast: `ZW_SEND_DATA` to node `0xFF` with ACK off and NO_ROUTE on.
 pub fn build_broadcast(command_class_data: &[u8], callback_id: u8) -> Result<Vec<u8>, BuildError> {
     validate_data(command_class_data)?;
     let params = send_data_params(
@@ -339,7 +339,7 @@ mod tests {
         let decoded = zwave::decode(&frame);
         assert_eq!(decoded.frames.len(), 1);
         assert_eq!(decoded.frames[0].checksum_ok, Some(true));
-        assert!(decoded.summary.contains("SendData"));
+        assert!(decoded.summary.contains("ZW_SEND_DATA"));
         assert!(decoded.summary.contains("node 5"));
     }
 

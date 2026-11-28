@@ -33,7 +33,7 @@
   "serialCommands": [
     {
       "id": 2,
-      "name": "GetInitData",
+      "name": "SERIAL_API_GET_INIT_DATA",
       "description": "Read the controller capabilities and the node ID bitmask.",
       "responseFields": [
         {
@@ -101,7 +101,7 @@
     },
     {
       "id": 3,
-      "name": "ApplicationNodeInformation",
+      "name": "SERIAL_API_APPL_NODE_INFORMATION",
       "description": "Configure the node information the controller reports for itself.",
       "fields": [
         {
@@ -160,7 +160,7 @@
     },
     {
       "id": 4,
-      "name": "ApplicationCommandHandler",
+      "name": "APPLICATION_COMMAND_HANDLER",
       "description": "An incoming command class frame from a node.",
       "requestSummary": "{commandClassSummary}",
       "fields": [
@@ -224,7 +224,7 @@
     },
     {
       "id": 5,
-      "name": "ZW_GetControllerCapabilities",
+      "name": "ZW_GET_CONTROLLER_CAPABILITIES",
       "description": "Read controller role and capability bits.",
       "fields": [],
       "responseFields": [
@@ -267,7 +267,7 @@
     },
     {
       "id": 6,
-      "name": "SetTimeouts",
+      "name": "SERIAL_API_SET_TIMEOUTS",
       "description": "Set the receive and transmit timeouts in 10 ms units.",
       "fields": [
         {
@@ -286,7 +286,7 @@
     },
     {
       "id": 7,
-      "name": "GetCapabilities",
+      "name": "SERIAL_API_GET_CAPABILITIES",
       "description": "Read Serial API version, manufacturer data, and the supported function bitmask.",
       "responseFields": [
         {
@@ -338,14 +338,14 @@
     },
     {
       "id": 8,
-      "name": "SoftReset",
+      "name": "SERIAL_API_SOFT_RESET",
       "description": "Request a soft reset of the Serial API.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 9,
-      "name": "ZW_GetProtocolVersion",
+      "name": "ZW_GET_PROTOCOL_VERSION",
       "description": "Read the Z-Wave protocol and application framework version.",
       "responseFields": [
         {
@@ -392,7 +392,7 @@
     },
     {
       "id": 10,
-      "name": "SerialAPIStarted",
+      "name": "SERIAL_API_STARTED",
       "description": "Notification that the Serial API has started.",
       "fields": [
         {
@@ -516,7 +516,7 @@
     },
     {
       "id": 11,
-      "name": "SerialAPISetup",
+      "name": "SERIAL_API_SETUP",
       "description": "Serial API setup commands.",
       "fields": [
         {
@@ -598,7 +598,7 @@
     },
     {
       "id": 14,
-      "name": "ZW_SendDataEx",
+      "name": "ZW_SEND_DATA_EX",
       "description": "Send data using the extended (Long Range) Serial API.",
       "fields": [
         {
@@ -678,11 +678,32 @@
           "kind": "callbackId",
           "required": true
         }
-      ]
+      ],
+      "responseFields": [
+        {
+          "name": "retVal",
+          "label": "Return value",
+          "kind": "enum",
+          "description": "0 means the transmit request was not accepted; 1 means success.",
+          "required": true,
+          "values": [
+            {
+              "value": 0,
+              "name": "Failure"
+            },
+            {
+              "value": 1,
+              "name": "Success"
+            }
+          ],
+          "rawSuffix": true
+        }
+      ],
+      "responseSummary": "ZW_SEND_DATA_EX · {retVal}"
     },
     {
       "id": 15,
-      "name": "ZW_SendDataMultiEx",
+      "name": "ZW_SEND_DATA_MULTI_EX",
       "description": "Send data to multiple nodes using the extended Serial API.",
       "fields": [
         {
@@ -748,11 +769,32 @@
           "kind": "callbackId",
           "required": true
         }
-      ]
+      ],
+      "responseFields": [
+        {
+          "name": "retVal",
+          "label": "Return value",
+          "kind": "enum",
+          "description": "0 means the transmit request was not accepted; 1 means success.",
+          "required": true,
+          "values": [
+            {
+              "value": 0,
+              "name": "Failure"
+            },
+            {
+              "value": 1,
+              "name": "Success"
+            }
+          ],
+          "rawSuffix": true
+        }
+      ],
+      "responseSummary": "ZW_SEND_DATA_MULTI_EX · {retVal}"
     },
     {
       "id": 16,
-      "name": "ZW_SetRFReceiveMode",
+      "name": "ZW_SET_RF_RECEIVE_MODE",
       "description": "Enable or disable the RF receiver.",
       "fields": [
         {
@@ -775,7 +817,7 @@
     },
     {
       "id": 18,
-      "name": "ZW_SendNodeInformation",
+      "name": "ZW_SEND_NODE_INFORMATION",
       "description": "Send the controller's node information to a node.",
       "fields": [
         {
@@ -824,12 +866,12 @@
     },
     {
       "id": 19,
-      "name": "ZW_SendData",
+      "name": "ZW_SEND_DATA",
       "description": "Send a command to a single node. Node 255 is the broadcast address.",
-      "requestSummary": "ZW_SendData · node {nodeId} · {dataLength} byte(s)",
+      "requestSummary": "ZW_SEND_DATA · node {nodeId} · {dataLength} byte(s)",
       "callback": {
         "dataLength": 2,
-        "summary": "ZW_SendData callback · {txStatus}",
+        "summary": "ZW_SEND_DATA callback · {txStatus}",
         "fields": [
           {
             "name": "callbackId",
@@ -938,16 +980,37 @@
       "priority": 10,
       "builder": "sendData",
       "defaultOperation": true,
-      "emphasize": true
+      "emphasize": true,
+      "responseFields": [
+        {
+          "name": "retVal",
+          "label": "Return value",
+          "kind": "enum",
+          "description": "0 means the transmit request was not accepted; 1 means success.",
+          "required": true,
+          "values": [
+            {
+              "value": 0,
+              "name": "Failure"
+            },
+            {
+              "value": 1,
+              "name": "Success"
+            }
+          ],
+          "rawSuffix": true
+        }
+      ],
+      "responseSummary": "ZW_SEND_DATA · {retVal}"
     },
     {
       "id": 20,
-      "name": "ZW_SendDataMulti",
+      "name": "ZW_SEND_DATA_MULTI",
       "description": "Send the same command class payload to several nodes.",
-      "requestSummary": "ZW_SendDataMulti · {nodeCount} node(s)",
+      "requestSummary": "ZW_SEND_DATA_MULTI · {nodeCount} node(s)",
       "callback": {
         "dataLength": 2,
-        "summary": "ZW_SendDataMulti callback · {txStatus}",
+        "summary": "ZW_SEND_DATA_MULTI callback · {txStatus}",
         "fields": [
           {
             "name": "callbackId",
@@ -1063,14 +1126,35 @@
       ],
       "priority": 20,
       "builder": "sendDataMulti",
-      "emphasize": true
+      "emphasize": true,
+      "responseFields": [
+        {
+          "name": "retVal",
+          "label": "Return value",
+          "kind": "enum",
+          "description": "0 means the transmit request was not accepted; 1 means success.",
+          "required": true,
+          "values": [
+            {
+              "value": 0,
+              "name": "Failure"
+            },
+            {
+              "value": 1,
+              "name": "Success"
+            }
+          ],
+          "rawSuffix": true
+        }
+      ],
+      "responseSummary": "ZW_SEND_DATA_MULTI · {retVal}"
     },
     {
       "id": 21,
-      "name": "ZW_Version",
+      "name": "ZW_GET_VERSION",
       "description": "Read the controller's Serial API library version.",
-      "requestSummary": "ZW_Version request",
-      "responseSummary": "ZW_Version · {libraryVersion}",
+      "requestSummary": "ZW_GET_VERSION request",
+      "responseSummary": "ZW_GET_VERSION · {libraryVersion}",
       "responseFields": [
         {
           "name": "libraryVersion",
@@ -1124,14 +1208,14 @@
     },
     {
       "id": 22,
-      "name": "ZW_SendDataAbort",
+      "name": "ZW_SEND_DATA_ABORT",
       "description": "Abort the current SendData operation.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 24,
-      "name": "ZW_SendDataMeta",
+      "name": "ZW_SEND_DATA_META",
       "description": "Send data with transmit metadata.",
       "fields": [
         {
@@ -1194,7 +1278,7 @@
     },
     {
       "id": 28,
-      "name": "ZW_GetRandomWord",
+      "name": "ZW_GET_RANDOM",
       "description": "Request random bytes from the controller.",
       "fields": [
         {
@@ -1223,9 +1307,9 @@
     },
     {
       "id": 32,
-      "name": "MemoryGetID",
+      "name": "MEMORY_GET_ID",
       "description": "Read the controller's home and node IDs.",
-      "responseSummary": "MemoryGetID · home {homeId} · node {nodeId}",
+      "responseSummary": "MEMORY_GET_ID · home {homeId} · node {nodeId}",
       "responseFields": [
         {
           "name": "homeId",
@@ -1250,7 +1334,7 @@
     },
     {
       "id": 33,
-      "name": "MemoryGetByte",
+      "name": "MEMORY_GET_BYTE",
       "description": "Read one byte from controller memory.",
       "fields": [
         {
@@ -1273,7 +1357,7 @@
     },
     {
       "id": 34,
-      "name": "MemoryPutByte",
+      "name": "MEMORY_PUT_BYTE",
       "description": "Write one byte to controller memory.",
       "fields": [
         {
@@ -1294,7 +1378,7 @@
     },
     {
       "id": 35,
-      "name": "MemoryGetBuffer",
+      "name": "MEMORY_GET_BUFFER",
       "description": "Read a memory buffer from the controller.",
       "fields": [
         {
@@ -1323,7 +1407,7 @@
     },
     {
       "id": 36,
-      "name": "MemoryPutBuffer",
+      "name": "MEMORY_PUT_BUFFER",
       "description": "Write a memory buffer to the controller.",
       "fields": [
         {
@@ -1351,14 +1435,14 @@
     },
     {
       "id": 39,
-      "name": "AutoProgramming",
+      "name": "AUTO_PROGRAMMING",
       "description": "Run controller auto-programming.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 40,
-      "name": "ZW_NVRGetValue",
+      "name": "NVR_GET_VALUE",
       "description": "Read a non-volatile register value.",
       "fields": [
         {
@@ -1378,7 +1462,7 @@
     },
     {
       "id": 41,
-      "name": "NVM_get_id",
+      "name": "NVM_GET_ID",
       "description": "Read the NVM identifier.",
       "fields": [],
       "noRequestParameters": true,
@@ -1470,7 +1554,7 @@
     },
     {
       "id": 42,
-      "name": "NVM_ext_read_long_buffer",
+      "name": "NVM_EXT_READ_LONG_BUFFER",
       "description": "Read an extended NVM buffer.",
       "fields": [
         {
@@ -1490,7 +1574,7 @@
     },
     {
       "id": 43,
-      "name": "NVM_ext_write_long_buffer",
+      "name": "NVM_EXT_WRITE_LONG_BUFFER",
       "description": "Write an extended NVM buffer.",
       "fields": [
         {
@@ -1518,7 +1602,7 @@
     },
     {
       "id": 44,
-      "name": "NVM_ext_read_long_byte",
+      "name": "NVM_EXT_READ_LONG_BYTE",
       "description": "Read an extended NVM byte.",
       "fields": [
         {
@@ -1532,7 +1616,7 @@
     },
     {
       "id": 45,
-      "name": "NVM_ext_write_long_byte",
+      "name": "NVM_EXT_WRITE_LONG_BYTE",
       "description": "Write an extended NVM byte.",
       "fields": [
         {
@@ -1553,12 +1637,12 @@
     },
     {
       "id": 46,
-      "name": "NVM_backup_restore",
+      "name": "NVM_BACKUP_RESTORE",
       "description": "Start an NVM backup or restore."
     },
     {
       "id": 47,
-      "name": "ZW_NVRGetAppValue",
+      "name": "ZW_NVR_GET_APP_VALUE",
       "description": "Read an application NVR value.",
       "fields": [
         {
@@ -1578,7 +1662,7 @@
     },
     {
       "id": 48,
-      "name": "ClockSet",
+      "name": "CLOCK_SET",
       "description": "Set the controller clock.",
       "fields": [
         {
@@ -1609,14 +1693,14 @@
     },
     {
       "id": 49,
-      "name": "ClockGet",
+      "name": "CLOCK_GET",
       "description": "Read the controller clock.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 50,
-      "name": "ClockCmp",
+      "name": "CLOCK_CMP",
       "description": "Compare a clock value with the controller clock.",
       "fields": [
         {
@@ -1647,12 +1731,12 @@
     },
     {
       "id": 51,
-      "name": "RTCTimerCreate",
+      "name": "RTC_TIMER_CREATE",
       "description": "Create an RTC timer."
     },
     {
       "id": 52,
-      "name": "RTCTimerRead",
+      "name": "RTC_TIMER_READ",
       "description": "Read an RTC timer.",
       "fields": [
         {
@@ -1665,7 +1749,7 @@
     },
     {
       "id": 53,
-      "name": "RTCTimerDelete",
+      "name": "RTC_TIMER_DELETE",
       "description": "Delete an RTC timer.",
       "fields": [
         {
@@ -1678,7 +1762,7 @@
     },
     {
       "id": 54,
-      "name": "RTCTimerCall",
+      "name": "RTC_TIMER_CALL",
       "description": "Call an RTC timer.",
       "fields": [
         {
@@ -1691,35 +1775,35 @@
     },
     {
       "id": 55,
-      "name": "ZW_ClearTxTimers",
+      "name": "CLEAR_TX_TIMERS",
       "description": "Clear transmit timers.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 56,
-      "name": "ZW_GetTxTimer",
+      "name": "GET_TX_TIMERS",
       "description": "Read transmit timers.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 57,
-      "name": "ZW_ClearNetworkStats",
+      "name": "ZW_CLEAR_NETWORK_STATS",
       "description": "Clear network statistics.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 58,
-      "name": "ZW_GetNetworkStats",
+      "name": "ZW_GET_NETWORK_STATS",
       "description": "Read network statistics.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 59,
-      "name": "ZW_GetBackgroundRSSI",
+      "name": "ZW_GET_BACKGROUND_RSSI",
       "description": "Read background RSSI values.",
       "responseFields": [
         {
@@ -1752,7 +1836,7 @@
     },
     {
       "id": 60,
-      "name": "ZW_SetListenBeforeTalkThreshold",
+      "name": "ZW_SET_LISTEN_BEFORE_TALK_THRESHOLD",
       "description": "Set the listen-before-talk threshold.",
       "fields": [
         {
@@ -1765,12 +1849,12 @@
     },
     {
       "id": 61,
-      "name": "NVM_ext_backup_restore",
+      "name": "NVM_EXT_BACKUP_RESTORE",
       "description": "Start an extended NVM backup or restore."
     },
     {
       "id": 63,
-      "name": "ZW_RemoveNodeIDFromNetwork",
+      "name": "ZW_REMOVE_NODE_ID_FROM_NETWORK",
       "description": "Remove a node ID from the controller's network.",
       "fields": [
         {
@@ -1846,7 +1930,7 @@
     },
     {
       "id": 64,
-      "name": "ZW_SetLearnNodeState",
+      "name": "ZW_SET_LEARN_NODE_STATE",
       "description": "Set the controller learn-node state.",
       "fields": [
         {
@@ -1877,7 +1961,7 @@
     },
     {
       "id": 65,
-      "name": "ZW_GetNodeProtocolInfo",
+      "name": "ZW_GET_NODE_PROTOCOL_INFO",
       "description": "Read protocol information for a node.",
       "fields": [
         {
@@ -2182,14 +2266,14 @@
     },
     {
       "id": 66,
-      "name": "ZW_SetDefault",
+      "name": "ZW_SET_DEFAULT",
       "description": "Reset the controller to its default state.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 67,
-      "name": "ZW_NewController",
+      "name": "ZW_NEW_CONTROLLER",
       "description": "Create a new controller.",
       "fields": [
         {
@@ -2242,14 +2326,14 @@
     },
     {
       "id": 68,
-      "name": "ZW_ReplicationReceiveComplete",
+      "name": "ZW_REPLICATION_COMMAND_COMPLETE",
       "description": "Report replication command completion.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 69,
-      "name": "ZW_ReplicationSend",
+      "name": "ZW_REPLICATION_SEND_DATA",
       "description": "Send replication data.",
       "fields": [
         {
@@ -2312,7 +2396,7 @@
     },
     {
       "id": 70,
-      "name": "ZW_AssignReturnRoute",
+      "name": "ZW_ASSIGN_RETURN_ROUTE",
       "description": "Assign a return route.",
       "fields": [
         {
@@ -2338,7 +2422,7 @@
     },
     {
       "id": 71,
-      "name": "ZW_DeleteReturnRoute",
+      "name": "ZW_DELETE_RETURN_ROUTE",
       "description": "Delete a return route.",
       "fields": [
         {
@@ -2358,7 +2442,7 @@
     },
     {
       "id": 72,
-      "name": "ZW_RequestNodeNeighborUpdate",
+      "name": "ZW_REQUEST_NODE_NEIGHBOR_UPDATE",
       "description": "Request a neighbor update for a node.",
       "fields": [
         {
@@ -2378,7 +2462,7 @@
     },
     {
       "id": 73,
-      "name": "ApplicationControllerUpdate",
+      "name": "ZW_APPLICATION_UPDATE",
       "description": "Application update notification.",
       "incomingOnly": true,
       "requestSummary": "Node {nodeId} · {status}",
@@ -2458,7 +2542,7 @@
     },
     {
       "id": 74,
-      "name": "ZW_AddNodeToNetwork",
+      "name": "ZW_ADD_NODE_TO_NETWORK",
       "description": "Start or stop inclusion mode.",
       "fields": [
         {
@@ -2533,7 +2617,7 @@
     },
     {
       "id": 75,
-      "name": "ZW_RemoveNodeFromNetwork",
+      "name": "ZW_REMOVE_NODE_FROM_NETWORK",
       "description": "Start or stop exclusion mode.",
       "fields": [
         {
@@ -2604,7 +2688,7 @@
     },
     {
       "id": 76,
-      "name": "ZW_AddControllerAndAssignPrimary",
+      "name": "ZW_ADD_CTRL_AND_ASSIGN_PRIMARY_CTRL",
       "description": "Add a controller and assign it as primary.",
       "fields": [
         {
@@ -2653,7 +2737,7 @@
     },
     {
       "id": 77,
-      "name": "ZW_ControllerChange",
+      "name": "ZW_CONTROLLER_CHANGE",
       "description": "Start or stop controller change mode.",
       "fields": [
         {
@@ -2688,7 +2772,7 @@
     },
     {
       "id": 79,
-      "name": "ZW_AssignPriorityReturnRoute",
+      "name": "ZW_ASSIGN_PRIORITY_RETURN_ROUTE",
       "description": "Assign a priority return route.",
       "fields": [
         {
@@ -2727,7 +2811,7 @@
     },
     {
       "id": 80,
-      "name": "ZW_SetLearnMode",
+      "name": "ZW_SET_LEARN_MODE",
       "description": "Set the controller learn mode.",
       "fields": [
         {
@@ -2775,7 +2859,7 @@
     },
     {
       "id": 81,
-      "name": "ZW_AssignSUCReturnRoute",
+      "name": "ZW_ASSIGN_SUC_RETURN_ROUTE",
       "description": "Assign the SUC return route.",
       "fields": [
         {
@@ -2801,7 +2885,7 @@
     },
     {
       "id": 82,
-      "name": "ZW_EnableSUC",
+      "name": "ZW_ENABLE_SUC",
       "description": "Enable or disable the SUC.",
       "fields": [
         {
@@ -2821,7 +2905,7 @@
     },
     {
       "id": 83,
-      "name": "ZW_RequestNetworkUpdate",
+      "name": "ZW_REQUEST_NETWORK_UPDATE",
       "description": "Request a network update from the SUC.",
       "fields": [
         {
@@ -2835,7 +2919,7 @@
     },
     {
       "id": 84,
-      "name": "ZW_SetSUCNodeID",
+      "name": "ZW_SET_SUC_NODE_ID",
       "description": "Set the SUC node ID.",
       "fields": [
         {
@@ -2861,7 +2945,7 @@
     },
     {
       "id": 85,
-      "name": "ZW_DeleteSUCReturnRoute",
+      "name": "ZW_DELETE_SUC_RETURN_ROUTE",
       "description": "Delete the SUC return route.",
       "fields": [
         {
@@ -2874,7 +2958,7 @@
     },
     {
       "id": 86,
-      "name": "ZW_GetSUCNodeID",
+      "name": "ZW_GET_SUC_NODE_ID",
       "description": "Read the SUC node ID.",
       "responseFields": [
         {
@@ -2889,7 +2973,7 @@
     },
     {
       "id": 87,
-      "name": "ZW_SendSUCID",
+      "name": "ZW_SEND_SUC_ID",
       "description": "Send data to the SUC.",
       "fields": [
         {
@@ -2909,7 +2993,7 @@
     },
     {
       "id": 88,
-      "name": "ZW_AssignPrioritySUCReturnRoute",
+      "name": "ZW_ASSIGN_PRIORITY_SUC_RETURN_ROUTE",
       "description": "Assign a priority SUC return route.",
       "fields": [
         {
@@ -2934,14 +3018,14 @@
     },
     {
       "id": 89,
-      "name": "ZW_RediscoveryNeeded",
+      "name": "ZW_REDISCOVERY_NEEDED",
       "description": "Notify that rediscovery is needed.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 90,
-      "name": "ZW_RequestNodeNeighborUpdateOptions",
+      "name": "ZW_REQUEST_NODE_NEIGHBOR_UPDATE_OPTION",
       "description": "Request a neighbor update with options.",
       "fields": [
         {
@@ -2960,14 +3044,14 @@
     },
     {
       "id": 91,
-      "name": "ZW_Support9600Only",
+      "name": "ZW_SUPPORT9600_ONLY",
       "description": "Report whether the controller supports only 9600 baud.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 92,
-      "name": "ZW_RequestNewRouteDestinations",
+      "name": "ZW_REQUEST_NEW_ROUTE_DESTINATIONS",
       "description": "Request new route destinations.",
       "fields": [
         {
@@ -2987,7 +3071,7 @@
     },
     {
       "id": 93,
-      "name": "ZW_IsNodeWithinDirectRange",
+      "name": "ZW_IS_NODE_WITHIN_DIRECT_RANGE",
       "description": "Check whether a node is in direct range.",
       "fields": [
         {
@@ -3008,21 +3092,21 @@
     },
     {
       "id": 94,
-      "name": "ZW_ExploreRequestInclusion",
+      "name": "ZW_EXPLORE_REQUEST_INCLUSION",
       "description": "Start explore-mode inclusion.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 95,
-      "name": "ZW_ExploreRequestExclusion",
+      "name": "ZW_EXPLORE_REQUEST_EXCLUSION",
       "description": "Start explore-mode exclusion.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 96,
-      "name": "ZW_RequestNodeInfo",
+      "name": "ZW_REQUEST_NODE_INFO",
       "description": "Request node information from a node.",
       "fields": [
         {
@@ -3043,7 +3127,7 @@
     },
     {
       "id": 97,
-      "name": "ZW_RemoveFailedNode",
+      "name": "ZW_REMOVE_FAILED_NODE_ID",
       "description": "Remove a failed node.",
       "fields": [
         {
@@ -3063,7 +3147,7 @@
     },
     {
       "id": 98,
-      "name": "ZW_IsFailedNode",
+      "name": "ZW_IS_FAILED_NODE_ID",
       "description": "Check whether a node is marked failed.",
       "fields": [
         {
@@ -3084,7 +3168,7 @@
     },
     {
       "id": 99,
-      "name": "ZW_ReplaceFailedNode",
+      "name": "ZW_REPLACE_FAILED_NODE",
       "description": "Replace a failed node.",
       "fields": [
         {
@@ -3104,7 +3188,7 @@
     },
     {
       "id": 101,
-      "name": "ZW_SetRoutingMAX",
+      "name": "ZW_SET_ROUTING_MAX_6_00",
       "description": "Set the routing maximum (SDK 6.00 compatibility).",
       "fields": [
         {
@@ -3117,7 +3201,7 @@
     },
     {
       "id": 102,
-      "name": "ZW_IsPrimaryCtrl",
+      "name": "ZW_IS_PRIMARY_CTRL",
       "description": "Check whether this controller is primary.",
       "responseFields": [
         {
@@ -3162,7 +3246,7 @@
     },
     {
       "id": 104,
-      "name": "ZW_RequestNodeTypeNeighborUpdate",
+      "name": "ZW_REQUEST_NODETYPE_NEIGHBOR_UPDATE",
       "description": "Request a node-type neighbor update.",
       "fields": [
         {
@@ -3175,7 +3259,7 @@
     },
     {
       "id": 105,
-      "name": "ZW_TransferProtocolCC",
+      "name": "ZW_TRANSFER_PROTOCOL_CC",
       "description": "Transfer a protocol command class.",
       "fields": [
         {
@@ -3208,7 +3292,7 @@
     },
     {
       "id": 106,
-      "name": "ZW_EnableNodeNLS",
+      "name": "ZW_ENABLE_NODE_NLS",
       "description": "Enable node network link status.",
       "fields": [
         {
@@ -3221,7 +3305,7 @@
     },
     {
       "id": 107,
-      "name": "ZW_GetNodeNLSState",
+      "name": "ZW_GET_NODE_NLS_STATE",
       "description": "Read node network link status.",
       "fields": [
         {
@@ -3234,12 +3318,12 @@
     },
     {
       "id": 108,
-      "name": "ZW_RequestProtocolCCEncryption",
+      "name": "ZW_REQUEST_PROTOCOL_CC_ENCRYPTION",
       "description": "Request protocol command class encryption."
     },
     {
       "id": 112,
-      "name": "TimerStart",
+      "name": "TIMER_START",
       "description": "Start a controller timer.",
       "fields": [
         {
@@ -3258,7 +3342,7 @@
     },
     {
       "id": 113,
-      "name": "TimerRestart",
+      "name": "TIMER_RESTART",
       "description": "Restart a controller timer.",
       "fields": [
         {
@@ -3271,7 +3355,7 @@
     },
     {
       "id": 114,
-      "name": "TimerCancel",
+      "name": "TIMER_CANCEL",
       "description": "Cancel a controller timer.",
       "fields": [
         {
@@ -3284,7 +3368,7 @@
     },
     {
       "id": 115,
-      "name": "TimerCall",
+      "name": "TIMER_CALL",
       "description": "Call a controller timer.",
       "fields": [
         {
@@ -3297,7 +3381,7 @@
     },
     {
       "id": 120,
-      "name": "ZW_FirmwareUpdateNVM",
+      "name": "ZW_FIRMWARE_UPDATE_NVM",
       "description": "Firmware update NVM operation.",
       "fields": [
         {
@@ -3343,7 +3427,7 @@
     },
     {
       "id": 128,
-      "name": "ZW_GetRoutingInfo",
+      "name": "GET_NEIGHBOR_TABLE_LINE",
       "description": "Read a routing table line.",
       "fields": [
         {
@@ -3394,21 +3478,21 @@
     },
     {
       "id": 129,
-      "name": "ZW_GetTXCounter",
+      "name": "GET_TX_COUNTER",
       "description": "Read the transmit counter.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 130,
-      "name": "ZW_ResetTXCounter",
+      "name": "RESET_TX_COUNTER",
       "description": "Reset the transmit counter.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 144,
-      "name": "ZW_LockRoute",
+      "name": "LOCK_ROUTE_RESPONSE",
       "description": "Lock route response handling.",
       "fields": [
         {
@@ -3421,7 +3505,7 @@
     },
     {
       "id": 146,
-      "name": "ZW_GetPriorityRoute",
+      "name": "ZW_GET_PRIORITY_ROUTE",
       "description": "Read the priority route.",
       "fields": [
         {
@@ -3463,7 +3547,7 @@
     },
     {
       "id": 147,
-      "name": "ZW_SetPriorityRoute",
+      "name": "ZW_SET_PRIORITY_ROUTE",
       "description": "Set the priority route.",
       "fields": [
         {
@@ -3504,28 +3588,28 @@
     },
     {
       "id": 149,
-      "name": "SerialAPI_Test",
+      "name": "SERIAL_API_TEST",
       "description": "Serial API test command."
     },
     {
       "id": 152,
-      "name": "SerialAPI_Ext",
+      "name": "SERIAL_API_EXT",
       "description": "Extended Serial API command."
     },
     {
       "id": 156,
-      "name": "ZW_SecuritySetup",
+      "name": "ZW_SECURITY_SETUP",
       "description": "Security setup command."
     },
     {
       "id": 157,
-      "name": "ApplicationSecurityEvent",
+      "name": "APPLICATION_SECURITY_EVENT",
       "description": "Application security event.",
       "incomingOnly": true
     },
     {
       "id": 160,
-      "name": "ApplicationSlaveNodeInformation",
+      "name": "SERIAL_API_APPL_SLAVE_NODE_INFORMATION",
       "description": "Set slave node information.",
       "fields": [
         {
@@ -3572,7 +3656,7 @@
     },
     {
       "id": 162,
-      "name": "ZW_SendSlaveNodeInformation",
+      "name": "ZW_SEND_SLAVE_NODE_INFORMATION",
       "description": "Send slave node information.",
       "fields": [
         {
@@ -3627,7 +3711,7 @@
     },
     {
       "id": 163,
-      "name": "ZW_SendSlaveData",
+      "name": "ZW_SEND_SLAVE_DATA",
       "description": "Send slave data.",
       "fields": [
         {
@@ -3696,7 +3780,7 @@
     },
     {
       "id": 164,
-      "name": "ZW_SetSlaveLearnMode",
+      "name": "ZW_SET_SLAVE_LEARN_MODE",
       "description": "Set slave learn mode.",
       "fields": [
         {
@@ -3739,14 +3823,14 @@
     },
     {
       "id": 165,
-      "name": "ZW_GetVirtualNodes",
+      "name": "ZW_GET_VIRTUAL_NODES",
       "description": "Read virtual node IDs.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 166,
-      "name": "ZW_IsVirtualNode",
+      "name": "ZW_IS_VIRTUAL_NODE",
       "description": "Check whether a node is virtual.",
       "fields": [
         {
@@ -3759,7 +3843,7 @@
     },
     {
       "id": 168,
-      "name": "ApplicationCommandHandler_Bridge",
+      "name": "APPLICATION_COMMAND_HANDLER_BRIDGE",
       "description": "Bridge application command handler.",
       "incomingOnly": true,
       "fields": [
@@ -3844,7 +3928,7 @@
     },
     {
       "id": 169,
-      "name": "ZW_SendData_Bridge",
+      "name": "ZW_SEND_DATA_BRIDGE",
       "description": "Send data through a bridge controller.",
       "fields": [
         {
@@ -3916,11 +4000,32 @@
           "kind": "callbackId",
           "required": true
         }
-      ]
+      ],
+      "responseFields": [
+        {
+          "name": "retVal",
+          "label": "Return value",
+          "kind": "enum",
+          "description": "0 means the transmit request was not accepted; 1 means success.",
+          "required": true,
+          "values": [
+            {
+              "value": 0,
+              "name": "Failure"
+            },
+            {
+              "value": 1,
+              "name": "Success"
+            }
+          ],
+          "rawSuffix": true
+        }
+      ],
+      "responseSummary": "ZW_SEND_DATA_BRIDGE · {retVal}"
     },
     {
       "id": 171,
-      "name": "ZW_SendDataMulti_Bridge",
+      "name": "ZW_SEND_DATA_MULTI_BRIDGE",
       "description": "Send data to multiple nodes through a bridge controller.",
       "fields": [
         {
@@ -3993,11 +4098,32 @@
           "kind": "callbackId",
           "required": true
         }
-      ]
+      ],
+      "responseFields": [
+        {
+          "name": "retVal",
+          "label": "Return value",
+          "kind": "enum",
+          "description": "0 means the transmit request was not accepted; 1 means success.",
+          "required": true,
+          "values": [
+            {
+              "value": 0,
+              "name": "Failure"
+            },
+            {
+              "value": 1,
+              "name": "Success"
+            }
+          ],
+          "rawSuffix": true
+        }
+      ],
+      "responseSummary": "ZW_SEND_DATA_MULTI_BRIDGE · {retVal}"
     },
     {
       "id": 172,
-      "name": "ZW_SendProtocolData",
+      "name": "ZW_SEND_PROTOCOL_DATA",
       "description": "Send protocol data.",
       "fields": [
         {
@@ -4018,7 +4144,7 @@
     },
     {
       "id": 185,
-      "name": "ZW_SetExtIntLevel",
+      "name": "ZW_INT_EXT_LEVEL_SET",
       "description": "Set internal/external interrupt level.",
       "fields": [
         {
@@ -4031,7 +4157,7 @@
     },
     {
       "id": 186,
-      "name": "ZW_RFPowerLevelGet",
+      "name": "ZW_RF_POWER_LEVEL_GET",
       "description": "Read the RF power level.",
       "responseFields": [
         {
@@ -4046,7 +4172,7 @@
     },
     {
       "id": 187,
-      "name": "ZW_GetNeighborCount",
+      "name": "ZW_GET_NEIGHBOR_COUNT",
       "description": "Read a node's neighbor count.",
       "fields": [
         {
@@ -4067,7 +4193,7 @@
     },
     {
       "id": 188,
-      "name": "ZW_AreNodesNeighbours",
+      "name": "ZW_ARE_NODES_NEIGHBOURS",
       "description": "Check whether two nodes are neighbors.",
       "fields": [
         {
@@ -4094,7 +4220,7 @@
     },
     {
       "id": 189,
-      "name": "ZW_Type_Library",
+      "name": "ZW_TYPE_LIBRARY",
       "description": "Read the Z-Wave library type.",
       "responseFields": [
         {
@@ -4139,7 +4265,7 @@
     },
     {
       "id": 190,
-      "name": "ZW_SendTestFrame",
+      "name": "ZW_SEND_TEST_FRAME",
       "description": "Send a test frame.",
       "fields": [
         {
@@ -4207,14 +4333,14 @@
     },
     {
       "id": 191,
-      "name": "ZW_GetProtocolStatus",
+      "name": "ZW_GET_PROTOCOL_STATUS",
       "description": "Read the protocol status.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 208,
-      "name": "ZW_SetPromiscuousMode",
+      "name": "ZW_SET_PROMISCUOUS_MODE",
       "description": "Enable or disable promiscuous mode.",
       "fields": [
         {
@@ -4227,7 +4353,7 @@
     },
     {
       "id": 209,
-      "name": "ApplicationCommandHandler_Promiscuous",
+      "name": "PROMISCUOUS_APPLICATION_COMMAND_HANDLER",
       "description": "Promiscuous application command handler.",
       "incomingOnly": true,
       "fields": [
@@ -4284,21 +4410,21 @@
     },
     {
       "id": 210,
-      "name": "ZW_WatchDogEnable",
+      "name": "ZW_WATCHDOG_START",
       "description": "Start the watchdog.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 211,
-      "name": "ZW_WatchDogDisable",
+      "name": "ZW_WATCHDOG_STOP",
       "description": "Stop the watchdog.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 212,
-      "name": "ZW_SetRoutingMax",
+      "name": "ZW_SET_ROUTING_MAX",
       "description": "Set the routing maximum.",
       "fields": [
         {
@@ -4311,7 +4437,7 @@
     },
     {
       "id": 214,
-      "name": "ZW_NetworkManagementSetMaxInclusionRequestIntervals",
+      "name": "ZW_NETWORK_MANAGEMENT_SET_MAX_INCLUSION_REQUEST_INTERVALS",
       "description": "Set the SmartStart inclusion interval.",
       "fields": [
         {
@@ -4324,35 +4450,35 @@
     },
     {
       "id": 215,
-      "name": "PowerManagementStayAwake",
+      "name": "POWER_MANAGEMENT_STAY_AWAKE",
       "description": "Keep the controller awake.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 216,
-      "name": "PowerManagementCancel",
+      "name": "POWER_MANAGEMENT_CANCEL",
       "description": "Cancel power management.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 217,
-      "name": "ZW_InitiateShutdown",
+      "name": "ZW_INITIATE_SHUTDOWN",
       "description": "Initiate controller shutdown.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 218,
-      "name": "ZW_GetIncludedLRNodes",
+      "name": "SERIAL_API_GET_LR_NODES",
       "description": "Read Long Range node information.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 219,
-      "name": "ZW_GetLRChannel",
+      "name": "GET_LR_CHANNEL",
       "description": "Read the Long Range channel.",
       "responseFields": [
         {
@@ -4367,7 +4493,7 @@
     },
     {
       "id": 220,
-      "name": "ZW_SetLRChannel",
+      "name": "SET_LR_CHANNEL",
       "description": "Set the Long Range channel.",
       "fields": [
         {
@@ -4380,7 +4506,7 @@
     },
     {
       "id": 221,
-      "name": "ZW_SetLRVirtualIDs",
+      "name": "ZW_SET_LR_VIRTUAL_IDS",
       "description": "Set Long Range virtual node IDs.",
       "fields": [
         {
@@ -4411,19 +4537,19 @@
     },
     {
       "id": 222,
-      "name": "ZW_GetDCDCConfig",
+      "name": "GET_DCDC_CONFIG",
       "description": "Read the DC-DC converter configuration.",
       "fields": [],
       "noRequestParameters": true
     },
     {
       "id": 223,
-      "name": "ZW_SetDCDCConfig",
+      "name": "SET_DCDC_CONFIG",
       "description": "Set the DC-DC converter configuration."
     },
     {
       "id": 231,
-      "name": "ZW_EnableRadioPTI",
+      "name": "RADIO_DEBUG_ENABLE",
       "description": "Enable radio PTI.",
       "fields": [
         {
@@ -4436,7 +4562,7 @@
     },
     {
       "id": 232,
-      "name": "ZW_GetRadioPTI",
+      "name": "RADIO_DEBUG_STATUS",
       "description": "Read radio PTI.",
       "fields": [],
       "noRequestParameters": true
@@ -4445,7 +4571,7 @@
   "commandClasses": [
     {
       "id": 0,
-      "name": "No Operation",
+      "name": "NO_OPERATION",
       "commands": [
         {
           "id": 1,
@@ -4455,23 +4581,23 @@
     },
     {
       "id": 1,
-      "name": "Z-Wave Protocol",
+      "name": "ZWAVEPROTOCOL",
       "commands": []
     },
     {
       "id": 2,
-      "name": "Zensor Net",
+      "name": "ZENSOR_NET",
       "description": "Legacy command class.",
       "commands": []
     },
     {
       "id": 4,
-      "name": "Z-Wave Long Range",
+      "name": "ZWAVE_LONG_RANGE",
       "commands": []
     },
     {
       "id": 32,
-      "name": "Basic",
+      "name": "BASIC",
       "description": "Generic on/off/level command class.",
       "commands": [
         {
@@ -4516,7 +4642,7 @@
     },
     {
       "id": 33,
-      "name": "Controller Replication",
+      "name": "CONTROLLER_REPLICATION",
       "commands": [
         {
           "id": 1,
@@ -4546,7 +4672,7 @@
     },
     {
       "id": 34,
-      "name": "Application Status",
+      "name": "APPLICATION_STATUS",
       "commands": [
         {
           "id": 1,
@@ -4598,12 +4724,12 @@
     },
     {
       "id": 35,
-      "name": "Z/IP",
+      "name": "ZIP",
       "commands": []
     },
     {
       "id": 36,
-      "name": "Security Panel Mode",
+      "name": "SECURITY_PANEL_MODE",
       "description": "Legacy command class.",
       "commands": [
         {
@@ -4630,7 +4756,7 @@
     },
     {
       "id": 37,
-      "name": "Switch Binary",
+      "name": "SWITCH_BINARY",
       "description": "Binary switch command class.",
       "commands": [
         {
@@ -4688,7 +4814,7 @@
     },
     {
       "id": 38,
-      "name": "Switch Multilevel",
+      "name": "SWITCH_MULTILEVEL",
       "description": "Dimmer switch command class.",
       "commands": [
         {
@@ -4806,7 +4932,7 @@
     },
     {
       "id": 39,
-      "name": "Switch All",
+      "name": "SWITCH_ALL",
       "commands": [
         {
           "id": 1,
@@ -4870,7 +4996,7 @@
     },
     {
       "id": 40,
-      "name": "Binary Toggle Switch",
+      "name": "SWITCH_TOGGLE_BINARY",
       "commands": [
         {
           "id": 1,
@@ -4926,7 +5052,7 @@
     },
     {
       "id": 41,
-      "name": "Multilevel Toggle Switch",
+      "name": "SWITCH_TOGGLE_MULTILEVEL",
       "commands": [
         {
           "id": 1,
@@ -5005,13 +5131,13 @@
     },
     {
       "id": 42,
-      "name": "Chimney Fan",
+      "name": "CHIMNEY_FAN",
       "description": "Legacy command class.",
       "commands": []
     },
     {
       "id": 43,
-      "name": "Scene Activation",
+      "name": "SCENE_ACTIVATION",
       "description": "Activate a scene configured on the device.",
       "commands": [
         {
@@ -5040,7 +5166,7 @@
     },
     {
       "id": 44,
-      "name": "Scene Actuator Configuration",
+      "name": "SCENE_ACTUATOR_CONF",
       "commands": [
         {
           "id": 1,
@@ -5106,7 +5232,7 @@
     },
     {
       "id": 45,
-      "name": "Scene Controller Configuration",
+      "name": "SCENE_CONTROLLER_CONF",
       "commands": [
         {
           "id": 1,
@@ -5172,7 +5298,7 @@
     },
     {
       "id": 46,
-      "name": "Security Panel Zone",
+      "name": "SECURITY_PANEL_ZONE",
       "description": "Legacy security panel zone command class.",
       "commands": [
         {
@@ -5203,7 +5329,7 @@
     },
     {
       "id": 47,
-      "name": "Security Panel Zone Sensor",
+      "name": "SECURITY_PANEL_ZONE_SENSOR",
       "description": "Legacy security panel zone sensor command class.",
       "commands": [
         {
@@ -5234,7 +5360,7 @@
     },
     {
       "id": 48,
-      "name": "Binary Sensor",
+      "name": "SENSOR_BINARY",
       "commands": [
         {
           "id": 1,
@@ -5292,7 +5418,7 @@
     },
     {
       "id": 49,
-      "name": "Multilevel Sensor",
+      "name": "SENSOR_MULTILEVEL",
       "commands": [
         {
           "id": 1,
@@ -5392,7 +5518,7 @@
     },
     {
       "id": 50,
-      "name": "Meter",
+      "name": "METER",
       "description": "Meter report command class.",
       "commands": [
         {
@@ -5658,7 +5784,7 @@
     },
     {
       "id": 51,
-      "name": "Color Switch",
+      "name": "SWITCH_COLOR",
       "commands": [
         {
           "id": 1,
@@ -5962,7 +6088,7 @@
     },
     {
       "id": 52,
-      "name": "Network Management Inclusion",
+      "name": "NETWORK_MANAGEMENT_INCLUSION",
       "commands": [
         {
           "id": 1,
@@ -6024,7 +6150,7 @@
     },
     {
       "id": 53,
-      "name": "Pulse Meter",
+      "name": "METER_PULSE",
       "commands": [
         {
           "id": 1,
@@ -6050,12 +6176,12 @@
     },
     {
       "id": 54,
-      "name": "Basic Tariff Information",
+      "name": "BASIC_TARIFF_INFO",
       "commands": []
     },
     {
       "id": 55,
-      "name": "HRV Status",
+      "name": "HRV_STATUS",
       "commands": [
         {
           "id": 1,
@@ -6069,13 +6195,13 @@
     },
     {
       "id": 56,
-      "name": "Thermostat Heating",
+      "name": "THERMOSTAT_HEATING",
       "description": "Legacy command class.",
       "commands": []
     },
     {
       "id": 57,
-      "name": "HRV Control",
+      "name": "HRV_CONTROL",
       "commands": [
         {
           "id": 1,
@@ -6093,37 +6219,37 @@
     },
     {
       "id": 58,
-      "name": "Demand Control Plan Configuration",
+      "name": "DCP_CONFIG",
       "commands": []
     },
     {
       "id": 59,
-      "name": "Demand Control Plan Monitor",
+      "name": "DCP_MONITOR",
       "commands": []
     },
     {
       "id": 60,
-      "name": "Meter Table Configuration",
+      "name": "METER_TBL_CONFIG",
       "commands": []
     },
     {
       "id": 61,
-      "name": "Meter Table Monitor",
+      "name": "METER_TBL_MONITOR",
       "commands": []
     },
     {
       "id": 62,
-      "name": "Meter Table Push Configuration",
+      "name": "METER_TBL_PUSH",
       "commands": []
     },
     {
       "id": 63,
-      "name": "Prepayment",
+      "name": "PREPAYMENT",
       "commands": []
     },
     {
       "id": 64,
-      "name": "Thermostat Mode",
+      "name": "THERMOSTAT_MODE",
       "commands": [
         {
           "id": 1,
@@ -6299,12 +6425,12 @@
     },
     {
       "id": 65,
-      "name": "Prepayment Encapsulation",
+      "name": "PREPAYMENT_ENCAPSULATION",
       "commands": []
     },
     {
       "id": 66,
-      "name": "Thermostat Operating State",
+      "name": "THERMOSTAT_OPERATING_STATE",
       "commands": [
         {
           "id": 2,
@@ -6357,7 +6483,7 @@
     },
     {
       "id": 67,
-      "name": "Thermostat Setpoint",
+      "name": "THERMOSTAT_SETPOINT",
       "commands": [
         {
           "id": 1,
@@ -6687,7 +6813,7 @@
     },
     {
       "id": 68,
-      "name": "Thermostat Fan Mode",
+      "name": "THERMOSTAT_FAN_MODE",
       "commands": [
         {
           "id": 1,
@@ -6793,7 +6919,7 @@
     },
     {
       "id": 69,
-      "name": "Thermostat Fan State",
+      "name": "THERMOSTAT_FAN_STATE",
       "commands": [
         {
           "id": 2,
@@ -6830,12 +6956,12 @@
     },
     {
       "id": 70,
-      "name": "Climate Control Schedule",
+      "name": "CLIMATE_CONTROL_SCHEDULE",
       "commands": []
     },
     {
       "id": 71,
-      "name": "Thermostat Setback",
+      "name": "THERMOSTAT_SETBACK",
       "commands": [
         {
           "id": 1,
@@ -6915,32 +7041,32 @@
     },
     {
       "id": 72,
-      "name": "Rate Table Configuration",
+      "name": "RATE_TBL_CONFIG",
       "commands": []
     },
     {
       "id": 73,
-      "name": "Rate Table Monitor",
+      "name": "RATE_TBL_MONITOR",
       "commands": []
     },
     {
       "id": 74,
-      "name": "Tariff Table Configuration",
+      "name": "TARIFF_CONFIG",
       "commands": []
     },
     {
       "id": 75,
-      "name": "Tariff Table Monitor",
+      "name": "TARIFF_TBL_MONITOR",
       "commands": []
     },
     {
       "id": 76,
-      "name": "Door Lock Logging",
+      "name": "DOOR_LOCK_LOGGING",
       "commands": []
     },
     {
       "id": 77,
-      "name": "Network Management Basic Node",
+      "name": "NETWORK_MANAGEMENT_BASIC",
       "commands": [
         {
           "id": 1,
@@ -6978,7 +7104,7 @@
     },
     {
       "id": 78,
-      "name": "Schedule Entry Lock",
+      "name": "SCHEDULE_ENTRY_LOCK",
       "commands": [
         {
           "id": 1,
@@ -7020,12 +7146,12 @@
     },
     {
       "id": 79,
-      "name": "Z/IP 6LoWPAN",
+      "name": "ZIP_6LOWPAN",
       "commands": []
     },
     {
       "id": 80,
-      "name": "Basic Window Covering",
+      "name": "BASIC_WINDOW_COVERING",
       "commands": [
         {
           "id": 1,
@@ -7043,7 +7169,7 @@
     },
     {
       "id": 81,
-      "name": "Move To Position Window Covering",
+      "name": "MTP_WINDOW_COVERING",
       "commands": [
         {
           "id": 1,
@@ -7061,7 +7187,7 @@
     },
     {
       "id": 82,
-      "name": "Network Management Proxy",
+      "name": "NETWORK_MANAGEMENT_PROXY",
       "commands": [
         {
           "id": 1,
@@ -7091,17 +7217,17 @@
     },
     {
       "id": 83,
-      "name": "Schedule",
+      "name": "SCHEDULE",
       "commands": []
     },
     {
       "id": 84,
-      "name": "Network Management Primary",
+      "name": "NETWORK_MANAGEMENT_PRIMARY",
       "commands": []
     },
     {
       "id": 85,
-      "name": "Transport Service",
+      "name": "TRANSPORT_SERVICE",
       "commands": [
         {
           "id": 1,
@@ -7115,7 +7241,7 @@
     },
     {
       "id": 86,
-      "name": "CRC-16 Encapsulation",
+      "name": "CRC_16_ENCAP",
       "commands": [
         {
           "id": 1,
@@ -7125,17 +7251,17 @@
     },
     {
       "id": 87,
-      "name": "Application Capability",
+      "name": "APPLICATION_CAPABILITY",
       "commands": []
     },
     {
       "id": 88,
-      "name": "Z/IP ND",
+      "name": "ZIP_ND",
       "commands": []
     },
     {
       "id": 89,
-      "name": "Association Group Information",
+      "name": "ASSOCIATION_GRP_INFO",
       "commands": [
         {
           "id": 1,
@@ -7332,7 +7458,7 @@
     },
     {
       "id": 90,
-      "name": "Device Reset Locally",
+      "name": "DEVICE_RESET_LOCALLY",
       "commands": [
         {
           "id": 1,
@@ -7342,7 +7468,7 @@
     },
     {
       "id": 91,
-      "name": "Central Scene",
+      "name": "CENTRAL_SCENE",
       "commands": [
         {
           "id": 1,
@@ -7518,17 +7644,17 @@
     },
     {
       "id": 92,
-      "name": "IP Association",
+      "name": "IP_ASSOCIATION",
       "commands": []
     },
     {
       "id": 93,
-      "name": "Anti-Theft",
+      "name": "ANTITHEFT",
       "commands": []
     },
     {
       "id": 94,
-      "name": "Z-Wave Plus Info",
+      "name": "ZWAVEPLUS_INFO",
       "commands": [
         {
           "id": 1,
@@ -7578,12 +7704,12 @@
     },
     {
       "id": 95,
-      "name": "Z/IP Gateway",
+      "name": "ZIP_GATEWAY",
       "commands": []
     },
     {
       "id": 96,
-      "name": "Multi Channel",
+      "name": "MULTI_CHANNEL",
       "commands": [
         {
           "id": 7,
@@ -7842,12 +7968,12 @@
     },
     {
       "id": 97,
-      "name": "Z/IP Portal",
+      "name": "ZIP_PORTAL",
       "commands": []
     },
     {
       "id": 98,
-      "name": "Door Lock",
+      "name": "DOOR_LOCK",
       "commands": [
         {
           "id": 1,
@@ -8377,7 +8503,7 @@
     },
     {
       "id": 99,
-      "name": "User Code",
+      "name": "USER_CODE",
       "commands": [
         {
           "id": 1,
@@ -8626,7 +8752,7 @@
     },
     {
       "id": 100,
-      "name": "Humidity Control Setpoint",
+      "name": "HUMIDITY_CONTROL_SETPOINT",
       "commands": [
         {
           "id": 1,
@@ -8890,7 +9016,7 @@
     },
     {
       "id": 102,
-      "name": "Barrier Operator",
+      "name": "BARRIER_OPERATOR",
       "commands": [
         {
           "id": 1,
@@ -9092,22 +9218,22 @@
     },
     {
       "id": 103,
-      "name": "Network Management Installation and Maintenance",
+      "name": "NETWORK_MANAGEMENT_INSTALLATION_MAINTENANCE",
       "commands": []
     },
     {
       "id": 104,
-      "name": "Z/IP Naming and Location",
+      "name": "ZIP_NAMING",
       "commands": []
     },
     {
       "id": 105,
-      "name": "Mailbox",
+      "name": "MAILBOX",
       "commands": []
     },
     {
       "id": 106,
-      "name": "Window Covering",
+      "name": "WINDOW_COVERING",
       "commands": [
         {
           "id": 1,
@@ -9668,12 +9794,12 @@
     },
     {
       "id": 107,
-      "name": "Irrigation",
+      "name": "IRRIGATION",
       "commands": []
     },
     {
       "id": 108,
-      "name": "Supervision",
+      "name": "SUPERVISION",
       "commands": [
         {
           "id": 1,
@@ -9777,7 +9903,7 @@
     },
     {
       "id": 109,
-      "name": "Humidity Control Mode",
+      "name": "HUMIDITY_CONTROL_MODE",
       "commands": [
         {
           "id": 1,
@@ -9859,7 +9985,7 @@
     },
     {
       "id": 110,
-      "name": "Humidity Control Operating State",
+      "name": "HUMIDITY_CONTROL_OPERATING_STATE",
       "commands": [
         {
           "id": 1,
@@ -9892,12 +10018,12 @@
     },
     {
       "id": 111,
-      "name": "Entry Control",
+      "name": "ENTRY_CONTROL",
       "commands": []
     },
     {
       "id": 112,
-      "name": "Configuration",
+      "name": "CONFIGURATION",
       "commands": [
         {
           "id": 4,
@@ -10326,7 +10452,7 @@
     },
     {
       "id": 113,
-      "name": "Notification",
+      "name": "NOTIFICATION",
       "commands": [
         {
           "id": 1,
@@ -10548,7 +10674,7 @@
     },
     {
       "id": 114,
-      "name": "Manufacturer Specific",
+      "name": "MANUFACTURER_SPECIFIC",
       "commands": [
         {
           "id": 4,
@@ -10694,7 +10820,7 @@
     },
     {
       "id": 115,
-      "name": "Powerlevel",
+      "name": "POWERLEVEL",
       "commands": [
         {
           "id": 1,
@@ -10936,7 +11062,7 @@
     },
     {
       "id": 116,
-      "name": "Inclusion Controller",
+      "name": "INCLUSION_CONTROLLER",
       "commands": [
         {
           "id": 1,
@@ -10950,7 +11076,7 @@
     },
     {
       "id": 117,
-      "name": "Protection",
+      "name": "PROTECTION",
       "commands": [
         {
           "id": 1,
@@ -11162,12 +11288,12 @@
     },
     {
       "id": 118,
-      "name": "Lock",
+      "name": "LOCK",
       "commands": []
     },
     {
       "id": 119,
-      "name": "Node Naming and Location",
+      "name": "NODE_NAMING",
       "commands": [
         {
           "id": 1,
@@ -11233,12 +11359,12 @@
     },
     {
       "id": 120,
-      "name": "Node Provisioning",
+      "name": "NODE_PROVISIONING",
       "commands": []
     },
     {
       "id": 121,
-      "name": "Sound Switch",
+      "name": "SOUND_SWITCH",
       "commands": [
         {
           "id": 1,
@@ -11406,7 +11532,7 @@
     },
     {
       "id": 122,
-      "name": "Firmware Update Meta Data",
+      "name": "FIRMWARE_UPDATE_MD",
       "commands": [
         {
           "id": 1,
@@ -11436,27 +11562,27 @@
     },
     {
       "id": 123,
-      "name": "Grouping Name",
+      "name": "GROUPING_NAME",
       "commands": []
     },
     {
       "id": 124,
-      "name": "Remote Association Activation",
+      "name": "REMOTE_ASSOCIATION_ACTIVATE",
       "commands": []
     },
     {
       "id": 125,
-      "name": "Remote Association Configuration",
+      "name": "REMOTE_ASSOCIATION",
       "commands": []
     },
     {
       "id": 126,
-      "name": "Anti-Theft Unlock",
+      "name": "ANTITHEFT_UNLOCK",
       "commands": []
     },
     {
       "id": 128,
-      "name": "Battery",
+      "name": "BATTERY",
       "commands": [
         {
           "id": 2,
@@ -11502,7 +11628,7 @@
     },
     {
       "id": 129,
-      "name": "Clock",
+      "name": "CLOCK",
       "commands": [
         {
           "id": 4,
@@ -11560,7 +11686,7 @@
     },
     {
       "id": 130,
-      "name": "Hail",
+      "name": "HAIL",
       "commands": [
         {
           "id": 1,
@@ -11570,12 +11696,12 @@
     },
     {
       "id": 131,
-      "name": "User Credential",
+      "name": "USER_CREDENTIAL",
       "commands": []
     },
     {
       "id": 132,
-      "name": "Wake Up",
+      "name": "WAKE_UP",
       "commands": [
         {
           "id": 4,
@@ -11663,7 +11789,7 @@
     },
     {
       "id": 133,
-      "name": "Association",
+      "name": "ASSOCIATION",
       "commands": [
         {
           "id": 1,
@@ -11773,7 +11899,7 @@
     },
     {
       "id": 134,
-      "name": "Version",
+      "name": "VERSION",
       "commands": [
         {
           "id": 17,
@@ -11875,7 +12001,7 @@
     },
     {
       "id": 135,
-      "name": "Indicator",
+      "name": "INDICATOR",
       "commands": [
         {
           "id": 1,
@@ -11992,12 +12118,12 @@
     },
     {
       "id": 136,
-      "name": "Proprietary",
+      "name": "PROPRIETARY",
       "commands": []
     },
     {
       "id": 137,
-      "name": "Language",
+      "name": "LANGUAGE",
       "commands": [
         {
           "id": 1,
@@ -12033,7 +12159,7 @@
     },
     {
       "id": 138,
-      "name": "Time",
+      "name": "TIME",
       "commands": [
         {
           "id": 1,
@@ -12147,7 +12273,7 @@
     },
     {
       "id": 139,
-      "name": "Time Parameters",
+      "name": "TIME_PARAMETERS",
       "commands": [
         {
           "id": 1,
@@ -12241,12 +12367,12 @@
     },
     {
       "id": 140,
-      "name": "Geographic Location",
+      "name": "GEOGRAPHIC_LOCATION",
       "commands": []
     },
     {
       "id": 142,
-      "name": "Multi Channel Association",
+      "name": "MULTI_CHANNEL_ASSOCIATION",
       "commands": [
         {
           "id": 1,
@@ -12340,7 +12466,7 @@
     },
     {
       "id": 143,
-      "name": "Multi Command",
+      "name": "MULTI_CMD",
       "commands": [
         {
           "id": 1,
@@ -12359,7 +12485,7 @@
     },
     {
       "id": 144,
-      "name": "Energy Production",
+      "name": "ENERGY_PRODUCTION",
       "commands": [
         {
           "id": 1,
@@ -12373,12 +12499,12 @@
     },
     {
       "id": 145,
-      "name": "Manufacturer Proprietary",
+      "name": "MANUFACTURER_PROPRIETARY",
       "commands": []
     },
     {
       "id": 146,
-      "name": "Screen Meta Data",
+      "name": "SCREEN_MD",
       "commands": [
         {
           "id": 1,
@@ -12392,7 +12518,7 @@
     },
     {
       "id": 147,
-      "name": "Screen Attributes",
+      "name": "SCREEN_ATTRIBUTES",
       "commands": [
         {
           "id": 1,
@@ -12406,7 +12532,7 @@
     },
     {
       "id": 148,
-      "name": "Simple AV Control",
+      "name": "SIMPLE_AV_CONTROL",
       "commands": [
         {
           "id": 1,
@@ -12428,25 +12554,25 @@
     },
     {
       "id": 149,
-      "name": "AV Content Directory Metadata",
+      "name": "AV_CONTENT_DIRECTORY_MD",
       "description": "Legacy command class.",
       "commands": []
     },
     {
       "id": 150,
-      "name": "AV Renderer Status",
+      "name": "AV_RENDERER_STATUS",
       "description": "Legacy command class.",
       "commands": []
     },
     {
       "id": 151,
-      "name": "AV Content Search Metadata",
+      "name": "AV_CONTENT_SEARCH_MD",
       "description": "Legacy command class.",
       "commands": []
     },
     {
       "id": 152,
-      "name": "Security",
+      "name": "SECURITY",
       "commands": [
         {
           "id": 1,
@@ -12532,23 +12658,23 @@
     },
     {
       "id": 153,
-      "name": "AV Tagging Metadata",
+      "name": "AV_TAGGING_MD",
       "description": "Legacy command class.",
       "commands": []
     },
     {
       "id": 154,
-      "name": "IP Configuration",
+      "name": "IP_CONFIGURATION",
       "commands": []
     },
     {
       "id": 155,
-      "name": "Association Command Configuration",
+      "name": "ASSOCIATION_COMMAND_CONFIGURATION",
       "commands": []
     },
     {
       "id": 156,
-      "name": "Alarm Sensor",
+      "name": "SENSOR_ALARM",
       "commands": [
         {
           "id": 1,
@@ -12712,7 +12838,7 @@
     },
     {
       "id": 157,
-      "name": "Alarm Silence",
+      "name": "SILENCE_ALARM",
       "commands": [
         {
           "id": 1,
@@ -12949,7 +13075,7 @@
     },
     {
       "id": 158,
-      "name": "Sensor Configuration",
+      "name": "SENSOR_CONFIGURATION",
       "commands": [
         {
           "id": 1,
@@ -12967,7 +13093,7 @@
     },
     {
       "id": 159,
-      "name": "Security 2",
+      "name": "SECURITY_2",
       "commands": [
         {
           "id": 1,
@@ -13008,27 +13134,27 @@
     },
     {
       "id": 160,
-      "name": "IR Repeater",
+      "name": "IR_REPEATER",
       "commands": []
     },
     {
       "id": 161,
-      "name": "Authentication",
+      "name": "AUTHENTICATION",
       "commands": []
     },
     {
       "id": 162,
-      "name": "Authentication Media Write",
+      "name": "AUTHENTICATION_MEDIA_WRITE",
       "commands": []
     },
     {
       "id": 163,
-      "name": "Generic Schedule",
+      "name": "GENERIC_SCHEDULE",
       "commands": []
     },
     {
       "id": 239,
-      "name": "Support/Control Mark",
+      "name": "MARK",
       "commands": []
     }
   ]

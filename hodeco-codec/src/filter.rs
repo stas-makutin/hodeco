@@ -1507,8 +1507,8 @@ mod tests {
             includes: Includes::exact(),
             ..send_data()
         };
-        assert_eq!(spec.summary(), "Z-Wave: ZW_SendData (exact)");
-        assert_eq!(send_data().summary(), "Z-Wave: ZW_SendData");
+        assert_eq!(spec.summary(), "Z-Wave: ZW_SEND_DATA (exact)");
+        assert_eq!(send_data().summary(), "Z-Wave: ZW_SEND_DATA");
     }
 
     #[test]

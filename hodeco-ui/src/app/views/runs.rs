@@ -8,7 +8,8 @@ use egui::{RichText, Ui};
 use egui_extras::{Column, TableBuilder};
 use hodeco_contract::api::payloads::MessageTimeRange;
 use hodeco_contract::domain::{
-    Message, RunOutcome, RunSummary, RunTrigger, TaskRun, TriggerRef, TriggerType,
+    ActionOutcome, Message, RunOutcome, RunStage, RunSummary, RunTrigger, SelectorOutcome, TaskRun,
+    TriggerRef, TriggerType,
 };
 use hodeco_contract::utils::Base64Bytes;
 use std::collections::BTreeSet;
@@ -812,9 +813,12 @@ fn run_context(app: &mut App, ui: &mut Ui) {
                 });
             });
             ui.separator();
-            egui::ScrollArea::vertical()
+            let content_width = ui.available_width();
+            egui::ScrollArea::both()
+                .id_salt("run-context-scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    ui.set_max_width(content_width);
                     if let Some(run) = &selected_running {
                         running_detail_ui(ui, run, app);
                     } else if app.runs.detail_loading {
@@ -1078,6 +1082,56 @@ fn trigger_detail_ui(ui: &mut Ui, trigger: &RunTrigger, app: &App) {
     });
 }
 
+fn action_status_label(status: ActionOutcome) -> &'static str {
+    match status {
+        ActionOutcome::Succeeded => "succeeded",
+        ActionOutcome::Failed => "failed",
+    }
+}
+
+fn selector_outcome_label(outcome: SelectorOutcome) -> &'static str {
+    match outcome {
+        SelectorOutcome::Matched => "matched",
+        SelectorOutcome::NoMatch => "no match",
+        SelectorOutcome::Error => "error",
+    }
+}
+
+fn run_stage_label(stage: RunStage) -> &'static str {
+    match stage {
+        RunStage::Trigger => "trigger",
+        RunStage::Actions => "actions",
+        RunStage::Selector => "selector",
+        RunStage::Internal => "internal",
+    }
+}
+
+fn exit_code_label(exit_code: Option<i32>) -> String {
+    exit_code.map_or_else(|| "no exit code".to_string(), |code| format!("exit {code}"))
+}
+
+fn message_result_label(message_id: Option<uuid::Uuid>) -> String {
+    message_id.map_or_else(
+        || "message not queued".to_string(),
+        |message_id| format!("message {message_id}"),
+    )
+}
+
+fn command_args_label(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| {
+            if arg.is_empty() {
+                "\"\"".to_string()
+            } else if arg.chars().any(char::is_whitespace) || arg.contains('"') {
+                format!("\"{}\"", arg.replace('\\', "\\\\").replace('"', "\\\""))
+            } else {
+                arg.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Muted label matching the Messages detail pane. Section headers keep their
 /// stronger `CollapsingHeader` styling so labels and sections stay distinct.
 fn detail_label(ui: &mut Ui, palette: &crate::theme::Palette, text: &str) {
@@ -1157,27 +1211,26 @@ pub(crate) fn detail_ui(ui: &mut Ui, run: &TaskRun, app: &App) {
                 } else {
                     palette.red
                 };
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&action.id).strong());
-                    ui.label(
-                        RichText::new(match action.status {
-                            hodeco_contract::domain::ActionOutcome::Succeeded => "succeeded",
-                            hodeco_contract::domain::ActionOutcome::Failed => "failed",
-                        })
-                        .color(color),
-                    );
+                    ui.label(RichText::new(action_status_label(action.status)).color(color));
                     if let Some(command) = &action.command {
-                        ui.label(
-                            RichText::new(format!(
-                                "{} {:?} exit {:?}",
-                                command.command_id, command.args, command.exit_code
-                            ))
-                            .small(),
-                        );
+                        let args = command_args_label(&command.args);
+                        let mut text = command.command_id.clone();
+                        if !args.is_empty() {
+                            text.push(' ');
+                            text.push_str(&args);
+                        }
+                        text.push_str(" · ");
+                        text.push_str(&exit_code_label(command.exit_code));
+                        ui.add(egui::Label::new(RichText::new(text).small()).wrap());
                     }
                     if let Some(message) = &action.message {
-                        ui.label(
-                            RichText::new(format!("message {:?}", message.message_id)).small(),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(message_result_label(message.message_id)).small(),
+                            )
+                            .wrap(),
                         );
                     }
                 });
@@ -1218,10 +1271,10 @@ pub(crate) fn detail_ui(ui: &mut Ui, run: &TaskRun, app: &App) {
             .show(ui, |ui| {
                 ui.label(
                     RichText::new(format!(
-                        "{} · {:?} · exit {:?}{}",
+                        "{} · {} · {}{}",
                         selector.command_id,
-                        selector.outcome,
-                        selector.exit_code,
+                        selector_outcome_label(selector.outcome),
+                        exit_code_label(selector.exit_code),
                         selector
                             .error
                             .as_ref()
@@ -1254,8 +1307,12 @@ pub(crate) fn detail_ui(ui: &mut Ui, run: &TaskRun, app: &App) {
             .default_open(true)
             .show(ui, |ui| {
                 ui.label(
-                    RichText::new(format!("{:?}: {}", error.stage, error.message))
-                        .color(palette.red),
+                    RichText::new(format!(
+                        "{}: {}",
+                        run_stage_label(error.stage),
+                        error.message
+                    ))
+                    .color(palette.red),
                 );
             });
     }
@@ -1362,6 +1419,25 @@ mod tests {
             next_count: 0,
             error: None,
         }
+    }
+
+    #[test]
+    fn run_detail_labels_do_not_use_rust_debug_syntax() {
+        let message_id = uuid::Uuid::new_v4();
+        let message = message_result_label(Some(message_id));
+        assert_eq!(message, format!("message {message_id}"));
+        assert!(!message.contains("Some("));
+        assert_eq!(message_result_label(None), "message not queued");
+
+        assert_eq!(command_args_label(&["--flag".to_string()]), "--flag");
+        assert_eq!(
+            command_args_label(&["two words".to_string()]),
+            "\"two words\""
+        );
+        assert_eq!(exit_code_label(Some(0)), "exit 0");
+        assert_eq!(exit_code_label(None), "no exit code");
+        assert_eq!(selector_outcome_label(SelectorOutcome::Matched), "matched");
+        assert_eq!(run_stage_label(RunStage::Trigger), "trigger");
     }
 
     #[test]
