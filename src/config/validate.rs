@@ -3,13 +3,14 @@ use super::loader::ConfigError;
 use crate::services::catalog;
 use hodeco_contract::config::{Config, ServicesFile};
 use hodeco_contract::domain::{
-    ActionKind, CommandDefinition, DaySpec, MAX_TASK_START_DELAY, NextCondition,
-    ScheduleDefinition, ServiceRef, TaskDefinition, TaskTrigger, validate_task_labels,
+    ActionKind, CommandDefinition, DaySpec, MAX_ACTION_DELAY, NextCondition, ScheduleDefinition,
+    ServiceRef, TaskDefinition, TaskTrigger, validate_task_labels,
 };
 use hodeco_contract::utils::{Size, is_valid_id};
 use std::collections::BTreeSet;
+use std::time::Duration;
 
-const MIN_MESSAGE_LOG_SIZE: Size = Size::from_bytes(8 * 1024);
+const MIN_MESSAGE_HISTORY_SIZE: Size = Size::from_bytes(8 * 1024);
 const MIN_TASK_HISTORY_SIZE: Size = Size::from_bytes(1024);
 const MIN_RUN_FEED_SIZE: Size = Size::from_bytes(1024 * 1024);
 const MIN_PAYLOAD_SIZE: Size = Size::from_bytes(1);
@@ -30,14 +31,11 @@ pub fn restart_required(previous: &Config, next: &Config) -> Vec<&'static str> {
     if previous.http_server != next.http_server {
         fields.push("httpServer");
     }
-    if previous.message_log != next.message_log {
-        fields.push("messageLog");
+    if previous.history != next.history {
+        fields.push("history");
     }
     if previous.files != next.files {
         fields.push("files");
-    }
-    if previous.task_log != next.task_log {
-        fields.push("taskLog");
     }
     if previous.task_engine != next.task_engine {
         fields.push("taskEngine");
@@ -94,41 +92,41 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         errors.push("httpServer.static.index must not be empty".to_string());
     }
 
-    if config.message_log.max_size < MIN_MESSAGE_LOG_SIZE {
+    if config.history.flush_interval.as_std().is_zero() {
+        errors.push("history.flushInterval must be greater than 0".to_string());
+    }
+    if config.history.messages.dir.as_os_str().is_empty() {
+        errors.push("history.messages.dir must not be empty".to_string());
+    }
+    if config.history.messages.memory_size < MIN_MESSAGE_HISTORY_SIZE {
         errors.push(format!(
-            "messageLog.maxSize must be at least {}",
-            MIN_MESSAGE_LOG_SIZE
+            "history.messages.memorySize must be at least {}",
+            MIN_MESSAGE_HISTORY_SIZE
         ));
     }
-    if config.message_log.file.as_os_str().is_empty() {
-        errors.push("messageLog.file must not be empty".to_string());
-    } else if config.message_log.file.file_name().is_none() {
-        errors.push("messageLog.file must include a file name".to_string());
+    if config.history.messages.history_size < MIN_MESSAGE_HISTORY_SIZE {
+        errors.push(format!(
+            "history.messages.historySize must be at least {}",
+            MIN_MESSAGE_HISTORY_SIZE
+        ));
     }
-    if config.message_log.auto_persist.as_std().is_zero() {
-        errors.push("messageLog.autoPersist must be greater than 0".to_string());
+    if config.history.messages.segment_size.as_bytes() == 0 {
+        errors.push("history.messages.segmentSize must be greater than 0".to_string());
     }
-    if config.message_log.compaction_factor < 1.0 {
-        errors.push("messageLog.compactionFactor must be at least 1.0".to_string());
+    if config.history.messages.pending_timeout.as_std().is_zero() {
+        errors.push("history.messages.pendingTimeout must be greater than 0".to_string());
     }
-    if config.message_log.compact_interval.as_std().is_zero() {
-        errors.push("messageLog.compactInterval must be greater than 0".to_string());
+    if config.history.tasks.dir.as_os_str().is_empty() {
+        errors.push("history.tasks.dir must not be empty".to_string());
+    }
+    if config.history.tasks.segment_size.as_bytes() == 0 {
+        errors.push("history.tasks.segmentSize must be greater than 0".to_string());
     }
 
     validate_file_path(&config.files.services, "files.services", &mut errors);
     validate_file_path(&config.files.tasks, "files.tasks", &mut errors);
     validate_file_path(&config.files.schedules, "files.schedules", &mut errors);
     validate_file_path(&config.files.commands, "files.commands", &mut errors);
-
-    if config.task_log.dir.as_os_str().is_empty() {
-        errors.push("taskLog.dir must not be empty".to_string());
-    }
-    if config.task_log.compaction_factor < 1.0 {
-        errors.push("taskLog.compactionFactor must be at least 1.0".to_string());
-    }
-    if config.task_log.compact_interval.as_std().is_zero() {
-        errors.push("taskLog.compactInterval must be greater than 0".to_string());
-    }
 
     if config.task_engine.max_trigger_payload_size < MIN_PAYLOAD_SIZE {
         errors.push("taskEngine.maxTriggerPayloadSize must be greater than 0".to_string());
@@ -349,38 +347,6 @@ fn validate_task_at(
     if task.run_timeout.as_std().is_zero() {
         errors.push(format!("{prefix}.runTimeout must be greater than 0"));
     }
-    if let Some(delay) = task.delay {
-        if delay.as_std() > MAX_TASK_START_DELAY {
-            errors.push(format!("{prefix}.delay must not exceed 24 hours"));
-        }
-        match task.jitter {
-            Some(jitter) => {
-                if jitter.as_std() > MAX_TASK_START_DELAY {
-                    errors.push(format!("{prefix}.jitter must not exceed 24 hours"));
-                }
-                if jitter.as_std() > delay.as_std() {
-                    errors.push(format!("{prefix}.jitter must not exceed delay"));
-                }
-                if delay.as_std() + jitter.as_std() > MAX_TASK_START_DELAY {
-                    errors.push(format!(
-                        "{prefix}.delay plus jitter must not exceed 24 hours"
-                    ));
-                }
-                if delay.as_std() + jitter.as_std() >= task.run_timeout.as_std() {
-                    errors.push(format!(
-                        "{prefix}.delay plus jitter must be less than runTimeout"
-                    ));
-                }
-            }
-            None => {
-                if delay.as_std() >= task.run_timeout.as_std() {
-                    errors.push(format!("{prefix}.delay must be less than runTimeout"));
-                }
-            }
-        }
-    } else if task.jitter.is_some() {
-        errors.push(format!("{prefix}.jitter requires a delay"));
-    }
     if task.max_runs_per_minute == 0 {
         errors.push(format!("{prefix}.maxRunsPerMinute must be greater than 0"));
     }
@@ -441,7 +407,11 @@ fn validate_task_at(
         errors.push(format!("{prefix}: only one HTTP trigger is allowed"));
     }
 
+    let mut target_ids: BTreeSet<String> = other_tasks.iter().map(|task| task.id.clone()).collect();
+    target_ids.insert(task.id.clone());
+
     let mut action_ids = BTreeSet::new();
+    let mut total_delay = Duration::ZERO;
     for (action_index, action) in task.actions.iter().enumerate() {
         let action_prefix = format!("{prefix}.actions[{action_index}]");
         if !is_valid_id(&action.id) {
@@ -478,10 +448,52 @@ fn validate_task_at(
                     ));
                 }
             }
+            ActionKind::Delay(action) => {
+                let delay = action.delay.as_std();
+                if delay.is_zero() {
+                    errors.push(format!("{action_prefix}.delay must be greater than 0"));
+                }
+                if delay > MAX_ACTION_DELAY {
+                    errors.push(format!("{action_prefix}.delay must not exceed 24 hours"));
+                }
+                match action.jitter {
+                    Some(jitter) => {
+                        let jitter = jitter.as_std();
+                        if jitter.is_zero() {
+                            errors.push(format!("{action_prefix}.jitter must be greater than 0"));
+                        }
+                        if jitter > delay {
+                            errors.push(format!("{action_prefix}.jitter must not exceed delay"));
+                        }
+                        let combined = delay.saturating_add(jitter);
+                        if combined > MAX_ACTION_DELAY {
+                            errors.push(format!(
+                                "{action_prefix}.delay plus jitter must not exceed 24 hours"
+                            ));
+                        }
+                        total_delay = total_delay.saturating_add(combined);
+                    }
+                    None => {
+                        total_delay = total_delay.saturating_add(delay);
+                    }
+                }
+            }
+            ActionKind::TaskEnabled(action) => {
+                if !target_ids.contains(&action.task) {
+                    errors.push(format!(
+                        "{action_prefix}.taskEnabled.task '{}' does not exist",
+                        action.task
+                    ));
+                }
+            }
         }
     }
+    if total_delay >= task.run_timeout.as_std() {
+        errors.push(format!(
+            "{prefix}: delay actions must total less than runTimeout"
+        ));
+    }
 
-    let target_ids: BTreeSet<String> = other_tasks.iter().map(|task| task.id.clone()).collect();
     let mut command_result = 0;
     for (rule_index, rule) in task.next.iter().enumerate() {
         let rule_prefix = format!("{prefix}.next[{rule_index}]");
@@ -512,6 +524,10 @@ fn validate_task_at(
                             errors.push(format!(
                                 "{rule_prefix}.cases[{code}]: task '{target}' does not exist"
                             ));
+                        } else if target == &task.id {
+                            errors.push(format!(
+                                "{rule_prefix}.cases[{code}]: task '{target}' cannot target itself"
+                            ));
                         }
                     }
                 }
@@ -528,6 +544,10 @@ fn validate_task_at(
                 for target in rule.tasks.iter() {
                     if !target_ids.contains(target) {
                         errors.push(format!("{rule_prefix}: task '{target}' does not exist"));
+                    } else if target == &task.id {
+                        errors.push(format!(
+                            "{rule_prefix}: task '{target}' cannot target itself"
+                        ));
                     }
                 }
             }
@@ -755,9 +775,9 @@ mod automation_tests {
     use super::*;
     use hodeco_contract::config::{CommandsFile, Config, SchedulesFile, ServicesFile, TasksFile};
     use hodeco_contract::domain::{
-        ActionKind, AtSpec, CommandAction, CommandDefinition, HttpMethod, HttpTrigger,
+        ActionKind, AtSpec, CommandAction, CommandDefinition, DelayAction, HttpMethod, HttpTrigger,
         NextCondition, NextRule, OneOrMany, ScheduleDefinition, ScheduleEvery, ScheduleTrigger,
-        TaskAction, TaskDefinition, TaskTrigger,
+        TaskAction, TaskDefinition, TaskEnabledAction, TaskTrigger,
     };
     use hodeco_contract::utils::HumanDuration;
     use std::time::Duration;
@@ -803,13 +823,15 @@ mod automation_tests {
     fn accepts_a_valid_automation_bundle() {
         let mut bundle = bundle();
         bundle.schedules.schedules.push(schedule("morning"));
-        let mut task = task("evening");
-        task.triggers.push(TaskTrigger::Schedule(ScheduleTrigger {
-            id: "sunset".to_string(),
-            schedule: "morning".to_string(),
-            max_runs: Some(10),
-        }));
-        task.actions.push(TaskAction {
+        let mut evening = task("evening");
+        evening
+            .triggers
+            .push(TaskTrigger::Schedule(ScheduleTrigger {
+                id: "sunset".to_string(),
+                schedule: "morning".to_string(),
+                max_runs: Some(10),
+            }));
+        evening.actions.push(TaskAction {
             id: "poll".to_string(),
             kind: ActionKind::Command(CommandAction {
                 command: "meter".to_string(),
@@ -817,53 +839,104 @@ mod automation_tests {
                 output: Default::default(),
             }),
         });
-        task.next.push(NextRule {
+        evening.next.push(NextRule {
             when: NextCondition::AllSucceeded,
-            tasks: OneOrMany::One("evening".to_string()),
+            tasks: OneOrMany::One("log".to_string()),
             ..NextRule::default()
         });
-        bundle.tasks.tasks.push(task);
+        evening.actions.push(TaskAction {
+            id: "settle".to_string(),
+            kind: ActionKind::Delay(DelayAction {
+                delay: HumanDuration::from_std(Duration::from_secs(1)),
+                jitter: Some(HumanDuration::from_std(Duration::from_millis(100))),
+            }),
+        });
+        evening.actions.push(TaskAction {
+            id: "disable-log".to_string(),
+            kind: ActionKind::TaskEnabled(TaskEnabledAction {
+                task: "log".to_string(),
+                enabled: false,
+            }),
+        });
+        bundle.tasks.tasks.push(task("log"));
+        bundle.tasks.tasks.push(evening);
         validate_bundle(&bundle).unwrap();
     }
 
     #[test]
-    fn validates_task_start_delay_and_jitter() {
+    fn validates_delay_actions_and_toggle_targets() {
         let mut valid_bundle = self::bundle();
         let mut valid_task = self::task("delayed");
-        valid_task.delay = Some(HumanDuration::from_std(Duration::from_secs(60)));
-        valid_task.jitter = Some(HumanDuration::from_std(Duration::from_secs(10)));
+        valid_task.actions.push(TaskAction {
+            id: "wait".to_string(),
+            kind: ActionKind::Delay(DelayAction {
+                delay: HumanDuration::from_std(Duration::from_secs(60)),
+                jitter: Some(HumanDuration::from_std(Duration::from_secs(10))),
+            }),
+        });
+        valid_task.actions.push(TaskAction {
+            id: "toggle-helper".to_string(),
+            kind: ActionKind::TaskEnabled(TaskEnabledAction {
+                task: "helper".to_string(),
+                enabled: true,
+            }),
+        });
+        valid_bundle.tasks.tasks.push(self::task("helper"));
         valid_bundle.tasks.tasks.push(valid_task);
         validate_bundle(&valid_bundle).unwrap();
+
+        let mut zero_bundle = self::bundle();
+        let mut zero_task = self::task("invalid");
+        zero_task.actions.push(TaskAction {
+            id: "wait".to_string(),
+            kind: ActionKind::Delay(DelayAction {
+                delay: HumanDuration::from_std(Duration::ZERO),
+                jitter: None,
+            }),
+        });
+        zero_bundle.tasks.tasks.push(zero_task);
+        let error = validate_bundle(&zero_bundle).unwrap_err().to_string();
+        assert!(error.contains("delay must be greater than 0"), "{error}");
 
         let mut long_bundle = self::bundle();
         let mut long_task = self::task("invalid");
         long_task.run_timeout = HumanDuration::from_std(Duration::from_secs(60));
-        long_task.delay = Some(HumanDuration::from_std(Duration::from_secs(60)));
+        long_task.actions.push(TaskAction {
+            id: "wait".to_string(),
+            kind: ActionKind::Delay(DelayAction {
+                delay: HumanDuration::from_std(Duration::from_secs(60)),
+                jitter: None,
+            }),
+        });
         long_bundle.tasks.tasks.push(long_task);
         let error = validate_bundle(&long_bundle).unwrap_err().to_string();
         assert!(
-            error.contains("delay must be less than runTimeout"),
+            error.contains("delay actions must total less than runTimeout"),
             "{error}"
         );
 
         let mut jitter_bundle = self::bundle();
         let mut jitter_task = self::task("invalid");
-        jitter_task.jitter = Some(HumanDuration::from_std(Duration::from_secs(10)));
-        jitter_bundle.tasks.tasks.push(jitter_task);
-        let error = validate_bundle(&jitter_bundle).unwrap_err().to_string();
-        assert!(error.contains("jitter requires a delay"), "{error}");
-
-        let mut jitter_bundle = self::bundle();
-        let mut jitter_task = self::task("invalid");
-        jitter_task.delay = Some(HumanDuration::from_std(Duration::from_secs(10)));
-        jitter_task.jitter = Some(HumanDuration::from_std(Duration::from_secs(20)));
+        jitter_task.actions.push(TaskAction {
+            id: "wait".to_string(),
+            kind: ActionKind::Delay(DelayAction {
+                delay: HumanDuration::from_std(Duration::from_secs(10)),
+                jitter: Some(HumanDuration::from_std(Duration::from_secs(20))),
+            }),
+        });
         jitter_bundle.tasks.tasks.push(jitter_task);
         let error = validate_bundle(&jitter_bundle).unwrap_err().to_string();
         assert!(error.contains("jitter must not exceed delay"), "{error}");
 
         let mut long_delay_bundle = self::bundle();
         let mut long_delay_task = self::task("invalid");
-        long_delay_task.delay = Some(HumanDuration::from_std(Duration::from_secs(25 * 60 * 60)));
+        long_delay_task.actions.push(TaskAction {
+            id: "wait".to_string(),
+            kind: ActionKind::Delay(DelayAction {
+                delay: HumanDuration::from_std(Duration::from_secs(25 * 60 * 60)),
+                jitter: None,
+            }),
+        });
         long_delay_bundle.tasks.tasks.push(long_delay_task);
         let error = validate_bundle(&long_delay_bundle).unwrap_err().to_string();
         assert!(error.contains("delay must not exceed 24 hours"), "{error}");
@@ -871,8 +944,13 @@ mod automation_tests {
         let mut combined_bundle = self::bundle();
         let mut combined_task = self::task("invalid");
         combined_task.run_timeout = HumanDuration::from_std(Duration::from_secs(30 * 60 * 60));
-        combined_task.delay = Some(HumanDuration::from_std(Duration::from_secs(20 * 60 * 60)));
-        combined_task.jitter = Some(HumanDuration::from_std(Duration::from_secs(5 * 60 * 60)));
+        combined_task.actions.push(TaskAction {
+            id: "wait".to_string(),
+            kind: ActionKind::Delay(DelayAction {
+                delay: HumanDuration::from_std(Duration::from_secs(20 * 60 * 60)),
+                jitter: Some(HumanDuration::from_std(Duration::from_secs(5 * 60 * 60))),
+            }),
+        });
         combined_bundle.tasks.tasks.push(combined_task);
         let error = validate_bundle(&combined_bundle).unwrap_err().to_string();
         assert!(
@@ -882,15 +960,61 @@ mod automation_tests {
 
         let mut sum_bundle = self::bundle();
         let mut sum_task = self::task("invalid");
-        sum_task.run_timeout = HumanDuration::from_std(Duration::from_secs(60));
-        sum_task.delay = Some(HumanDuration::from_std(Duration::from_secs(50)));
-        sum_task.jitter = Some(HumanDuration::from_std(Duration::from_secs(10)));
+        sum_task.run_timeout = HumanDuration::from_std(Duration::from_secs(10));
+        for (id, seconds) in [("first", 5), ("second", 5)] {
+            sum_task.actions.push(TaskAction {
+                id: id.to_string(),
+                kind: ActionKind::Delay(DelayAction {
+                    delay: HumanDuration::from_std(Duration::from_secs(seconds)),
+                    jitter: None,
+                }),
+            });
+        }
         sum_bundle.tasks.tasks.push(sum_task);
         let error = validate_bundle(&sum_bundle).unwrap_err().to_string();
         assert!(
-            error.contains("delay plus jitter must be less than runTimeout"),
+            error.contains("delay actions must total less than runTimeout"),
             "{error}"
         );
+
+        let mut missing_bundle = self::bundle();
+        let mut missing_task = self::task("invalid");
+        missing_task.actions.push(TaskAction {
+            id: "toggle".to_string(),
+            kind: ActionKind::TaskEnabled(TaskEnabledAction {
+                task: "missing".to_string(),
+                enabled: true,
+            }),
+        });
+        missing_bundle.tasks.tasks.push(missing_task);
+        let error = validate_bundle(&missing_bundle).unwrap_err().to_string();
+        assert!(error.contains("taskEnabled.task 'missing'"), "{error}");
+    }
+
+    #[test]
+    fn rejects_direct_self_targets_in_next_rules() {
+        let mut bundle = self::bundle();
+        let mut task = self::task("evening");
+        task.next.push(NextRule {
+            when: NextCondition::AllSucceeded,
+            tasks: OneOrMany::One("evening".to_string()),
+            ..NextRule::default()
+        });
+        bundle.tasks.tasks.push(task);
+        let error = validate_bundle(&bundle).unwrap_err().to_string();
+        assert!(error.contains("cannot target itself"), "{error}");
+
+        let mut bundle = self::bundle();
+        let mut task = self::task("evening");
+        task.next.push(NextRule {
+            when: NextCondition::CommandResult,
+            command: Some("meter".to_string()),
+            cases: std::collections::BTreeMap::from([(0, OneOrMany::One("evening".to_string()))]),
+            ..NextRule::default()
+        });
+        bundle.tasks.tasks.push(task);
+        let error = validate_bundle(&bundle).unwrap_err().to_string();
+        assert!(error.contains("cannot target itself"), "{error}");
     }
 
     #[test]
@@ -1040,6 +1164,30 @@ mod automation_tests {
         let error = validate_bundle(&bundle).unwrap_err().to_string();
         assert!(error.contains("name must not be empty"), "{error}");
         assert!(error.contains("requires from"), "{error}");
+    }
+
+    #[test]
+    fn rejects_invalid_history_limits() {
+        let mut invalid_memory = bundle();
+        invalid_memory.config.history.messages.memory_size = Size::from_bytes(1024);
+        let error = validate_bundle(&invalid_memory).unwrap_err().to_string();
+        assert!(error.contains("history.messages.memorySize"), "{error}");
+
+        let mut invalid_segment = bundle();
+        invalid_segment.config.history.messages.segment_size = Size::from_bytes(0);
+        let error = validate_bundle(&invalid_segment).unwrap_err().to_string();
+        assert!(error.contains("history.messages.segmentSize"), "{error}");
+
+        let mut invalid_timeout = bundle();
+        invalid_timeout.config.history.messages.pending_timeout =
+            HumanDuration::from_std(Duration::ZERO);
+        let error = validate_bundle(&invalid_timeout).unwrap_err().to_string();
+        assert!(error.contains("history.messages.pendingTimeout"), "{error}");
+
+        let mut invalid_tasks = bundle();
+        invalid_tasks.config.history.tasks.segment_size = Size::from_bytes(0);
+        let error = validate_bundle(&invalid_tasks).unwrap_err().to_string();
+        assert!(error.contains("history.tasks.segmentSize"), "{error}");
     }
 
     #[test]

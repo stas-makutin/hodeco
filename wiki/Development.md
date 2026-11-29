@@ -62,7 +62,7 @@ cargo run --bin hodeco-ui -- --gateway-url ws://127.0.0.1:8180/api/ws
 
 | Path | Purpose |
 | --- | --- |
-| `src/` | Backend server, HTTP/WebSocket API, services, logging, persistence. |
+| `src/` | Backend server, HTTP/WebSocket API, services, logging, and history storage. |
 | `tests/` | Backend integration tests. |
 | `hodeco-contract/` | Shared wire types, DTOs, method names, errors, config schema, and parameter metadata. |
 | `hodeco-codec/` | Pure Z-Wave and ZigBee EZSP/ZCL codec, hex helpers, builders, and static catalogs shared with the UI. |

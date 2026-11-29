@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 const ERROR_REPORT_INTERVAL: Duration = Duration::from_secs(60);
 
-/// A `tracing` writer that appends to the configured log file and rotates it
+/// A log-file writer that appends to the configured file and rotates it
 /// according to size and age limits. The dedicated log thread owns the writer,
 /// so no synchronization is needed around the file state.
 pub struct RotatingWriter {

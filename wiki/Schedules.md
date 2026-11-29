@@ -247,7 +247,9 @@ The schedule list also includes:
 ## Runtime behavior
 
 - Scheduler state is in memory only. On restart or task enable, the next future
-  occurrence is computed from the catalog. Missed occurrences are skipped.
+  occurrence is computed from the catalog, including any remaining `repeatAt`
+  occurrences for an active base. Occurrences more than five seconds overdue are
+  skipped rather than replayed after a suspend or clock jump.
 - `maxRuns` on a schedule trigger counts actual starts for that trigger in
   memory. It resets on gateway restart, when the task is re-enabled, and when
   its history is purged. It does not depend on task history files, so it still

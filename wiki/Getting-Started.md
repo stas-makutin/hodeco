@@ -103,7 +103,7 @@ machine on the network use the host's address instead, for example
 
 On Windows the default static directory is `<exe_dir>\site`, so the bundled UI
 is used automatically. Linux portable archives include a `config.yaml` that
-keeps the working directory, logs, message log, and `site/` directory next to
+keeps the working directory, logs, message history, and `site/` directory next to
 the binary. System packages install the UI at `/usr/share/hodeco/site`, which
 matches the Linux default.
 
@@ -245,9 +245,10 @@ sidecars, and gzip sidecars. Point `httpServer.static.dir` at that directory.
 Precompressed serving is enabled by default; clients without Brotli or gzip
 still receive the raw files.
 
-The browser connects to `ws(s)://<page-host>/api/ws` by default; use
-`?gateway_url=` for a remote gateway or a reverse-proxy prefix. See the
-[UI README](../blob/HEAD/hodeco-ui/README.md) for details and limitations.
+The browser connects to the page directory plus `/api/ws` by default, for
+example `ws(s)://host/hodeco/api/ws` for a UI served at `/hodeco/`; use
+`?gateway_url=` for a remote gateway or a different reverse-proxy prefix. See
+the [UI README](../blob/HEAD/hodeco-ui/README.md) for details and limitations.
 
 ## Install as a service
 

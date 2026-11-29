@@ -1,6 +1,7 @@
 use crate::app::{AppError, AppState};
 use crate::automation::engine::{self, FireError};
 use crate::http::{assets, rpc, ws};
+use crate::logging::{debug, error, info, warn};
 use axum::Extension;
 use axum::Json;
 use axum::Router;
@@ -12,7 +13,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use hodeco_contract::api::{ApiError, ErrorCode, Response as ApiResponse};
-use hodeco_contract::domain::{HttpMethod, HttpRunTrigger, RunChain, RunTrigger};
+use hodeco_contract::domain::{HttpMethod, HttpRunTrigger, RunTrigger};
 use hodeco_contract::utils::Base64Bytes;
 use hyper::body::Incoming;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
@@ -30,7 +31,6 @@ use tokio_util::sync::CancellationToken;
 use tower::ServiceExt as _;
 use tower_http::compression::CompressionLayer;
 use tower_http::timeout::TimeoutBody;
-use tracing::{debug, error, info, warn};
 
 pub const RPC_BODY_LIMIT: usize = 512 * 1024;
 
@@ -121,9 +121,19 @@ pub async fn serve(state: AppState, cancel: CancellationToken) -> Result<(), App
     let config = state.config.http_server.clone();
     let shutting_down = state.shutting_down.clone();
     let address = bind_address(&config.bind, config.port);
-    let listener = TcpListener::bind(&address)
-        .await
-        .map_err(|error| format!("failed to bind http server to '{address}': {error}"))?;
+    let mut attempts = 0;
+    let listener = loop {
+        match TcpListener::bind(&address).await {
+            Ok(listener) => break listener,
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse && attempts < 20 => {
+                attempts += 1;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(error) => {
+                return Err(format!("failed to bind http server to '{address}': {error}").into());
+            }
+        }
+    };
     let local = listener.local_addr()?;
     info!(address = %local, "http server listening");
 
@@ -445,16 +455,11 @@ async fn hook_handler(
         headers: metadata_headers,
         payload: (!body.is_empty()).then(|| Base64Bytes::from(body.as_ref())),
     });
-    let chain = RunChain {
-        chain_id: uuid::Uuid::new_v4(),
-        parent_run_id: None,
-        depth: 0,
-    };
-    match engine::fire(&state, &task, trigger_record, chain) {
+    match engine::fire(&state, &task, trigger_record, engine::root_chain()) {
         Ok(run_id) => (StatusCode::ACCEPTED, Json(json!({"runId": run_id}))).into_response(),
         Err(FireError::TaskDisabled) => hook_error(StatusCode::CONFLICT, "taskDisabled"),
         Err(FireError::TaskBusy) => hook_error(StatusCode::CONFLICT, "taskBusy"),
-        Err(FireError::TaskLimitExceeded) => {
+        Err(FireError::TaskLimitExceeded | FireError::RateLimited) => {
             hook_error(StatusCode::TOO_MANY_REQUESTS, "taskLimitExceeded")
         }
         Err(FireError::PayloadTooLarge) => {

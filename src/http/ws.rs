@@ -1,6 +1,7 @@
 use crate::app::AppState;
 use crate::events::Event;
 use crate::http::rpc::{self, RawRequest, Session};
+use crate::logging::{debug, error, warn};
 use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use futures_util::SinkExt;
@@ -19,7 +20,6 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant as TokioInstant, MissedTickBehavior, interval_at};
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, error, warn};
 
 pub const OUTGOING_QUEUE_CAPACITY: usize = 256;
 pub const PING_INTERVAL: Duration = Duration::from_secs(30);
@@ -309,6 +309,15 @@ fn notification(event: Event) -> Notification {
         Event::MessageDropped { message_ids } => {
             Notification::MessageDropped(MessageDroppedNotification { message_ids })
         }
+        Event::MessageTrimmed {
+            before,
+            store_total,
+        } => Notification::MessageTrimmed(
+            hodeco_contract::api::notifications::MessageTrimmedNotification {
+                before,
+                store_total,
+            },
+        ),
         Event::MessageStateChanged(message) => {
             Notification::MessageStateChanged(MessageNotification { message })
         }
@@ -326,6 +335,26 @@ fn notification(event: Event) -> Notification {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maps_trimmed_events_to_notifications() {
+        let before = chrono::Utc::now();
+        let notification = notification(Event::MessageTrimmed {
+            before,
+            store_total: 42,
+        });
+        assert_eq!(
+            notification.method(),
+            hodeco_contract::api::notifications::NotificationMethod::MessageTrimmed
+        );
+        match notification {
+            Notification::MessageTrimmed(update) => {
+                assert_eq!(update.before, before);
+                assert_eq!(update.store_total, 42);
+            }
+            other => panic!("unexpected notification: {other:?}"),
+        }
+    }
 
     #[test]
     fn overflowing_outgoing_queue_requests_a_slow_consumer_close() {

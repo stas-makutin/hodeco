@@ -83,7 +83,7 @@ fn show_connect(app: &mut App, ctx: &Context, dialog: &mut ConnectDialog, keep_o
             );
             ui.label(
                 RichText::new(
-                    "The web build defaults to this page's origin. Use ?gateway_url=… or this dialog only for remote gateways.",
+                    "The web build defaults to this page's directory. Use ?gateway_url=… or this dialog only for remote gateways or a different API prefix.",
                 )
                 .size(13.5)
                 .color(palette.muted),
@@ -517,12 +517,14 @@ fn show_confirm_restart(app: &mut App, ctx: &Context, keep_open: &mut bool) {
             ui,
             theme,
             "Restart server?",
-            Some("The gateway will stop, save state, and start again."),
+            Some(
+                "The gateway will stop its runtime, reload configuration, and start again in place.",
+            ),
         );
         widgets::dialog_body(ui, 320.0, |ui| {
             ui.label(
                 RichText::new(
-                    "The gateway performs a graceful shutdown and then starts a new process. Connections drop while it restarts.",
+                    "The gateway shuts down its runtime and restarts inside the same process. Connections drop while it reinitializes, then the UI reconnects automatically.",
                 )
                 .color(palette.amber),
             );

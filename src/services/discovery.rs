@@ -77,11 +77,9 @@ impl DiscoveryBackend for SerialDiscoveryBackend {
                 .map_err(|error| ServiceError::Transport(error.to_string()))?
                 .map_err(|error| ServiceError::Transport(error.to_string()))?;
 
-            // Reuse the configured serial line settings for probing. Read and
-            // write timeouts stay disabled; the probe has its own deadline.
-            let mut settings = SerialSettings::from_params(&params)?;
-            settings.read_timeout = None;
-            settings.write_timeout = None;
+            // Reuse the configured serial line settings for probing; the probe
+            // has its own deadline.
+            let settings = SerialSettings::from_params(&params)?;
 
             let mut entries = Vec::with_capacity(ports.len());
             let mut probes = futures_util::stream::iter(ports.into_iter().map(|port| {
@@ -135,19 +133,13 @@ async fn probe_port(
         (catalog::PROTOCOL_ZIGBEE, Ok(Some(ProbeVersion::ZigBee(version)))) => DiscoveryEntry {
             entry: port.name,
             available: true,
-            description: describe_zigbee(port.product, version),
+            description: describe_zigbee(port.product, Some(version)),
             error: None,
         },
         (catalog::PROTOCOL_ZIGBEE, Ok(None)) => DiscoveryEntry {
             entry: port.name,
             available: false,
-            description: describe_zigbee(
-                port.product,
-                EzspVersion {
-                    protocol: 0,
-                    stack_version: 0,
-                },
-            ),
+            description: describe_zigbee(port.product, None),
             error: Some("no EZSP version response".to_string()),
         },
         (catalog::PROTOCOL_ZIGBEE, Err(error)) => DiscoveryEntry {
@@ -206,16 +198,11 @@ async fn probe_port_version(
     }
 }
 
-fn describe_zigbee(product: Option<String>, version: EzspVersion) -> Option<String> {
-    let version = if version.protocol == 0 {
-        String::new()
-    } else {
-        format!(
-            "EZSP v{} · stack 0x{:04x}",
-            version.protocol, version.stack_version
-        )
-    };
-    describe(product, &version)
+fn describe_zigbee(product: Option<String>, version: Option<EzspVersion>) -> Option<String> {
+    describe(
+        product,
+        &version.map_or_else(String::new, EzspVersion::detail),
+    )
 }
 
 fn describe(product: Option<String>, version: &str) -> Option<String> {
@@ -335,7 +322,7 @@ impl DiscoveryRegistry {
                     (DiscoveryState::Finished, entries)
                 }
                 Some(Err(error)) if !task_cancel.is_cancelled() => {
-                    tracing::warn!(error = %error, "service discovery failed");
+                    crate::logging::warn!(error = %error, "service discovery failed");
                     (DiscoveryState::Failed, Vec::new())
                 }
                 Some(_) => (DiscoveryState::Cancelled, Vec::new()),
@@ -634,8 +621,6 @@ mod tests {
         PortDescriptor {
             name: name.to_string(),
             product: product.map(str::to_string),
-            manufacturer: None,
-            serial_number: None,
         }
     }
 

@@ -12,9 +12,8 @@ pub struct Config {
     pub working_dir: PathBuf,
     pub log: LogConfig,
     pub http_server: HttpServerConfig,
-    pub message_log: MessageLogConfig,
+    pub history: HistoryConfig,
     pub files: FileSetConfig,
-    pub task_log: TaskLogConfig,
     pub task_engine: TaskEngineConfig,
 }
 
@@ -31,12 +30,29 @@ pub struct FileSetConfig {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
-pub struct TaskLogConfig {
-    pub dir: PathBuf,
+pub struct HistoryConfig {
+    pub flush_interval: HumanDuration,
     pub file_mode: FileMode,
-    pub compaction_factor: f64,
-    pub compact_interval: HumanDuration,
     pub on_corrupt: CorruptPolicy,
+    pub messages: MessageHistoryConfig,
+    pub tasks: HistoryTasksConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct MessageHistoryConfig {
+    pub dir: PathBuf,
+    pub memory_size: Size,
+    pub history_size: Size,
+    pub segment_size: Size,
+    pub pending_timeout: HumanDuration,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct HistoryTasksConfig {
+    pub dir: PathBuf,
+    pub segment_size: Size,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,19 +151,6 @@ pub struct StaticAssetsConfig {
     pub spa_fallback: bool,
     /// Prefer sibling `.br`/`.gz` files when the client supports them.
     pub precompressed: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
-pub struct MessageLogConfig {
-    pub max_size: Size,
-    pub file: PathBuf,
-    pub file_mode: FileMode,
-    /// Flush interval for message-history writes. Defaults to 60 seconds.
-    pub auto_persist: HumanDuration,
-    pub compaction_factor: f64,
-    pub compact_interval: HumanDuration,
-    pub on_corrupt: CorruptPolicy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

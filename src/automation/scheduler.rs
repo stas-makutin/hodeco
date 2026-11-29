@@ -6,22 +6,24 @@
 
 use crate::app::AppState;
 use crate::automation::engine;
-use chrono::Utc;
+use crate::logging::{debug, warn};
+use chrono::{TimeDelta, Utc};
 use hodeco_contract::domain::{
-    NextFire, RunChain, RunTrigger, ScheduleDefinition, ScheduleOccurrence, ScheduleRunTrigger,
+    NextFire, RunTrigger, ScheduleDefinition, ScheduleOccurrence, ScheduleRunTrigger,
     ScheduleTrigger, TaskDefinition, TriggerType,
 };
 use hodeco_schedule::{ScheduleContext, ScheduleCursor};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, warn};
-use uuid::Uuid;
 
 /// Upper bound on the idle sleep so wall-clock changes and any missed wakeup
 /// are reconciled promptly without polling every schedule continuously.
 const MAX_IDLE: Duration = Duration::from_secs(60);
 const MIN_SLEEP: Duration = Duration::from_millis(10);
+/// Occurrences older than this are treated as missed after a suspend or clock
+/// jump and are skipped instead of replayed in a burst.
+const MISSED_GRACE: Duration = Duration::from_secs(5);
 
 struct TriggerCursor {
     schedule: ScheduleDefinition,
@@ -40,8 +42,8 @@ pub async fn run(state: AppState, cancel: CancellationToken) {
             break;
         }
 
-        reconcile(&state, &mut cursors).await;
-        fire_due(&state, &mut cursors).await;
+        reconcile(&state, &mut cursors);
+        fire_due(&state, &mut cursors);
 
         let wait = next_wait(&cursors);
         tokio::select! {
@@ -68,7 +70,7 @@ fn next_wait(cursors: &BTreeMap<(String, String), TriggerCursor>) -> Duration {
         .clamp(MIN_SLEEP, MAX_IDLE)
 }
 
-async fn reconcile(state: &AppState, cursors: &mut BTreeMap<(String, String), TriggerCursor>) {
+fn reconcile(state: &AppState, cursors: &mut BTreeMap<(String, String), TriggerCursor>) {
     let snapshot = state.automation.snapshot();
     let context = ScheduleContext {
         default_location: snapshot.location,
@@ -94,8 +96,8 @@ async fn reconcile(state: &AppState, cursors: &mut BTreeMap<(String, String), Tr
         let mut earliest: Option<NextFire> = None;
         for trigger in task.schedule_triggers() {
             let key = (task.id.clone(), trigger.id.clone());
-            active.insert(key.clone());
             let Some(schedule) = snapshot.schedules.get(&trigger.schedule) else {
+                cursors.remove(&key);
                 warn!(
                     task = %task.id,
                     trigger = %trigger.id,
@@ -104,6 +106,7 @@ async fn reconcile(state: &AppState, cursors: &mut BTreeMap<(String, String), Tr
                 );
                 continue;
             };
+            active.insert(key.clone());
 
             let maxed = trigger.max_runs.is_some_and(|maximum| {
                 state.runtime.trigger_runs(&task.id, &trigger.id) >= u64::from(maximum)
@@ -186,7 +189,7 @@ async fn reconcile(state: &AppState, cursors: &mut BTreeMap<(String, String), Tr
     cursors.retain(|key, _| active.contains(key));
 }
 
-async fn fire_due(state: &AppState, cursors: &mut BTreeMap<(String, String), TriggerCursor>) {
+fn fire_due(state: &AppState, cursors: &mut BTreeMap<(String, String), TriggerCursor>) {
     let snapshot = state.automation.snapshot();
     let now = Utc::now();
     let due: Vec<(String, String, ScheduleOccurrence)> = cursors
@@ -216,7 +219,17 @@ async fn fire_due(state: &AppState, cursors: &mut BTreeMap<(String, String), Tri
         if !task.enabled {
             continue;
         }
-        fire_schedule(state, task, trigger, &occurrence);
+        let age = now - occurrence.at;
+        if age > TimeDelta::from_std(MISSED_GRACE).unwrap_or(TimeDelta::zero()) {
+            debug!(
+                task = %task_id,
+                trigger = %trigger_id,
+                at = %occurrence.at,
+                "skipping a missed schedule occurrence"
+            );
+        } else {
+            fire_schedule(state, task, trigger, &occurrence);
+        }
         if let Some(entry) = cursors.get_mut(&(task_id.clone(), trigger_id.clone())) {
             match entry.cursor.advance() {
                 Ok(Some(next)) => entry.next = Some(next),
@@ -251,12 +264,7 @@ fn fire_schedule(
         schedule_id: trigger.schedule.clone(),
         occurrence_at: occurrence.at,
     });
-    let chain = RunChain {
-        chain_id: Uuid::new_v4(),
-        parent_run_id: None,
-        depth: 0,
-    };
-    if let Err(error) = engine::fire(state, task, trigger_record, chain) {
+    if let Err(error) = engine::fire(state, task, trigger_record, engine::root_chain()) {
         debug!(
             task = %task.id,
             trigger = %trigger.id,

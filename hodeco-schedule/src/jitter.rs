@@ -1,4 +1,4 @@
-//! Deterministic symmetric jitter shared by schedules and task start delays.
+//! Deterministic symmetric jitter shared by schedules and task delay actions.
 
 use chrono::TimeDelta;
 use std::time::Duration;

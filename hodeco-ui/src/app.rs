@@ -33,7 +33,7 @@ use hodeco_contract::api::payloads::{
     ServicesStatusResult, TasksAddResult, TasksFireResult, TasksGetRunResult, TasksHistoryResult,
     TasksListResult, TasksRunFeedResult, TasksUpdateResult, TransportsListResult,
 };
-use hodeco_contract::api::{ApiError, Method};
+use hodeco_contract::api::{ApiError, ErrorCode, Method};
 use hodeco_contract::config::Config;
 use hodeco_contract::domain::{
     ActionKind, CommandDefinition, DiscoveryInfo, DiscoveryState, Location, Message,
@@ -1272,6 +1272,13 @@ pub enum PendingNotification {
 }
 
 #[derive(Debug, Clone)]
+pub struct MessageNotice {
+    pub tone: Tone,
+    pub title: String,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 pub struct MessagesUi {
     /// Bounded local list in oldest-first display order.
     pub messages: Vec<Message>,
@@ -1279,6 +1286,8 @@ pub struct MessagesUi {
     pub loading: bool,
     pub loading_older: bool,
     pub loading_newer: bool,
+    pub locating: Option<Uuid>,
+    pub notice: Option<MessageNotice>,
     /// Bound pair returned by the last newest-first page. `None` means there
     /// are no older matching messages.
     pub older_next: Option<MessageTimeRange>,
@@ -1308,6 +1317,7 @@ pub struct MessagesUi {
     pub batch_in_flight: Vec<Uuid>,
     pub batch_in_flight_state_ids: HashSet<Uuid>,
     pub scroll_to_bottom: bool,
+    pub scroll_to_top: bool,
     pub scroll_to_selected: bool,
     /// Row to keep at the top after prepending an older page.
     pub scroll_anchor: Option<Uuid>,
@@ -1328,6 +1338,8 @@ impl Default for MessagesUi {
             loading: true,
             loading_older: false,
             loading_newer: false,
+            locating: None,
+            notice: None,
             older_next: None,
             newer_next: None,
             selected: None,
@@ -1353,6 +1365,7 @@ impl Default for MessagesUi {
             batch_in_flight: Vec::new(),
             batch_in_flight_state_ids: HashSet::new(),
             scroll_to_bottom: false,
+            scroll_to_top: false,
             scroll_to_selected: false,
             scroll_anchor: None,
             visible_start: 0,
@@ -1469,6 +1482,25 @@ impl MessagesUi {
         self.trim_oldest();
     }
 
+    pub fn replace_oldest_page(
+        &mut self,
+        messages: Vec<Message>,
+        next: Option<MessageTimeRange>,
+        store_total: u64,
+    ) {
+        self.messages = sorted_unique(messages);
+        self.older_next = None;
+        self.newer_next = next;
+        self.store_total = store_total;
+        self.loading = false;
+        self.loading_older = false;
+        self.loading_newer = false;
+        self.at_bottom = false;
+        self.scroll_to_top = true;
+        self.scroll_to_selected = false;
+        self.scroll_anchor = None;
+    }
+
     pub fn upsert_messages(&mut self, messages: &[Message]) {
         for message in messages {
             if let Some(existing) = self
@@ -1498,6 +1530,20 @@ impl MessagesUi {
             .retain(|message| !removed.contains(&message.id));
         self.store_total = self.store_total.saturating_sub(removed.len() as u64);
         if self.selected.is_some_and(|id| removed.contains(&id)) {
+            self.clear_selection();
+        }
+        self.refresh_paging_bounds();
+    }
+
+    /// Drops rows trimmed from the server history without removing rows that
+    /// are still retained (late finalized messages may sort before `before`).
+    pub fn retain_from(&mut self, before: DateTime<Utc>) {
+        self.messages.retain(|message| message.time >= before);
+        if self
+            .selected_message
+            .as_ref()
+            .is_some_and(|message| message.time < before)
+        {
             self.clear_selection();
         }
         self.refresh_paging_bounds();
@@ -1938,6 +1984,89 @@ impl App {
         }));
         if loading {
             self.fetch_message(id);
+        }
+    }
+
+    /// Switches to Messages and locates a message by ID. No lookup happens until
+    /// this is called; if the message is already loaded there is no RPC.
+    pub(crate) fn locate_message(&mut self, id: Uuid) {
+        self.request_tab(Tab::Messages);
+        if self.tab != Tab::Messages {
+            return;
+        }
+        self.messages.notice = None;
+        self.messages.search_status = None;
+        self.messages.search_error = None;
+        self.messages.invalidate_search();
+        if let Some(message) = self.messages.message_by_id(id).cloned() {
+            self.messages.selected = Some(id);
+            self.messages.selected_message = Some(message);
+            self.messages.scroll_to_selected = true;
+            self.messages.scroll_to_top = false;
+            self.messages.list_keyboard = true;
+            return;
+        }
+        self.messages.locating = Some(id);
+        if !self.rpc(
+            RequestTag::MessageLocate { id },
+            Method::MessagesGet,
+            json!({"id": id}),
+        ) {
+            self.messages.locating = None;
+            self.messages.notice = Some(MessageNotice {
+                tone: Tone::Error,
+                title: "Could not locate message".to_string(),
+                detail: Some("The gateway is not connected.".to_string()),
+            });
+        }
+    }
+
+    fn finish_message_locate(&mut self, message: Message) {
+        self.messages.search_error = None;
+        self.messages.search_status = None;
+        if self.messages.message_by_id(message.id).is_some() {
+            self.messages.selected = Some(message.id);
+            self.messages.selected_message = Some(message);
+            self.messages.scroll_to_selected = true;
+            self.messages.scroll_to_top = false;
+            self.messages.list_keyboard = true;
+            return;
+        }
+        let had_filters = self.messages.filters != MessageFilters::default();
+        self.messages.filters = MessageFilters::default();
+        self.messages.draft = FilterDraft::default();
+        self.messages.search.clear();
+        self.messages.invalidate_search();
+        if had_filters {
+            self.messages.notice = Some(MessageNotice {
+                tone: Tone::Info,
+                title: "Message filters cleared".to_string(),
+                detail: Some("Filters were reset so the linked message can be shown.".to_string()),
+            });
+        }
+        self.request_reanchor(message);
+    }
+
+    fn finish_message_locate_error(&mut self, error: ApiError) {
+        self.messages.search_error = None;
+        self.messages.search_status = None;
+        if error.code == ErrorCode::MessageNotFound {
+            self.messages.clear_selection();
+            self.messages.notice = Some(MessageNotice {
+                tone: Tone::Warning,
+                title: "Message not found".to_string(),
+                detail: Some(
+                    "It may have been trimmed from message history. Showing the oldest messages."
+                        .to_string(),
+                ),
+            });
+            self.request_message_page(MessagePageKind::Oldest);
+        } else {
+            self.messages.notice = Some(MessageNotice {
+                tone: Tone::Error,
+                title: "Could not locate message".to_string(),
+                detail: Some(error.message),
+            });
         }
     }
 
@@ -2462,32 +2591,19 @@ impl App {
     }
 
     fn request_run_feed(&mut self, kind: RunPageKind) {
-        if kind != RunPageKind::Refresh && self.runs.loading {
-            return;
-        }
-        if kind == RunPageKind::Older
-            && (self.runs.loading_older
-                || self.runs.loading_newer
-                || self.runs.older_next.is_none())
-        {
-            return;
-        }
-        if kind == RunPageKind::Newer
-            && (self.runs.loading_newer
-                || self.runs.loading_older
-                || self.runs.newer_next.is_none())
-        {
+        if !views::runs::run_page_request_allowed(
+            kind,
+            self.runs.loading,
+            self.runs.loading_older,
+            self.runs.loading_newer,
+            &self.runs.older_next,
+            &self.runs.newer_next,
+        ) {
             return;
         }
         self.runs.generation = self.runs.generation.wrapping_add(1);
         let generation = self.runs.generation;
-        let params = match views::runs::run_feed_params(self, kind) {
-            Ok(params) => params,
-            Err(error) => {
-                self.runs.error = Some(error);
-                return;
-            }
-        };
+        let params = views::runs::run_feed_params(self, kind);
         let params = serde_json::to_value(params).unwrap_or_else(|_| json!({}));
         if self.rpc(
             RequestTag::TaskRunFeed { generation, kind },
@@ -2536,36 +2652,22 @@ impl App {
             }
             RunPageKind::Older => {
                 self.runs.scroll_anchor = self.runs.runs.first().map(|run| run.id);
-                let mut merged = page.runs;
-                merged.extend(std::mem::take(&mut self.runs.runs));
-                self.runs.runs = views::runs::sorted_runs(merged);
+                views::runs::window_prepend_older(
+                    &mut self.runs.runs,
+                    &mut self.runs.newer_next,
+                    page.runs,
+                    cap,
+                );
                 self.runs.older_next = page.next;
-                if self.runs.runs.len() > cap {
-                    let excess = self.runs.runs.len() - cap;
-                    let first_removed = self.runs.runs[self.runs.runs.len() - excess].time;
-                    self.runs.runs.truncate(cap);
-                    self.runs.newer_next = Some(MessageTimeRange {
-                        from: Some(first_removed),
-                        until: self.runs.newer_next.as_ref().and_then(|next| next.until),
-                    });
-                }
             }
             RunPageKind::Newer => {
-                let mut merged = std::mem::take(&mut self.runs.runs);
-                merged.extend(page.runs);
-                self.runs.runs = views::runs::sorted_runs(merged);
+                views::runs::window_append_newer(
+                    &mut self.runs.runs,
+                    &mut self.runs.older_next,
+                    page.runs,
+                    cap,
+                );
                 self.runs.newer_next = page.next;
-                if self.runs.runs.len() > cap {
-                    let excess = self.runs.runs.len() - cap;
-                    let until = self.runs.runs[excess - 1]
-                        .time
-                        .checked_add_signed(chrono::TimeDelta::nanoseconds(1));
-                    self.runs.runs.drain(0..excess);
-                    self.runs.older_next = Some(MessageTimeRange {
-                        from: self.runs.older_next.as_ref().and_then(|next| next.from),
-                        until,
-                    });
-                }
                 if self.runs.selected.is_none() {
                     self.runs.scroll_to_bottom = true;
                 }
@@ -2580,17 +2682,12 @@ impl App {
                 let dropped = std::mem::take(&mut self.runs.pending_dropped);
                 self.runs.runs.retain(|run| !dropped.contains(&run.id));
             }
-            if self.runs.runs.len() > cap {
-                let excess = self.runs.runs.len() - cap;
-                let until = self.runs.runs[excess - 1]
-                    .time
-                    .checked_add_signed(chrono::TimeDelta::nanoseconds(1));
-                self.runs.runs.drain(0..excess);
-                self.runs.older_next = Some(MessageTimeRange {
-                    from: self.runs.older_next.as_ref().and_then(|next| next.from),
-                    until,
-                });
-            }
+            views::runs::window_append_newer(
+                &mut self.runs.runs,
+                &mut self.runs.older_next,
+                Vec::new(),
+                cap,
+            );
         }
 
         self.runs.selected_index = self.runs.selected.as_ref().and_then(|(task, run)| {
@@ -2627,6 +2724,24 @@ impl App {
             self.runs.detail_loading = false;
             self.runs.detail_error = Some("The gateway is not connected.".to_string());
         }
+    }
+
+    /// Opens a child or parent run from a run-detail link. Running runs are
+    /// selected directly; completed runs are fetched through the Runs view.
+    pub(crate) fn open_run(&mut self, task_id: &str, run_id: Uuid) {
+        self.tasks.history = None;
+        self.tab = Tab::Tasks;
+        self.tasks_tab = TasksTab::Runs;
+        if self.runs.running.iter().any(|run| run.id == run_id) {
+            self.runs.selected = None;
+            self.runs.selected_running = Some(run_id);
+            self.runs.selected_index = None;
+            self.runs.detail = None;
+            self.runs.detail_loading = false;
+            self.runs.detail_error = None;
+            return;
+        }
+        self.select_run(task_id, run_id);
     }
 
     pub(crate) fn open_task_history(&mut self, task_id: &str) {
@@ -2717,11 +2832,13 @@ impl App {
     }
 
     pub(crate) fn refresh_messages(&mut self) {
+        self.messages.notice = None;
         self.request_message_page(MessagePageKind::Refresh);
     }
 
     pub(crate) fn message_search_text_changed(&mut self) {
         self.messages.search_error = None;
+        self.messages.notice = None;
         self.messages.invalidate_search();
     }
 
@@ -2740,6 +2857,7 @@ impl App {
         self.messages.loading_newer = false;
         self.messages.loading = true;
         self.messages.error = None;
+        self.messages.notice = None;
         self.messages.clear_selection();
         self.messages.invalidate_search();
         let in_flight = std::mem::take(&mut self.messages.batch_in_flight);
@@ -2805,7 +2923,7 @@ impl App {
     }
 
     fn request_message_page(&mut self, kind: MessagePageKind) {
-        if kind == MessagePageKind::Refresh {
+        if matches!(kind, MessagePageKind::Refresh | MessagePageKind::Oldest) {
             self.messages.list_generation = self.messages.list_generation.wrapping_add(1);
             self.messages.loading = true;
             if !self.messages.batch_in_flight.is_empty() {
@@ -2818,7 +2936,15 @@ impl App {
         let (from, until, order) = match kind {
             MessagePageKind::Refresh => {
                 self.messages.scroll_to_bottom = self.messages.selected.is_none();
+                self.messages.scroll_to_top = false;
                 (None, None, MessageOrder::NewestFirst)
+            }
+            MessagePageKind::Oldest => {
+                self.messages.scroll_to_bottom = false;
+                self.messages.scroll_to_selected = false;
+                self.messages.scroll_anchor = None;
+                self.messages.scroll_to_top = true;
+                (None, None, MessageOrder::OldestFirst)
             }
             MessagePageKind::Older => {
                 let Some(bounds) = self.messages.older_next.clone() else {
@@ -2920,6 +3046,10 @@ impl App {
                     self.messages.scroll_to_bottom = true;
                 }
             }
+            MessagePageKind::Oldest => {
+                self.messages
+                    .replace_oldest_page(result.messages, result.next, result.store_total);
+            }
         }
         self.messages.error = None;
     }
@@ -2982,9 +3112,17 @@ impl App {
         else {
             self.messages.loading = false;
             self.messages.searching = false;
-            self.messages.search_status =
-                Some("The matching message disappeared before the page loaded.".to_string());
+            self.messages.search_status = None;
             self.messages.clear_selection();
+            self.messages.notice = Some(MessageNotice {
+                tone: Tone::Warning,
+                title: "Message not found".to_string(),
+                detail: Some(
+                    "It may have been trimmed from message history. Showing the oldest messages."
+                        .to_string(),
+                ),
+            });
+            self.request_message_page(MessagePageKind::Oldest);
             return;
         };
         self.messages
@@ -3828,6 +3966,7 @@ impl App {
                         editor.saving = false;
                         editor.original = Some(updated.task.task.clone());
                         editor.draft = updated.task.task;
+                        editor.sync_action_delays();
                         editor.error = None;
                     }
                     self.toast(Tone::Success, "Task saved.");
@@ -3860,7 +3999,12 @@ impl App {
             RequestTag::TaskFire => {
                 self.tasks.firing = false;
                 match parse_result::<TasksFireResult>(result) {
-                    Ok(_) => self.toast(Tone::Success, "Task started."),
+                    Ok(_) => {
+                        if let Some(editor) = self.tasks.editor.as_mut() {
+                            editor.run_now = None;
+                        }
+                        self.toast(Tone::Success, "Task started.");
+                    }
                     Err(error) => {
                         if let Some(editor) = self.tasks.editor.as_mut()
                             && let Some(dialog) = editor.run_now.as_mut()
@@ -3913,43 +4057,25 @@ impl App {
                                 dialog.newer_next = None;
                                 dialog.scroll_anchor = None;
                                 dialog.scroll_to_bottom = dialog.selected.is_none();
-                                dialog.at_bottom = true;
                             }
                             RunPageKind::Older => {
                                 dialog.scroll_anchor = dialog.runs.first().map(|run| run.id);
-                                let mut merged = page.runs;
-                                merged.extend(std::mem::take(&mut dialog.runs));
-                                dialog.runs = views::runs::sorted_runs(merged);
+                                views::runs::window_prepend_older(
+                                    &mut dialog.runs,
+                                    &mut dialog.newer_next,
+                                    page.runs,
+                                    cap,
+                                );
                                 dialog.older_next = page.next;
-                                if dialog.runs.len() > cap {
-                                    let excess = dialog.runs.len() - cap;
-                                    let from = dialog.runs[dialog.runs.len() - excess].time;
-                                    dialog.runs.truncate(cap);
-                                    dialog.newer_next = Some(MessageTimeRange {
-                                        from: Some(from),
-                                        until: dialog
-                                            .newer_next
-                                            .as_ref()
-                                            .and_then(|next| next.until),
-                                    });
-                                }
                             }
                             RunPageKind::Newer => {
-                                let mut merged = std::mem::take(&mut dialog.runs);
-                                merged.extend(page.runs);
-                                dialog.runs = views::runs::sorted_runs(merged);
+                                views::runs::window_append_newer(
+                                    &mut dialog.runs,
+                                    &mut dialog.older_next,
+                                    page.runs,
+                                    cap,
+                                );
                                 dialog.newer_next = page.next;
-                                if dialog.runs.len() > cap {
-                                    let excess = dialog.runs.len() - cap;
-                                    let until = dialog.runs[excess - 1]
-                                        .time
-                                        .checked_add_signed(chrono::TimeDelta::nanoseconds(1));
-                                    dialog.runs.drain(0..excess);
-                                    dialog.older_next = Some(MessageTimeRange {
-                                        from: dialog.older_next.as_ref().and_then(|next| next.from),
-                                        until,
-                                    });
-                                }
                                 if dialog.selected.is_none() {
                                     dialog.scroll_to_bottom = true;
                                 }
@@ -4265,6 +4391,22 @@ impl App {
                     parse_result::<MessagesGetResult>(result).map(|fetched| fetched.message);
                 self.finish_message_fetch(id, result);
             }
+            RequestTag::MessageLocate { id } => {
+                if self.messages.locating != Some(id) {
+                    return;
+                }
+                self.messages.locating = None;
+                match parse_result::<MessagesGetResult>(result) {
+                    Ok(fetched) => self.finish_message_locate(fetched.message),
+                    Err(error) => {
+                        self.messages.notice = Some(MessageNotice {
+                            tone: Tone::Error,
+                            title: "Could not locate message".to_string(),
+                            detail: Some(error),
+                        });
+                    }
+                }
+            }
             RequestTag::ServiceAdd => match parse_result::<ServicesAddResult>(result) {
                 Ok(added) => {
                     self.upsert_service(added.service);
@@ -4414,6 +4556,12 @@ impl App {
             }
             RequestTag::MessageGet { id } => {
                 self.finish_message_fetch(*id, Err(error.message.clone()));
+            }
+            RequestTag::MessageLocate { id } => {
+                if self.messages.locating == Some(*id) {
+                    self.messages.locating = None;
+                    self.finish_message_locate_error(error);
+                }
             }
             RequestTag::MessagesPage { .. }
             | RequestTag::MessageSearch { .. }
@@ -4622,6 +4770,16 @@ impl App {
             RequestTag::MessageGet { id } => {
                 self.finish_message_fetch(*id, Err(format!("{label} timed out")));
             }
+            RequestTag::MessageLocate { id } => {
+                if self.messages.locating == Some(*id) {
+                    self.messages.locating = None;
+                    self.messages.notice = Some(MessageNotice {
+                        tone: Tone::Error,
+                        title: "Could not locate message".to_string(),
+                        detail: Some(format!("{label} timed out")),
+                    });
+                }
+            }
             RequestTag::MessagesPage { .. }
             | RequestTag::MessageSearch { .. }
             | RequestTag::MessageBatch { .. }
@@ -4682,7 +4840,15 @@ impl App {
                     editor.error = Some(format!("{label} timed out"));
                 }
             }
-            RequestTag::TaskFire => self.tasks.firing = false,
+            RequestTag::TaskFire => {
+                self.tasks.firing = false;
+                if let Some(editor) = self.tasks.editor.as_mut()
+                    && let Some(dialog) = editor.run_now.as_mut()
+                {
+                    dialog.sending = false;
+                    dialog.error = Some(format!("{label} timed out"));
+                }
+            }
             RequestTag::TaskCancel { run_id, .. } => {
                 self.runs.cancelling.remove(run_id);
                 self.toast(Tone::Error, format!("{label} timed out"));
@@ -4750,8 +4916,10 @@ impl App {
                     dialog.preview_error = Some(format!("{label} timed out"));
                 }
             }
-            RequestTag::SchedulePreview { .. } => {
-                if let Some(editor) = self.schedules.editor.as_mut() {
+            RequestTag::SchedulePreview { generation } => {
+                if let Some(editor) = self.schedules.editor.as_mut()
+                    && editor.preview_generation == *generation
+                {
                     editor.previewing = false;
                     editor.preview_error = Some(format!("{label} timed out"));
                 }
@@ -4781,32 +4949,28 @@ impl App {
         match notification {
             Notification::MessageNew(update) => {
                 self.update_message_dialog(&update.message);
-                self.messages.store_total = self.messages.store_total.saturating_add(1);
+                // The batch refresh sets the authoritative total; count each
+                // message once even if notifications arrive more than once.
+                if !self
+                    .messages
+                    .pending_notifications
+                    .contains_key(&update.message.id)
+                {
+                    self.messages.store_total = self.messages.store_total.saturating_add(1);
+                }
                 self.queue_message_notification(
                     update.message.id,
                     PendingNotification::New,
                     Instant::now(),
                 );
             }
-            Notification::MessageDropped(update) => {
-                if let Some(Dialog::Message(dialog)) = &mut self.dialog
-                    && update.message_ids.contains(&dialog.id)
-                {
-                    dialog.message = None;
-                    dialog.loading = false;
-                    dialog.error = Some("the message was dropped from the store".to_string());
-                }
-                let dropped: HashSet<Uuid> = update.message_ids.iter().copied().collect();
-                self.messages
-                    .pending_notifications
-                    .retain(|id, _| !dropped.contains(id));
-                self.messages
-                    .batch_in_flight
-                    .retain(|id| !dropped.contains(id));
-                self.messages
-                    .batch_in_flight_state_ids
-                    .retain(|id| !dropped.contains(id));
-                self.messages.remove_ids(&update.message_ids);
+            Notification::MessageDropped(_update) => {
+                // Hot-store eviction no longer removes retained history. The
+                // notification stays defined for protocol compatibility.
+            }
+            Notification::MessageTrimmed(update) => {
+                self.messages.retain_from(update.before);
+                self.messages.store_total = update.store_total;
             }
             Notification::MessageStateChanged(update) => {
                 self.update_message_dialog(&update.message);
@@ -4897,17 +5061,12 @@ impl App {
                     self.runs.runs.insert(index, summary);
                     let cap =
                         views::runs::RUN_LIST_CAP.min(self.runs.feed_max_rows.max(1) as usize);
-                    if self.runs.runs.len() > cap {
-                        let excess = self.runs.runs.len() - cap;
-                        let until = self.runs.runs[excess - 1]
-                            .time
-                            .checked_add_signed(chrono::TimeDelta::nanoseconds(1));
-                        self.runs.runs.drain(0..excess);
-                        self.runs.older_next = Some(MessageTimeRange {
-                            from: self.runs.older_next.as_ref().and_then(|next| next.from),
-                            until,
-                        });
-                    }
+                    views::runs::window_append_newer(
+                        &mut self.runs.runs,
+                        &mut self.runs.older_next,
+                        Vec::new(),
+                        cap,
+                    );
                     let was_selected_running = self.runs.selected_running == Some(run_id);
                     if self.runs.at_bottom
                         && self.runs.selected.is_none()
@@ -4949,6 +5108,11 @@ impl App {
                 self.runs
                     .pending_feed
                     .retain(|run| !dropped.contains(&run.id));
+                views::runs::window_repair_bounds(
+                    &self.runs.runs,
+                    &mut self.runs.older_next,
+                    &mut self.runs.newer_next,
+                );
                 if self
                     .runs
                     .selected
@@ -5494,6 +5658,30 @@ mod tests {
     }
 
     #[test]
+    fn oldest_pages_preserve_oldest_first_and_scroll_to_top() {
+        let mut messages = MessagesUi::default();
+        let first = message(1);
+        let second = message(2);
+        let newer = MessageTimeRange {
+            from: Some(second.time),
+            until: None,
+        };
+        messages.replace_oldest_page(vec![first.clone(), second.clone()], Some(newer.clone()), 20);
+        assert_eq!(
+            messages
+                .messages
+                .iter()
+                .map(|message| message.id)
+                .collect::<Vec<_>>(),
+            vec![first.id, second.id]
+        );
+        assert!(messages.older_next.is_none());
+        assert_eq!(messages.newer_next, Some(newer));
+        assert!(messages.scroll_to_top);
+        assert!(!messages.at_bottom);
+    }
+
+    #[test]
     fn updates_and_drops_messages_by_id() {
         let mut messages = MessagesUi::default();
         let first = message(1);
@@ -5511,6 +5699,35 @@ mod tests {
         assert_eq!(messages.messages.len(), 1);
         assert!(messages.selected.is_none());
         assert_eq!(messages.store_total, 1);
+    }
+
+    #[test]
+    fn trims_rows_older_than_the_retained_window() {
+        let mut messages = MessagesUi::default();
+        let mut first = message(1);
+        first.time = Utc::now() - chrono::TimeDelta::seconds(2);
+        let mut second = message(2);
+        second.time = Utc::now() - chrono::TimeDelta::seconds(1);
+        let third = message(3);
+        messages.replace_page(
+            vec![first.clone(), second.clone(), third.clone()],
+            None,
+            120,
+        );
+        messages.selected = Some(first.id);
+        messages.selected_message = Some(first.clone());
+
+        messages.retain_from(second.time);
+        assert_eq!(
+            messages
+                .messages
+                .iter()
+                .map(|message| message.id)
+                .collect::<Vec<_>>(),
+            vec![second.id, third.id]
+        );
+        assert!(messages.selected.is_none());
+        assert!(messages.selected_message.is_none());
     }
 
     #[test]

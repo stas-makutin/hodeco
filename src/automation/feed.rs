@@ -1,6 +1,7 @@
 //! Bounded in-memory run feed used by the live Runs view.
 
 use super::run_list::page_runs;
+use crate::paging::page_limit;
 use hodeco_contract::api::payloads::{RunFeedTotals, TasksRunFeedParams, TasksRunFeedResult};
 use hodeco_contract::config::RunFeedConfig;
 use hodeco_contract::domain::{RunOutcome, RunSummary, TaskRun, TriggerType};
@@ -72,6 +73,14 @@ impl RunFeed {
         dropped
     }
 
+    pub fn contains(&self, task_id: &str, run_id: Uuid) -> bool {
+        let inner = self.inner.lock();
+        inner
+            .runs
+            .get(&run_id)
+            .is_some_and(|entry| entry.run.summary.task_id == task_id)
+    }
+
     pub fn get(&self, task_id: &str, run_id: Uuid) -> Option<TaskRun> {
         let inner = self.inner.lock();
         inner
@@ -103,7 +112,7 @@ impl RunFeed {
             params.from,
             params.until,
             params.order,
-            super::run_list::page_limit(params.limit),
+            page_limit(params.limit),
         );
         TasksRunFeedResult {
             runs,
@@ -233,6 +242,7 @@ mod tests {
             actions: Vec::new(),
             selector: None,
             next_tasks: Vec::new(),
+            skipped_next: Vec::new(),
             chain: RunChain {
                 chain_id: id,
                 parent_run_id: None,

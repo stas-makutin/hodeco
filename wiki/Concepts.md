@@ -30,7 +30,7 @@ configured or how you talk to it.
 | **Schedule** | A reusable "when" definition in `schedules.yaml` — a time, a solar event, a recurrence, or a one-shot. |
 | **Task** | A reusable automation recipe in `tasks.yaml`: triggers start it, actions run in order, and next rules can start other tasks. |
 | **Trigger** | What starts a task run: a schedule, an incoming message, an HTTP hook, or a manual/API call. |
-| **Action** | One step inside a run: run a command or send a message. |
+| **Action** | One step inside a run: run a command, send a message, wait, or enable/disable another task. |
 | **Run** | One execution of a task, with an outcome, action results, and optional history. |
 | **Catalog** | In this documentation, usually one of the YAML files (`services.yaml`, `tasks.yaml`, `schedules.yaml`, `commands.yaml`). The codec JSON files are called **codec data files** instead. |
 
@@ -41,8 +41,8 @@ This is the path a frame takes through the gateway:
 1. The controller sends bytes over the serial port.
 2. The service reads the frame and adds protocol and service metadata. The UI
    uses `hodeco-codec` to decode the bytes for display.
-3. The gateway stores the message in a bounded in-memory history and persists it
-   to the message log on a timer.
+3. The gateway appends finalized frames to a bounded, segmented message history.
+   Pending outgoing messages stay in memory until they reach a terminal state.
 4. Clients subscribed to the `messages` topic receive `events.messageNew` (or a
    state-change notification).
 5. The UI updates its list, and `messages.list` can page or filter the history
@@ -72,8 +72,8 @@ At runtime hodeco also writes:
 | Path | What it is |
 | --- | --- |
 | `hodeco.log` | The operational log: startup, configuration, HTTP, serial, and errors. |
-| `messages.log` | The persisted message history. |
-| `tasks/` | Per-task run history, only for tasks that enable it. |
+| `messages/` | Segmented message history (`.hseg` files). |
+| `tasks/` | Per-task run history partitions, only for tasks that enable it. |
 | `site/` | The compiled web UI served by the gateway. |
 
 See [Configuration](Configuration) for the platform defaults and full reference,

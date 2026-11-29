@@ -378,6 +378,30 @@ impl ListNav {
             Self::Activate => selected.unwrap_or(0),
         }
     }
+
+    /// Selection arithmetic for views that start from the first visible row
+    /// instead of row zero. `fallback` is the row used when nothing is
+    /// selected; `last` is the final valid index; `page_step` is the
+    /// PageUp/PageDown distance.
+    pub fn apply_from(
+        self,
+        selected: Option<usize>,
+        fallback: usize,
+        last: usize,
+        page_step: usize,
+    ) -> usize {
+        let page_step = page_step.max(1);
+        let current = selected.unwrap_or(fallback.min(last));
+        match self {
+            Self::Up => selected.map_or(current, |index| index.saturating_sub(1)),
+            Self::Down => selected.map_or(current, |index| (index + 1).min(last)),
+            Self::PageUp => selected.map_or(current, |index| index.saturating_sub(page_step)),
+            Self::PageDown => selected.map_or(current, |index| (index + page_step).min(last)),
+            Self::Home => 0,
+            Self::End => last,
+            Self::Activate => current,
+        }
+    }
 }
 
 /// A focusable but non-clickable region that makes a table/list a Tab stop.
@@ -1002,13 +1026,14 @@ impl egui::TextBuffer for HexBuffer<'_> {
         let at_end = char_index.0 >= chars.len();
         let inserted = if at_end {
             let mut inserted = 0;
+            let mut digit_count = chars
+                .iter()
+                .filter(|character| character.is_ascii_hexdigit())
+                .count();
             for digit in digits.chars() {
                 chars.push(digit);
                 inserted += 1;
-                let digit_count = chars
-                    .iter()
-                    .filter(|character| character.is_ascii_hexdigit())
-                    .count();
+                digit_count += 1;
                 if digit_count.is_multiple_of(2) && chars.last().is_some_and(|c| *c != ' ') {
                     chars.push(' ');
                     inserted += 1;

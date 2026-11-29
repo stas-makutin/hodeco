@@ -1,8 +1,6 @@
-pub mod persist;
 pub mod store;
 
 use hodeco_contract::domain::{Message, MessageState, ServiceKey};
-pub use persist::{PersistError, PersistedLog};
 pub use store::{MessageFilter, MessagePage, MessageStore, StoreEvent};
 use uuid::Uuid;
 

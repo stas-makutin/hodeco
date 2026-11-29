@@ -76,35 +76,14 @@ pub fn next_occurrence(
     after: DateTime<Utc>,
     inclusive: bool,
 ) -> Result<Option<ScheduleOccurrence>, String> {
-    let start = cursor_start(schedule, context, after);
-    let lookback = after - start;
-    let mut cursor = ScheduleCursor::new(
-        schedule.clone(),
-        context,
-        start,
-        if lookback.is_zero() { inclusive } else { false },
-        false,
-    )?;
-    loop {
-        let Some(occurrence) = cursor.advance()? else {
-            return Ok(None);
-        };
-        if occurrence.at > after || (inclusive && occurrence.at == after) {
-            return Ok(Some(occurrence));
-        }
-    }
+    ScheduleCursor::new(schedule.clone(), context, after, inclusive, false)?.advance()
 }
 
-fn cursor_start(
-    schedule: &ScheduleDefinition,
-    context: ScheduleContext,
-    after: DateTime<Utc>,
-) -> DateTime<Utc> {
+fn cursor_start(schedule: &ScheduleDefinition, tz: Tz, after: DateTime<Utc>) -> DateTime<Utc> {
     if schedule.at.is_empty()
         && schedule.every.is_none()
         && !schedule.repeat_offsets().is_empty()
         && let Some(from) = schedule.from
-        && let Ok(tz) = context.timezone(schedule)
         && let Some(from) = instant_for_date(from, tz)
         && from <= after
     {
@@ -200,17 +179,11 @@ pub fn preview(
     limit: usize,
     include_skipped: bool,
 ) -> Result<Vec<ScheduleOccurrence>, String> {
-    let start = cursor_start(schedule, context, after);
-    let mut cursor = ScheduleCursor::new(schedule.clone(), context, start, false, include_skipped)?;
+    let mut cursor = ScheduleCursor::new(schedule.clone(), context, after, true, include_skipped)?;
     let mut occurrences = Vec::new();
     while occurrences.len() < limit {
         match cursor.advance()? {
-            Some(occurrence) => {
-                if occurrence.at < after {
-                    continue;
-                }
-                occurrences.push(occurrence)
-            }
+            Some(occurrence) => occurrences.push(occurrence),
             None => break,
         }
     }
@@ -254,26 +227,30 @@ impl ScheduleCursor {
         include_skipped: bool,
     ) -> Result<Self, String> {
         let tz = context.timezone(&schedule)?;
+        let start = cursor_start(&schedule, tz, after);
         Ok(Self::with_timezone(
             schedule,
             context,
             tz,
             after,
+            start,
             inclusive,
             include_skipped,
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn with_timezone(
         schedule: ScheduleDefinition,
         context: ScheduleContext,
         tz: Tz,
         after: DateTime<Utc>,
+        start: DateTime<Utc>,
         inclusive: bool,
         include_skipped: bool,
     ) -> Self {
-        let local_after = after.with_timezone(&tz);
-        let date_cursor = local_after.date_naive() - Duration::days(1);
+        let local_start = start.with_timezone(&tz);
+        let date_cursor = local_start.date_naive() - Duration::days(1);
         Self {
             schedule,
             context,
@@ -284,7 +261,7 @@ impl ScheduleCursor {
             repeat_state: None,
             next_base: None,
             next_base_exhausted: false,
-            base_cursor: after,
+            base_cursor: start,
             date_cursor,
             iterations: 0,
         }
@@ -1185,6 +1162,25 @@ mod tests {
             .unwrap();
         assert_eq!(next.kind, OccurrenceKind::Scheduled);
         assert_eq!(next.at, at("2026-11-17T10:00:00Z"));
+    }
+
+    #[test]
+    fn cursor_resumes_inside_an_active_repeat_window() {
+        let mut schedule = schedule("09:00");
+        schedule.repeat_at = OneOrMany::One(HumanDuration::from_std(
+            std::time::Duration::from_secs(30 * 60),
+        ));
+        let mut cursor = ScheduleCursor::new(
+            schedule,
+            context(),
+            at("2026-11-17T09:20:00Z"),
+            false,
+            false,
+        )
+        .unwrap();
+        let next = cursor.advance().unwrap().unwrap();
+        assert_eq!(next.kind, OccurrenceKind::Repeat);
+        assert_eq!(next.at, at("2026-11-17T09:30:00Z"));
     }
 
     #[test]

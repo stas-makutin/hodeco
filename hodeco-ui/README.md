@@ -28,8 +28,11 @@ the gateway over one WebSocket and covers:
 - Message history with a bounded local list, gateway-side filtering, and
   older/newer paging.
 - A Send message builder driven by the protocol JSON definitions.
-- Tasks, schedules, commands, and runs, including task labels and filtering, the
-  run feed, and per-task history.
+- Tasks, schedules, commands, and runs, including command, message, delay, and
+  task-toggle actions, labels, filtering, collapsible run details, skipped-next
+  reasons, the run feed, and per-task history.
+- Message links from run actions and message triggers back into the Messages
+  list.
 - Configuration, server details, and a console.
 - Theme switch, banners, toasts, and reconnect handling.
 
@@ -156,15 +159,21 @@ Pass `-NoOptimize` / `--no-optimize` to skip `wasm-opt` during iteration, and
 
 ## Startup overrides
 
-The web build derives the WebSocket endpoint from the page origin. The query
-parameters are only for remote gateways, reverse-proxy prefixes, and testing:
+The web build derives the WebSocket endpoint from the page host and directory. The query
+parameters are only for remote gateways, different API prefixes, and testing:
 
 | URL | Effect |
 | --- | --- |
 | `https://gateway.example/` | `wss://gateway.example/api/ws` |
+| `https://gateway.example/hodeco/` | `wss://gateway.example/hodeco/api/ws` |
+| `https://gateway.example/hodeco/index.html` | `wss://gateway.example/hodeco/api/ws` |
 | `https://gateway.example/?gateway_url=/prefix/` | `wss://gateway.example/prefix/api/ws` |
 | `http://127.0.0.1:8080/?gateway_url=192.168.1.5:8180` | `ws://192.168.1.5:8180/api/ws` |
 | `http://127.0.0.1:8080/?demo=1` | bundled demo fixtures |
+
+The page directory follows normal relative-URL resolution, so
+`/hodeco/tasks` also uses `/hodeco/api/ws` while a URL without a trailing slash
+uses its parent directory.
 
 `?server=` and the native `--server` flag remain accepted as legacy aliases;
 new links and scripts should use `--gateway-url` or `?gateway_url=`.
@@ -197,8 +206,8 @@ These details are here for contributors; you do not need them to use the UI.
 
 The UI uses WebSocket only (`ewebsock`). There is no HTTP RPC fallback and no
 separate backend-for-frontend. The browser connects to
-`ws(s)://<page-host>/api/ws` by default. Reconnects follow the gateway's
-subscribe-then-refresh sequence described in
+`ws(s)://<page-host><page-directory>/api/ws` by default. Reconnects follow the
+gateway's subscribe-then-refresh sequence described in
 [WebSocket](../wiki/WebSocket.md).
 
 ### Services and parameters
@@ -223,8 +232,8 @@ double-clicking a message row opens the expanded message dialog.
 Filters are a separate OR-of-AND payload condition list plus state, protocol,
 transport, and service metadata. **Options...** adds ANDed search-only
 conditions without hiding rows. Filters are evaluated by the gateway over the
-in-memory store; the UI sends protocol-neutral `PayloadExpr` trees of masked
-byte leaves.
+retained history plus pending outgoing messages; the UI sends protocol-neutral
+`PayloadExpr` trees of masked byte leaves.
 
 - Z-Wave frame conditions are prepared by the UI and emitted as OR-of-AND
   conditions: one frame kind per condition, coalesced contiguous leaves, and no

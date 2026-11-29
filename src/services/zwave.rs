@@ -1,6 +1,7 @@
 use super::catalog::{SERVICE_PARAM_OPEN_ATTEMPTS_INTERVAL, SERVICE_PARAM_OUTGOING_MAX_TTL};
 use super::serial::{Port, PortOpener, SerialSettings};
 use super::{ServiceError, StatusEvent};
+use crate::logging::{debug, info, warn};
 use crate::messages::MessageRecorder;
 use hodeco_contract::domain::{
     Message, MessageState, ParamValues, ServiceKey, ServiceState, ServiceStatus, param_duration,
@@ -28,8 +29,8 @@ pub const FRAME_MAX_LENGTH: usize = 253;
 
 pub const ZW_VERSION: u8 = 0x15;
 
-pub const REPLY_TIMEOUT: Duration = Duration::from_millis(1_500);
-pub const SEND_QUEUE_DEPTH: usize = 10;
+const REPLY_TIMEOUT: Duration = Duration::from_millis(1_500);
+const SEND_QUEUE_DEPTH: usize = 10;
 const READ_CHUNK: usize = 4096;
 const MAX_PENDING_BYTES: usize = 64 * 1024;
 
@@ -49,13 +50,13 @@ pub fn checksum(source: &[u8]) -> u8 {
 pub fn data_frame(frame_type: u8, body: &[u8]) -> Vec<u8> {
     let length =
         u8::try_from(body.len() + 2).expect("z-wave frame body must fit into a single length byte");
-    let mut frame = Vec::with_capacity(body.len() + 4);
+    let mut frame = Vec::with_capacity(body.len() + 5);
+    frame.push(FRAME_SOF);
     frame.push(length);
     frame.push(frame_type);
     frame.extend_from_slice(body);
-    let checksum = checksum(&frame);
+    let checksum = checksum(&frame[1..]);
     frame.push(checksum);
-    frame.insert(0, FRAME_SOF);
     frame
 }
 
@@ -186,9 +187,7 @@ impl ZWaveHandle {
         status_events: Option<broadcast::Sender<StatusEvent>>,
     ) -> Result<Self, ServiceError> {
         let settings = ZWaveSettings::from_params(&params);
-        let mut serial_settings = SerialSettings::from_params(&params)?;
-        serial_settings.read_timeout = None;
-        serial_settings.write_timeout = None;
+        let serial_settings = SerialSettings::from_params(&params)?;
         let (sender, receiver) = mpsc::channel(SEND_QUEUE_DEPTH);
         let (status_tx, status) = watch::channel(ServiceStatus {
             state: ServiceState::Starting,
@@ -317,7 +316,7 @@ async fn run(
             match opened {
                 Ok(opened) => port = Some(opened),
                 Err(error) => {
-                    tracing::warn!(
+                    warn!(
                         service = %key.entry,
                         error = %error,
                         "unable to open the serial port"
@@ -342,7 +341,7 @@ async fn run(
         let port = port.expect("port must be opened");
         buffer.clear();
         update_status(&status, ServiceState::Running, None);
-        tracing::info!(service = %key.entry, "serial port opened");
+        info!(service = %key.entry, "serial port opened");
 
         let (mut reader, mut writer) = tokio::io::split(port);
         let mut read_buffer = [0_u8; READ_CHUNK];
@@ -358,7 +357,7 @@ async fn run(
                         return;
                     }
                     _ = tokio::time::sleep(settings.reply_timeout) => {
-                        tracing::debug!(service = %key.entry, "z-wave reply timeout");
+                        debug!(service = %key.entry, "z-wave reply timeout");
                         expect_reply = false;
                     }
                     result = reader.read(&mut read_buffer) => {
@@ -426,7 +425,7 @@ async fn run(
                                 Err(error) => {
                                     recorder
                                         .update_state(outgoing.id, MessageState::OutgoingFailed);
-                                    tracing::warn!(
+                                    warn!(
                                         service = %key.entry,
                                         error = %error,
                                         "unable to write to the serial port"
@@ -464,7 +463,7 @@ async fn run(
 
         drop(reader);
         drop(writer);
-        tracing::warn!(service = %key.entry, "reopening the serial port");
+        warn!(service = %key.entry, "reopening the serial port");
     }
 }
 
@@ -491,7 +490,7 @@ async fn read_result(
             if cancel.is_cancelled() {
                 return ReadOutcome::Stopped;
             }
-            tracing::warn!(
+            warn!(
                 service = %key.entry,
                 error = %error,
                 "unable to read from the serial port"
@@ -507,7 +506,7 @@ async fn read_result(
             if cancel.is_cancelled() {
                 ReadOutcome::Stopped
             } else {
-                tracing::warn!(
+                warn!(
                     service = %key.entry,
                     "serial port reached EOF; reopening"
                 );
@@ -517,7 +516,7 @@ async fn read_result(
         Ok(count) => {
             buffer.extend_from_slice(&chunk[..count]);
             if buffer.len() > MAX_PENDING_BYTES {
-                tracing::warn!(
+                warn!(
                     service = %key.entry,
                     "discarding an oversized z-wave receive buffer"
                 );
@@ -531,7 +530,7 @@ async fn read_result(
                     if cancel.is_cancelled() {
                         return ReadOutcome::Stopped;
                     }
-                    tracing::warn!(
+                    warn!(
                         service = %key.entry,
                         error = %error,
                         "unable to write a z-wave reply"
@@ -573,14 +572,14 @@ async fn process_incoming(
                 }
                 (FrameValidation::Incomplete, _) => break,
                 (FrameValidation::WrongLength, _) => {
-                    tracing::warn!("discarding a z-wave data frame with an invalid length");
+                    warn!("discarding a z-wave data frame with an invalid length");
                     write_reply(writer, recorder, key, FRAME_NAK, cancel, write_timeout).await?;
                     buffer.clear();
                     index = 0;
                     break;
                 }
                 (FrameValidation::WrongChecksum, consumed) => {
-                    tracing::warn!(
+                    warn!(
                         frame = %to_hex(&buffer[index..index + consumed]),
                         "discarding a z-wave data frame with an invalid checksum"
                     );
@@ -591,7 +590,7 @@ async fn process_incoming(
             },
             _ => {
                 let end = (index + 20).min(buffer.len());
-                tracing::warn!(
+                warn!(
                     data = %to_hex(&buffer[index..end]),
                     "discarding unknown z-wave frame data"
                 );

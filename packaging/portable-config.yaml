@@ -9,8 +9,11 @@ workingDir: .
 log:
   dir: log
   file: hodeco.log
-messageLog:
-  file: messages.log
+history:
+  messages:
+    dir: messages
+  tasks:
+    dir: tasks
 httpServer:
   static:
     dir: site

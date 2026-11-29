@@ -1,8 +1,9 @@
 //! Editable configuration draft and save state.
 
 use hodeco_contract::config::{
-    Archive, Config, CorruptPolicy, FileSetConfig, HttpServerConfig, LogConfig, MessageLogConfig,
-    RunFeedConfig, StaticAssetsConfig, TaskEngineConfig, TaskLogConfig,
+    Archive, Config, CorruptPolicy, FileSetConfig, HistoryConfig, HistoryTasksConfig,
+    HttpServerConfig, LogConfig, MessageHistoryConfig, RunFeedConfig, StaticAssetsConfig,
+    TaskEngineConfig,
 };
 use hodeco_contract::utils::{FileMode, HumanDuration, Size};
 use std::path::PathBuf;
@@ -44,8 +45,7 @@ pub struct ConfigDraft {
     pub working_dir: String,
     pub log: LogDraft,
     pub http_server: HttpDraft,
-    pub message_log: MessageLogDraft,
-    pub task_log: TaskLogDraft,
+    pub history: HistoryDraft,
     pub files: FilesDraft,
     pub task_engine: TaskEngineDraft,
 }
@@ -85,23 +85,27 @@ pub struct StaticDraft {
 }
 
 #[derive(Debug, Clone)]
-pub struct MessageLogDraft {
-    pub max_size: String,
-    pub file: String,
+pub struct HistoryDraft {
+    pub flush_interval: String,
     pub file_mode: String,
-    pub auto_persist: String,
-    pub compaction_factor: String,
-    pub compact_interval: String,
     pub on_corrupt: CorruptPolicy,
+    pub messages: MessageHistoryDraft,
+    pub tasks: HistoryTasksDraft,
 }
 
 #[derive(Debug, Clone)]
-pub struct TaskLogDraft {
+pub struct MessageHistoryDraft {
     pub dir: String,
-    pub file_mode: String,
-    pub compaction_factor: String,
-    pub compact_interval: String,
-    pub on_corrupt: CorruptPolicy,
+    pub memory_size: String,
+    pub history_size: String,
+    pub segment_size: String,
+    pub pending_timeout: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct HistoryTasksDraft {
+    pub dir: String,
+    pub segment_size: String,
 }
 
 #[derive(Debug, Clone)]
@@ -158,21 +162,21 @@ impl ConfigDraft {
                     precompressed: config.http_server.static_assets.precompressed,
                 },
             },
-            message_log: MessageLogDraft {
-                max_size: config.message_log.max_size.to_string(),
-                file: config.message_log.file.display().to_string(),
-                file_mode: config.message_log.file_mode.to_string(),
-                auto_persist: config.message_log.auto_persist.to_string(),
-                compaction_factor: config.message_log.compaction_factor.to_string(),
-                compact_interval: config.message_log.compact_interval.to_string(),
-                on_corrupt: config.message_log.on_corrupt,
-            },
-            task_log: TaskLogDraft {
-                dir: config.task_log.dir.display().to_string(),
-                file_mode: config.task_log.file_mode.to_string(),
-                compaction_factor: config.task_log.compaction_factor.to_string(),
-                compact_interval: config.task_log.compact_interval.to_string(),
-                on_corrupt: config.task_log.on_corrupt,
+            history: HistoryDraft {
+                flush_interval: config.history.flush_interval.to_string(),
+                file_mode: config.history.file_mode.to_string(),
+                on_corrupt: config.history.on_corrupt,
+                messages: MessageHistoryDraft {
+                    dir: config.history.messages.dir.display().to_string(),
+                    memory_size: config.history.messages.memory_size.to_string(),
+                    history_size: config.history.messages.history_size.to_string(),
+                    segment_size: config.history.messages.segment_size.to_string(),
+                    pending_timeout: config.history.messages.pending_timeout.to_string(),
+                },
+                tasks: HistoryTasksDraft {
+                    dir: config.history.tasks.dir.display().to_string(),
+                    segment_size: config.history.tasks.segment_size.to_string(),
+                },
             },
             files: FilesDraft {
                 services: config.files.services.display().to_string(),
@@ -251,42 +255,45 @@ impl ConfigDraft {
                     precompressed: self.http_server.static_assets.precompressed,
                 },
             },
-            message_log: MessageLogConfig {
-                max_size: parse_size(&self.message_log.max_size, "messageLog.maxSize")?,
-                file: PathBuf::from(&self.message_log.file),
-                file_mode: parse_file_mode(&self.message_log.file_mode, "messageLog.fileMode")?,
-                auto_persist: parse_duration(
-                    &self.message_log.auto_persist,
-                    "messageLog.autoPersist",
+            history: HistoryConfig {
+                flush_interval: parse_duration(
+                    &self.history.flush_interval,
+                    "history.flushInterval",
                 )?,
-                compaction_factor: parse_factor(
-                    &self.message_log.compaction_factor,
-                    "messageLog.compactionFactor",
-                )?,
-                compact_interval: parse_duration(
-                    &self.message_log.compact_interval,
-                    "messageLog.compactInterval",
-                )?,
-                on_corrupt: self.message_log.on_corrupt,
+                file_mode: parse_file_mode(&self.history.file_mode, "history.fileMode")?,
+                on_corrupt: self.history.on_corrupt,
+                messages: MessageHistoryConfig {
+                    dir: PathBuf::from(&self.history.messages.dir),
+                    memory_size: parse_size(
+                        &self.history.messages.memory_size,
+                        "history.messages.memorySize",
+                    )?,
+                    history_size: parse_size(
+                        &self.history.messages.history_size,
+                        "history.messages.historySize",
+                    )?,
+                    segment_size: parse_size(
+                        &self.history.messages.segment_size,
+                        "history.messages.segmentSize",
+                    )?,
+                    pending_timeout: parse_duration(
+                        &self.history.messages.pending_timeout,
+                        "history.messages.pendingTimeout",
+                    )?,
+                },
+                tasks: HistoryTasksConfig {
+                    dir: PathBuf::from(&self.history.tasks.dir),
+                    segment_size: parse_size(
+                        &self.history.tasks.segment_size,
+                        "history.tasks.segmentSize",
+                    )?,
+                },
             },
             files: FileSetConfig {
                 services: PathBuf::from(&self.files.services),
                 tasks: PathBuf::from(&self.files.tasks),
                 schedules: PathBuf::from(&self.files.schedules),
                 commands: PathBuf::from(&self.files.commands),
-            },
-            task_log: TaskLogConfig {
-                dir: PathBuf::from(&self.task_log.dir),
-                file_mode: parse_file_mode(&self.task_log.file_mode, "taskLog.fileMode")?,
-                compaction_factor: parse_factor(
-                    &self.task_log.compaction_factor,
-                    "taskLog.compactionFactor",
-                )?,
-                compact_interval: parse_duration(
-                    &self.task_log.compact_interval,
-                    "taskLog.compactInterval",
-                )?,
-                on_corrupt: self.task_log.on_corrupt,
             },
             task_engine: TaskEngineConfig {
                 max_trigger_payload_size: parse_size(
@@ -352,13 +359,6 @@ fn parse_u32(value: &str, field: &str) -> Result<u32, String> {
         .map_err(|error| format!("{field}: {error}"))
 }
 
-fn parse_factor(value: &str, field: &str) -> Result<f64, String> {
-    value
-        .trim()
-        .parse()
-        .map_err(|error| format!("{field}: {error}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -390,16 +390,30 @@ mod tests {
     }
 
     #[test]
-    fn task_log_fields_are_editable() {
+    fn history_fields_are_editable() {
         let config = Config::default();
         let mut draft = ConfigDraft::from_config(&config);
-        draft.task_log.compaction_factor = "3.0".to_string();
-        draft.task_log.compact_interval = "7 d".to_string();
+        draft.history.flush_interval = "45 s".to_string();
+        draft.history.messages.history_size = "20 MiB".to_string();
+        draft.history.messages.pending_timeout = "2 min".to_string();
+        draft.history.tasks.segment_size = "2 MiB".to_string();
         let built = draft.build_config().unwrap();
-        assert_eq!(built.task_log.compaction_factor, 3.0);
-        let expected: HumanDuration = "7 d".parse().unwrap();
-        assert_eq!(built.task_log.compact_interval, expected);
-        assert_eq!(built.task_log.dir, config.task_log.dir);
+        assert_eq!(
+            built.history.flush_interval,
+            "45 s".parse::<HumanDuration>().unwrap()
+        );
+        assert_eq!(
+            built.history.messages.history_size,
+            Size::from_bytes(20 * 1024 * 1024)
+        );
+        assert_eq!(
+            built.history.messages.pending_timeout,
+            "2 min".parse::<HumanDuration>().unwrap()
+        );
+        assert_eq!(
+            built.history.tasks.segment_size,
+            Size::from_bytes(2 * 1024 * 1024)
+        );
     }
 
     #[test]

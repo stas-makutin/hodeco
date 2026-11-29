@@ -87,6 +87,9 @@ pub enum RequestTag {
     MessageGet {
         id: uuid::Uuid,
     },
+    MessageLocate {
+        id: uuid::Uuid,
+    },
     ServiceAdd,
     ServiceRemove,
     ServiceAlias,
@@ -162,6 +165,7 @@ pub enum MessagePageKind {
     Refresh,
     Older,
     Newer,
+    Oldest,
 }
 
 /// The reason a `tasks.runFeed` page is being requested.
@@ -189,7 +193,7 @@ impl RequestTag {
             | Self::MessageSearch { .. }
             | Self::MessageBatch { .. }
             | Self::MessageAnchor { .. } => Method::MessagesList,
-            Self::MessageGet { .. } => Method::MessagesGet,
+            Self::MessageGet { .. } | Self::MessageLocate { .. } => Method::MessagesGet,
             Self::ServiceAdd => Method::ServicesAdd,
             Self::ServiceRemove => Method::ServicesRemove,
             Self::ServiceAlias => Method::ServicesAlias,
@@ -558,7 +562,9 @@ impl Gateway {
                 };
                 let (_, pending) = self.pending.remove(position);
                 let tag = pending.tag;
-                self.note_sync(&tag, events);
+                if matches!(response, Response::Success(_)) {
+                    self.note_sync(&tag, events);
+                }
                 match response {
                     Response::Success(success) => events.push(GatewayEvent::Response {
                         tag,
@@ -588,21 +594,23 @@ impl Gateway {
 
     fn expire(&mut self, now: Instant, events: &mut Vec<GatewayEvent>) {
         let mut index = 0;
+        let mut bootstrap_timed_out = false;
         while index < self.pending.len() {
             if self.pending[index].1.deadline <= now {
                 let (id, pending) = self.pending.remove(index);
                 log::debug!(
                     "request {id} ({:?}) timed out after {:?}",
                     pending.tag,
-                    pending.sent_at.saturating_duration_since(now)
+                    now.saturating_duration_since(pending.sent_at)
                 );
-                events.push(GatewayEvent::Timeout {
-                    tag: pending.tag.clone(),
-                });
-                self.note_sync(&pending.tag, events);
+                bootstrap_timed_out |= pending.tag.is_bootstrap();
+                events.push(GatewayEvent::Timeout { tag: pending.tag });
             } else {
                 index += 1;
             }
+        }
+        if bootstrap_timed_out {
+            self.begin_reconnect(now, "bootstrap request timed out".to_string(), events);
         }
     }
 
@@ -796,10 +804,13 @@ mod tests {
                 GatewayEvent::Timeout {
                     tag: RequestTag::ServerInfo
                 },
-                GatewayEvent::Synced
+                GatewayEvent::Disconnected {
+                    reason: "bootstrap request timed out".to_string(),
+                    unknown_mutations: Vec::new(),
+                }
             ]
         );
-        assert_eq!(gateway.phase, Phase::Ready);
+        assert_eq!(gateway.phase(), Phase::Backoff);
     }
 
     #[test]

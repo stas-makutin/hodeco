@@ -46,7 +46,7 @@ The configuration file is optional. These are the platform defaults:
 | Config | `<exe_dir>\config.yaml` | `/etc/hodeco/config.yaml` |
 | Working directory | `<exe_dir>` | `/var/lib/hodeco` |
 | Log file | `<exe_dir>\log\hodeco.log` | `/var/log/hodeco/hodeco.log` |
-| Message log | `<exe_dir>\messages.log` | `/var/lib/hodeco/messages.log` |
+| Message history | `<exe_dir>\messages` | `/var/lib/hodeco/messages` |
 | Task history | `<working_dir>\tasks` | `/var/lib/hodeco/tasks` |
 | Static assets | `<exe_dir>\site` | `/usr/share/hodeco/site` |
 
@@ -95,27 +95,25 @@ httpServer:
     spaFallback: true
     precompressed: true
 
-messageLog:
-  maxSize: 10 MiB
-  file: /var/lib/hodeco/messages.log
-  fileMode: "0644"
-  autoPersist: 60 s      # how often message history is written to disk
-  compactionFactor: 2.0
-  compactInterval: 30 d
+history:
+  flushInterval: 30 s    # how often active segments are synced
+  fileMode: "0640"
   onCorrupt: ignore      # ignore or fail
+  messages:
+    dir: /var/lib/hodeco/messages
+    memorySize: 10 MiB   # hot in-memory store
+    historySize: 10 MiB  # retained on-disk history
+    segmentSize: 4 MiB
+    pendingTimeout: 5 min
+  tasks:
+    dir: /var/lib/hodeco/tasks
+    segmentSize: 1 MiB
 
 files:
   services: services.yaml
   tasks: tasks.yaml
   schedules: schedules.yaml
   commands: commands.yaml
-
-taskLog:
-  dir: tasks
-  fileMode: "0640"
-  compactionFactor: 2.0
-  compactInterval: 30 d
-  onCorrupt: ignore
 
 taskEngine:
   maxTriggerPayloadSize: 16 KiB   # hard maximum 64 KiB
@@ -134,7 +132,7 @@ needed and enters it before resolving relative paths. On Windows the default is
 the executable directory; on Linux it is `/var/lib/hodeco` for a system install.
 
 If you move data somewhere else, prefer absolute paths for `log.dir`,
-`messageLog.file`, `taskLog.dir`, and `httpServer.static.dir`. Keeping everything
+`history.messages.dir`, `history.tasks.dir`, and `httpServer.static.dir`. Keeping everything
 relative to a portable `config.yaml` works well for a release archive; see
 [Getting Started](Getting-Started).
 
@@ -179,21 +177,29 @@ read from the raw file so runtime edits are visible; for other assets, regenerat
 the sidecars after editing a raw file, because a stale sidecar can shadow a
 newer raw file.
 
-### Message history (`messageLog`)
+### History (`history`)
 
 | Field | What it controls |
 | --- | --- |
-| `maxSize` | Size limit of the in-memory message store. |
-| `file` | The persisted history file. |
-| `fileMode` | Unix permission bits for the file. |
-| `autoPersist` | How often the store is flushed to disk. |
-| `compactionFactor` | Compact when the file grows above `maxSize × factor`. |
-| `compactInterval` | Compact after this much time, even below the size trigger. |
-| `onCorrupt` | `ignore` replaces an unsupported/corrupt file at startup; `fail` refuses startup. |
+| `flushInterval` | How often active segments are synced to disk. |
+| `fileMode` | Unix permission bits for new history segments. |
+| `onCorrupt` | `ignore` skips or truncates corrupt segments; `fail` refuses startup. |
+| `messages.dir` | Directory for segmented message history. |
+| `messages.memorySize` | Size limit of the live in-memory message store. |
+| `messages.historySize` | Retained on-disk message history. The oldest sealed segments are deleted above this size. |
+| `messages.segmentSize` | Target size of a message segment before a new one starts. |
+| `messages.pendingTimeout` | How long an unresolved outgoing message stays pending before it is recorded as timed out. |
+| `tasks.dir` | Directory for per-task history partitions. |
+| `tasks.segmentSize` | Target size of a task segment before it is rotated. |
 
-The message log is the file to keep if you want history after an upgrade or a
-move. Deleting it starts the gateway with empty message history. See
-[Persistence](Persistence) for the details and crash behavior.
+History uses one `.hseg` format for messages and tasks. Message history keeps
+finalized messages only; outgoing messages are held in memory until they reach a
+terminal state, time out, or the runtime shuts down. Per-task `maxRows` and
+`maxSize` limits live in `tasks.yaml` and are trimmed exactly.
+
+`history` replaces the old `messageLog` and `taskLog` sections. There is no data
+migration: old `messages.log` and `*.tlog` files are left untouched and are never
+read. See [Persistence](Persistence) for the layout and retention behavior.
 
 ### Catalog paths (`files`)
 
@@ -209,17 +215,9 @@ These paths are relative to the directory containing `config.yaml`. You can
 point them at a different directory as long as the hodeco service can read and
 write them.
 
-### Task history (`taskLog`)
-
-| Field | What it controls |
-| --- | --- |
-| `dir` | Directory for per-task history files. |
-| `fileMode` | Unix permission bits for history files. |
-| `compactionFactor`, `compactInterval` | When history files are compacted. |
-| `onCorrupt` | `ignore` or `fail`, applied to each task's history file. |
-
-Files for tasks that no longer exist are removed at startup. History is opt-in
-per task; see [Tasks](Tasks) for `history.maxRows` and `history.maxSize`.
+Task history directories for tasks that no longer exist are removed at startup.
+History is opt-in per task; see [Tasks](Tasks) for `history.maxRows` and
+`history.maxSize`.
 
 ### Task engine (`taskEngine`)
 
@@ -380,9 +378,15 @@ There are two different paths:
 
 | Change | When it applies |
 | --- | --- |
-| `config.update` (UI or API) | The core config is validated and written atomically. The response lists sections that need a restart; hodeco does not restart itself. |
+| `config.update` (UI or API) | The core config is validated and written atomically. The response lists sections that need a restart; use `system.restart` or the Server tab to apply them in place. |
 | `services.*`, `tasks.*`, `schedules.*`, `commands.*` | The relevant catalog is written atomically and applied immediately. No restart is needed. |
 | Editing a YAML file directly | Requires a restart. There is no file watcher. |
+
+A restart applies restart-scoped settings in place: the gateway tears down its
+HTTP listener, services, scheduler, task runs, and history stores, reloads the
+core config and all catalogs, and starts again in the same process. The process
+ID does not change; the UI shows **Restarting** and reconnects automatically.
+The console, Windows service, and Linux systemd run modes all use this loop.
 
 The service account must be able to write the config and catalog files for
 write-back to succeed. The packages make `/etc/hodeco` group-writable by
@@ -405,8 +409,11 @@ entry.
 - Unknown fields are rejected.
 - Missing catalog files are treated as empty; a missing `config.yaml` means the
   platform defaults.
-- A task's optional `delay` and `jitter` are limited to 24 hours combined, and
-  `delay + jitter` must be less than `runTimeout`.
+- Delay actions require a positive duration. Jitter requires a delay, must be
+  positive, and must not exceed the delay. Each delay plus jitter is limited to
+  24 hours, and all delay actions together must total less than `runTimeout`.
+- A task cannot name itself as a direct next target in `next[*].tasks` or
+  `next[*].cases[*]`. Indirect loops through other tasks are allowed.
 - Task labels are optional. A task can have up to 32 labels, each up to 32
   characters. Labels are trimmed and must be unique within the task,
   case-insensitively.
@@ -419,7 +426,7 @@ entry.
 | Duplicate ID or alias error | Two entries share a key. | Make IDs and aliases unique within their catalog. |
 | Changes in the UI do not persist | The service account cannot write the file. | Fix ownership/permissions, or use a writable `--config` path. |
 | A deleted service keeps coming back in errors | A task still references its alias. | Update or remove the task references first. |
-| A duration or delay is rejected | The value is outside the allowed range, or `delay + jitter` is not less than `runTimeout`. | Reduce the delay/jitter and keep the combined value under 24 hours and below `runTimeout`. |
+| A duration or delay is rejected | The value is outside the allowed range, or delay actions total too much. | Keep each delay plus jitter under 24 hours and the total below `runTimeout`. |
 | The UI still uses old files after an edit | The file was edited directly. | Restart the gateway; there is no file watcher. |
 
 ## Related pages

@@ -1,5 +1,6 @@
 use crate::api::payloads::TaskRunNotification;
 use crate::domain::{DiscoveryInfo, Message, RunSummary, ServiceRef, ServiceStatus};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -13,6 +14,8 @@ pub enum NotificationMethod {
     MessageNew,
     #[serde(rename = "events.messageDropped")]
     MessageDropped,
+    #[serde(rename = "events.messageTrimmed")]
+    MessageTrimmed,
     #[serde(rename = "events.messageStateChanged")]
     MessageStateChanged,
     #[serde(rename = "events.serviceStateChanged")]
@@ -26,11 +29,12 @@ pub enum NotificationMethod {
 }
 
 impl NotificationMethod {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::DiscoveryStarted,
         Self::DiscoveryFinished,
         Self::MessageNew,
         Self::MessageDropped,
+        Self::MessageTrimmed,
         Self::MessageStateChanged,
         Self::ServiceStateChanged,
         Self::TaskRunStarted,
@@ -44,6 +48,7 @@ impl NotificationMethod {
             Self::DiscoveryFinished => "events.discoveryFinished",
             Self::MessageNew => "events.messageNew",
             Self::MessageDropped => "events.messageDropped",
+            Self::MessageTrimmed => "events.messageTrimmed",
             Self::MessageStateChanged => "events.messageStateChanged",
             Self::ServiceStateChanged => "events.serviceStateChanged",
             Self::TaskRunStarted => "events.taskRunStarted",
@@ -64,6 +69,8 @@ pub enum Notification {
     MessageNew(MessageNotification),
     #[serde(rename = "events.messageDropped")]
     MessageDropped(MessageDroppedNotification),
+    #[serde(rename = "events.messageTrimmed")]
+    MessageTrimmed(MessageTrimmedNotification),
     #[serde(rename = "events.messageStateChanged")]
     MessageStateChanged(MessageNotification),
     #[serde(rename = "events.serviceStateChanged")]
@@ -83,6 +90,7 @@ impl Notification {
             Self::DiscoveryFinished(_) => NotificationMethod::DiscoveryFinished,
             Self::MessageNew(_) => NotificationMethod::MessageNew,
             Self::MessageDropped(_) => NotificationMethod::MessageDropped,
+            Self::MessageTrimmed(_) => NotificationMethod::MessageTrimmed,
             Self::MessageStateChanged(_) => NotificationMethod::MessageStateChanged,
             Self::ServiceStateChanged(_) => NotificationMethod::ServiceStateChanged,
             Self::TaskRunStarted(_) => NotificationMethod::TaskRunStarted,
@@ -108,6 +116,13 @@ pub struct MessageNotification {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct MessageDroppedNotification {
     pub message_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct MessageTrimmedNotification {
+    pub before: DateTime<Utc>,
+    pub store_total: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,6 +185,21 @@ mod tests {
             value["params"]["messageIds"],
             serde_json::json!(["3f1d2c9a-8f7e-4a5b-9c0d-1e2f3a4b5c6d"])
         );
+    }
+
+    #[test]
+    fn serializes_trimmed_notifications() {
+        let notification = Notification::MessageTrimmed(MessageTrimmedNotification {
+            before: DateTime::parse_from_rfc3339("2026-11-26T12:00:00Z")
+                .unwrap()
+                .with_timezone(&Utc),
+            store_total: 123_456,
+        });
+        let value = serde_json::to_value(&notification).unwrap();
+        assert_eq!(value["method"], "events.messageTrimmed");
+        assert_eq!(value["params"]["before"], "2026-11-26T12:00:00Z");
+        assert_eq!(value["params"]["storeTotal"], 123_456);
+        assert_eq!(notification.method(), NotificationMethod::MessageTrimmed);
     }
 
     #[test]

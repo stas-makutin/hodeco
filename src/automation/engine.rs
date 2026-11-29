@@ -3,16 +3,18 @@
 use crate::app::AppState;
 use crate::automation::command::{self, CaptureBudget};
 use crate::automation::runtime::{AdmitError, RunCancelReason, RunControl};
+use crate::logging::{debug, warn};
 use crate::messages::StoreEvent;
 use crate::services::ServiceError;
 use chrono::{DateTime, TimeDelta, Utc};
 use hodeco_contract::api::notifications::TaskRunFinishedNotification;
 use hodeco_contract::api::payloads::TaskRunNotification;
 use hodeco_contract::domain::{
-    ActionKind, ActionOutcome, MessageState, MessageTrigger, NextCondition, NextTaskRecord,
-    RunAction, RunChain, RunCommandAction, RunError, RunMessageAction, RunOutcome, RunStage,
-    RunSummary, RunTrigger, SelectorOutcome, SelectorResult, TaskAction, TaskDefinition, TaskInfo,
-    TaskRun, TaskRunTrigger, TriggerRef,
+    ActionKind, ActionOutcome, DelayAction, MessageState, MessageTrigger, NextCondition,
+    NextSkipReason, NextSkipRecord, NextTaskRecord, RunAction, RunChain, RunCommandAction,
+    RunDelayAction, RunError, RunMessageAction, RunOutcome, RunStage, RunSummary,
+    RunTaskEnabledAction, RunTrigger, SelectorOutcome, SelectorResult, TaskAction, TaskDefinition,
+    TaskInfo, TaskRun, TaskRunTrigger, TriggerRef,
 };
 use hodeco_contract::utils::{Base64Bytes, HumanDuration};
 use hodeco_schedule::jitter;
@@ -20,7 +22,6 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, warn};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +30,7 @@ pub enum FireError {
     TaskDisabled,
     TaskBusy,
     TaskLimitExceeded,
+    RateLimited,
     TriggerNotFound,
     PayloadTooLarge,
 }
@@ -40,6 +42,7 @@ impl FireError {
             Self::TaskDisabled => "taskDisabled",
             Self::TaskBusy => "taskBusy",
             Self::TaskLimitExceeded => "taskLimitExceeded",
+            Self::RateLimited => "rateLimited",
             Self::TriggerNotFound => "triggerNotFound",
             Self::PayloadTooLarge => "payloadTooLarge",
         }
@@ -70,7 +73,7 @@ pub fn fire_manual(
     fire(state, &task, trigger, root_chain())
 }
 
-fn root_chain() -> RunChain {
+pub fn root_chain() -> RunChain {
     RunChain {
         chain_id: Uuid::new_v4(),
         parent_run_id: None,
@@ -78,17 +81,22 @@ fn root_chain() -> RunChain {
     }
 }
 
-/// Computes the actual start delay once per run. The symmetric jitter is
-/// derived from the task ID and the fresh run ID, so each run gets a stable
-/// offset without an extra random dependency.
-fn effective_start_delay(task: &TaskDefinition, run_id: Uuid) -> std::time::Duration {
-    let Some(delay) = task.delay else {
-        return std::time::Duration::ZERO;
-    };
-    let mut total = TimeDelta::from_std(delay.as_std()).unwrap_or_else(|_| TimeDelta::zero());
-    if let Some(jitter) = task.jitter {
-        let mut seed = Vec::with_capacity(task.id.len() + 16);
-        seed.extend_from_slice(task.id.as_bytes());
+/// Computes the actual wait for a delay action. The symmetric jitter is
+/// derived from the task ID, the action ID, and the fresh run ID so every
+/// action and run gets a stable offset without an extra random dependency.
+fn effective_delay(
+    task_id: &str,
+    action_id: &str,
+    action: &DelayAction,
+    run_id: Uuid,
+) -> std::time::Duration {
+    let mut total =
+        TimeDelta::from_std(action.delay.as_std()).unwrap_or_else(|_| TimeDelta::zero());
+    if let Some(jitter) = action.jitter {
+        let mut seed = Vec::with_capacity(task_id.len() + action_id.len() + 16);
+        seed.extend_from_slice(task_id.as_bytes());
+        seed.push(0);
+        seed.extend_from_slice(action_id.as_bytes());
         seed.extend_from_slice(run_id.as_bytes());
         total += jitter::offset(&seed, 0, 0, jitter.as_std());
     }
@@ -98,19 +106,21 @@ fn effective_start_delay(task: &TaskDefinition, run_id: Uuid) -> std::time::Dura
         .unwrap_or(std::time::Duration::ZERO)
 }
 
+/// The first action being a delay still drives the `delayedUntil` status shown
+/// by the UI. The action itself performs the wait.
+fn initial_delay(task: &TaskDefinition, run_id: Uuid) -> Option<std::time::Duration> {
+    let action = task.actions.first()?;
+    let ActionKind::Delay(delay) = &action.kind else {
+        return None;
+    };
+    let duration = effective_delay(&task.id, &action.id, delay, run_id);
+    (!duration.is_zero()).then_some(duration)
+}
+
 /// Fires a task with a typed trigger. Disabled, busy, rate-limited, and
 /// payload errors are recorded as suppression counters. Admission and the
 /// notification are synchronous; the run itself is spawned onto the runtime.
 pub fn fire(
-    state: &AppState,
-    task: &TaskDefinition,
-    trigger: RunTrigger,
-    chain: RunChain,
-) -> Result<Uuid, FireError> {
-    start(state, task, trigger, chain)
-}
-
-fn start(
     state: &AppState,
     task: &TaskDefinition,
     trigger: RunTrigger,
@@ -139,7 +149,7 @@ fn start(
         }
         Err(AdmitError::RateLimited) => {
             state.runtime.suppress(&task.id, "rateLimited");
-            return Err(FireError::TaskLimitExceeded);
+            return Err(FireError::RateLimited);
         }
         Err(AdmitError::Limit) => {
             state.runtime.suppress(&task.id, "taskLimitExceeded");
@@ -149,9 +159,8 @@ fn start(
     let control = guard.control();
 
     let started_at = Utc::now();
-    let delay = effective_start_delay(task, run_id);
-    let delayed_until = (!delay.is_zero())
-        .then(|| started_at + TimeDelta::from_std(delay).unwrap_or_else(|_| TimeDelta::zero()));
+    let delayed_until = initial_delay(task, run_id)
+        .map(|delay| started_at + TimeDelta::from_std(delay).unwrap_or_else(|_| TimeDelta::zero()));
     state.runtime.note_trigger_run(&task.id, trigger.id());
     let trigger_ref = TriggerRef {
         id: trigger.id().to_string(),
@@ -176,7 +185,6 @@ fn start(
         run_id,
         started_at,
         delayed_until,
-        delay,
         chain,
         guard,
         control,
@@ -193,12 +201,10 @@ async fn run_task(
     run_id: Uuid,
     started_at: DateTime<Utc>,
     delayed_until: Option<DateTime<Utc>>,
-    delay: std::time::Duration,
     chain: RunChain,
     guard: crate::automation::runtime::RunGuard,
     control: RunControl,
 ) {
-    let cancellation = control.token();
     let timeout = task.run_timeout.as_std();
     let timer_control = control.clone();
     let timer = if timeout.is_zero() {
@@ -210,20 +216,8 @@ async fn run_task(
         }))))
     };
 
-    let wait = delayed_until.map_or(delay, |until| {
-        (until - Utc::now())
-            .to_std()
-            .unwrap_or(std::time::Duration::ZERO)
-    });
-    let during_delay = !wait.is_zero();
-    if during_delay {
-        tokio::select! {
-            _ = tokio::time::sleep(wait) => {}
-            _ = cancellation.cancelled() => {}
-        }
-    }
     let execution = if control.is_cancelled() {
-        cancelled_execution(&task, control.reason(), during_delay)
+        cancelled_execution(&task, control.reason())
     } else {
         execute(
             &state, &task, &trigger, run_id, started_at, &chain, &control,
@@ -267,6 +261,7 @@ async fn run_task(
         actions: execution.actions,
         selector: execution.selector,
         next_tasks: execution.next_tasks,
+        skipped_next: execution.skipped_next,
         chain,
         error: execution.error,
     };
@@ -275,7 +270,7 @@ async fn run_task(
     // Encode the record once: the feed accounts its byte size and the history
     // store writes the same bytes to disk. A failed encoding records nothing
     // on either side.
-    let record = crate::automation::history::encode_run(&run);
+    let record = crate::history::codec::encode_run(&run);
     let encoded_size = record.as_ref().map_or(0, |record| record.len() as u64);
     let dropped = state.run_feed.push_run(run.clone(), encoded_size);
     if !dropped.is_empty() {
@@ -320,36 +315,26 @@ struct Execution {
     actions: Vec<RunAction>,
     selector: Option<SelectorResult>,
     next_tasks: Vec<NextTaskRecord>,
+    skipped_next: Vec<NextSkipRecord>,
     outcome: RunOutcome,
     error: Option<RunError>,
 }
 
-fn cancelled_execution(
-    task: &TaskDefinition,
-    reason: Option<RunCancelReason>,
-    during_delay: bool,
-) -> Execution {
-    let message = match (reason, during_delay) {
-        (Some(RunCancelReason::User), true) => {
-            "run cancelled by user during start delay".to_string()
-        }
-        (Some(RunCancelReason::User), false) => "run cancelled by user".to_string(),
-        (Some(RunCancelReason::Shutdown), true) => {
-            "run cancelled during start delay because the service is shutting down".to_string()
-        }
-        (Some(RunCancelReason::Shutdown), false) => {
+fn cancelled_execution(task: &TaskDefinition, reason: Option<RunCancelReason>) -> Execution {
+    let message = match reason {
+        Some(RunCancelReason::User) => "run cancelled by user".to_string(),
+        Some(RunCancelReason::Shutdown) => {
             "run cancelled because the service is shutting down".to_string()
         }
-        (_, true) => format!(
-            "run timed out after {:?} during start delay",
-            task.run_timeout.as_std()
-        ),
-        (_, false) => format!("run timed out after {:?}", task.run_timeout.as_std()),
+        Some(RunCancelReason::Timeout) | None => {
+            format!("run timed out after {:?}", task.run_timeout.as_std())
+        }
     };
     Execution {
         actions: Vec::new(),
         selector: None,
         next_tasks: Vec::new(),
+        skipped_next: Vec::new(),
         outcome: RunOutcome::Cancelled,
         error: Some(RunError {
             stage: RunStage::Actions,
@@ -366,11 +351,13 @@ fn cancelled_partial(
     actions: Vec<RunAction>,
     selector: Option<SelectorResult>,
     next_tasks: Vec<NextTaskRecord>,
+    skipped_next: Vec<NextSkipRecord>,
 ) -> Execution {
-    let mut execution = cancelled_execution(task, reason, false);
+    let mut execution = cancelled_execution(task, reason);
     execution.actions = actions;
     execution.selector = selector;
     execution.next_tasks = next_tasks;
+    execution.skipped_next = skipped_next;
     execution
 }
 
@@ -425,9 +412,17 @@ async fn execute(
     let mut selector = None;
     let mut selector_targets: Vec<(String, NextCondition, Option<u8>)> = Vec::new();
     let mut next_tasks = Vec::new();
+    let mut skipped_next = Vec::new();
 
     if control.is_cancelled() {
-        return cancelled_partial(task, control.reason(), actions, None, Vec::new());
+        return cancelled_partial(
+            task,
+            control.reason(),
+            actions,
+            None,
+            Vec::new(),
+            Vec::new(),
+        );
     }
 
     if let Some(rule) = task
@@ -473,7 +468,14 @@ async fn execute(
     }
 
     if control.is_cancelled() {
-        return cancelled_partial(task, control.reason(), actions, selector, Vec::new());
+        return cancelled_partial(
+            task,
+            control.reason(),
+            actions,
+            selector,
+            Vec::new(),
+            Vec::new(),
+        );
     }
 
     // Evaluate each non-command-result rule independently and deduplicate
@@ -503,11 +505,24 @@ async fn execute(
     let mut started_children = 0;
     for (target, rule, selector_exit_code) in targets {
         if control.is_cancelled() {
-            return cancelled_partial(task, control.reason(), actions, selector, next_tasks);
+            return cancelled_partial(
+                task,
+                control.reason(),
+                actions,
+                selector,
+                next_tasks,
+                skipped_next,
+            );
         }
         if started_children >= max_fan_out {
-            debug!(task = %task.id, "task fan-out limit reached");
-            break;
+            debug!(task = %task.id, target = %target, "task fan-out limit reached");
+            skipped_next.push(NextSkipRecord {
+                task_id: target,
+                rule,
+                selector_exit_code,
+                reason: NextSkipReason::FanOutLimit,
+            });
+            continue;
         }
         if chain.depth + 1 > state.config.task_engine.max_chain_depth {
             warn!(
@@ -516,14 +531,32 @@ async fn execute(
                 depth = chain.depth + 1,
                 "chain depth limit reached"
             );
+            skipped_next.push(NextSkipRecord {
+                task_id: target,
+                rule,
+                selector_exit_code,
+                reason: NextSkipReason::ChainDepth,
+            });
             continue;
         }
-        let Some(target_task) = snapshot.tasks.get(&target) else {
+        let Some(target_task) = state.automation.task(&target) else {
             warn!(task = %task.id, target = %target, "next task no longer exists");
+            skipped_next.push(NextSkipRecord {
+                task_id: target,
+                rule,
+                selector_exit_code,
+                reason: NextSkipReason::TaskMissing,
+            });
             continue;
         };
         if !target_task.enabled {
             debug!(task = %task.id, target = %target, "next task is disabled");
+            skipped_next.push(NextSkipRecord {
+                task_id: target,
+                rule,
+                selector_exit_code,
+                reason: NextSkipReason::TaskDisabled,
+            });
             continue;
         }
         let child_trigger = RunTrigger::Task(TaskRunTrigger {
@@ -539,7 +572,7 @@ async fn execute(
             parent_run_id: Some(run_id),
             depth: chain.depth + 1,
         };
-        match start(state, target_task, child_trigger, child_chain) {
+        match fire(state, &target_task, child_trigger, child_chain) {
             Ok(child_run) => {
                 started_children += 1;
                 next_tasks.push(NextTaskRecord {
@@ -551,6 +584,12 @@ async fn execute(
             }
             Err(error) => {
                 debug!(task = %task.id, target = %target, reason = error.reason(), "next task suppressed");
+                skipped_next.push(NextSkipRecord {
+                    task_id: target,
+                    rule,
+                    selector_exit_code,
+                    reason: next_skip_reason(error),
+                });
             }
         }
     }
@@ -563,6 +602,7 @@ async fn execute(
         actions,
         selector,
         next_tasks,
+        skipped_next,
         outcome: if failed {
             RunOutcome::Failed
         } else {
@@ -572,19 +612,37 @@ async fn execute(
     }
 }
 
+fn next_skip_reason(error: FireError) -> NextSkipReason {
+    match error {
+        FireError::TaskNotFound => NextSkipReason::TaskMissing,
+        FireError::TaskDisabled => NextSkipReason::TaskDisabled,
+        FireError::TaskBusy => NextSkipReason::TaskBusy,
+        FireError::TaskLimitExceeded => NextSkipReason::TaskLimitExceeded,
+        FireError::RateLimited => NextSkipReason::RateLimited,
+        FireError::TriggerNotFound => NextSkipReason::TriggerNotFound,
+        FireError::PayloadTooLarge => NextSkipReason::PayloadTooLarge,
+    }
+}
+
 fn condition_matches(
     condition: NextCondition,
     actions: &[RunAction],
     selector_error: bool,
 ) -> bool {
+    let evaluated = || actions.iter().filter(|action| action.delay.is_none());
     match condition {
         NextCondition::Always => true,
-        NextCondition::AllSucceeded => !selector_error && actions.iter().all(RunAction::succeeded),
-        NextCondition::AnyFailed => {
-            selector_error || actions.iter().any(|action| !action.succeeded())
+        NextCondition::AllSucceeded => {
+            !selector_error && evaluated().all(|action| action.succeeded())
         }
+        NextCondition::AnyFailed => selector_error || evaluated().any(|action| !action.succeeded()),
         NextCondition::AllFailed => {
-            !actions.is_empty() && actions.iter().all(|action| !action.succeeded())
+            let mut any = false;
+            let all = evaluated().all(|action| {
+                any = true;
+                !action.succeeded()
+            });
+            any && all
         }
         NextCondition::CommandResult => false,
     }
@@ -611,7 +669,7 @@ async fn execute_action(
         started_at,
         chain,
     };
-    let (status, command_result, message_result, error) = match &action.kind {
+    match &action.kind {
         ActionKind::Command(command_action) => {
             let Some(definition) = commands.get(&command_action.command) else {
                 return RunAction {
@@ -628,6 +686,8 @@ async fn execute_action(
                         output_truncated: false,
                     }),
                     message: None,
+                    delay: None,
+                    task_enabled: None,
                     error: Some(format!(
                         "command '{}' does not exist",
                         command_action.command
@@ -665,9 +725,12 @@ async fn execute_action(
                     definition.id, outcome.exit_code
                 ))
             };
-            (
+            RunAction {
+                id: action.id.clone(),
+                started_at: action_started,
+                finished_at: Utc::now(),
                 status,
-                Some(RunCommandAction {
+                command: Some(RunCommandAction {
                     command_id: definition.id.clone(),
                     executable: definition.executable.display().to_string(),
                     args: definition
@@ -680,9 +743,11 @@ async fn execute_action(
                     stdout: outcome.stdout,
                     output_truncated: outcome.output_truncated,
                 }),
-                None,
+                message: None,
+                delay: None,
+                task_enabled: None,
                 error,
-            )
+            }
         }
         ActionKind::Message(message_action) => {
             let payload = message_action.message.payload.as_slice().to_vec();
@@ -690,42 +755,120 @@ async fn execute_action(
             let sent = state
                 .registry
                 .send(&message_action.message.service, payload.clone(), ttl);
-            match sent {
-                Ok(message) => (
-                    ActionOutcome::Succeeded,
-                    None,
-                    Some(RunMessageAction {
-                        service: message_action.message.service.clone(),
-                        payload: Base64Bytes::from(payload),
-                        message_id: Some(message.id),
-                        ttl: message_action.message.ttl,
-                    }),
-                    None,
-                ),
-                Err(error) => (
-                    ActionOutcome::Failed,
-                    None,
-                    Some(RunMessageAction {
-                        service: message_action.message.service.clone(),
-                        payload: Base64Bytes::from(payload),
-                        message_id: None,
-                        ttl: message_action.message.ttl,
-                    }),
-                    Some(service_error_text(error)),
-                ),
+            let (status, message_id, error) = match sent {
+                Ok(message) => (ActionOutcome::Succeeded, Some(message.id), None),
+                Err(error) => (ActionOutcome::Failed, None, Some(service_error_text(error))),
+            };
+            RunAction {
+                id: action.id.clone(),
+                started_at: action_started,
+                finished_at: Utc::now(),
+                status,
+                command: None,
+                message: Some(RunMessageAction {
+                    service: message_action.message.service.clone(),
+                    payload: Base64Bytes::from(payload),
+                    message_id,
+                    ttl: message_action.message.ttl,
+                }),
+                delay: None,
+                task_enabled: None,
+                error,
             }
         }
-    };
-
-    RunAction {
-        id: action.id.clone(),
-        started_at: action_started,
-        finished_at: Utc::now(),
-        status,
-        command: command_result,
-        message: message_result,
-        error,
+        ActionKind::Delay(delay_action) => {
+            let duration = effective_delay(&task.id, &action.id, delay_action, run_id);
+            let cancelled = tokio::select! {
+                _ = tokio::time::sleep(duration) => false,
+                _ = cancellation.cancelled() => true,
+            };
+            RunAction {
+                id: action.id.clone(),
+                started_at: action_started,
+                finished_at: Utc::now(),
+                status: if cancelled {
+                    ActionOutcome::Failed
+                } else {
+                    ActionOutcome::Succeeded
+                },
+                command: None,
+                message: None,
+                delay: Some(RunDelayAction {
+                    duration: delay_action.delay,
+                    jitter: delay_action.jitter,
+                }),
+                task_enabled: None,
+                error: cancelled.then(|| "delay cancelled".to_string()),
+            }
+        }
+        ActionKind::TaskEnabled(task_action) => {
+            let result = set_task_enabled_for_action(
+                state,
+                &task_action.task,
+                task_action.enabled,
+                &cancellation,
+            )
+            .await;
+            let (status, changed, error) = match result {
+                Ok(changed) => (ActionOutcome::Succeeded, changed, None),
+                Err(error) => (ActionOutcome::Failed, false, Some(error)),
+            };
+            RunAction {
+                id: action.id.clone(),
+                started_at: action_started,
+                finished_at: Utc::now(),
+                status,
+                command: None,
+                message: None,
+                delay: None,
+                task_enabled: Some(RunTaskEnabledAction {
+                    task_id: task_action.task.clone(),
+                    enabled: task_action.enabled,
+                    changed,
+                }),
+                error,
+            }
+        }
     }
+}
+
+async fn set_task_enabled_for_action(
+    state: &AppState,
+    task_id: &str,
+    enabled: bool,
+    cancellation: &CancellationToken,
+) -> Result<bool, String> {
+    if cancellation.is_cancelled() {
+        return Err("run cancelled".to_string());
+    }
+    let _guard = state.automation.lock().await;
+    if cancellation.is_cancelled() {
+        return Err("run cancelled".to_string());
+    }
+    let snapshot = state.automation.snapshot();
+    let Some(existing) = snapshot.tasks.get(task_id).cloned() else {
+        return Err(format!("task '{task_id}' does not exist"));
+    };
+    let was_enabled = existing.enabled;
+    if was_enabled == enabled {
+        return Ok(false);
+    }
+    let mut updated = existing;
+    updated.enabled = enabled;
+    state.automation.update_tasks(|tasks| {
+        tasks.insert(task_id.to_string(), updated);
+    });
+    if let Err(error) = state.automation.save_tasks().await {
+        state.automation.replace_snapshot(snapshot);
+        return Err(format!("failed to save the task catalog: {error}"));
+    }
+    if enabled && !was_enabled {
+        state.runtime.reset_suppressed(task_id);
+        state.runtime.reset_rate(task_id);
+        state.runtime.reset_trigger_runs(task_id);
+    }
+    state.runtime.wake_scheduler();
+    Ok(true)
 }
 
 fn failed_action(
@@ -741,6 +884,8 @@ fn failed_action(
         status: ActionOutcome::Failed,
         command,
         message: None,
+        delay: None,
+        task_enabled: None,
         error,
     }
 }
@@ -864,23 +1009,7 @@ async fn run_selector(
             error: Some(format!("command '{command_id}' does not exist")),
         };
     };
-    let action_summary: Vec<Value> = actions
-        .iter()
-        .map(|action| {
-            json!({
-                "id": action.id,
-                "status": action.status,
-                "command": action.command.as_ref().map(|command| &command.command_id),
-                "exitCode": action.command.as_ref().and_then(|command| command.exit_code),
-                "output": action.command.as_ref().and_then(|command| command.stdout.as_ref()),
-                "outputTruncated": action
-                    .command
-                    .as_ref()
-                    .is_some_and(|command| command.output_truncated),
-                "error": action.error,
-            })
-        })
-        .collect();
+    let action_summary: Vec<Value> = actions.iter().map(selector_action).collect();
     let base = ActionBase {
         task,
         trigger,
@@ -987,7 +1116,7 @@ pub fn handle_store_event(state: &AppState, event: &StoreEvent) {
                 state: message.state,
                 payload: Some(message.payload.clone()),
             });
-            let _ = start(state, task, trigger_record, root_chain());
+            let _ = fire(state, task, trigger_record, root_chain());
             // One message run per task: a second matching trigger would only
             // be suppressed as busy.
             break;
@@ -1023,9 +1152,7 @@ fn message_trigger_matches(
             transition == MessageTransition::StateChanged
         }
         hodeco_contract::domain::MessageTriggerWhen::Settled => {
-            settled_incoming
-                || (settled_outgoing && transition == MessageTransition::StateChanged)
-                || (settled_outgoing && transition == MessageTransition::New)
+            settled_incoming || settled_outgoing
         }
     };
     if !transition_matches {
@@ -1078,28 +1205,22 @@ pub fn task_info(state: &AppState, task: &TaskDefinition) -> TaskInfo {
     }
 }
 
-/// Constructs the selector payload shape for tests.
-#[cfg(test)]
-fn selector_actions_example(actions: &[RunAction]) -> Value {
-    Value::Array(
-        actions
-            .iter()
-            .map(|action| {
-                json!({
-                    "id": action.id,
-                    "status": action.status,
-                    "command": action.command.as_ref().map(|command| &command.command_id),
-                    "exitCode": action.command.as_ref().and_then(|command| command.exit_code),
-                    "output": action.command.as_ref().and_then(|command| command.stdout.as_ref()),
-                    "outputTruncated": action
-                        .command
-                        .as_ref()
-                        .is_some_and(|command| command.output_truncated),
-                    "error": action.error,
-                })
-            })
-            .collect(),
-    )
+/// One action as presented to a selector command.
+fn selector_action(action: &RunAction) -> Value {
+    json!({
+        "id": action.id,
+        "status": action.status,
+        "command": action.command.as_ref().map(|command| &command.command_id),
+        "exitCode": action.command.as_ref().and_then(|command| command.exit_code),
+        "output": action.command.as_ref().and_then(|command| command.stdout.as_ref()),
+        "outputTruncated": action
+            .command
+            .as_ref()
+            .is_some_and(|command| command.output_truncated),
+        "delay": action.delay.as_ref(),
+        "taskEnabled": action.task_enabled.as_ref(),
+        "error": action.error,
+    })
 }
 
 #[cfg(test)]
@@ -1107,25 +1228,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn start_delay_is_deterministic_and_bounded() {
-        let mut task = TaskDefinition {
-            id: "delayed".to_string(),
-            ..TaskDefinition::default()
+    fn delay_action_jitter_is_deterministic_and_bounded() {
+        let action = DelayAction {
+            delay: HumanDuration::from_std(std::time::Duration::from_secs(10)),
+            jitter: Some(HumanDuration::from_std(std::time::Duration::from_secs(2))),
         };
-        task.delay = Some(HumanDuration::from_std(std::time::Duration::from_secs(10)));
-        task.jitter = Some(HumanDuration::from_std(std::time::Duration::from_secs(2)));
         let run_id = Uuid::nil();
-        let first = effective_start_delay(&task, run_id);
-        let second = effective_start_delay(&task, run_id);
+        let first = effective_delay("delayed", "wait", &action, run_id);
+        let second = effective_delay("delayed", "wait", &action, run_id);
         assert_eq!(first, second);
         assert!(first >= std::time::Duration::from_secs(8));
         assert!(first <= std::time::Duration::from_secs(12));
 
-        task.delay = None;
-        task.jitter = None;
+        let no_jitter = DelayAction {
+            jitter: None,
+            ..action
+        };
         assert_eq!(
-            effective_start_delay(&task, run_id),
-            std::time::Duration::ZERO
+            effective_delay("delayed", "wait", &no_jitter, run_id),
+            std::time::Duration::from_secs(10)
         );
     }
 
@@ -1145,11 +1266,45 @@ mod tests {
                 output_truncated: false,
             }),
             message: None,
+            delay: None,
+            task_enabled: None,
             error: None,
         };
-        let value = selector_actions_example(&[action]);
-        assert_eq!(value[0]["output"], "AQI=");
-        assert_eq!(value[0]["outputTruncated"], false);
+        let value = selector_action(&action);
+        assert_eq!(value["output"], "AQI=");
+        assert_eq!(value["outputTruncated"], false);
+    }
+
+    #[test]
+    fn maps_fire_errors_to_skip_reasons() {
+        assert_eq!(
+            next_skip_reason(FireError::TaskNotFound),
+            NextSkipReason::TaskMissing
+        );
+        assert_eq!(
+            next_skip_reason(FireError::TaskDisabled),
+            NextSkipReason::TaskDisabled
+        );
+        assert_eq!(
+            next_skip_reason(FireError::TaskBusy),
+            NextSkipReason::TaskBusy
+        );
+        assert_eq!(
+            next_skip_reason(FireError::TaskLimitExceeded),
+            NextSkipReason::TaskLimitExceeded
+        );
+        assert_eq!(
+            next_skip_reason(FireError::RateLimited),
+            NextSkipReason::RateLimited
+        );
+        assert_eq!(
+            next_skip_reason(FireError::TriggerNotFound),
+            NextSkipReason::TriggerNotFound
+        );
+        assert_eq!(
+            next_skip_reason(FireError::PayloadTooLarge),
+            NextSkipReason::PayloadTooLarge
+        );
     }
 
     #[test]
@@ -1161,11 +1316,20 @@ mod tests {
             status: ActionOutcome::Succeeded,
             command: None,
             message: None,
+            delay: None,
+            task_enabled: None,
             error: None,
         };
         let failure = RunAction {
             status: ActionOutcome::Failed,
             error: Some("failed".to_string()),
+            ..success.clone()
+        };
+        let delay = RunAction {
+            delay: Some(RunDelayAction {
+                duration: HumanDuration::from_std(std::time::Duration::from_secs(1)),
+                jitter: None,
+            }),
             ..success.clone()
         };
         assert!(condition_matches(NextCondition::Always, &[], false));
@@ -1185,5 +1349,15 @@ mod tests {
             false
         ));
         assert!(!condition_matches(NextCondition::AllFailed, &[], false));
+        assert!(condition_matches(
+            NextCondition::AllSucceeded,
+            std::slice::from_ref(&delay),
+            false
+        ));
+        assert!(!condition_matches(
+            NextCondition::AllFailed,
+            &[delay],
+            false
+        ));
     }
 }

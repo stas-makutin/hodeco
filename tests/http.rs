@@ -10,18 +10,18 @@ use axum::http::{HeaderMap, Request, StatusCode, header};
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use hodeco::app::AppState;
-use hodeco::automation::history::HistoryStore;
 use hodeco::automation::runtime::TaskRuntime;
 use hodeco::automation::store::{AutomationSnapshot, AutomationStore};
 use hodeco::config::{CatalogPaths, ConfigStore, ServicesStore};
 use hodeco::events::{self, Event};
+use hodeco::history::{MessageHistory, TaskHistory};
 use hodeco::http;
-use hodeco::messages::MessageStore;
+use hodeco::messages::{MessageStore, StoreEvent};
 use hodeco::services::ServiceError;
 use hodeco::services::discovery::{DiscoveryBackend, DiscoveryRegistry};
 use hodeco::services::registry::ServiceRegistry;
-use hodeco_contract::config::{Config, ServicesFile, TaskLogConfig};
-use hodeco_contract::domain::{DiscoveryEntry, MessageState, ParamValues, ServiceKey};
+use hodeco_contract::config::{Config, ServicesFile};
+use hodeco_contract::domain::{DiscoveryEntry, Message, MessageState, ParamValues, ServiceKey};
 use hodeco_contract::utils::{Base64Bytes, HumanDuration};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -97,8 +97,19 @@ fn app_with_state_in(
             commands: catalog_dir.join("commands.yaml"),
         },
     ));
-    let history_dir = catalog_dir.join("history");
-    let history = Arc::new(HistoryStore::new(TaskLogConfig::default(), history_dir));
+    let history_dir = catalog_dir.join("task-history");
+    let mut message_config = config.history.messages.clone();
+    message_config.dir = catalog_dir.join("messages");
+    let message_history =
+        Arc::new(MessageHistory::open(&message_config, None, config.history.on_corrupt).unwrap());
+    let (history, _) = TaskHistory::open(
+        history_dir,
+        config.history.tasks.segment_size.as_bytes(),
+        None,
+        config.history.on_corrupt,
+        &Default::default(),
+    );
+    let history = Arc::new(history);
     let run_feed = Arc::new(hodeco::automation::feed::RunFeed::new(
         &config.task_engine.run_feed,
     ));
@@ -110,6 +121,7 @@ fn app_with_state_in(
         automation,
         runtime,
         history,
+        message_history,
         run_feed,
         registry,
         discovery,
@@ -446,6 +458,45 @@ async fn message_list_filters_payload_and_metadata() {
         value["result"]["messages"][0]["id"],
         incoming.id.to_string()
     );
+}
+
+#[tokio::test]
+async fn message_history_survives_restart() {
+    let dir = std::env::temp_dir().join(format!("hodeco-http-messages-{}", uuid::Uuid::new_v4()));
+    let config = Config::default();
+    let (state, _cancel) =
+        app_with_state_in(ConfigStore::new(None, config.clone()), None, dir.clone());
+    let key = ServiceKey {
+        protocol: "zwave".to_string(),
+        transport: "serial".to_string(),
+        entry: "COM3".to_string(),
+    };
+    let message = Message::from_key(
+        uuid::Uuid::new_v4(),
+        Utc::now(),
+        &key,
+        MessageState::Incoming,
+        vec![1, 2, 3],
+    );
+    state
+        .message_history
+        .append(&StoreEvent::New {
+            key,
+            message: message.clone(),
+        })
+        .unwrap();
+    state.message_history.flush().unwrap();
+    drop(state);
+
+    let (state, _cancel) = app_with_state_in(ConfigStore::new(None, config), None, dir);
+    let history = rpc_json(&state, "messages.list", json!({ "ids": [message.id] })).await;
+    assert_eq!(history["storeTotal"], 1, "{history}");
+    assert_eq!(
+        history["messages"][0]["id"],
+        message.id.to_string(),
+        "{history}"
+    );
+    assert_eq!(history["messages"][0]["payload"], "AQID", "{history}");
 }
 
 #[tokio::test]
@@ -1519,7 +1570,7 @@ async fn task_start_delay_is_applied_and_recorded() {
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"1","method":"tasks.add","params":{"task":{"id":"delayed-task","name":"Delayed","delay":"150ms","history":{"maxRows":1000,"maxSize":"100 KiB"}}}}"#,
+            r#"{"id":"1","method":"tasks.add","params":{"task":{"id":"delayed-task","name":"Delayed","actions":[{"id":"wait","delay":"150ms"}],"history":{"maxRows":1000,"maxSize":"100 KiB"}}}}"#,
         ),
     )
     .await;
@@ -1561,10 +1612,9 @@ async fn task_start_delay_is_applied_and_recorded() {
     }
     assert!(fired_at.elapsed() >= Duration::from_millis(120), "{run}");
     assert_eq!(run["summary"]["outcome"], "succeeded", "{run}");
-    assert!(
-        run["actions"].as_array().is_some_and(Vec::is_empty),
-        "{run}"
-    );
+    assert_eq!(run["actions"].as_array().map(Vec::len), Some(1), "{run}");
+    assert_eq!(run["actions"][0]["id"], "wait", "{run}");
+    assert_eq!(run["actions"][0]["delay"]["duration"], "150 ms", "{run}");
 
     let started_at =
         chrono::DateTime::parse_from_rfc3339(run["summary"]["startedAt"].as_str().unwrap())
@@ -1747,7 +1797,7 @@ async fn cancelling_a_delayed_run_stops_it_and_reports_the_reason() {
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"1","method":"tasks.add","params":{"task":{"id":"delayed-cancel","name":"Delayed cancel","delay":"30s","history":{"maxRows":1000,"maxSize":"100 KiB"}}}}"#,
+            r#"{"id":"1","method":"tasks.add","params":{"task":{"id":"delayed-cancel","name":"Delayed cancel","actions":[{"id":"wait","delay":"30s"}],"history":{"maxRows":1000,"maxSize":"100 KiB"}}}}"#,
         ),
     )
     .await;
@@ -1805,7 +1855,7 @@ async fn cancelling_a_delayed_run_stops_it_and_reports_the_reason() {
     assert!(
         run["summary"]["error"]
             .as_str()
-            .is_some_and(|error| error.contains("cancelled by user during start delay")),
+            .is_some_and(|error| error.contains("cancelled by user")),
         "{run}"
     );
 
@@ -1838,6 +1888,238 @@ async fn cancelling_a_delayed_run_stops_it_and_reports_the_reason() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body_json(&body)["error"]["code"], "runNotFound", "{body:?}");
+}
+
+#[tokio::test]
+async fn task_enabled_action_persists_target_state() {
+    let dir = std::env::temp_dir().join(format!("hodeco-toggle-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (state, _cancel) =
+        app_with_state_in(ConfigStore::new(None, Config::default()), None, dir.clone());
+
+    rpc_json(
+        &state,
+        "tasks.add",
+        json!({"task": {"id": "target-a", "name": "Target A"}}),
+    )
+    .await;
+    rpc_json(
+        &state,
+        "tasks.add",
+        json!({"task": {"id": "target-b", "name": "Target B", "enabled": false}}),
+    )
+    .await;
+    rpc_json(
+        &state,
+        "tasks.add",
+        json!({"task": {
+            "id": "toggler",
+            "name": "Toggler",
+            "actions": [
+                {"id": "disable-a", "taskEnabled": {"task": "target-a", "enabled": false}},
+                {"id": "enable-b", "taskEnabled": {"task": "target-b", "enabled": true}}
+            ]
+        }}),
+    )
+    .await;
+
+    let fired = rpc_json(&state, "tasks.fire", json!({"taskId": "toggler"})).await;
+    let run_id = fired["runId"].as_str().unwrap().to_string();
+    let runs = poll_feed(&state, 1).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let run = rpc_json(
+        &state,
+        "tasks.getRun",
+        json!({"taskId": "toggler", "runId": run_id}),
+    )
+    .await;
+    let actions = run["run"]["actions"].as_array().unwrap();
+    assert_eq!(actions.len(), 2, "{run}");
+    assert_eq!(actions[0]["taskEnabled"]["taskId"], "target-a", "{run}");
+    assert_eq!(actions[0]["taskEnabled"]["enabled"], false, "{run}");
+    assert_eq!(actions[0]["taskEnabled"]["changed"], true, "{run}");
+    assert_eq!(actions[1]["taskEnabled"]["taskId"], "target-b", "{run}");
+    assert_eq!(actions[1]["taskEnabled"]["enabled"], true, "{run}");
+    assert_eq!(actions[1]["taskEnabled"]["changed"], true, "{run}");
+
+    let target_a = rpc_json(&state, "tasks.get", json!({"taskId": "target-a"})).await;
+    let target_b = rpc_json(&state, "tasks.get", json!({"taskId": "target-b"})).await;
+    assert_eq!(target_a["task"]["task"]["enabled"], false, "{target_a}");
+    assert_eq!(target_b["task"]["task"]["enabled"], true, "{target_b}");
+
+    let yaml = std::fs::read_to_string(dir.join("tasks.yaml")).unwrap();
+    let tasks: hodeco_contract::config::TasksFile = serde_yaml_ng::from_str(&yaml).unwrap();
+    assert!(
+        !tasks
+            .tasks
+            .iter()
+            .find(|task| task.id == "target-a")
+            .unwrap()
+            .enabled
+    );
+    assert!(
+        tasks
+            .tasks
+            .iter()
+            .find(|task| task.id == "target-b")
+            .unwrap()
+            .enabled
+    );
+}
+
+#[tokio::test]
+async fn next_skips_record_disabled_targets() {
+    let (state, _cancel) = app(Config::default());
+    rpc_json(
+        &state,
+        "tasks.add",
+        json!({"task": {"id": "disabled-target", "name": "Disabled target", "enabled": false}}),
+    )
+    .await;
+    rpc_json(
+        &state,
+        "tasks.add",
+        json!({"task": {
+            "id": "parent",
+            "name": "Parent",
+            "next": [{"when": "always", "tasks": ["disabled-target"]}]
+        }}),
+    )
+    .await;
+
+    let fired = rpc_json(&state, "tasks.fire", json!({"taskId": "parent"})).await;
+    let run_id = fired["runId"].as_str().unwrap().to_string();
+    let runs = poll_feed(&state, 1).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let run = rpc_json(
+        &state,
+        "tasks.getRun",
+        json!({"taskId": "parent", "runId": run_id}),
+    )
+    .await;
+    let run = &run["run"];
+    assert_eq!(run["nextTasks"].as_array().map(Vec::len), Some(0), "{run}");
+    let skipped = run["skippedNext"].as_array().unwrap();
+    assert_eq!(skipped.len(), 1, "{run}");
+    assert_eq!(skipped[0]["taskId"], "disabled-target", "{run}");
+    assert_eq!(skipped[0]["reason"], "taskDisabled", "{run}");
+}
+
+#[tokio::test]
+async fn next_skips_record_fan_out_limits() {
+    let mut config = Config::default();
+    config.task_engine.max_fan_out = 1;
+    let (state, _cancel) = app(config);
+    for id in ["first-target", "second-target"] {
+        rpc_json(&state, "tasks.add", json!({"task": {"id": id, "name": id}})).await;
+    }
+    rpc_json(
+        &state,
+        "tasks.add",
+        json!({"task": {
+            "id": "fan-parent",
+            "name": "Fan parent",
+            "next": [{"when": "always", "tasks": ["first-target", "second-target"]}]
+        }}),
+    )
+    .await;
+    let fired = rpc_json(&state, "tasks.fire", json!({"taskId": "fan-parent"})).await;
+    let run_id = fired["runId"].as_str().unwrap().to_string();
+    let runs = poll_feed(&state, 2).await;
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    let run = rpc_json(
+        &state,
+        "tasks.getRun",
+        json!({"taskId": "fan-parent", "runId": run_id}),
+    )
+    .await;
+    let run = &run["run"];
+    assert_eq!(run["nextTasks"].as_array().map(Vec::len), Some(1), "{run}");
+    let skipped = run["skippedNext"].as_array().unwrap();
+    assert_eq!(skipped.len(), 1, "{run}");
+    assert_eq!(skipped[0]["taskId"], "second-target", "{run}");
+    assert_eq!(skipped[0]["reason"], "fanOutLimit", "{run}");
+}
+
+#[tokio::test]
+async fn delay_action_between_commands_is_reflected_in_timestamps() {
+    let (state, _cancel) = app(Config::default());
+    #[cfg(windows)]
+    let (executable, args) = ("cmd", vec!["/C", "exit 0"]);
+    #[cfg(not(windows))]
+    let (executable, args) = ("sh", vec!["-c", "exit 0"]);
+    rpc_json(
+        &state,
+        "commands.add",
+        json!({"command": {
+            "id": "noop",
+            "name": "Noop",
+            "executable": executable,
+            "args": args,
+            "timeout": "5s"
+        }}),
+    )
+    .await;
+    rpc_json(
+        &state,
+        "tasks.add",
+        json!({"task": {
+            "id": "spaced",
+            "name": "Spaced",
+            "actions": [
+                {"id": "first", "command": "noop"},
+                {"id": "pause", "delay": "150ms"},
+                {"id": "second", "command": "noop"}
+            ]
+        }}),
+    )
+    .await;
+    let fired = rpc_json(&state, "tasks.fire", json!({"taskId": "spaced"})).await;
+    let run_id = fired["runId"].as_str().unwrap().to_string();
+    let runs = poll_feed(&state, 1).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let run = rpc_json(
+        &state,
+        "tasks.getRun",
+        json!({"taskId": "spaced", "runId": run_id}),
+    )
+    .await;
+    let run = &run["run"];
+    assert!(run["summary"].get("delayedUntil").is_none(), "{run}");
+    let actions = run["actions"].as_array().unwrap();
+    assert_eq!(actions.len(), 3, "{run}");
+    let first_finished =
+        chrono::DateTime::parse_from_rfc3339(actions[0]["finishedAt"].as_str().unwrap()).unwrap();
+    let second_started =
+        chrono::DateTime::parse_from_rfc3339(actions[2]["startedAt"].as_str().unwrap()).unwrap();
+    assert!(
+        second_started - first_finished >= chrono::TimeDelta::milliseconds(120),
+        "{run}"
+    );
+}
+
+#[tokio::test]
+async fn next_rules_reject_direct_self_targets() {
+    let (state, _cancel) = app(Config::default());
+    let request = json!({
+        "id": "1",
+        "method": "tasks.add",
+        "params": {"task": {
+            "id": "self-target",
+            "name": "Self target",
+            "next": [{"when": "always", "tasks": ["self-target"]}]
+        }}
+    });
+    let (status, _headers, body) = send(&state, rpc_request(request.to_string())).await;
+    assert_eq!(status, StatusCode::OK);
+    let body = body_json(&body);
+    assert_eq!(body["error"]["code"], "configInvalid", "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("cannot target itself")),
+        "{body}"
+    );
 }
 
 #[tokio::test]
@@ -2523,6 +2805,55 @@ async fn task_history_paging_matches_messages_list() {
 }
 
 #[tokio::test]
+async fn task_history_keeps_the_newest_rows_within_max_rows() {
+    let (state, _cancel) = app(Config::default());
+    rpc_json(
+        &state,
+        "tasks.add",
+        json!({ "task": {
+            "id": "bounded-task",
+            "name": "Bounded",
+            "history": { "maxRows": 2, "maxSize": "100 KiB" }
+        }}),
+    )
+    .await;
+    let mut ids = Vec::new();
+    for index in 0..5 {
+        let fired = rpc_json(&state, "tasks.fire", json!({ "taskId": "bounded-task" })).await;
+        ids.push(fired["runId"].as_str().unwrap().to_string());
+        poll_feed(&state, index + 1).await;
+    }
+
+    let mut history = Value::Null;
+    for _ in 0..80 {
+        history = rpc_json(
+            &state,
+            "tasks.history",
+            json!({ "taskIds": ["bounded-task"] }),
+        )
+        .await;
+        if history["runs"]
+            .as_array()
+            .is_some_and(|runs| runs.len() == 2)
+            && history["storeTotals"][0]["rows"] == 2
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let run_ids = history["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|run| run["id"].as_str().unwrap().to_string())
+        .collect::<Vec<_>>();
+    let mut expected = ids[ids.len() - 2..].to_vec();
+    expected.reverse();
+    assert_eq!(run_ids, expected, "{history}");
+    assert_eq!(history["storeTotals"][0]["rows"], 2, "{history}");
+}
+
+#[tokio::test]
 async fn run_feed_eviction_emits_dropped_event() {
     let mut config = Config::default();
     config.task_engine.run_feed.max_rows = 1;
@@ -2656,7 +2987,9 @@ async fn only_persistent_history_survives_restart() {
         .iter()
         .map(|(task_id, task)| (task_id.clone(), task.history.clone()))
         .collect::<std::collections::BTreeMap<_, _>>();
-    state.history.load_with_history(&history).unwrap();
+    for (task_id, limits) in &history {
+        state.history.load_task(task_id, limits).unwrap();
+    }
 
     let feed = rpc_json(&state, "tasks.runFeed", json!({})).await;
     assert_eq!(feed["runs"], json!([]), "{feed}");

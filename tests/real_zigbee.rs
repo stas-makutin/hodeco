@@ -5,16 +5,14 @@
 //!
 //! Set `HODECO_ZIGBEE_PORT` to override the default `COM5`.
 
-use hodeco::messages::{MessageFilter, MessageStore};
+use hodeco::messages::MessageStore;
 use hodeco::services::discovery::{DiscoveryBackend, SerialDiscoveryBackend};
 use hodeco::services::registry::ServiceRegistry;
 use hodeco::services::serial::{
     PortDescriptor, PortEnumerator, SerialSettings, SystemPortOpener, open_serial,
 };
 use hodeco::services::zigbee::probe_version;
-use hodeco_contract::domain::{
-    MessageOrder, MessageState, ParamValues, ServiceKey, ServiceRef, ServiceState,
-};
+use hodeco_contract::domain::{MessageState, ParamValues, ServiceKey, ServiceRef, ServiceState};
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -58,8 +56,6 @@ impl PortEnumerator for SinglePort {
         Ok(vec![PortDescriptor {
             name: self.0.clone(),
             product: Some("Nortec HUSBZB-1 ZigBee Hub".to_string()),
-            manufacturer: Some("Silicon Labs".to_string()),
-            serial_number: None,
         }])
     }
 }
@@ -148,23 +144,15 @@ async fn real_zigbee_service_queries_network_state() {
 
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let page = store.list(
-                None,
-                None,
-                MessageOrder::OldestFirst,
-                128,
-                &MessageFilter {
-                    states: vec![MessageState::Incoming],
-                    ..Default::default()
-                },
-            );
-            if page.messages.iter().any(|message| {
+            let found = store.snapshot().0.iter().any(|(_, message)| {
                 let payload = message.payload.as_slice();
-                payload.len() >= 6
+                message.state == MessageState::Incoming
+                    && payload.len() >= 6
                     && payload[1] & 0x80 != 0
                     && payload[3] == 0x18
                     && payload[4] == 0x00
-            }) {
+            });
+            if found {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;

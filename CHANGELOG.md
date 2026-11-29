@@ -4,6 +4,98 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The JSON-RPC protocol version is listed
 separately because it can stay compatible across releases.
 
+## 0.4.0 - 2026-11-29
+
+Release focused on in-process restart, unified bounded history storage,
+task-action flexibility, richer run diagnostics, message navigation, and
+prefix-aware web startup. The JSON-RPC protocol stays `1.0` even though the
+configuration and task schemas change.
+
+### Added
+
+- **In-process restart.** `system.restart` now tears down and rebuilds the
+  gateway runtime inside the same process. The process ID stays the same, all
+  startup-scoped configuration and catalogs are reloaded, and console, Windows
+  service, and Linux systemd runs all use the same loop.
+- **Restartable logging.** The log writer and rotation sink are started fresh
+  for each run, so `log.*` changes apply on restart. Logging no longer uses
+  `tracing`/`tracing-subscriber`: records go straight to the writer thread, and
+  `RUST_LOG` selects levels with a small `target=level` subset.
+- **Delay action.** Tasks can pause between actions with an optional deterministic
+  jitter. A leading delay still sets `delayedUntil`.
+- **Task enabled action.** A task can enable or disable another task; the change
+  is persisted to `tasks.yaml`. Self-targeting is allowed for this action.
+- **Skipped-next telemetry.** Run records now include `skippedNext` entries with
+  the target, matching rule, selector exit code, and reason when a next target
+  cannot start.
+- **Richer run detail.** Collapsible per-action cards show timings, command
+  arguments and output, message payloads and IDs, delay waits, and task-toggle
+  results. Next tasks show started children and skipped targets, and child-run
+  links open the run in the Runs view.
+- **Message links.** Message action and message-trigger IDs open the linked
+  message in the Messages list. A missing message shows a warning and loads the
+  oldest message page.
+- **Prefix-aware web startup.** The browser UI derives its default WebSocket
+  endpoint from the page directory, for example `/hodeco/` →
+  `ws://host/hodeco/api/ws`.
+
+### Changed
+
+- **Server restart text.** The confirmation now explains that the gateway
+  restarts in place; the old external-supervisor wording is removed.
+- **Task editor.** Commands, messages, delays, and task toggles are all action
+  cards. Actions and next rules have **Up**/**Down** reordering controls.
+- **Task schema.** Top-level task `delay` and `jitter` are removed; use a Delay
+  action instead.
+- **Next rules.** A task cannot target itself directly in `tasks` or `cases`;
+  indirect loops through other tasks remain allowed.
+- **Runs detail.** Actions are collapsed by default unless they failed. The
+  bottom detail pane starts taller, and Task History uses the same richer pane.
+- **Process restart helpers removed.** Console self-relaunch, the Linux
+  restart-exit code, and the Windows restart-helper process are gone.
+  `hodeco restart` remains a service-manager administrative command.
+- **Configuration break.** `messageLog` and `taskLog` keys are rejected. History
+  data is not migrated: old `messages.log` and `*.tlog` files are left
+  untouched and are never read. Configure `history.messages.dir` and
+  `history.tasks.dir` for the new segmented files.
+- **Message history semantics.** Only finalized messages are written. Pending
+  outgoing messages are held in memory, then recorded as timed out when they
+  exceed `history.messages.pendingTimeout` or the runtime shuts down.
+- **Task history metadata.** `tasks.history` reads run summaries without
+  decoding action payloads, and `storeTotals` reports the retained rows and
+  bytes per task.
+
+### Fixed
+
+- **Scheduler repeat resume.** A restart or catalog edit inside an active repeat
+  window now continues the remaining repeats instead of jumping to the next base
+  occurrence. Occurrences more than five seconds overdue are skipped instead of
+  replayed in a burst after a suspend or clock jump.
+- **Pending history transition.** A terminal message state can no longer
+  deadlock the history writer while retention prunes a segment.
+- **Live message list.** `messages.list` merges the live store during the short
+  window before history is written, and `messages.get` checks the live store
+  before scanning history.
+- **Run cancellation after completion.** `tasks.cancelRun` returns
+  `runNotFound` once the run is recorded, even while its optional history write
+  is still finishing.
+- **UI resync and dialogs.** Bootstrap request timeouts now force a reconnect
+  instead of reporting a successful sync, stale schedule-preview timeouts no
+  longer clear a newer preview, and Run-now errors stay visible in the dialog.
+
+### Protocol
+
+- Protocol version stays `1.0`.
+- `TaskRun` gains the additive `skippedNext` field and `RunAction` gains
+  `delay` / `taskEnabled` result fields.
+- `events.taskRunStarted.delayedUntil` now describes the end of a leading Delay
+  action.
+- `events.messageTrimmed` is added with `{ before, storeTotal }`. `messages.list`
+  `storeTotal` counts retained history rows plus pending outgoing messages and
+  live-store rows that are not written to history yet.
+- `messages.dropped` remains part of the protocol but is no longer sent when the
+  in-memory hot store evicts a message.
+
 ## 0.3.4 - 2026-11-28
 
 Patch release that makes `ZW_SEND_DATA` summaries show the nested command

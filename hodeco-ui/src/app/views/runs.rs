@@ -8,8 +8,8 @@ use egui::{RichText, Ui};
 use egui_extras::{Column, TableBuilder};
 use hodeco_contract::api::payloads::MessageTimeRange;
 use hodeco_contract::domain::{
-    ActionOutcome, Message, RunOutcome, RunStage, RunSummary, RunTrigger, SelectorOutcome, TaskRun,
-    TriggerRef, TriggerType,
+    ActionOutcome, Message, RunAction, RunOutcome, RunStage, RunSummary, RunTrigger,
+    SelectorOutcome, TaskRun, TriggerRef, TriggerType,
 };
 use hodeco_contract::utils::Base64Bytes;
 use std::collections::BTreeSet;
@@ -21,6 +21,152 @@ pub(crate) fn sorted_runs(mut runs: Vec<RunSummary>) -> Vec<RunSummary> {
     runs.sort_by_key(|run| (run.time, run.id));
     runs.dedup_by_key(|run| run.id);
     runs
+}
+
+/// Filters nothing; page bounds for run windows. `period_from` is the filter
+/// cutoff. Older pages continue with the newest-first bounds, Newer pages with
+/// the oldest-first bounds.
+pub(crate) fn run_page_bounds(
+    period_from: Option<DateTime<Utc>>,
+    kind: crate::client::RunPageKind,
+    older_next: &Option<MessageTimeRange>,
+    newer_next: &Option<MessageTimeRange>,
+) -> (
+    Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
+    hodeco_contract::domain::MessageOrder,
+) {
+    use hodeco_contract::domain::MessageOrder;
+    match kind {
+        crate::client::RunPageKind::Refresh => (period_from, None, MessageOrder::NewestFirst),
+        crate::client::RunPageKind::Older => {
+            let bounds = older_next.as_ref();
+            (
+                bounds.and_then(|bounds| bounds.from).or(period_from),
+                bounds.and_then(|bounds| bounds.until),
+                MessageOrder::NewestFirst,
+            )
+        }
+        crate::client::RunPageKind::Newer => {
+            let bounds = newer_next.as_ref();
+            (
+                bounds.and_then(|bounds| bounds.from).or(period_from),
+                bounds.and_then(|bounds| bounds.until),
+                MessageOrder::OldestFirst,
+            )
+        }
+    }
+}
+
+/// Whether a page request of `kind` may start for a run window in the given
+/// state. Refresh always proceeds; Older/Newer require no in-flight request
+/// and a server-provided bound pair to continue from.
+pub(crate) fn run_page_request_allowed(
+    kind: crate::client::RunPageKind,
+    loading: bool,
+    loading_older: bool,
+    loading_newer: bool,
+    older_next: &Option<MessageTimeRange>,
+    newer_next: &Option<MessageTimeRange>,
+) -> bool {
+    if kind != crate::client::RunPageKind::Refresh && loading {
+        return false;
+    }
+    match kind {
+        crate::client::RunPageKind::Refresh => true,
+        crate::client::RunPageKind::Older => {
+            !(loading_older || loading_newer || older_next.is_none())
+        }
+        crate::client::RunPageKind::Newer => {
+            !(loading_newer || loading_older || newer_next.is_none())
+        }
+    }
+}
+
+/// Prepends an older page and trims the newest rows past the local cap,
+/// repairing `newer_next` so the trimmed rows remain fetchable.
+pub(crate) fn window_prepend_older(
+    runs: &mut Vec<RunSummary>,
+    newer_next: &mut Option<MessageTimeRange>,
+    incoming: Vec<RunSummary>,
+    cap: usize,
+) {
+    let mut merged = incoming;
+    merged.extend(std::mem::take(runs));
+    *runs = sorted_runs(merged);
+    if runs.len() > cap {
+        let excess = runs.len() - cap;
+        let from = runs[runs.len() - excess].time;
+        runs.truncate(cap);
+        *newer_next = Some(MessageTimeRange {
+            from: Some(from),
+            until: newer_next.as_ref().and_then(|next| next.until),
+        });
+    }
+}
+
+/// Appends a newer page and trims the oldest rows past the local cap,
+/// repairing `older_next` so the trimmed rows remain fetchable.
+pub(crate) fn window_append_newer(
+    runs: &mut Vec<RunSummary>,
+    older_next: &mut Option<MessageTimeRange>,
+    incoming: Vec<RunSummary>,
+    cap: usize,
+) {
+    let mut merged = std::mem::take(runs);
+    merged.extend(incoming);
+    *runs = sorted_runs(merged);
+    if runs.len() > cap {
+        let excess = runs.len() - cap;
+        let until = runs[excess - 1]
+            .time
+            .checked_add_signed(chrono::TimeDelta::nanoseconds(1));
+        runs.drain(0..excess);
+        *older_next = Some(MessageTimeRange {
+            from: older_next.as_ref().and_then(|next| next.from),
+            until,
+        });
+    }
+}
+
+/// Re-derives both paging bound pairs from the current window edges after
+/// rows were removed out-of-band (for example `events.taskRunDropped`). Each
+/// pair keeps its far-side edge and moves its known edge just outside the
+/// retained rows so later pages do not skip or re-fetch them.
+pub(crate) fn window_repair_bounds(
+    runs: &[RunSummary],
+    older_next: &mut Option<MessageTimeRange>,
+    newer_next: &mut Option<MessageTimeRange>,
+) {
+    let (Some(first), Some(last)) = (runs.first(), runs.last()) else {
+        *older_next = None;
+        *newer_next = None;
+        return;
+    };
+    if let Some(older) = older_next {
+        let from = older.from;
+        *older_next = Some(MessageTimeRange {
+            from,
+            until: first
+                .time
+                .checked_sub_signed(chrono::TimeDelta::nanoseconds(1)),
+        });
+    }
+    if let Some(newer) = newer_next {
+        let until = newer.until;
+        *newer_next = Some(MessageTimeRange {
+            from: last
+                .time
+                .checked_add_signed(chrono::TimeDelta::nanoseconds(1)),
+            until,
+        });
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct RunDetailActions {
+    pub open_run: Option<(String, uuid::Uuid)>,
+    pub locate_message: Option<uuid::Uuid>,
 }
 
 #[derive(Debug, Clone)]
@@ -115,7 +261,6 @@ pub(crate) struct RunsUi {
     pub at_bottom: bool,
     pub scroll_to_bottom: bool,
     pub scroll_anchor: Option<uuid::Uuid>,
-    pub visible_start: u64,
     pub selected: Option<(String, uuid::Uuid)>,
     pub selected_running: Option<uuid::Uuid>,
     pub selected_index: Option<usize>,
@@ -174,7 +319,6 @@ impl Default for RunsUi {
             at_bottom: true,
             scroll_to_bottom: false,
             scroll_anchor: None,
-            visible_start: 0,
             selected: None,
             selected_running: None,
             selected_index: None,
@@ -708,7 +852,6 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         }
     }
 
-    app.runs.visible_start = first_visible_index.unwrap_or(0) as u64;
     app.runs.at_bottom =
         total == 0 || last_visible_index.is_some_and(|last| last.saturating_add(1) >= total);
     if app.runs.at_bottom {
@@ -751,9 +894,10 @@ fn run_context(app: &mut App, ui: &mut Ui) {
     let mut close = false;
     let mut refresh = false;
     let mut cancel = None;
+    let mut detail_actions = RunDetailActions::default();
     egui::Panel::bottom("hodeco-run-context")
         .resizable(true)
-        .default_size(280.0)
+        .default_size(360.0)
         .min_size(140.0)
         .frame(
             egui::Frame::new()
@@ -826,7 +970,7 @@ fn run_context(app: &mut App, ui: &mut Ui) {
                     } else if let Some(error) = &app.runs.detail_error {
                         ui.label(RichText::new(error).color(palette.red));
                     } else if let Some(detail) = &app.runs.detail {
-                        detail_ui(ui, detail, app);
+                        detail_actions = detail_ui(ui, detail, app);
                     }
                 });
             ui.painter().rect_stroke(
@@ -836,6 +980,12 @@ fn run_context(app: &mut App, ui: &mut Ui) {
                 egui::StrokeKind::Inside,
             );
         });
+    if let Some(id) = detail_actions.locate_message {
+        app.locate_message(id);
+    }
+    if let Some((task_id, run_id)) = detail_actions.open_run {
+        app.open_run(&task_id, run_id);
+    }
     if close {
         clear_run_selection(app);
     }
@@ -868,7 +1018,7 @@ fn running_detail_ui(ui: &mut Ui, run: &RunningRun, app: &App) {
                     ui.label(RichText::new(run.id.to_string()).monospace());
                     ui.end_row();
                     detail_label(ui, &palette, "Task");
-                    ui.label(&run.task_id);
+                    ui.label(task_display(app, &run.task_id));
                     ui.end_row();
                     detail_label(ui, &palette, "Trigger type");
                     ui.label(run.trigger.kind.label());
@@ -892,7 +1042,7 @@ fn running_detail_ui(ui: &mut Ui, run: &RunningRun, app: &App) {
                         detail_label(ui, &palette, "Delayed until");
                         ui.label(model::format_datetime(delayed_until));
                         ui.end_row();
-                        detail_label(ui, &palette, "Start delay");
+                        detail_label(ui, &palette, "Initial delay");
                         ui.label(model::format_duration(delayed_until - run.started_at));
                         ui.end_row();
                     }
@@ -906,7 +1056,7 @@ fn running_detail_ui(ui: &mut Ui, run: &RunningRun, app: &App) {
     );
 }
 
-fn trigger_detail_ui(ui: &mut Ui, trigger: &RunTrigger, app: &App) {
+fn trigger_detail_ui(ui: &mut Ui, trigger: &RunTrigger, app: &App, actions: &mut RunDetailActions) {
     let palette = app.palette();
     let message = match trigger {
         RunTrigger::Message(trigger) => Some(Message {
@@ -936,7 +1086,7 @@ fn trigger_detail_ui(ui: &mut Ui, trigger: &RunTrigger, app: &App) {
             match trigger {
                 RunTrigger::Message(trigger) => {
                     detail_label(ui, &palette, "Message ID");
-                    ui.label(RichText::new(trigger.message_id.to_string()).monospace());
+                    message_id_link(ui, trigger.message_id, actions);
                     ui.end_row();
                     detail_label(ui, &palette, "Time");
                     ui.label(model::format_datetime(trigger.time));
@@ -1039,6 +1189,15 @@ fn trigger_detail_ui(ui: &mut Ui, trigger: &RunTrigger, app: &App) {
                     detail_label(ui, &palette, "Rule");
                     ui.label(trigger.rule.label());
                     ui.end_row();
+                    detail_label(ui, &palette, "Parent run");
+                    ui.label(RichText::new(trigger.parent_run_id.to_string()).monospace());
+                    ui.end_row();
+                    detail_label(ui, &palette, "Chain ID");
+                    ui.label(RichText::new(trigger.chain_id.to_string()).monospace());
+                    ui.end_row();
+                    detail_label(ui, &palette, "Depth");
+                    ui.label(trigger.depth.to_string());
+                    ui.end_row();
                     if let Some(payload) = &trigger.payload {
                         detail_label(ui, &palette, "Payload");
                         ui.label(
@@ -1050,6 +1209,24 @@ fn trigger_detail_ui(ui: &mut Ui, trigger: &RunTrigger, app: &App) {
                 }
             }
         });
+
+    if let RunTrigger::Http(trigger) = trigger
+        && !trigger.headers.is_empty()
+    {
+        egui::CollapsingHeader::new(RichText::new("Headers").strong())
+            .default_open(false)
+            .show(ui, |ui| {
+                let mut text = model::pretty_json(&trigger.headers);
+                ui.add(
+                    egui::TextEdit::multiline(&mut text)
+                        .font(egui::TextStyle::Monospace)
+                        .desired_rows(6)
+                        .desired_width(ui.available_width())
+                        .interactive(false)
+                        .code_editor(),
+                );
+            });
+    }
 
     if let Some(message) = &message
         && !message.payload.as_slice().is_empty()
@@ -1110,6 +1287,7 @@ fn exit_code_label(exit_code: Option<i32>) -> String {
     exit_code.map_or_else(|| "no exit code".to_string(), |code| format!("exit {code}"))
 }
 
+#[cfg(test)]
 fn message_result_label(message_id: Option<uuid::Uuid>) -> String {
     message_id.map_or_else(
         || "message not queued".to_string(),
@@ -1138,9 +1316,277 @@ fn detail_label(ui: &mut Ui, palette: &crate::theme::Palette, text: &str) {
     ui.label(RichText::new(text).size(13.5).color(palette.muted));
 }
 
-pub(crate) fn detail_ui(ui: &mut Ui, run: &TaskRun, app: &App) {
+fn action_duration(action: &RunAction) -> chrono::TimeDelta {
+    action.finished_at - action.started_at
+}
+
+fn action_kind_text(action: &RunAction) -> &'static str {
+    if action.command.is_some() {
+        "command"
+    } else if action.message.is_some() {
+        "message"
+    } else if action.delay.is_some() {
+        "delay"
+    } else if action.task_enabled.is_some() {
+        "task enabled"
+    } else {
+        "action"
+    }
+}
+
+fn action_header_text(action: &RunAction, index: usize) -> String {
+    let mut text = format!(
+        "#{} {} · {}",
+        index + 1,
+        action.id,
+        action_kind_text(action)
+    );
+    if let Some(command) = &action.command {
+        text.push_str(" · ");
+        text.push_str(&command.command_id);
+        let args = command_args_label(&command.args);
+        if !args.is_empty() {
+            text.push(' ');
+            text.push_str(&args);
+        }
+        text.push_str(" · ");
+        text.push_str(&exit_code_label(command.exit_code));
+    } else if let Some(message) = &action.message {
+        text.push_str(" · ");
+        match message.message_id {
+            Some(id) => text.push_str(&format!("message {}", model::short_id(id))),
+            None => text.push_str("message not queued"),
+        }
+    } else if let Some(delay) = &action.delay {
+        text.push_str(" · ");
+        text.push_str(&delay.duration.to_string());
+        if let Some(jitter) = delay.jitter {
+            text.push_str(&format!(" ± {jitter}"));
+        }
+    } else if let Some(task) = &action.task_enabled {
+        text.push_str(" · ");
+        text.push_str(&task.task_id);
+        text.push_str(" → ");
+        text.push_str(if task.enabled { "enabled" } else { "disabled" });
+        if !task.changed {
+            text.push_str(" · already");
+        }
+    }
+    text.push_str(" · ");
+    text.push_str(&model::format_duration(action_duration(action)));
+    text.push_str(" · ");
+    text.push_str(action_status_label(action.status));
+    text
+}
+
+fn message_id_link(ui: &mut Ui, id: uuid::Uuid, actions: &mut RunDetailActions) {
+    if ui
+        .link(RichText::new(id.to_string()).monospace())
+        .on_hover_text("Show in messages")
+        .clicked()
+    {
+        actions.locate_message = Some(id);
+    }
+}
+
+fn bytes_display(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text)
+            if !text
+                .chars()
+                .any(|character| character.is_control() && !character.is_whitespace()) =>
+        {
+            text.to_string()
+        }
+        _ => hodeco_codec::hex::spaced_hex(bytes),
+    }
+}
+
+fn output_block(
+    ui: &mut Ui,
+    palette: &crate::theme::Palette,
+    label: &str,
+    output: Option<&Base64Bytes>,
+    truncated: bool,
+) {
+    ui.add_space(3.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).strong().small());
+        if let Some(bytes) = output
+            && !bytes.as_slice().is_empty()
+            && ui.small_button("Copy").clicked()
+        {
+            ui.ctx().copy_text(bytes_display(bytes.as_slice()));
+        }
+    });
+    match output {
+        Some(bytes) => {
+            let text = bytes_display(bytes.as_slice());
+            if text.is_empty() {
+                ui.label(RichText::new("(empty)").small().color(palette.muted));
+            } else {
+                ui.add(egui::Label::new(RichText::new(text).monospace().small()).wrap());
+            }
+        }
+        None => {
+            ui.label(RichText::new("Not captured").small().color(palette.muted));
+        }
+    }
+    if truncated {
+        ui.label(
+            RichText::new("Output was truncated at the 8 KiB run limit.")
+                .small()
+                .color(palette.amber),
+        );
+    }
+}
+
+fn task_display(app: &App, task_id: &str) -> String {
+    app.tasks
+        .tasks
+        .iter()
+        .find(|info| info.task.id == task_id)
+        .map(|info| format!("{} ({})", info.task.name, task_id))
+        .unwrap_or_else(|| task_id.to_string())
+}
+
+fn run_task_id(app: &App, run_id: uuid::Uuid) -> Option<String> {
+    app.runs
+        .runs
+        .iter()
+        .find(|run| run.id == run_id)
+        .map(|run| run.task_id.clone())
+        .or_else(|| {
+            app.runs
+                .running
+                .iter()
+                .find(|run| run.id == run_id)
+                .map(|run| run.task_id.clone())
+        })
+}
+
+fn action_detail_ui(
+    ui: &mut Ui,
+    run: &TaskRun,
+    action: &RunAction,
+    app: &App,
+    actions: &mut RunDetailActions,
+    index: usize,
+) {
+    let palette = app.palette();
+    egui::Grid::new(("run-action-grid", run.summary.id, index))
+        .num_columns(2)
+        .min_col_width(200.0)
+        .spacing([18.0, 4.0])
+        .show(ui, |ui| {
+            detail_label(ui, &palette, "Started");
+            ui.label(model::format_datetime(action.started_at));
+            ui.end_row();
+            detail_label(ui, &palette, "Finished");
+            ui.label(model::format_datetime(action.finished_at));
+            ui.end_row();
+            detail_label(ui, &palette, "Duration");
+            ui.label(model::format_duration(action_duration(action)));
+            ui.end_row();
+            if let Some(command) = &action.command {
+                detail_label(ui, &palette, "Command");
+                ui.label(RichText::new(&command.command_id).monospace());
+                ui.end_row();
+                detail_label(ui, &palette, "Executable");
+                ui.label(RichText::new(&command.executable).monospace());
+                ui.end_row();
+                detail_label(ui, &palette, "Arguments");
+                let args = command_args_label(&command.args);
+                ui.label(
+                    RichText::new(if args.is_empty() {
+                        "—".to_string()
+                    } else {
+                        args
+                    })
+                    .monospace(),
+                );
+                ui.end_row();
+                detail_label(ui, &palette, "Exit code");
+                ui.label(exit_code_label(command.exit_code));
+                ui.end_row();
+            } else if let Some(message) = &action.message {
+                detail_label(ui, &palette, "Service");
+                ui.label(model::display_service(&app.services, &message.service));
+                ui.end_row();
+                detail_label(ui, &palette, "Service key");
+                ui.label(RichText::new(model::composite_key(&message.service)).monospace());
+                ui.end_row();
+                detail_label(ui, &palette, "TTL");
+                ui.label(
+                    message
+                        .ttl
+                        .map(|ttl| ttl.to_string())
+                        .unwrap_or_else(|| "Service default".to_string()),
+                );
+                ui.end_row();
+                detail_label(ui, &palette, "Payload size");
+                ui.label(format!("{} bytes", message.payload.as_slice().len()));
+                ui.end_row();
+                detail_label(ui, &palette, "Message ID");
+                match message.message_id {
+                    Some(id) => message_id_link(ui, id, actions),
+                    None => {
+                        ui.label(RichText::new("not queued").color(palette.muted));
+                    }
+                }
+                ui.end_row();
+            } else if let Some(delay) = &action.delay {
+                detail_label(ui, &palette, "Configured delay");
+                ui.label(delay.duration.to_string());
+                ui.end_row();
+                detail_label(ui, &palette, "Jitter");
+                ui.label(
+                    delay
+                        .jitter
+                        .map(|jitter| format!("± {jitter}"))
+                        .unwrap_or_else(|| "—".to_string()),
+                );
+                ui.end_row();
+                detail_label(ui, &palette, "Actual wait");
+                ui.label(model::format_duration(action_duration(action)));
+                ui.end_row();
+            } else if let Some(task) = &action.task_enabled {
+                detail_label(ui, &palette, "Task");
+                ui.label(task_display(app, &task.task_id));
+                ui.end_row();
+                detail_label(ui, &palette, "Requested state");
+                ui.label(if task.enabled { "Enabled" } else { "Disabled" });
+                ui.end_row();
+                detail_label(ui, &palette, "Changed");
+                ui.label(if task.changed { "Yes" } else { "No" });
+                ui.end_row();
+            }
+            if let Some(error) = &action.error {
+                detail_label(ui, &palette, "Error");
+                ui.label(RichText::new(error).color(palette.red));
+                ui.end_row();
+            }
+        });
+
+    if let Some(command) = &action.command {
+        output_block(
+            ui,
+            &palette,
+            "stdout",
+            command.stdout.as_ref(),
+            command.output_truncated,
+        );
+    }
+    if let Some(message) = &action.message {
+        output_block(ui, &palette, "Payload", Some(&message.payload), false);
+    }
+}
+
+pub(crate) fn detail_ui(ui: &mut Ui, run: &TaskRun, app: &App) -> RunDetailActions {
     widgets::allow_text_selection(ui);
     let palette = app.palette();
+    let mut actions = RunDetailActions::default();
+
     egui::CollapsingHeader::new(RichText::new("General").strong())
         .default_open(true)
         .show(ui, |ui| {
@@ -1153,7 +1599,7 @@ pub(crate) fn detail_ui(ui: &mut Ui, run: &TaskRun, app: &App) {
                     ui.label(RichText::new(run.summary.id.to_string()).monospace());
                     ui.end_row();
                     detail_label(ui, &palette, "Task");
-                    ui.label(&run.summary.task_id);
+                    ui.label(task_display(app, &run.summary.task_id));
                     ui.end_row();
                     detail_label(ui, &palette, "Outcome");
                     let color = match run.summary.outcome {
@@ -1166,11 +1612,16 @@ pub(crate) fn detail_ui(ui: &mut Ui, run: &TaskRun, app: &App) {
                     detail_label(ui, &palette, "Started");
                     ui.label(model::format_datetime(run.summary.started_at));
                     ui.end_row();
+                    detail_label(ui, &palette, "Duration");
+                    ui.label(model::format_duration(
+                        run.summary.finished_at - run.summary.started_at,
+                    ));
+                    ui.end_row();
                     if let Some(delayed_until) = run.summary.delayed_until {
                         detail_label(ui, &palette, "Delayed until");
                         ui.label(model::format_datetime(delayed_until));
                         ui.end_row();
-                        detail_label(ui, &palette, "Start delay");
+                        detail_label(ui, &palette, "Initial delay");
                         ui.label(model::format_duration(
                             delayed_until - run.summary.started_at,
                         ));
@@ -1179,16 +1630,49 @@ pub(crate) fn detail_ui(ui: &mut Ui, run: &TaskRun, app: &App) {
                     detail_label(ui, &palette, "Finished");
                     ui.label(model::format_datetime(run.summary.finished_at));
                     ui.end_row();
-                    detail_label(ui, &palette, "Chain");
+                    detail_label(ui, &palette, "Actions");
+                    ui.label(format!("{} executed", run.actions.len()));
+                    ui.end_row();
+                    detail_label(ui, &palette, "Next tasks");
                     ui.label(format!(
-                        "{} · depth {}{}",
-                        run.chain.chain_id,
-                        run.chain.depth,
-                        run.chain
-                            .parent_run_id
-                            .map(|parent| format!(" · parent {parent}"))
-                            .unwrap_or_default()
+                        "{} started · {} skipped",
+                        run.next_tasks.len(),
+                        run.skipped_next.len()
                     ));
+                    ui.end_row();
+                });
+        });
+
+    egui::CollapsingHeader::new(RichText::new("Chain").strong())
+        .default_open(false)
+        .show(ui, |ui| {
+            egui::Grid::new("run-detail-chain")
+                .num_columns(2)
+                .min_col_width(200.0)
+                .spacing([18.0, 5.0])
+                .show(ui, |ui| {
+                    detail_label(ui, &palette, "Chain ID");
+                    ui.label(RichText::new(run.chain.chain_id.to_string()).monospace());
+                    ui.end_row();
+                    detail_label(ui, &palette, "Parent run");
+                    match run.chain.parent_run_id {
+                        Some(parent) => {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(parent.to_string()).monospace());
+                                if let Some(task_id) = run_task_id(app, parent)
+                                    && ui.small_button("Show parent run").clicked()
+                                {
+                                    actions.open_run = Some((task_id, parent));
+                                }
+                            });
+                        }
+                        None => {
+                            ui.label(RichText::new("—").color(palette.muted));
+                        }
+                    }
+                    ui.end_row();
+                    detail_label(ui, &palette, "Depth");
+                    ui.label(run.chain.depth.to_string());
                     ui.end_row();
                 });
         });
@@ -1196,112 +1680,132 @@ pub(crate) fn detail_ui(ui: &mut Ui, run: &TaskRun, app: &App) {
     egui::CollapsingHeader::new(RichText::new("Trigger").strong())
         .default_open(true)
         .show(ui, |ui| {
-            trigger_detail_ui(ui, &run.trigger, app);
+            trigger_detail_ui(ui, &run.trigger, app, &mut actions);
         });
 
     egui::CollapsingHeader::new(RichText::new("Actions").strong())
-        .default_open(false)
+        .default_open(true)
         .show(ui, |ui| {
             if run.actions.is_empty() {
                 ui.label(RichText::new("No actions executed.").color(palette.muted));
             }
-            for action in &run.actions {
-                let color = if action.succeeded() {
-                    palette.green
-                } else {
-                    palette.red
-                };
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(&action.id).strong());
-                    ui.label(RichText::new(action_status_label(action.status)).color(color));
-                    if let Some(command) = &action.command {
-                        let args = command_args_label(&command.args);
-                        let mut text = command.command_id.clone();
-                        if !args.is_empty() {
-                            text.push(' ');
-                            text.push_str(&args);
-                        }
-                        text.push_str(" · ");
-                        text.push_str(&exit_code_label(command.exit_code));
-                        ui.add(egui::Label::new(RichText::new(text).small()).wrap());
-                    }
-                    if let Some(message) = &action.message {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(message_result_label(message.message_id)).small(),
-                            )
-                            .wrap(),
-                        );
-                    }
+            for (index, action) in run.actions.iter().enumerate() {
+                egui::CollapsingHeader::new(
+                    RichText::new(action_header_text(action, index)).strong(),
+                )
+                .id_salt(("run-action", run.summary.id, index))
+                .default_open(action.status == ActionOutcome::Failed)
+                .show(ui, |ui| {
+                    action_detail_ui(ui, run, action, app, &mut actions, index);
                 });
-                if let Some(error) = &action.error {
-                    ui.label(RichText::new(error).color(palette.red));
-                }
-                if let Some(command) = &action.command {
-                    if command.stdout.is_none() {
-                        ui.label(
-                            RichText::new("Output: not captured")
-                                .small()
-                                .color(palette.muted),
-                        );
-                    }
-                    if let Some(stdout) = &command.stdout
-                        && !stdout.as_slice().is_empty()
-                    {
-                        ui.label(
-                            RichText::new(output_text("stdout", stdout))
-                                .monospace()
-                                .small(),
-                        );
-                    }
-                    if command.output_truncated {
-                        ui.label(
-                            RichText::new("Output was truncated at the 8 KiB run limit.")
-                                .small()
-                                .color(palette.amber),
-                        );
-                    }
-                }
             }
         });
 
     if let Some(selector) = &run.selector {
         egui::CollapsingHeader::new(RichText::new("Selector").strong())
-            .default_open(false)
+            .default_open(selector.outcome == SelectorOutcome::Error)
             .show(ui, |ui| {
+                egui::Grid::new("run-selector-detail")
+                    .num_columns(2)
+                    .min_col_width(200.0)
+                    .spacing([18.0, 4.0])
+                    .show(ui, |ui| {
+                        detail_label(ui, &palette, "Command");
+                        ui.label(RichText::new(&selector.command_id).monospace());
+                        ui.end_row();
+                        detail_label(ui, &palette, "Executable");
+                        ui.label(RichText::new(&selector.executable).monospace());
+                        ui.end_row();
+                        detail_label(ui, &palette, "Arguments");
+                        let args = command_args_label(&selector.args);
+                        ui.label(
+                            RichText::new(if args.is_empty() {
+                                "—".to_string()
+                            } else {
+                                args
+                            })
+                            .monospace(),
+                        );
+                        ui.end_row();
+                        detail_label(ui, &palette, "Exit code");
+                        ui.label(exit_code_label(selector.exit_code));
+                        ui.end_row();
+                        detail_label(ui, &palette, "Outcome");
+                        ui.label(selector_outcome_label(selector.outcome));
+                        ui.end_row();
+                        if let Some(error) = &selector.error {
+                            detail_label(ui, &palette, "Error");
+                            ui.label(RichText::new(error).color(palette.red));
+                            ui.end_row();
+                        }
+                    });
                 ui.label(
-                    RichText::new(format!(
-                        "{} · {} · {}{}",
-                        selector.command_id,
-                        selector_outcome_label(selector.outcome),
-                        exit_code_label(selector.exit_code),
-                        selector
-                            .error
-                            .as_ref()
-                            .map(|error| format!(" · {error}"))
-                            .unwrap_or_default()
-                    ))
-                    .small(),
+                    RichText::new(
+                        "Exit codes 0–254 select a case; 255 is reserved for selector errors.",
+                    )
+                    .small()
+                    .color(palette.muted),
                 );
             });
     }
-    if !run.next_tasks.is_empty() {
+
+    if !run.next_tasks.is_empty() || !run.skipped_next.is_empty() {
         egui::CollapsingHeader::new(RichText::new("Next tasks").strong())
-            .default_open(false)
+            .default_open(true)
             .show(ui, |ui| {
-                for next in &run.next_tasks {
-                    ui.label(
-                        RichText::new(format!(
-                            "{} · run {} · {}",
-                            next.task_id,
-                            next.run_id,
-                            next.rule.label()
-                        ))
-                        .small(),
-                    );
+                if !run.next_tasks.is_empty() {
+                    ui.label(RichText::new("Started").strong().small());
+                    for next in &run.next_tasks {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(task_display(app, &next.task_id));
+                            let mut detail = next.rule.label().to_string();
+                            if let Some(code) = next.selector_exit_code {
+                                detail.push_str(&format!(" · exit {code}"));
+                            }
+                            ui.label(
+                                RichText::new(format!("· {detail}"))
+                                    .small()
+                                    .color(palette.muted),
+                            );
+                            ui.label(
+                                RichText::new(format!("· run {}", model::short_id(next.run_id)))
+                                    .small()
+                                    .monospace()
+                                    .color(palette.muted),
+                            )
+                            .on_hover_text(next.run_id.to_string());
+                            if ui.small_button("Show run").clicked() {
+                                actions.open_run = Some((next.task_id.clone(), next.run_id));
+                            }
+                        });
+                    }
+                }
+                if !run.skipped_next.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Skipped").strong().small());
+                    for skipped in &run.skipped_next {
+                        let mut detail = skipped.rule.label().to_string();
+                        if let Some(code) = skipped.selector_exit_code {
+                            detail.push_str(&format!(" · exit {code}"));
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(task_display(app, &skipped.task_id));
+                            ui.label(
+                                RichText::new(format!("· {detail}"))
+                                    .small()
+                                    .color(palette.muted),
+                            );
+                            ui.label(
+                                RichText::new(skipped.reason.label())
+                                    .small()
+                                    .color(palette.amber),
+                            );
+                        });
+                    }
                 }
             });
     }
+
     if let Some(error) = &run.error {
         egui::CollapsingHeader::new(RichText::new("Error").strong())
             .default_open(true)
@@ -1330,59 +1834,25 @@ pub(crate) fn detail_ui(ui: &mut Ui, run: &TaskRun, app: &App) {
                     .code_editor(),
             );
         });
+
+    actions
 }
 
-fn output_text(label: &str, bytes: &hodeco_contract::utils::Base64Bytes) -> String {
-    let raw = bytes.as_slice();
-    match std::str::from_utf8(raw) {
-        Ok(text)
-            if !text
-                .chars()
-                .any(|character| character.is_control() && !character.is_whitespace()) =>
-        {
-            format!("{label}: {text}")
-        }
-        _ => format!("{label} (hex): {}", hodeco_codec::hex::spaced_hex(raw)),
-    }
-}
-
-/// Builds a `tasks.runFeed` page request.
+/// Builds a `tasks.runFeed` page request. Callers must check
+/// [`run_page_request_allowed`] first; the bound pairs are then present.
 pub(crate) fn run_feed_params(
     app: &App,
     kind: crate::client::RunPageKind,
-) -> Result<hodeco_contract::api::payloads::TasksRunFeedParams, String> {
-    use hodeco_contract::domain::MessageOrder;
-
+) -> hodeco_contract::api::payloads::TasksRunFeedParams {
     let period_from = (app.runs.period_hours > 0)
         .then(|| Utc::now() - Duration::hours(app.runs.period_hours as i64));
-    let (from, until, order) = match kind {
-        crate::client::RunPageKind::Refresh => (period_from, None, MessageOrder::NewestFirst),
-        crate::client::RunPageKind::Older => {
-            let bounds = app
-                .runs
-                .older_next
-                .as_ref()
-                .ok_or_else(|| "no older run page is available".to_string())?;
-            (
-                bounds.from.or(period_from),
-                bounds.until,
-                MessageOrder::NewestFirst,
-            )
-        }
-        crate::client::RunPageKind::Newer => {
-            let bounds = app
-                .runs
-                .newer_next
-                .as_ref()
-                .ok_or_else(|| "no newer run page is available".to_string())?;
-            (
-                bounds.from.or(period_from),
-                bounds.until,
-                MessageOrder::OldestFirst,
-            )
-        }
-    };
-    Ok(hodeco_contract::api::payloads::TasksRunFeedParams {
+    let (from, until, order) = run_page_bounds(
+        period_from,
+        kind,
+        &app.runs.older_next,
+        &app.runs.newer_next,
+    );
+    hodeco_contract::api::payloads::TasksRunFeedParams {
         task_ids: app.runs.filter_task.iter().cloned().collect(),
         types: app.runs.filter_type.into_iter().collect(),
         outcomes: match app.runs.filter_outcome {
@@ -1394,7 +1864,7 @@ pub(crate) fn run_feed_params(
         order,
         limit: Some(RUN_PAGE_LIMIT),
         ..Default::default()
-    })
+    }
 }
 
 #[cfg(test)]

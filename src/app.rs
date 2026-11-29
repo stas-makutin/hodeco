@@ -1,32 +1,31 @@
 use crate::automation::engine;
 use crate::automation::feed::RunFeed;
-use crate::automation::history::HistoryStore;
 use crate::automation::runtime::TaskRuntime;
 use crate::automation::scheduler;
 use crate::automation::store::{AutomationSnapshot, AutomationStore};
 use crate::config::{ConfigBundle, ConfigStore, ServicesStore, catalog_path};
 use crate::events::{self, Event};
+use crate::history::{MessageHistory, TaskHistory};
 use crate::http;
-use crate::messages::{MessageStore, persist};
+use crate::logging::{error, info, warn};
+use crate::messages::{MessageStore, StoreEvent};
 use crate::services::StatusEvent;
 use crate::services::discovery::DiscoveryRegistry;
 use crate::services::registry::ServiceRegistry;
 use chrono::{DateTime, Utc};
-use hodeco_contract::config::{Config, CorruptPolicy, MessageLogConfig};
+use hodeco_contract::config::Config;
 use hodeco_contract::domain::{ServiceKey, ServiceRef};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::{Semaphore, broadcast};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use tracing::{error, info, warn};
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 const RESTART_DELAY: Duration = Duration::from_millis(100);
-const MESSAGE_LOG_QUEUE: usize = 4096;
 
 pub type AppError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
@@ -45,7 +44,8 @@ pub struct AppState {
     pub services_store: Arc<ServicesStore>,
     pub automation: Arc<AutomationStore>,
     pub runtime: Arc<TaskRuntime>,
-    pub history: Arc<HistoryStore>,
+    pub history: Arc<TaskHistory>,
+    pub message_history: Arc<MessageHistory>,
     pub run_feed: Arc<RunFeed>,
     pub registry: Arc<ServiceRegistry>,
     pub discovery: Arc<DiscoveryRegistry>,
@@ -62,10 +62,13 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Asks the application to restart after giving the current response time
-    /// to flush. The caller decides how to start a new process.
+    /// Requests an in-process restart. After a short delay the run
+    /// cancellation token fires, `app::run` returns `ShutdownReason::Restart`,
+    /// and `service_main` starts the next run in the same process.
     pub fn request_restart(&self) {
-        self.restart_requested.store(true, Ordering::SeqCst);
+        if self.restart_requested.swap(true, Ordering::SeqCst) {
+            return;
+        }
         let cancel = self.cancel.clone();
         tokio::spawn(async move {
             tokio::time::sleep(RESTART_DELAY).await;
@@ -81,8 +84,15 @@ impl AppState {
 struct Gateway {
     state: AppState,
     status_events: broadcast::Receiver<StatusEvent>,
-    writer: persist::LogHandle,
-    writer_task: JoinHandle<()>,
+}
+
+fn emit_message_trim(state: &AppState) {
+    if let Some(trim) = state.message_history.take_trim() {
+        let _ = state.events.send(Event::MessageTrimmed {
+            before: trim.before,
+            store_total: trim.store_total,
+        });
+    }
 }
 
 impl Gateway {
@@ -90,34 +100,54 @@ impl Gateway {
         let Gateway {
             state,
             mut status_events,
-            writer,
-            writer_task,
         } = self;
 
         let mut store_events = state.store.subscribe();
         let mut discovery_events = state.discovery.subscribe();
-        let mut flush = tokio::time::interval(state.config.message_log.auto_persist.as_std());
+        let mut flush = tokio::time::interval(state.config.history.flush_interval.as_std());
         flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         flush.tick().await;
-        let mut last_compact = Instant::now();
 
         loop {
             tokio::select! {
                 _ = cancel.cancelled() => break,
                 _ = flush.tick() => {
-                    if let Err(error) = writer.flush().await {
-                        warn!(error = %error, "unable to flush the message log");
+                    let history = state.message_history.clone();
+                    match tokio::task::spawn_blocking(move || history.expire_pending(Utc::now())).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => warn!(error = %error, "unable to expire pending messages"),
+                        Err(error) => warn!(error = %error, "message history task failed"),
                     }
-                    maybe_compact_messages(&state, &writer, &mut last_compact).await;
+                    let history = state.message_history.clone();
+                    match tokio::task::spawn_blocking(move || history.flush()).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => warn!(error = %error, "unable to flush message history"),
+                        Err(error) => warn!(error = %error, "message history task failed"),
+                    }
+                    let history = state.history.clone();
+                    match tokio::task::spawn_blocking(move || history.flush()).await {
+                        Ok(()) => {}
+                        Err(error) => warn!(error = %error, "task history flush task failed"),
+                    }
+                    emit_message_trim(&state);
                 }
                 event = store_events.recv() => {
                     match event {
                         Ok(event) => {
-                            if let Err(error) = writer.append(event.clone()).await {
-                                warn!(error = %error, "unable to append to the message log");
+                            if !matches!(&event, StoreEvent::Dropped { .. }) {
+                                let history = state.message_history.clone();
+                                let stored = event.clone();
+                                match tokio::task::spawn_blocking(move || history.append(&stored)).await {
+                                    Ok(Ok(())) => {}
+                                    Ok(Err(error)) => warn!(error = %error, "unable to append message history"),
+                                    Err(error) => warn!(error = %error, "message history task failed"),
+                                }
+                                emit_message_trim(&state);
                             }
                             engine::handle_store_event(&state, &event);
-                            let _ = state.events.send(Event::from(event));
+                            if !matches!(&event, StoreEvent::Dropped { .. }) {
+                                let _ = state.events.send(Event::from(event));
+                            }
                         }
                         Err(broadcast::error::RecvError::Lagged(skipped)) => {
                             warn!(skipped, "message event stream lagged; requesting client resync");
@@ -165,45 +195,17 @@ impl Gateway {
             }
         }
 
-        if let Err(error) = writer.shutdown().await {
-            warn!(error = %error, "unable to flush the message log during shutdown");
-        }
-        if let Err(error) = writer_task.await {
-            warn!(error = %error, "message-log writer task failed");
+        let history = state.message_history.clone();
+        match tokio::task::spawn_blocking(move || history.shutdown()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                warn!(error = %error, "unable to flush message history during shutdown");
+            }
+            Err(error) => warn!(error = %error, "message history task failed during shutdown"),
         }
         state.registry.shutdown().await;
         state.discovery.shutdown().await;
-        persist_messages(&state.config.message_log, &state.store).await;
         Ok(())
-    }
-}
-
-async fn maybe_compact_messages(
-    state: &AppState,
-    writer: &persist::LogHandle,
-    last_compact: &mut Instant,
-) {
-    let config = &state.config.message_log;
-    let threshold = (config.max_size.as_bytes() as f64 * config.compaction_factor.max(1.0)) as u64;
-    let by_size = writer.size() > threshold;
-    let by_age = last_compact.elapsed() >= config.compact_interval.as_std();
-    if !by_size && !by_age {
-        return;
-    }
-    match writer
-        .compact(
-            config.file.clone(),
-            Some(config.file_mode),
-            config.on_corrupt,
-            state.store.clone(),
-        )
-        .await
-    {
-        Ok(()) => {
-            *last_compact = Instant::now();
-            info!("message log compacted");
-        }
-        Err(error) => warn!(error = %error, "unable to compact the message log"),
     }
 }
 
@@ -246,47 +248,65 @@ pub async fn run(
     };
     let automation = Arc::new(AutomationStore::new(automation_snapshot, paths));
     let config = Arc::new(config);
-    let store = Arc::new(MessageStore::new(config.message_log.max_size.as_bytes()));
-    let message_log = config.message_log.clone();
-    let load_store = store.clone();
-    tokio::task::spawn_blocking(move || load_message_log(&message_log, &load_store))
-        .await
-        .map_err(|error| -> AppError { Box::new(error) })??;
-    let writer_path = config.message_log.file.clone();
-    let writer_mode = Some(config.message_log.file_mode);
-    let writer_corrupt = config.message_log.on_corrupt;
-    let writer = tokio::task::spawn_blocking(move || {
-        persist::LogWriter::open(&writer_path, writer_mode, writer_corrupt)
+    let store = Arc::new(MessageStore::new(
+        config.history.messages.memory_size.as_bytes(),
+    ));
+    let message_config = config.history.messages.clone();
+    let file_mode = Some(config.history.file_mode);
+    let on_corrupt = config.history.on_corrupt;
+    let message_history = tokio::task::spawn_blocking(move || {
+        MessageHistory::open(&message_config, file_mode, on_corrupt)
     })
     .await
     .map_err(|error| -> AppError { Box::new(error) })?
     .map_err(|error| -> AppError { Box::new(error) })?;
-    let (writer, writer_task) = persist::LogHandle::spawn(writer, MESSAGE_LOG_QUEUE);
+    let message_history = Arc::new(message_history);
 
-    let history = Arc::new(HistoryStore::new(
-        config.task_log.clone(),
-        config.task_log.dir.clone(),
-    ));
-    let task_history: BTreeMap<String, hodeco_contract::domain::TaskHistoryConfig> = automation
-        .snapshot()
-        .tasks
-        .values()
-        .map(|task| (task.id.clone(), task.history.clone()))
-        .collect();
-    let load_history = history.clone();
-    let report = tokio::task::spawn_blocking(move || load_history.load_with_history(&task_history))
-        .await
-        .map_err(|error| -> AppError { Box::new(error) })?
-        .map_err(|error| -> AppError { Box::new(error) })?;
+    let task_history_configs: BTreeMap<String, hodeco_contract::domain::TaskHistoryConfig> =
+        automation
+            .snapshot()
+            .tasks
+            .values()
+            .map(|task| (task.id.clone(), task.history.clone()))
+            .collect();
+    let task_root = config.history.tasks.dir.clone();
+    let task_segment_size = config.history.tasks.segment_size.as_bytes();
+    let task_on_corrupt = config.history.on_corrupt;
+    let (task_history, report, orphans, latest_time) = tokio::task::spawn_blocking(move || {
+        let (history, report) = TaskHistory::open(
+            task_root,
+            task_segment_size,
+            file_mode,
+            task_on_corrupt,
+            &task_history_configs,
+        );
+        let orphans = if report.corrupt.is_empty()
+            || task_on_corrupt == hodeco_contract::config::CorruptPolicy::Ignore
+        {
+            history.cleanup_orphans(&task_history_configs)
+        } else {
+            Vec::new()
+        };
+        let latest_time = history.latest_time();
+        (history, report, orphans, latest_time)
+    })
+    .await
+    .map_err(|error| -> AppError { Box::new(error) })?;
     if report.loaded > 0 {
-        info!(rows = report.loaded, "task history loaded");
+        info!(tasks = report.loaded, "task history loaded");
     }
-    for path in &report.orphans_removed {
-        warn!(path = %path.display(), "removed orphan task history file");
+    for path in orphans {
+        warn!(path = %path.display(), "removed orphan task history directory");
     }
     for (path, error) in &report.corrupt {
-        warn!(path = %path.display(), error = %error, "ignored corrupt task history file");
+        warn!(path = %path.display(), error = %error, "ignored corrupt task history segment");
     }
+    if !report.corrupt.is_empty()
+        && config.history.on_corrupt == hodeco_contract::config::CorruptPolicy::Fail
+    {
+        return Err("task history is corrupt and history.onCorrupt is fail".into());
+    }
+    let history = Arc::new(task_history);
 
     let (events, _) = events::channel();
     let (resync, _) = broadcast::channel(1);
@@ -298,7 +318,7 @@ pub async fn run(
         config.task_engine.max_concurrent_runs,
         &cancel_token,
     ));
-    runtime.seed_history_time(history.latest_time());
+    runtime.seed_history_time(latest_time);
     let ws_limit = if config.http_server.max_connections == 0 {
         Semaphore::MAX_PERMITS
     } else {
@@ -320,6 +340,7 @@ pub async fn run(
         automation,
         runtime,
         history,
+        message_history,
         run_feed,
         registry: registry.clone(),
         discovery: discovery.clone(),
@@ -363,8 +384,6 @@ pub async fn run(
         Gateway {
             state: state.clone(),
             status_events,
-            writer,
-            writer_task,
         }
         .run(gateway_cancel.clone()),
     );
@@ -418,11 +437,16 @@ pub async fn run(
             Err(_) => {
                 warn!("scheduler shutdown timed out");
                 scheduler.abort();
+                let _ = scheduler.await;
             }
         }
     }
 
     state.runtime.wait_for_runs(SHUTDOWN_TIMEOUT).await;
+    let history = state.history.clone();
+    if let Err(error) = tokio::task::spawn_blocking(move || history.shutdown()).await {
+        warn!(error = %error, "task history shutdown task failed");
+    }
 
     if cancel_token.is_cancelled() {
         Ok(if state.restart_requested.load(Ordering::SeqCst) {
@@ -454,110 +478,7 @@ async fn shutdown_task(name: &str, task: &mut JoinHandle<Result<(), AppError>>) 
         Err(_) => {
             warn!("{name} shutdown timed out");
             task.abort();
+            let _ = task.await;
         }
-    }
-}
-
-async fn persist_messages(message_log: &MessageLogConfig, store: &Arc<MessageStore>) {
-    let path = message_log.file.clone();
-    let file_mode = message_log.file_mode;
-    let store = store.clone();
-
-    match tokio::task::spawn_blocking(move || persist::save(&path, &store, Some(file_mode))).await {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => warn!(error = %error, "unable to persist messages"),
-        Err(error) => warn!(error = %error, "message persistence task failed"),
-    }
-}
-
-fn load_message_log(message_log: &MessageLogConfig, store: &MessageStore) -> Result<(), AppError> {
-    match persist::load(&message_log.file) {
-        Ok(None) => Ok(()),
-        Ok(Some(log)) => {
-            let messages = log.entries.len();
-            store.replace_all(log.entries, log.bytes);
-            info!(
-                path = %message_log.file.display(),
-                messages,
-                "message log loaded"
-            );
-            Ok(())
-        }
-        Err(error) => match message_log.on_corrupt {
-            CorruptPolicy::Ignore => {
-                warn!(
-                    path = %message_log.file.display(),
-                    error = %error,
-                    "ignoring corrupt message log"
-                );
-                Ok(())
-            }
-            CorruptPolicy::Fail => Err(Box::new(error)),
-        },
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use hodeco_contract::domain::MessageState;
-    use std::path::Path;
-    use uuid::Uuid;
-
-    struct TestLog(std::path::PathBuf);
-
-    impl TestLog {
-        fn new() -> Self {
-            Self(std::env::temp_dir().join(format!("hodeco-service-{}.hlog", Uuid::new_v4())))
-        }
-    }
-
-    impl Drop for TestLog {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
-
-    fn config(path: &Path) -> Config {
-        Config {
-            message_log: MessageLogConfig {
-                file: path.to_path_buf(),
-                ..MessageLogConfig::default()
-            },
-            ..Config::default()
-        }
-    }
-
-    #[test]
-    fn loads_and_restores_persisted_messages() {
-        let log = TestLog::new();
-        let config = config(&log.0);
-        let source = MessageStore::new(config.message_log.max_size.as_bytes());
-        let key = ServiceKey {
-            protocol: "zwave".to_string(),
-            transport: "serial".to_string(),
-            entry: "COM3".to_string(),
-        };
-        source.register(&key, &[1, 2, 3], MessageState::Incoming);
-        persist::save(&log.0, &source, None).unwrap();
-
-        let store = MessageStore::new(config.message_log.max_size.as_bytes());
-        load_message_log(&config.message_log, &store).unwrap();
-        assert_eq!(store.len(), 1);
-        assert_eq!(store.bytes(), source.bytes());
-    }
-
-    #[test]
-    fn applies_the_configured_corrupt_log_policy() {
-        let log = TestLog::new();
-        std::fs::write(&log.0, b"not a message log").unwrap();
-        let mut config = config(&log.0);
-
-        let store = MessageStore::new(config.message_log.max_size.as_bytes());
-        load_message_log(&config.message_log, &store).unwrap();
-        assert!(store.is_empty());
-
-        config.message_log.on_corrupt = CorruptPolicy::Fail;
-        assert!(load_message_log(&config.message_log, &store).is_err());
     }
 }

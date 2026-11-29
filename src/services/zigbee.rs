@@ -16,6 +16,7 @@ use super::catalog::{
 };
 use super::serial::{Port, PortOpener, SerialSettings};
 use super::{ServiceError, StatusEvent};
+use crate::logging::{debug, error, info, warn};
 use crate::messages::MessageRecorder;
 use hodeco_contract::domain::{
     Message, MessageState, ParamValues, ServiceKey, ServiceState, ServiceStatus, param_duration,
@@ -40,13 +41,11 @@ pub const ASH_SUBSTITUTE: u8 = 0x18;
 pub const ASH_CANCEL: u8 = 0x1a;
 
 pub const ASH_CONTROL_RESPONSE: u8 = 0x80;
-pub const ASH_CONTROL_ASYNC_CALLBACK: u8 = 0x10;
-pub const ASH_CONTROL_SYNC_CALLBACK: u8 = 0x08;
 
 pub const EZSP_FRAME_FORMAT_1: u8 = 0x01;
 pub const EZSP_HEADER_LEN: usize = 5;
 
-pub const SEND_QUEUE_DEPTH: usize = 10;
+const SEND_QUEUE_DEPTH: usize = 10;
 const READ_CHUNK: usize = 4096;
 const DEFAULT_RESET_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_ASH_BUFFER: usize = 2048;
@@ -263,9 +262,7 @@ impl ZigBeeHandle {
         status_events: Option<broadcast::Sender<StatusEvent>>,
     ) -> Result<Self, ServiceError> {
         let settings = ZigBeeSettings::from_params(&params);
-        let mut serial_settings = SerialSettings::from_params(&params)?;
-        serial_settings.read_timeout = None;
-        serial_settings.write_timeout = None;
+        let serial_settings = SerialSettings::from_params(&params)?;
         let (sender, receiver) = mpsc::channel(SEND_QUEUE_DEPTH);
         let (status_tx, status) = watch::channel(ServiceStatus {
             state: ServiceState::Starting,
@@ -396,9 +393,12 @@ async fn run(
     loop {
         update_status(&status, ServiceState::Starting, None, None);
 
+        *version.lock() = None;
         let mut port =
             open_port(&key, &settings, &serial_settings, &opener, &cancel, &status).await;
         let Some(ref mut opened) = port else {
+            purge(&mut receiver, recorder.as_ref());
+            update_status(&status, ServiceState::Stopped, None, None);
             return;
         };
 
@@ -446,7 +446,7 @@ async fn run(
             None,
             Some(result.version.detail()),
         );
-        tracing::info!(
+        info!(
             service = %key.entry,
             version = result.version.protocol,
             stack = format_args!("0x{:04x}", result.version.stack_version),
@@ -488,7 +488,7 @@ async fn run(
                     if let Some(active) = pending.take() {
                         if active.attempts >= settings.max_retries {
                             recorder.update_state(active.id, MessageState::OutgoingFailed);
-                            tracing::warn!(
+                            warn!(
                                 service = %key.entry,
                                 attempts = active.attempts,
                                 "zigbee ASH acknowledgement retries exhausted"
@@ -521,7 +521,7 @@ async fn run(
                                 }
                                 Err(error) => {
                                     recorder.update_state(active.id, MessageState::OutgoingFailed);
-                                    tracing::warn!(service = %key.entry, error = %error, "zigbee ASH retry write failed");
+                                    warn!(service = %key.entry, error = %error, "zigbee ASH retry write failed");
                                     update_status(
                                         &status,
                                         ServiceState::Error,
@@ -602,7 +602,7 @@ async fn run(
                         }
                         Err(error) => {
                             recorder.update_state(outgoing.id, MessageState::OutgoingFailed);
-                            tracing::warn!(service = %key.entry, error = %error, "zigbee ASH write failed");
+                            warn!(service = %key.entry, error = %error, "zigbee ASH write failed");
                             update_status(
                                 &status,
                                 ServiceState::Error,
@@ -619,10 +619,9 @@ async fn run(
         if let Some(pending) = pending.take() {
             recorder.update_state(pending.id, MessageState::OutgoingFailed);
         }
-        *version.lock() = None;
         drop(reader);
         drop(writer);
-        tracing::warn!(service = %key.entry, "reopening the zigbee serial port");
+        warn!(service = %key.entry, "reopening the zigbee serial port");
     }
 }
 
@@ -643,7 +642,7 @@ fn read_result(
             if cancel.is_cancelled() {
                 return ReadOutcome::Stopped;
             }
-            tracing::warn!(service = %key.entry, error = %error, "unable to read from the serial port");
+            warn!(service = %key.entry, error = %error, "unable to read from the serial port");
             update_status(
                 status,
                 ServiceState::Error,
@@ -656,7 +655,7 @@ fn read_result(
             if cancel.is_cancelled() {
                 ReadOutcome::Stopped
             } else {
-                tracing::warn!(service = %key.entry, "serial port reached EOF; reopening");
+                warn!(service = %key.entry, "serial port reached EOF; reopening");
                 ReadOutcome::Reopen
             }
         }
@@ -709,7 +708,7 @@ async fn dispatch_frames(
                     update_status(status, ServiceState::Stopped, None, None);
                     return DispatchOutcome::Stopped;
                 }
-                tracing::warn!(service = %key.entry, error = %error, "zigbee ASH link error");
+                warn!(service = %key.entry, error = %error, "zigbee ASH link error");
                 update_status(
                     status,
                     ServiceState::Error,
@@ -746,7 +745,7 @@ async fn open_port(
         match opened {
             Ok(port) => return Some(port),
             Err(error) => {
-                tracing::warn!(service = %key.entry, error = %error, "unable to open the serial port");
+                warn!(service = %key.entry, error = %error, "unable to open the serial port");
                 update_status(
                     status,
                     ServiceState::Error,
@@ -834,7 +833,7 @@ async fn handle_frame(
         }
         AshFrame::Ack { ack_num, nready } => {
             recorder.register(key, &raw.raw, MessageState::Incoming);
-            tracing::debug!(
+            debug!(
                 service = %key.entry,
                 ack = ack_num,
                 nready,
@@ -844,16 +843,23 @@ async fn handle_frame(
         }
         AshFrame::Nak { ack_num, nready } => {
             recorder.register(key, &raw.raw, MessageState::Incoming);
-            tracing::debug!(
+            debug!(
                 service = %key.entry,
                 ack = ack_num,
                 nready,
                 "zigbee ASH NAK"
             );
+            if pending
+                .as_ref()
+                .is_some_and(|active| ack_num.wrapping_sub(1) & 0x07 != active.frame_num)
+            {
+                // A duplicated or unrelated NAK must not fail the frame that is
+                // currently in flight.
+                debug!(service = %key.entry, ack = ack_num, "ignoring stale ASH NAK");
+                return Ok(FrameOutcome::Continue);
+            }
             if let Some(active) = pending.take() {
-                if active.attempts >= settings.max_retries
-                    || ack_num.wrapping_sub(1) & 0x07 != active.frame_num
-                {
+                if active.attempts >= settings.max_retries {
                     recorder.update_state(active.id, MessageState::OutgoingFailed);
                     return Ok(FrameOutcome::Reopen);
                 }
@@ -878,12 +884,12 @@ async fn handle_frame(
         }
         AshFrame::Rst => {
             recorder.register(key, &raw.raw, MessageState::Incoming);
-            tracing::warn!(service = %key.entry, "zigbee NCP sent ASH RST");
+            warn!(service = %key.entry, "zigbee NCP sent ASH RST");
             return Ok(FrameOutcome::Reopen);
         }
         AshFrame::Rstack { reset_code, .. } => {
             recorder.register(key, &raw.raw, MessageState::Incoming);
-            tracing::warn!(
+            warn!(
                 service = %key.entry,
                 code = reset_code,
                 "zigbee NCP sent ASH RSTACK"
@@ -892,7 +898,7 @@ async fn handle_frame(
         }
         AshFrame::Error { reset_code } => {
             recorder.register(key, &raw.raw, MessageState::Incoming);
-            tracing::error!(
+            error!(
                 service = %key.entry,
                 code = reset_code,
                 "zigbee NCP entered the failed state"
@@ -900,7 +906,7 @@ async fn handle_frame(
             return Ok(FrameOutcome::Reopen);
         }
         AshFrame::Unknown { control } => {
-            tracing::warn!(
+            warn!(
                 service = %key.entry,
                 control = format_args!("0x{control:02x}"),
                 "discarding an unknown ASH frame"
@@ -1031,13 +1037,11 @@ fn wire_to_canonical(format: EzspFrameFormat, wire: &[u8]) -> Option<Vec<u8>> {
 
 /// True when the payload is a complete, valid ASH link frame (not DATA).
 pub fn is_link_frame(payload: &[u8]) -> bool {
-    let mut parser = AshParser::new();
-    parser.feed(payload);
-    let mut frames = Vec::new();
-    while let Some(frame) = parser.next_frame() {
-        frames.push(frame);
+    if payload.last() != Some(&ASH_FLAG) {
+        return false;
     }
-    frames.len() == 1 && frames[0].raw == payload && frames[0].frame.is_link()
+    parse_ash_frame(payload)
+        .is_some_and(|frame| frame.raw.len() == payload.len() && frame.frame.is_link())
 }
 
 fn purge(receiver: &mut mpsc::Receiver<Outgoing>, recorder: &dyn MessageRecorder) {
@@ -1261,7 +1265,7 @@ async fn handshake(
             match &frame.frame {
                 AshFrame::Rstack { reset_code, .. } => {
                     recorder.register(key, &frame.raw, MessageState::Incoming);
-                    tracing::debug!(code = reset_code, "zigbee ASH reset acknowledged");
+                    debug!(code = reset_code, "zigbee ASH reset acknowledged");
                     saw_reset = true;
                 }
                 AshFrame::Rst | AshFrame::Error { .. } => {

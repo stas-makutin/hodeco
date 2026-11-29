@@ -117,9 +117,8 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             "Catalog files",
             "Log",
             "HTTP server",
-            "Message log",
+            "History",
             "Task engine",
-            "Task history log",
         ] {
             if ui.link(title).clicked() {
                 jump_to = Some(title);
@@ -446,83 +445,137 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 });
             });
 
-            section(ui, theme, "Message log", jump_to == Some("Message log"), |ui| {
+            section(ui, theme, "History", jump_to == Some("History"), |ui| {
                 widgets::control_group(ui, "Storage", |ui| {
                     grid(ui, theme, |ui| {
-                        size_row(
+                        duration_row(
                             ui,
                             theme,
-                            "Max size",
-                            &mut draft.message_log.max_size,
-                            config.message_log.max_size,
+                            "Flush interval",
+                            &mut draft.history.flush_interval,
+                            config.history.flush_interval,
+                            &mut changed,
+                        );
+                        note_row(ui, theme, "How often active history segments are synced to disk.");
+                        octal_row(
+                            ui,
+                            theme,
+                            "File mode",
+                            &mut draft.history.file_mode,
+                            config.history.file_mode,
+                            &mut changed,
+                        );
+                        note_row(ui, theme, "Unix permissions for new history segments.");
+                        corrupt_row(
+                            ui,
+                            theme,
+                            "On corrupt",
+                            &mut draft.history.on_corrupt,
+                            config.history.on_corrupt,
+                            &mut changed,
+                            "config-history-corrupt",
+                        );
+                        note_row(ui, theme, "Ignore skips a corrupt segment; Fail refuses startup.");
+                    });
+                });
+                widgets::control_group(ui, "Message history", |ui| {
+                    grid(ui, theme, |ui| {
+                        text_row(
+                            ui,
+                            theme,
+                            "Directory",
+                            &mut draft.history.messages.dir,
+                            config.history.messages.dir.display(),
                             &mut changed,
                         );
                         note_row(
                             ui,
                             theme,
-                            "History is compacted after growing beyond this size times the compaction factor.",
+                            "Segmented message history (.hseg). Legacy messages.log files are not read.",
                         );
-                        text_row(
+                        size_row(
                             ui,
                             theme,
-                            "File",
-                            &mut draft.message_log.file,
-                            config.message_log.file.display(),
+                            "Memory size",
+                            &mut draft.history.messages.memory_size,
+                            config.history.messages.memory_size,
                             &mut changed,
                         );
-                        note_row(ui, theme, "File used to persist message history.");
-                        octal_row(
+                        note_row(
                             ui,
                             theme,
-                            "File mode",
-                            &mut draft.message_log.file_mode,
-                            config.message_log.file_mode,
+                            "In-memory hot store used by messages.list and messages.get.",
+                        );
+                        size_row(
+                            ui,
+                            theme,
+                            "History size",
+                            &mut draft.history.messages.history_size,
+                            config.history.messages.history_size,
                             &mut changed,
                         );
-                        note_row(ui, theme, "Unix permissions for new log files.");
+                        note_row(
+                            ui,
+                            theme,
+                            "Oldest sealed segments are deleted above this size.",
+                        );
+                        size_row(
+                            ui,
+                            theme,
+                            "Segment size",
+                            &mut draft.history.messages.segment_size,
+                            config.history.messages.segment_size,
+                            &mut changed,
+                        );
+                        note_row(ui, theme, "Target size before a new segment is started.");
                         duration_row(
                             ui,
                             theme,
-                            "Flush interval",
-                            &mut draft.message_log.auto_persist,
-                            config.message_log.auto_persist,
+                            "Pending timeout",
+                            &mut draft.history.messages.pending_timeout,
+                            config.history.messages.pending_timeout,
                             &mut changed,
                         );
-                        note_row(ui, theme, "How often buffered message history is written to disk.");
+                        note_row(
+                            ui,
+                            theme,
+                            "Unresolved outgoing messages are recorded as timed out.",
+                        );
                     });
                 });
-                widgets::control_group(ui, "Compaction", |ui| {
+                widgets::control_group(ui, "Task history", |ui| {
                     grid(ui, theme, |ui| {
                         text_row(
                             ui,
                             theme,
-                            "Compaction factor",
-                            &mut draft.message_log.compaction_factor,
-                            config.message_log.compaction_factor.to_string(),
+                            "Directory",
+                            &mut draft.history.tasks.dir,
+                            config.history.tasks.dir.display(),
                             &mut changed,
                         );
-                        note_row(ui, theme, "Compact above maxSize × factor.");
-                        duration_row(
+                        note_row(ui, theme, "One segmented .hseg partition per task.");
+                        size_row(
                             ui,
                             theme,
-                            "Compact interval",
-                            &mut draft.message_log.compact_interval,
-                            config.message_log.compact_interval,
+                            "Segment size",
+                            &mut draft.history.tasks.segment_size,
+                            config.history.tasks.segment_size,
                             &mut changed,
                         );
-                        note_row(ui, theme, "Compact after this age even if the size threshold is not reached.");
-                        corrupt_row(
+                        note_row(
                             ui,
                             theme,
-                            "On corrupt",
-                            &mut draft.message_log.on_corrupt,
-                            config.message_log.on_corrupt,
-                            &mut changed,
-                            "config-message-log-corrupt",
+                            "Target size before a task segment is rotated.",
                         );
-                        note_row(ui, theme, "Ignore replaces a corrupt file; Fail refuses startup.");
                     });
                 });
+                ui.label(
+                    RichText::new(
+                        "Per-task history size and row limits are configured in the task editor.",
+                    )
+                    .size(13.0)
+                    .color(palette(theme).muted),
+                );
             });
 
             section(ui, theme, "Task engine", jump_to == Some("Task engine"), |ui| {
@@ -610,69 +663,6 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 });
             });
 
-            section(ui, theme, "Task history log", jump_to == Some("Task history log"), |ui| {
-                widgets::control_group(ui, "Storage", |ui| {
-                    grid(ui, theme, |ui| {
-                        text_row(
-                            ui,
-                            theme,
-                            "Directory",
-                            &mut draft.task_log.dir,
-                            config.task_log.dir.display(),
-                            &mut changed,
-                        );
-                        note_row(ui, theme, "Directory for per-task history files.");
-                        octal_row(
-                            ui,
-                            theme,
-                            "File mode",
-                            &mut draft.task_log.file_mode,
-                            config.task_log.file_mode,
-                            &mut changed,
-                        );
-                        note_row(ui, theme, "Unix permissions for new history files.");
-                    });
-                });
-                widgets::control_group(ui, "Compaction", |ui| {
-                    grid(ui, theme, |ui| {
-                        text_row(
-                            ui,
-                            theme,
-                            "Compaction factor",
-                            &mut draft.task_log.compaction_factor,
-                            config.task_log.compaction_factor.to_string(),
-                            &mut changed,
-                        );
-                        note_row(ui, theme, "Compact above each task's history maxSize × factor.");
-                        duration_row(
-                            ui,
-                            theme,
-                            "Compact interval",
-                            &mut draft.task_log.compact_interval,
-                            config.task_log.compact_interval,
-                            &mut changed,
-                        );
-                        note_row(ui, theme, "Checked on a task's next run.");
-                        corrupt_row(
-                            ui,
-                            theme,
-                            "On corrupt",
-                            &mut draft.task_log.on_corrupt,
-                            config.task_log.on_corrupt,
-                            &mut changed,
-                            "config-task-log-corrupt",
-                        );
-                        note_row(ui, theme, "Ignore skips a corrupt task file; Fail refuses startup.");
-                    });
-                });
-                ui.label(
-                    RichText::new(
-                        "Per-task history size and row limits are configured in the task editor. These compaction settings apply to every history file.",
-                    )
-                    .size(13.0)
-                    .color(palette(theme).muted),
-                );
-            });
         });
 
     if changed {

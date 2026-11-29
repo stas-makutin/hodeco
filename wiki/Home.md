@@ -82,7 +82,7 @@ The detailed version, including serial-port discovery and troubleshooting, is in
 
 | Piece | What it is |
 | --- | --- |
-| `hodeco` | The gateway: HTTP/WebSocket API, service lifecycle, logging, message store, Z-Wave and ZigBee EZSP serial services. |
+| `hodeco` | The gateway: HTTP/WebSocket API, service lifecycle, logging, message and task history, Z-Wave and ZigBee EZSP serial services. |
 | `hodeco-contract` | The shared contract: wire types, method names, errors, configuration schema, parameter metadata, and the static protocol catalog. No Tokio or transport dependencies, so it also builds for WASM. |
 | `hodeco-schedule` | Shared calendar, solar, repeat, and jitter computation used by the gateway scheduler and the UI preview/demo paths. |
 | `hodeco-ui` | The egui admin and diagnostics frontend. Native and browser/WASM builds from the same code. |
@@ -95,9 +95,9 @@ The detailed version, including serial-port discovery and troubleshooting, is in
   competing for the port.
 - **Talks to the controller** with a configurable baud rate and timeouts,
   automatic reopen attempts, and live service state.
-- **Keeps the history.** Every frame is stored in a bounded, file-backed message
-  log you can page through, filter by time or metadata, and search with masked
-  payload expressions.
+- **Keeps the history.** Every frame is stored in a bounded, segmented message
+  history you can page through, filter by time or metadata, and search with
+  masked payload expressions.
 - **Streams events.** Subscribe to `messages`, `discovery`, `services`, and
   `tasks` over a WebSocket. Slow consumers get a clear `1013` close instead of
   silently falling behind.
@@ -151,7 +151,7 @@ was written.
 
 ## Project status
 
-The project is pre-1.0 (`0.3.4`). The protocol version is independent of the
+The project is pre-1.0 (`0.4.0`). The protocol version is independent of the
 crate version and is currently `1.0`. Z-Wave and ZigBee EZSP over serial are
 supported today. New protocols are added behind the same shared contract, so the
 API shape stays consistent as support grows.

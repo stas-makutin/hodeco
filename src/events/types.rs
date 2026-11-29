@@ -3,36 +3,14 @@ use crate::services::discovery::DiscoveryEvent;
 use hodeco_contract::api::notifications::TaskRunFinishedNotification;
 use hodeco_contract::api::payloads::TaskRunNotification;
 use hodeco_contract::domain::{DiscoveryInfo, Message, ServiceRef, ServiceStatus};
-use serde::{Deserialize, Serialize};
-use std::fmt;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Topic {
     Messages,
     Discovery,
     Services,
     Tasks,
-}
-
-impl Topic {
-    pub const ALL: [Self; 4] = [Self::Messages, Self::Discovery, Self::Services, Self::Tasks];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Messages => "messages",
-            Self::Discovery => "discovery",
-            Self::Services => "services",
-            Self::Tasks => "tasks",
-        }
-    }
-}
-
-impl fmt::Display for Topic {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +20,10 @@ pub enum Event {
     MessageNew(Message),
     MessageDropped {
         message_ids: Vec<Uuid>,
+    },
+    MessageTrimmed {
+        before: chrono::DateTime<chrono::Utc>,
+        store_total: u64,
     },
     MessageStateChanged(Message),
     ServiceStateChanged {
@@ -59,9 +41,10 @@ impl Event {
     pub fn topic(&self) -> Topic {
         match self {
             Self::DiscoveryStarted(_) | Self::DiscoveryFinished(_) => Topic::Discovery,
-            Self::MessageNew(_) | Self::MessageDropped { .. } | Self::MessageStateChanged(_) => {
-                Topic::Messages
-            }
+            Self::MessageNew(_)
+            | Self::MessageDropped { .. }
+            | Self::MessageTrimmed { .. }
+            | Self::MessageStateChanged(_) => Topic::Messages,
             Self::ServiceStateChanged { .. } => Topic::Services,
             Self::TaskRunStarted(_) | Self::TaskRunFinished(_) | Self::TaskRunDropped { .. } => {
                 Topic::Tasks

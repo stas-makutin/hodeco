@@ -71,8 +71,8 @@ Here is what happens:
    (none here), and captures its stdout.
 4. The `notify` action sends the Base64 payload to service `ZW`.
 5. The run finishes with an outcome. It appears in the **Runs** view and in the
-   `tasks.runFeed` feed; if the task enables history, it is also written to the
-   task's history file.
+   `tasks.runFeed` feed; if the task enables history, the same encoded run is
+   also written to the task's history partition.
 
 To try it:
 
@@ -81,7 +81,9 @@ To try it:
 - If you used the UI editors, the changes are already active.
 
 The easiest way to watch what happened is the **Runs** view in the Tasks tab.
-Select a run to see its trigger, actions, and error (if any).
+Select a run to see its trigger, chain, collapsible action details, selector,
+next tasks, and error (if any). Message IDs and message-trigger IDs are links
+into the Messages list.
 
 ## The shape of a task
 
@@ -97,7 +99,6 @@ Select a run to see its trigger, actions, and error (if any).
 | `next` | Which tasks to start after this run, based on the result. |
 | `runTimeout` | Whole-run timeout. Default `5m`; cancellation also kills child processes. |
 | `failFast` | Stop after the first failed action. Default `true`. |
-| `delay`, `jitter` | Optional start delay and deterministic offset. |
 | `maxRunsPerMinute` | Rate limit for starts of this task. Default `60`. |
 | `history` | Opt-in persistent run history. Disabled by default. |
 
@@ -219,7 +220,8 @@ metadata/history.
 
 ## Actions
 
-Actions run sequentially. There are two kinds.
+Actions run sequentially. There are four kinds: command, message, delay, and
+task enabled.
 
 ### Run a command
 
@@ -260,17 +262,53 @@ the escape hatch for payloads that are not generated from a protocol operation.
 `ttl` is optional. Omit it to inherit the service's `outgoingMaxTTL` (10 s by
 default); set it to `0 s` to disable expiry.
 
+### Delay
+
+```yaml
+actions:
+  - id: settle
+    delay: 5s
+    jitter: 30s      # optional
+```
+
+A delay action pauses the run before the next action. It can be placed anywhere
+in the action list, so it also controls spacing between other actions. The wait
+is part of `runTimeout`. Jitter is a positive magnitude in `±jitter` form and
+must not exceed the delay. A task's delay actions must total less than
+`runTimeout`.
+
+When the first action is a delay, the run summary and `taskRunStarted`
+notification still expose `delayedUntil`, so the Runs view shows a **Delayed**
+state until the initial wait ends.
+
+### Enable or disable a task
+
+```yaml
+actions:
+  - id: pause-pump
+    taskEnabled:
+      task: pump
+      enabled: false
+```
+
+This changes the target task's `enabled` flag and saves `tasks.yaml`. It is a
+no-op when the target is already in the requested state. Disabling a task does
+not cancel an already active run. A task may enable or disable itself; only next
+rules reject direct self-targets.
+
 ### Failure and cancellation
 
 - With `failFast: true` (the default), the run stops after the first failed
   action. Skipped actions are not written to history.
 - `runTimeout` cancels the run and its child processes. It covers the whole run,
-  including an optional start delay.
+  including delay actions.
 - `tasks.cancelRun` stops an active run by task and run ID. Cancellation kills a
-  running command process, skips the remaining actions, and prevents its next
-  rules from starting new tasks. Already-started child runs are not cancelled.
-  The run is recorded as `cancelled` with a "cancelled by user" error, which
-  distinguishes it from a `runTimeout` cancellation.
+  running command process, interrupts a delay, skips the remaining actions, and
+  prevents its next rules from starting new tasks. Already-started child runs are
+  not cancelled. The run is recorded as `cancelled` with a "cancelled by user"
+  error, which distinguishes it from a `runTimeout` cancellation.
+- Delay actions do not affect `allSucceeded`, `anyFailed`, or `allFailed`; the
+  other action kinds do.
 
 ## Next rules
 
@@ -309,13 +347,23 @@ Targets are deduplicated per parent run, and only children that actually start
 are recorded in the parent history. `maxChainDepth` and `maxFanOut` bound
 chains; both are set in `taskEngine`.
 
+A task cannot name itself directly in `tasks` or in a `cases` target list.
+Indirect loops through other tasks are allowed, for example `A → B → A`.
+
+Runs record **skippedNext** entries for targets that matched a rule but could
+not start, with one of these reasons: target missing, target disabled, fan-out
+limit, chain-depth limit, target busy, target rate limit, global run limit,
+payload too large, or trigger not found. Unmatched conditions and duplicate
+targets are not recorded; cancellation stops evaluation and does not create
+skipped entries.
+
 ## Runs: the live feed and history
 
 There are two places to see completed runs, and they answer different questions.
 
 | | In-memory run feed | Per-task history |
 | --- | --- | --- |
-| What it is | A bounded buffer of recent completed runs from every task. | An opt-in file per task. |
+| What it is | A bounded buffer of recent completed runs from every task. | An opt-in segmented partition per task. |
 | Survives restart? | No. | Yes. |
 | Default | Always on. | Off. |
 | Limits | 1,000 runs and 4 MiB. | `history.maxRows` and `history.maxSize` per task. |
@@ -324,23 +372,27 @@ There are two places to see completed runs, and they answer different questions.
 
 The feed holds the most recent completed runs up to 1,000 runs and 4 MiB. The
 oldest run is evicted when either limit is exceeded. Feed rows are full run
-records, so `tasks.getRun` can resolve recent detail without reading a history
-file. The feed clears on restart.
+records, so `tasks.getRun` can resolve recent detail without reading the task's
+history partition. The feed clears on restart.
 
 The per-task History view asks `tasks.history` to merge matching feed rows with
 `includeFeed: true`. Duplicate run IDs are returned once, so recent runs appear
-even when the task has no history file. Those feed rows still disappear on
-restart unless the task writes them to a history file.
+even when the task has no history partition. Those feed rows still disappear on
+restart unless the task writes them to history.
 
 Task history is separate and opt-in. Set `history.maxRows` greater than zero to
 enable it; `maxSize` must then be at least 1 KiB. Enabling it from the task
 editor starts with 200 rows / 100 KiB; existing tasks keep their configured
 limits.
 
-When enabled, each task owns a history file under `tasks/`. Runs include trigger
-metadata/payload, executed actions, selector result, started next tasks, chain
-information, and the error. Persistent rows are not retained in service memory;
-reads decode the file on demand. `tasks.purgeHistory` clears the file, removes
+When enabled, each task owns a `.hseg` partition under `history.tasks.dir`
+(`tasks/` by default). Runs include trigger metadata/payload, executed actions,
+selector result, started next tasks, chain information, and the error. Persistent
+rows are not retained in service memory. `tasks.history` reads only the
+`RUN_CORE` summary block for list pages; `tasks.getRun` decodes the full record
+only after finding the run ID. Retention deletes the oldest sealed segments and
+rewrites the boundary segment so `maxRows`/`maxSize` are enforced exactly.
+`tasks.purgeHistory` deletes the partition, removes
 that task's feed rows, resets `maxRuns` counters, and clears the cached last-run
 summary. History rows survive disabling a task.
 
@@ -355,7 +407,7 @@ history is disabled.
 `messages.list`: inclusive `from`, exclusive `until`, `order`, `limit`, and a
 complete `next` bound pair. It has no manual page count.
 
-`tasks.history` reads history files and uses the same paging semantics. It
+`tasks.history` reads history partitions and uses the same paging semantics. It
 supports task, trigger, trigger type, outcome, time, and order filters. With
 `includeFeed: true`, matching rows from the live feed are merged in and
 deduplicated by run ID before paging. The full-page history view sets this flag
@@ -364,10 +416,10 @@ fields rather than filtering a local copy of the file.
 
 `tasks.get` returns one task and its runtime status, including `runningRunId`
 while a run is active. `tasks.getRun` checks the feed first, then the task's
-history file.
+history partition.
 
 Message-trigger detail records the message `state`; direction is derived from
-that state and is not duplicated in run results or history files.
+that state and is not duplicated in run results or history partitions.
 
 ## How runs behave
 
@@ -379,17 +431,18 @@ expected.
   replayed.
 - **Global concurrency cap.** `taskEngine.maxConcurrentRuns` suppresses triggers
   as `taskLimitExceeded`.
-- **Start delay and jitter.** `delay` waits before any action runs. `jitter`
-  adds a deterministic symmetric offset, so a run waits for `delay ± jitter`.
-  Jitter requires a delay and must not exceed it. The maximum combined delay is
-  24 hours.
+- **Delay actions and jitter.** A Delay action pauses the run where it appears.
+  Its optional `jitter` adds a deterministic symmetric offset, so that wait is
+  `delay ± jitter`. Jitter must not exceed the delay. Each delay plus jitter is
+  capped at 24 hours, and all delay actions together must total less than
+  `runTimeout`.
 - **A delayed run is already active.** It holds the task's single-run slot and
   counts toward `maxConcurrentRuns`. Triggers that arrive during the delay are
-  suppressed as `taskBusy`. The delay applies to every start, including manual,
-  API, and task-to-task child runs.
+  suppressed as `taskBusy`. A leading delay applies to every start, including
+  manual, API, and task-to-task child runs.
 - **Time budget.** `delayedUntil` in run summaries and `taskRunStarted`
-  notifications identifies when actions begin. `runTimeout` counts from the
-  run's start, so the wait consumes part of the run budget.
+  notifications identifies when the initial leading delay ends. `runTimeout`
+  counts from the run's start, so the wait consumes part of the run budget.
 - **Disabled tasks.** Disabled tasks cannot be started by `tasks.fire` or HTTP
   hooks. History is preserved. Enabling a task starts fresh from the current
   time.
@@ -400,17 +453,20 @@ expected.
 - **Purge.** `tasks.purgeHistory` deletes a task's run rows without deleting the
   task.
 
-### Start delay and jitter in practice
+### Delay actions and jitter in practice
 
 ```yaml
-delay: 5m
-jitter: 30s
+actions:
+  - id: settle
+    delay: 5m
+    jitter: 30s
 ```
 
-Both fields are optional. With this example, actions start after a deterministic
-delay between 4m30s and 5m30s. The delay is part of the run, so `runTimeout`
-must be greater than `delay + jitter`. The configuration validator and the task
-editor both check the limits.
+`delay` is required in a delay action; `jitter` is optional. With this example,
+the run waits between 4m30s and 5m30s before the next action. The wait
+is part of the run, so the total of all delay actions must be less than
+`runTimeout`. The configuration validator and the task editor both check the
+limits.
 
 ## Managing tasks
 

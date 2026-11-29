@@ -8,11 +8,11 @@ use crate::ui::widgets;
 use egui::{PopupCloseBehavior, RichText, Ui};
 use egui_extras::{Column, TableBuilder};
 use hodeco_contract::domain::{
-    ActionKind, CommandAction, HttpMethod, HttpTrigger, MAX_TASK_LABEL_LEN, MAX_TASK_LABELS,
-    MAX_TASK_START_DELAY, MessageAction, MessageActionPayload, MessageDirection, MessageTrigger,
-    MessageTriggerWhen, NextCondition, NextRule, OneOrMany, OutputMode, PayloadExpr, PayloadLeaf,
-    PayloadOffset, PayloadOp, ScheduleTrigger, ServiceRef, TaskAction, TaskDefinition, TaskInfo,
-    TaskTrigger, TriggerType, validate_task_labels,
+    ActionKind, CommandAction, DelayAction, HttpMethod, HttpTrigger, MAX_ACTION_DELAY,
+    MAX_TASK_LABEL_LEN, MAX_TASK_LABELS, MessageAction, MessageActionPayload, MessageDirection,
+    MessageTrigger, MessageTriggerWhen, NextCondition, NextRule, OneOrMany, OutputMode,
+    PayloadExpr, PayloadLeaf, PayloadOffset, PayloadOp, ScheduleTrigger, ServiceRef, TaskAction,
+    TaskDefinition, TaskEnabledAction, TaskInfo, TaskTrigger, TriggerType, validate_task_labels,
 };
 use hodeco_contract::utils::{Base64Bytes, HumanDuration, Size, id_from_name};
 use serde_json::Value;
@@ -166,7 +166,34 @@ impl TaskSection {
             Self::Triggers => "Triggers",
             Self::Actions => "Actions",
             Self::Next => "Next",
-            Self::Limits => "Limits & History log",
+            Self::Limits => "Limits & History",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct DelayDraft {
+    pub delay: String,
+    pub jitter: String,
+    pub jitter_enabled: bool,
+}
+
+impl DelayDraft {
+    fn new(delay: HumanDuration, jitter: Option<HumanDuration>) -> Self {
+        Self {
+            delay: delay.to_string(),
+            jitter: jitter
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "30s".to_string()),
+            jitter_enabled: jitter.is_some(),
+        }
+    }
+
+    fn default_new() -> Self {
+        Self {
+            delay: "5s".to_string(),
+            jitter: "30s".to_string(),
+            jitter_enabled: false,
         }
     }
 }
@@ -180,10 +207,7 @@ pub(crate) struct TaskEditor {
     pub id_auto: bool,
     pub section: TaskSection,
     pub run_timeout: String,
-    pub delay_enabled: bool,
-    pub delay: String,
-    pub jitter_enabled: bool,
-    pub jitter: String,
+    pub action_delays: Vec<Option<DelayDraft>>,
     pub history_size: String,
     pub history_enabled: bool,
     pub error: Option<String>,
@@ -263,16 +287,14 @@ impl PayloadMode {
 impl TaskEditor {
     pub fn new(task: TaskDefinition, is_new: bool) -> Self {
         let run_timeout = task.run_timeout.to_string();
-        let delay_enabled = task.delay.is_some();
-        let delay = task
-            .delay
-            .map(|value| value.to_string())
-            .unwrap_or_default();
-        let jitter_enabled = task.jitter.is_some();
-        let jitter = task
-            .jitter
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| "30s".to_string());
+        let action_delays = task
+            .actions
+            .iter()
+            .map(|action| match &action.kind {
+                ActionKind::Delay(delay) => Some(DelayDraft::new(delay.delay, delay.jitter)),
+                _ => None,
+            })
+            .collect();
         let history_size = task.history.max_size.to_string();
         let history_enabled = task.history.max_rows > 0;
         let mut draft = task.clone();
@@ -295,10 +317,7 @@ impl TaskEditor {
             id_auto: is_new,
             section: TaskSection::General,
             run_timeout,
-            delay_enabled,
-            delay,
-            jitter_enabled,
-            jitter,
+            action_delays,
             history_size,
             history_enabled,
             error: None,
@@ -367,64 +386,41 @@ impl TaskEditor {
         if task.run_timeout.as_std() < std::time::Duration::from_secs(1) {
             return Err("Run timeout must be at least 1 second.".to_string());
         }
-        task.delay = if self.delay_enabled {
-            Some(
-                parse_optional_duration(&self.delay, "Delay")?
-                    .ok_or_else(|| "Delay must be set when start delay is enabled.".to_string())?,
-            )
-        } else {
-            None
-        };
-        task.jitter = if self.delay_enabled && self.jitter_enabled {
-            if self.jitter.trim().starts_with('-') {
-                return Err(
-                    "Jitter must be a positive magnitude; offsets are applied symmetrically as ±jitter."
-                        .to_string(),
-                );
-            }
-            Some(
-                parse_optional_duration(&self.jitter, "Jitter")?
-                    .ok_or_else(|| "Jitter must be set when jitter is enabled.".to_string())?,
-            )
-        } else {
-            None
-        };
-        if let Some(delay) = task.delay {
-            if delay.as_std() > MAX_TASK_START_DELAY {
-                return Err("Delay must not exceed 24 hours.".to_string());
-            }
-            match task.jitter {
-                Some(jitter) => {
-                    if jitter.as_std() > MAX_TASK_START_DELAY {
-                        return Err("Jitter must not exceed 24 hours.".to_string());
-                    }
-                    if jitter.as_std() > delay.as_std() {
-                        return Err("Jitter must not exceed the delay.".to_string());
-                    }
-                    if delay.as_std() + jitter.as_std() > MAX_TASK_START_DELAY {
-                        return Err("Delay plus jitter must not exceed 24 hours.".to_string());
-                    }
-                    if delay.as_std() + jitter.as_std() >= task.run_timeout.as_std() {
-                        return Err("Delay plus jitter must be less than Run timeout.".to_string());
-                    }
-                }
-                None => {
-                    if delay.as_std() >= task.run_timeout.as_std() {
-                        return Err("Delay must be less than Run timeout.".to_string());
-                    }
-                }
-            }
-        }
-        for action in &mut task.actions {
+        for (index, action) in task.actions.iter_mut().enumerate() {
             action.id = action.id.trim().to_string();
-            if let ActionKind::Command(command) = &mut action.kind {
-                trim_command_args(&mut command.args);
+            match &mut action.kind {
+                ActionKind::Command(command) => trim_command_args(&mut command.args),
+                ActionKind::Delay(delay) => {
+                    if let Some(draft) = self.action_delays.get(index).and_then(Option::as_ref) {
+                        let label = format!("Action {} delay", index + 1);
+                        delay.delay = parse_optional_duration(&draft.delay, &label)?
+                            .ok_or_else(|| format!("{label} must be set."))?;
+                        delay.jitter = if draft.jitter_enabled {
+                            if draft.jitter.trim().starts_with('-') {
+                                return Err(format!(
+                                    "{label}: jitter must be a positive magnitude; offsets are applied symmetrically as ±jitter."
+                                ));
+                            }
+                            Some(
+                                parse_optional_duration(&draft.jitter, &format!("{label} jitter"))?
+                                    .ok_or_else(|| format!("{label} jitter must be set."))?,
+                            )
+                        } else {
+                            None
+                        };
+                    }
+                }
+                ActionKind::TaskEnabled(task_enabled) => {
+                    task_enabled.task = task_enabled.task.trim().to_string();
+                }
+                ActionKind::Message(_) => {}
             }
         }
         for rule in &mut task.next {
             trim_command_args(&mut rule.args);
         }
         let mut action_ids = std::collections::HashSet::new();
+        let mut total_delay = std::time::Duration::ZERO;
         for (index, action) in task.actions.iter().enumerate() {
             let label = format!("Action {}", index + 1);
             if action.id.is_empty() {
@@ -444,8 +440,42 @@ impl TaskEditor {
                         return Err(format!("{label} needs a service."));
                     }
                 }
+                ActionKind::Delay(delay) => {
+                    let duration = delay.delay.as_std();
+                    if duration.is_zero() {
+                        return Err(format!("{label} delay must be greater than 0."));
+                    }
+                    if duration > MAX_ACTION_DELAY {
+                        return Err(format!("{label} delay must not exceed 24 hours."));
+                    }
+                    match delay.jitter {
+                        Some(jitter) => {
+                            let jitter = jitter.as_std();
+                            if jitter.is_zero() {
+                                return Err(format!("{label} jitter must be greater than 0."));
+                            }
+                            if jitter > duration {
+                                return Err(format!("{label} jitter must not exceed the delay."));
+                            }
+                            let combined = duration.saturating_add(jitter);
+                            if combined > MAX_ACTION_DELAY {
+                                return Err(format!(
+                                    "{label} delay plus jitter must not exceed 24 hours."
+                                ));
+                            }
+                            total_delay = total_delay.saturating_add(combined);
+                        }
+                        None => total_delay = total_delay.saturating_add(duration),
+                    }
+                }
+                ActionKind::TaskEnabled(task_enabled) if task_enabled.task.is_empty() => {
+                    return Err(format!("{label} needs a target task."));
+                }
                 _ => {}
             }
+        }
+        if total_delay >= task.run_timeout.as_std() {
+            return Err("Delay actions must total less than Run timeout.".to_string());
         }
         for (index, rule) in task.next.iter().enumerate() {
             let label = format!("Next rule {}", index + 1);
@@ -456,8 +486,18 @@ impl TaskEditor {
                 if !rule.tasks.is_empty() {
                     return Err(format!("{label}: command-result uses cases, not tasks."));
                 }
-            } else if rule.tasks.is_empty() {
-                return Err(format!("{label} needs at least one target task."));
+                for targets in rule.cases.values() {
+                    if targets.iter().any(|target| target == &task.id) {
+                        return Err(format!("{label} cannot target its own task."));
+                    }
+                }
+            } else {
+                if rule.tasks.is_empty() {
+                    return Err(format!("{label} needs at least one target task."));
+                }
+                if rule.tasks.iter().any(|target| target == &task.id) {
+                    return Err(format!("{label} cannot target its own task."));
+                }
             }
         }
         if task
@@ -491,6 +531,18 @@ impl TaskEditor {
             Ok(task) => &task != original,
             Err(_) => true,
         }
+    }
+
+    pub fn sync_action_delays(&mut self) {
+        self.action_delays = self
+            .draft
+            .actions
+            .iter()
+            .map(|action| match &action.kind {
+                ActionKind::Delay(delay) => Some(DelayDraft::new(delay.delay, delay.jitter)),
+                _ => None,
+            })
+            .collect();
     }
 }
 
@@ -994,9 +1046,8 @@ fn list_ui(app: &mut App, ui: &mut Ui) {
 }
 
 fn confirm_delete_dialog(app: &mut App, ui: &mut Ui, task_id: &str) {
-    let detail = format!(
-        "Delete task '{task_id}'? This cannot be undone. The task history file is removed too."
-    );
+    let detail =
+        format!("Delete task '{task_id}'? This cannot be undone. The task history is removed too.");
     match widgets::confirm_modal(
         ui.ctx(),
         app.theme,
@@ -1195,7 +1246,7 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
     }
     if editor.confirm_delete {
         let detail = format!(
-            "Delete task '{}'? This cannot be undone. The task history file is removed too.",
+            "Delete task '{}'? This cannot be undone. The task history is removed too.",
             editor.draft.id
         );
         match widgets::confirm_modal(
@@ -1538,9 +1589,24 @@ fn actions_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
             (reference, label)
         })
         .collect();
+    let all_tasks: Vec<(String, String)> = app
+        .tasks
+        .tasks
+        .iter()
+        .map(|info| {
+            let mut label = info.task.name.clone();
+            if info.task.id == editor.draft.id {
+                label.push_str(" (this task)");
+            }
+            if !info.task.enabled {
+                label.push_str(" (disabled)");
+            }
+            (info.task.id.clone(), label)
+        })
+        .collect();
     ui.label(
         RichText::new(
-            "Actions run sequentially. Command output is captured only when requested; message actions publish through a configured service.",
+            "Actions run sequentially. Delay actions pause before the next action; task actions enable or disable a task. Command output is captured only when requested; message actions publish through a configured service.",
         )
         .small()
         .color(palette.muted),
@@ -1548,8 +1614,18 @@ fn actions_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
     ui.add_space(4.0);
 
     let mut remove = None;
+    let mut move_action = None;
     let mut compose_payload = None;
-    for (index, action) in editor.draft.actions.iter_mut().enumerate() {
+    let action_count = editor.draft.actions.len();
+    let TaskEditor {
+        draft,
+        action_delays,
+        ..
+    } = editor;
+    if action_delays.len() != draft.actions.len() {
+        action_delays.resize_with(draft.actions.len(), || None);
+    }
+    for (index, action) in draft.actions.iter_mut().enumerate() {
         widgets::control_group_fill(ui, &format!("Action {}", index + 1), |ui| {
             ui.horizontal(|ui| {
                 widgets::field_label(ui, app.theme, "ID");
@@ -1558,10 +1634,12 @@ fn actions_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
                 let mut kind = current;
                 egui::ComboBox::from_id_salt(("action-kind", index))
                     .selected_text(action_kind_label(kind))
-                    .width(120.0)
+                    .width(150.0)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut kind, ActionEditKind::Command, "Command");
                         ui.selectable_value(&mut kind, ActionEditKind::Message, "Message");
+                        ui.selectable_value(&mut kind, ActionEditKind::Delay, "Delay");
+                        ui.selectable_value(&mut kind, ActionEditKind::TaskEnabled, "Task enabled");
                     });
                 if kind != current {
                     action.kind = match kind {
@@ -1579,7 +1657,33 @@ fn actions_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
                                 ttl: None,
                             },
                         }),
+                        ActionEditKind::Delay => ActionKind::Delay(DelayAction {
+                            delay: HumanDuration::from_std(std::time::Duration::from_secs(5)),
+                            jitter: None,
+                        }),
+                        ActionEditKind::TaskEnabled => ActionKind::TaskEnabled(TaskEnabledAction {
+                            task: String::new(),
+                            enabled: true,
+                        }),
                     };
+                    if let Some(slot) = action_delays.get_mut(index) {
+                        *slot = match kind {
+                            ActionEditKind::Delay => Some(DelayDraft::default_new()),
+                            _ => None,
+                        };
+                    }
+                }
+                let up = ui
+                    .add_enabled(index > 0, egui::Button::new("Up").small())
+                    .on_hover_text("Move this action earlier");
+                if up.clicked() {
+                    move_action = Some((index, -1));
+                }
+                let down = ui
+                    .add_enabled(index + 1 < action_count, egui::Button::new("Down").small())
+                    .on_hover_text("Move this action later");
+                if down.clicked() {
+                    move_action = Some((index, 1));
                 }
                 if ui.small_button("Remove").clicked() {
                     remove = Some(index);
@@ -1707,19 +1811,120 @@ fn actions_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
                         );
                     }
                 }
+                ActionKind::Delay(delay) => {
+                    if action_delays.get(index).and_then(Option::as_ref).is_none()
+                        && let Some(slot) = action_delays.get_mut(index)
+                    {
+                        *slot = Some(DelayDraft::new(delay.delay, delay.jitter));
+                    }
+                    if let Some(Some(draft)) = action_delays.get_mut(index) {
+                        ui.horizontal(|ui| {
+                            widgets::field_label(ui, app.theme, "Delay");
+                            widgets::duration_editor(
+                                ui,
+                                &mut draft.delay,
+                                std::time::Duration::from_secs(1),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            if ui
+                                .checkbox(&mut draft.jitter_enabled, "Add jitter")
+                                .changed()
+                                && draft.jitter_enabled
+                                && draft.jitter.trim().is_empty()
+                            {
+                                draft.jitter = "30s".to_string();
+                            }
+                            ui.add_enabled_ui(draft.jitter_enabled, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("±").monospace());
+                                    widgets::duration_editor(
+                                        ui,
+                                        &mut draft.jitter,
+                                        std::time::Duration::from_secs(1),
+                                    );
+                                });
+                            });
+                        });
+                        ui.label(
+                            RichText::new(
+                                "The run pauses here before the next action. The wait counts toward Run timeout. Jitter is a positive magnitude; offsets range from −jitter to +jitter.",
+                            )
+                            .small()
+                            .color(palette.muted),
+                        );
+                    }
+                }
+                ActionKind::TaskEnabled(task_enabled) => {
+                    ui.horizontal(|ui| {
+                        widgets::field_label(ui, app.theme, "Task");
+                        let selected_text = all_tasks
+                            .iter()
+                            .find(|(id, _)| id == &task_enabled.task)
+                            .map(|(_, label)| label.clone())
+                            .unwrap_or_else(|| {
+                                if task_enabled.task.is_empty() {
+                                    "Select task".to_string()
+                                } else {
+                                    task_enabled.task.clone()
+                                }
+                            });
+                        let mut choice =
+                            (!task_enabled.task.is_empty()).then(|| task_enabled.task.clone());
+                        widgets::searchable_combo(
+                            ui,
+                            &format!("action-task-{index}"),
+                            selected_text,
+                            240.0,
+                            &mut choice,
+                            widgets::ComboOptions {
+                                any_label: None,
+                                emphasize: &[],
+                            },
+                            &all_tasks,
+                        );
+                        if let Some(id) = choice {
+                            task_enabled.task = id;
+                        }
+                    });
+                    if !task_enabled.task.is_empty()
+                        && !all_tasks.iter().any(|(id, _)| id == &task_enabled.task)
+                    {
+                        ui.label(
+                            RichText::new("Unknown task; choose a catalog entry.")
+                                .small()
+                                .color(palette.red),
+                        );
+                    }
+                    ui.checkbox(&mut task_enabled.enabled, "Enabled");
+                    ui.label(
+                        RichText::new(
+                            "Changes the target task's enabled flag and saves the task catalog. Disabling does not cancel an active run.",
+                        )
+                        .small()
+                        .color(palette.muted),
+                    );
+                }
             }
         });
     }
+    if let Some((index, delta)) = move_action {
+        move_item(&mut draft.actions, index, delta);
+        move_item(action_delays, index, delta);
+    }
     if let Some(index) = remove {
-        editor.draft.actions.remove(index);
+        draft.actions.remove(index);
+        if index < action_delays.len() {
+            action_delays.remove(index);
+        }
     }
     if let Some((action_index, service, payload, ttl)) = compose_payload {
         app.open_task_message_builder(service, action_index, payload, ttl);
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui.button("Add command action").clicked() {
-            let id = next_action_id(&editor.draft.actions);
-            editor.draft.actions.push(TaskAction {
+            let id = next_action_id(&draft.actions);
+            draft.actions.push(TaskAction {
                 id,
                 kind: ActionKind::Command(CommandAction {
                     command: String::new(),
@@ -1727,10 +1932,11 @@ fn actions_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
                     output: OutputMode::Ignore,
                 }),
             });
+            action_delays.push(None);
         }
         if ui.button("Add message action").clicked() {
-            let id = next_action_id(&editor.draft.actions);
-            editor.draft.actions.push(TaskAction {
+            let id = next_action_id(&draft.actions);
+            draft.actions.push(TaskAction {
                 id,
                 kind: ActionKind::Message(MessageAction {
                     message: MessageActionPayload {
@@ -1742,6 +1948,29 @@ fn actions_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
                     },
                 }),
             });
+            action_delays.push(None);
+        }
+        if ui.button("Add delay action").clicked() {
+            let id = next_action_id(&draft.actions);
+            draft.actions.push(TaskAction {
+                id,
+                kind: ActionKind::Delay(DelayAction {
+                    delay: HumanDuration::from_std(std::time::Duration::from_secs(5)),
+                    jitter: None,
+                }),
+            });
+            action_delays.push(Some(DelayDraft::default_new()));
+        }
+        if ui.button("Add task enabled action").clicked() {
+            let id = next_action_id(&draft.actions);
+            draft.actions.push(TaskAction {
+                id,
+                kind: ActionKind::TaskEnabled(TaskEnabledAction {
+                    task: String::new(),
+                    enabled: true,
+                }),
+            });
+            action_delays.push(None);
         }
     });
 }
@@ -1750,12 +1979,16 @@ fn actions_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
 enum ActionEditKind {
     Command,
     Message,
+    Delay,
+    TaskEnabled,
 }
 
 fn action_edit_kind(kind: &ActionKind) -> ActionEditKind {
     match kind {
         ActionKind::Command(_) => ActionEditKind::Command,
         ActionKind::Message(_) => ActionEditKind::Message,
+        ActionKind::Delay(_) => ActionEditKind::Delay,
+        ActionKind::TaskEnabled(_) => ActionEditKind::TaskEnabled,
     }
 }
 
@@ -1763,6 +1996,27 @@ fn action_kind_label(kind: ActionEditKind) -> &'static str {
     match kind {
         ActionEditKind::Command => "Command",
         ActionEditKind::Message => "Message",
+        ActionEditKind::Delay => "Delay",
+        ActionEditKind::TaskEnabled => "Task enabled",
+    }
+}
+
+fn move_item<T>(items: &mut [T], index: usize, delta: isize) {
+    let Some(target) = index.checked_add_signed(delta) else {
+        return;
+    };
+    if target < items.len() {
+        items.swap(index, target);
+    }
+}
+
+fn remove_target(value: &mut OneOrMany<String>, id: &str) {
+    match value {
+        OneOrMany::One(target) if target.as_str() == id => {
+            *value = OneOrMany::Many(Vec::new());
+        }
+        OneOrMany::Many(targets) => targets.retain(|target| target != id),
+        _ => {}
     }
 }
 
@@ -1801,10 +2055,12 @@ fn command_args_editor(ui: &mut Ui, args: &mut Vec<String>, add_label: &str) {
 
 fn next_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
     let palette = app.palette();
+    let self_id = editor.draft.id.clone();
     let targets: Vec<(String, String, bool)> = app
         .tasks
         .tasks
         .iter()
+        .filter(|info| info.task.id != self_id)
         .map(|info| {
             (
                 info.task.id.clone(),
@@ -1821,7 +2077,7 @@ fn next_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
         .collect();
     ui.label(
         RichText::new(
-            "Next rules start other tasks after this run. Rules evaluate in order; command-result selects targets by exit code 0–254.",
+            "Next rules start other tasks after this run. Rules evaluate in order; command-result selects targets by exit code 0–254. A task cannot target itself directly; indirect loops through other tasks are allowed.",
         )
         .small()
         .color(palette.muted),
@@ -1829,6 +2085,8 @@ fn next_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
     ui.add_space(4.0);
 
     let mut remove_rule = None;
+    let mut move_rule = None;
+    let rule_count = editor.draft.next.len();
     for (index, rule) in editor.draft.next.iter_mut().enumerate() {
         widgets::control_group_fill(ui, &format!("Rule {}", index + 1), |ui| {
             let mut selector_width = None;
@@ -1852,6 +2110,18 @@ fn next_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
                         rule.args.clear();
                         rule.cases.clear();
                     }
+                }
+                let up = ui
+                    .add_enabled(index > 0, egui::Button::new("Up").small())
+                    .on_hover_text("Move this rule earlier");
+                if up.clicked() {
+                    move_rule = Some((index, -1));
+                }
+                let down = ui
+                    .add_enabled(index + 1 < rule_count, egui::Button::new("Down").small())
+                    .on_hover_text("Move this rule later");
+                if down.clicked() {
+                    move_rule = Some((index, 1));
                 }
                 let remove = ui.small_button("Remove");
                 if remove.clicked() {
@@ -1977,7 +2247,35 @@ fn next_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
                     );
                 }
             }
+            let self_target = if rule.when == NextCondition::CommandResult {
+                rule.cases
+                    .values()
+                    .any(|targets| targets.iter().any(|target| target == &self_id))
+            } else {
+                rule.tasks.iter().any(|target| target == &self_id)
+            };
+            if self_target {
+                ui.label(
+                    RichText::new(
+                        "This rule targets its own task. Direct self-targets are not allowed.",
+                    )
+                    .small()
+                    .color(palette.amber),
+                );
+                if ui.small_button("Remove self target").clicked() {
+                    if rule.when == NextCondition::CommandResult {
+                        for targets in rule.cases.values_mut() {
+                            remove_target(targets, &self_id);
+                        }
+                    } else {
+                        remove_target(&mut rule.tasks, &self_id);
+                    }
+                }
+            }
         });
+    }
+    if let Some((index, delta)) = move_rule {
+        move_item(&mut editor.draft.next, index, delta);
     }
     if let Some(index) = remove_rule {
         editor.draft.next.remove(index);
@@ -2792,7 +3090,7 @@ fn limits_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
 
             widgets::field_label(ui, app.theme, "Run timeout");
             widgets::field_with_note(ui, app.theme,
-                "Maximum total run time, including start delay; child processes are cancelled.",
+                "Maximum total run time, including delay actions; child processes are cancelled.",
                 |ui| {
                     widgets::duration_editor(
                         ui,
@@ -2818,74 +3116,10 @@ fn limits_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
     });
 
     ui.add_space(4.0);
-    widgets::control_group_fill(ui, "Start delay", |ui| {
-        let delay_toggle = ui.checkbox(&mut editor.delay_enabled, "Enable start delay");
-        if delay_toggle.changed() && editor.delay_enabled && editor.delay.trim().is_empty() {
-            editor.delay = "1m".to_string();
-        }
-        ui.label(
-            RichText::new(
-                "Wait before actions run. Applies to every start, including manual and child-task runs; the wait is included in Run timeout.",
-            )
-            .small()
-            .color(palette.muted),
-        );
-        if editor.delay_enabled {
-            ui.add_space(4.0);
-            egui::Grid::new("task-start-delay-grid")
-                .num_columns(2)
-                .spacing([18.0, 4.0])
-                .show(ui, |ui| {
-                    widgets::field_label(ui, app.theme, "Delay");
-                    widgets::field_with_note(
-                        ui,
-                        app.theme,
-                        "The delay is reduced or extended by the jitter.",
-                        |ui| {
-                            widgets::duration_editor(
-                                ui,
-                                &mut editor.delay,
-                                std::time::Duration::from_secs(1),
-                            );
-                        },
-                    );
-                    ui.end_row();
-                });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let jitter_toggle = ui.checkbox(&mut editor.jitter_enabled, "Add jitter");
-                if jitter_toggle.changed()
-                    && editor.jitter_enabled
-                    && editor.jitter.trim().is_empty()
-                {
-                    editor.jitter = "30s".to_string();
-                }
-                ui.add_enabled_ui(editor.jitter_enabled, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("±").monospace());
-                        widgets::duration_editor(
-                            ui,
-                            &mut editor.jitter,
-                            std::time::Duration::from_secs(1),
-                        );
-                    });
-                });
-            });
-            ui.label(
-                RichText::new(
-                    "Positive magnitude; offsets range from −jitter to +jitter. Must not exceed the delay.",
-                )
-                .small()
-                .color(palette.muted),
-            );
-        }
-    });
-
-    ui.add_space(4.0);
-    widgets::control_group_fill(ui, "History log", |ui| {
+    widgets::control_group_fill(ui, "History", |ui| {
         if ui
-            .checkbox(&mut keep_history, "Enable history log")
-            .on_hover_text("Save completed runs to a per-task history file")
+            .checkbox(&mut keep_history, "Enable history")
+            .on_hover_text("Save completed runs to task history")
             .changed()
         {
             editor.history_enabled = keep_history;
@@ -2915,7 +3149,7 @@ fn limits_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
                         widgets::field_with_note(
                             ui,
                             app.theme,
-                            "History file size threshold; compaction uses the shared factor and interval.",
+                            "History size threshold; older runs are dropped once storage exceeds it.",
                             |ui| {
                                 size_editor(ui, &mut editor.history_size, 1024);
                             },
@@ -2957,17 +3191,13 @@ fn limits_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
     ui.horizontal(|ui| {
         if ui
             .button("Reset limits to defaults")
-            .on_hover_text("Fail fast on, 5m timeout, no delay, 60 runs/minute, history off")
+            .on_hover_text("Fail fast on, 5m timeout, 60 runs/minute, history off")
             .clicked()
         {
             let defaults = TaskDefinition::default();
             editor.draft.fail_fast = defaults.fail_fast;
             editor.draft.max_runs_per_minute = defaults.max_runs_per_minute;
             editor.run_timeout = defaults.run_timeout.to_string();
-            editor.delay_enabled = false;
-            editor.delay.clear();
-            editor.jitter_enabled = false;
-            editor.jitter = "30s".to_string();
             editor.history_size = defaults.history.max_size.to_string();
             editor.history_enabled = defaults.history.max_rows > 0;
             editor.draft.history = defaults.history;
@@ -3190,7 +3420,6 @@ fn run_now_dialog(app: &mut App, ui: &mut Ui, task_id: &str, slot: &mut Option<R
             Ok(payload) => {
                 dialog.sending = true;
                 app.fire_task_with_payload(task_id, payload);
-                close = true;
             }
             Err(error) => dialog.error = Some(error),
         }
@@ -3509,7 +3738,7 @@ mod tests {
     }
 
     #[test]
-    fn task_editor_validates_start_delay_and_jitter() {
+    fn task_editor_validates_delay_actions() {
         let mut editor = TaskEditor::new(
             TaskDefinition {
                 name: "Delayed".to_string(),
@@ -3518,17 +3747,25 @@ mod tests {
             true,
         );
         editor.run_timeout = "10m".to_string();
-        editor.delay_enabled = true;
-        editor.delay = "5m".to_string();
-        editor.jitter_enabled = true;
-        editor.jitter = "30s".to_string();
+        editor.draft.actions.push(TaskAction {
+            id: "wait".to_string(),
+            kind: ActionKind::Delay(DelayAction {
+                delay: HumanDuration::from_std(std::time::Duration::from_secs(300)),
+                jitter: Some(HumanDuration::from_std(std::time::Duration::from_secs(30))),
+            }),
+        });
+        editor.action_delays.push(Some(DelayDraft {
+            delay: "5m".to_string(),
+            jitter: "30s".to_string(),
+            jitter_enabled: true,
+        }));
         let task = editor.build().unwrap();
+        let ActionKind::Delay(delay) = &task.actions[0].kind else {
+            panic!("delay action expected");
+        };
+        assert_eq!(delay.delay.as_std(), std::time::Duration::from_secs(300));
         assert_eq!(
-            task.delay.unwrap().as_std(),
-            std::time::Duration::from_secs(300)
-        );
-        assert_eq!(
-            task.jitter.unwrap().as_std(),
+            delay.jitter.unwrap().as_std(),
             std::time::Duration::from_secs(30)
         );
 
@@ -3536,22 +3773,42 @@ mod tests {
         assert!(editor.build().is_err());
 
         editor.run_timeout = "10m".to_string();
-        editor.delay.clear();
+        editor.action_delays[0].as_mut().unwrap().delay = "10m".to_string();
         assert!(editor.build().is_err());
 
-        editor.delay = "5m".to_string();
-        editor.jitter = "6m".to_string();
+        editor.action_delays[0].as_mut().unwrap().delay = "5m".to_string();
+        editor.action_delays[0].as_mut().unwrap().jitter = "6m".to_string();
         assert!(editor.build().is_err());
 
-        editor.jitter = "-30s".to_string();
+        editor.action_delays[0].as_mut().unwrap().jitter = "-30s".to_string();
         let error = editor.build().unwrap_err();
         assert!(error.contains("positive magnitude"), "{error}");
 
-        editor.delay_enabled = false;
-        editor.jitter_enabled = false;
+        editor.action_delays[0].as_mut().unwrap().jitter_enabled = false;
         let task = editor.build().unwrap();
-        assert_eq!(task.delay, None);
-        assert_eq!(task.jitter, None);
+        let ActionKind::Delay(delay) = &task.actions[0].kind else {
+            panic!("delay action expected");
+        };
+        assert_eq!(delay.jitter, None);
+    }
+
+    #[test]
+    fn task_editor_rejects_direct_self_targets() {
+        let editor = TaskEditor::new(
+            TaskDefinition {
+                id: "evening".to_string(),
+                name: "Evening".to_string(),
+                next: vec![NextRule {
+                    when: NextCondition::AllSucceeded,
+                    tasks: OneOrMany::One("evening".to_string()),
+                    ..NextRule::default()
+                }],
+                ..TaskDefinition::default()
+            },
+            false,
+        );
+        let error = editor.build().unwrap_err();
+        assert!(error.contains("cannot target its own task"), "{error}");
     }
 
     #[test]

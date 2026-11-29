@@ -98,7 +98,7 @@ application-level files, not part of `site/`.
 The backend's default static directory is `<exe_dir>\site` on Windows and
 `/usr/share/hodeco/site` on Linux. The Windows archive therefore works with the
 defaults. Linux archives include a `config.yaml` that sets the working
-directory, logs, message log, and static directory relative to the extracted
+directory, logs, message history, and static directory relative to the extracted
 folder. Run from that folder with `--config config.yaml`.
 
 ## Packages
@@ -167,20 +167,21 @@ running. `/etc/hodeco/config.yaml` is preserved, so local edits survive.
 archive to a new directory, and copy over the files you want to keep:
 
 - `config.yaml` and the four catalogs;
-- `messages.log`;
-- the `tasks/` history directory, if you use task history.
+- the message history directory (`messages/` by default);
+- the task history directory (`tasks/` by default).
 
 Then start the new binary with the same `--config` path. If the config uses
 relative paths, keep the same directory layout, or switch to absolute paths
 before moving.
 
-**From 0.1.x:** archive or delete the old message log before upgrading; see
-[Persistence](Persistence). Protocol compatibility is tracked separately through
-`server.info.protocolVersion`, currently `1.0`.
+**From 0.3.x or older:** replace `messageLog` and `taskLog` with the `history`
+section. Old `messages.log` and `*.tlog` files are not migrated or read; keep
+them only for reference. See [Persistence](Persistence). Protocol compatibility
+is tracked separately through `server.info.protocolVersion`, currently `1.0`.
 
 ## Portable archive notes
 
-The generated `log/` directory and `messages.log` live next to the binary when
+The generated `log/` directory and message history directory live next to the binary when
 using the Linux portable config. The portable `config.yaml` uses relative paths
 and is meant for foreground runs from the extracted directory.
 
@@ -199,7 +200,7 @@ sudo hodeco start
 
 The installer uses the current executable path in the unit, so install from the
 location where the binary should remain. The service account must be able to
-traverse and write the configured working, log, and message-log paths.
+traverse and write the configured working, log, and message-history paths.
 
 ## Verifying downloads
 
@@ -219,7 +220,7 @@ Get-FileHash .\hodeco-<version>-windows-x86_64.zip -Algorithm SHA256
 
 Release tags are `v<version>` and must match both workspace versions
 (`Cargo.toml` and `hodeco-ui/Cargo.toml`). Pre-release tags such as
-`v0.3.4-rc.1` are marked as pre-releases on GitHub. The GitHub release notes are
+`v0.4.0-rc.1` are marked as pre-releases on GitHub. The GitHub release notes are
 the `CHANGELOG.md` section for the tag version. Protocol compatibility is
 tracked separately through `server.info.protocolVersion`, currently `1.0`.
 

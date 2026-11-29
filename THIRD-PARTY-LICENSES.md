@@ -7,7 +7,7 @@ attribution notices of the third-party crates included in the build.
 
 ## Overview
 
-- MIT License (173)
+- MIT License (164)
 - Apache License 2.0 (4)
 - BSD 3-Clause "New" or "Revised" License (1)
 - Mozilla Public License 2.0 (1)
@@ -720,7 +720,6 @@ Used by:
 - bitflags 2.13.2 ([source](https://github.com/bitflags/bitflags))
 - log 0.4.35 ([source](https://github.com/rust-lang/log))
 - num-traits 0.2.19 ([source](https://github.com/rust-num/num-traits))
-- regex-automata 0.4.18 ([source](https://github.com/rust-lang/regex))
 - regex-syntax 0.8.11 ([source](https://github.com/rust-lang/regex))
 
 ```
@@ -1159,7 +1158,6 @@ Used by:
 - lock_api 0.4.14 ([source](https://github.com/Amanieu/parking_lot))
 - parking_lot 0.12.5 ([source](https://github.com/Amanieu/parking_lot))
 - parking_lot_core 0.9.12 ([source](https://github.com/Amanieu/parking_lot))
-- thread_local 1.1.10 ([source](https://github.com/Amanieu/thread_local-rs))
 
 ```
 Copyright (c) 2016 The Rust Project Developers
@@ -1917,64 +1915,6 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- sharded-slab 0.1.7 ([source](https://github.com/hawkw/sharded-slab))
-
-```
-Copyright (c) 2019 Eliza Weisman
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-
-```
-
-### MIT License
-
-Used by:
-
-- matchers 0.2.0 ([source](https://github.com/hawkw/matchers))
-
-```
-Copyright (c) 2019 Eliza Weisman
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-```
-
-### MIT License
-
-Used by:
-
 - bumpalo 3.20.3 ([source](https://github.com/fitzgen/bumpalo))
 
 ```
@@ -2045,10 +1985,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- tracing-attributes 0.1.31 ([source](https://github.com/tokio-rs/tracing))
 - tracing-core 0.1.36 ([source](https://github.com/tokio-rs/tracing))
-- tracing-log 0.2.0 ([source](https://github.com/tokio-rs/tracing))
-- tracing-subscriber 0.3.23 ([source](https://github.com/tokio-rs/tracing))
 - tracing 0.1.44 ([source](https://github.com/tokio-rs/tracing))
 
 ```
@@ -2821,7 +2758,7 @@ SOFTWARE.
 
 Used by:
 
-- hodeco 0.3.4
+- hodeco 0.4.0
 
 ```
 MIT License
@@ -2852,9 +2789,9 @@ SOFTWARE.
 
 Used by:
 
-- hodeco-codec 0.3.4
-- hodeco-contract 0.3.4
-- hodeco-schedule 0.3.4
+- hodeco-codec 0.4.0
+- hodeco-contract 0.4.0
+- hodeco-schedule 0.4.0
 - chrono-tz 0.10.4 ([source](https://github.com/chronotope/chrono-tz))
 - chrono 0.4.45 ([source](https://github.com/chronotope/chrono))
 - windows-core 0.58.0 ([source](https://github.com/microsoft/windows-rs))
@@ -3063,7 +3000,6 @@ Used by:
 - atomic-waker 1.1.2 ([source](https://github.com/smol-rs/atomic-waker))
 - fastrand 2.5.0 ([source](https://github.com/smol-rs/fastrand))
 - itoa 1.0.19 ([source](https://github.com/dtolnay/itoa))
-- lazy_static 1.5.1 ([source](https://github.com/rust-lang-nursery/lazy-static.rs))
 - linux-raw-sys 0.12.1 ([source](https://github.com/sunfishcode/linux-raw-sys))
 - once_cell 1.21.4 ([source](https://github.com/matklad/once_cell))
 - pin-project-lite 0.2.17 ([source](https://github.com/taiki-e/pin-project-lite))
@@ -3481,38 +3417,6 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-```
-
-### MIT License
-
-Used by:
-
-- nu-ansi-term 0.50.3 ([source](https://github.com/nushell/nu-ansi-term))
-
-```
-The MIT License (MIT)
-
-Copyright (c) 2014 Benjamin Sago
-Copyright (c) 2021-2022 The Nushell Project Developers
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 
 ```
 

@@ -1,18 +1,17 @@
 use super::ServiceError;
 use super::catalog::{
     SERIAL_PARAM_BAUD_RATE, SERIAL_PARAM_DATA_BITS, SERIAL_PARAM_FLOW_CONTROL, SERIAL_PARAM_PARITY,
-    SERIAL_PARAM_READ_TIMEOUT, SERIAL_PARAM_STOP_BITS, SERIAL_PARAM_WRITE_TIMEOUT,
+    SERIAL_PARAM_STOP_BITS,
 };
-use hodeco_contract::domain::{ParamError, ParamValues, param_duration, param_str, param_u64};
+use hodeco_contract::domain::{ParamError, ParamValues, param_str, param_u64};
 use serde_json::json;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
-use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_serial::{DataBits, FlowControl, Parity, SerialPortBuilderExt, StopBits};
 
-pub const DEFAULT_BAUD_RATE: u32 = 115_200;
+const DEFAULT_BAUD_RATE: u32 = 115_200;
 
 pub trait AsyncReadWrite: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T> AsyncReadWrite for T where T: AsyncRead + AsyncWrite + Send + Unpin {}
@@ -26,8 +25,6 @@ pub struct SerialSettings {
     pub parity: Parity,
     pub stop_bits: StopBits,
     pub flow_control: FlowControl,
-    pub read_timeout: Option<Duration>,
-    pub write_timeout: Option<Duration>,
 }
 
 impl Default for SerialSettings {
@@ -38,8 +35,6 @@ impl Default for SerialSettings {
             parity: Parity::None,
             stop_bits: StopBits::One,
             flow_control: FlowControl::None,
-            read_timeout: None,
-            write_timeout: None,
         }
     }
 }
@@ -93,10 +88,6 @@ impl SerialSettings {
             parity,
             stop_bits,
             flow_control,
-            read_timeout: param_duration(params, SERIAL_PARAM_READ_TIMEOUT)
-                .filter(|timeout| !timeout.is_zero()),
-            write_timeout: param_duration(params, SERIAL_PARAM_WRITE_TIMEOUT)
-                .filter(|timeout| !timeout.is_zero()),
         })
     }
 }
@@ -112,26 +103,20 @@ fn invalid_param(name: &str, value: serde_json::Value) -> ServiceError {
 pub struct PortDescriptor {
     pub name: String,
     pub product: Option<String>,
-    pub manufacturer: Option<String>,
-    pub serial_number: Option<String>,
 }
 
-pub fn available_ports() -> io::Result<Vec<PortDescriptor>> {
+fn available_ports() -> io::Result<Vec<PortDescriptor>> {
     let ports = tokio_serial::available_ports().map_err(io::Error::other)?;
     Ok(ports
         .into_iter()
         .map(|port| {
-            let (product, manufacturer, serial_number) = match port.port_type {
-                tokio_serial::SerialPortType::UsbPort(info) => {
-                    (info.product, info.manufacturer, info.serial_number)
-                }
-                _ => (None, None, None),
+            let product = match port.port_type {
+                tokio_serial::SerialPortType::UsbPort(info) => info.product,
+                _ => None,
             };
             PortDescriptor {
                 name: port.port_name,
                 product,
-                manufacturer,
-                serial_number,
             }
         })
         .collect())
@@ -179,15 +164,11 @@ pub fn open_serial(
     entry: &str,
     settings: &SerialSettings,
 ) -> io::Result<tokio_serial::SerialStream> {
-    let mut builder = tokio_serial::new(entry, settings.baud_rate)
+    let builder = tokio_serial::new(entry, settings.baud_rate)
         .data_bits(settings.data_bits)
         .parity(settings.parity)
         .stop_bits(settings.stop_bits)
         .flow_control(settings.flow_control);
-
-    if let Some(timeout) = settings.read_timeout {
-        builder = builder.timeout(timeout);
-    }
 
     builder.open_native_async().map_err(io::Error::other)
 }
@@ -204,8 +185,6 @@ mod tests {
         assert_eq!(settings.parity, Parity::None);
         assert_eq!(settings.stop_bits, StopBits::One);
         assert_eq!(settings.flow_control, FlowControl::None);
-        assert!(settings.read_timeout.is_none());
-        assert!(settings.write_timeout.is_none());
     }
 
     #[test]
@@ -216,7 +195,6 @@ mod tests {
             ("parity".to_string(), json!("even")),
             ("stopBits".to_string(), json!("2")),
             ("flowControl".to_string(), json!("software")),
-            ("readTimeout".to_string(), json!("250 ms")),
         ]);
         let settings = SerialSettings::from_params(&params).unwrap();
         assert_eq!(settings.baud_rate, 57_600);
@@ -224,7 +202,6 @@ mod tests {
         assert_eq!(settings.parity, Parity::Even);
         assert_eq!(settings.stop_bits, StopBits::Two);
         assert_eq!(settings.flow_control, FlowControl::Software);
-        assert_eq!(settings.read_timeout, Some(Duration::from_millis(250)));
     }
 
     #[test]

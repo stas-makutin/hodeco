@@ -52,7 +52,7 @@ the same devices to the UI, your scripts, and your automation. One service entry
 per controller; every client sees the same state and history.
 
 **It keeps a real message history.** Incoming and outgoing frames are stored in
-a bounded, file-backed log. You can page through it, filter by time, metadata,
+a bounded, segmented history. You can page through it, filter by time, metadata,
 IDs, or masked payload expressions, and inspect parsed Z-Wave frames and ZigBee
 EZSP/ZCL frames. The message builder can also compose outgoing frames with typed
 fields, packed bit groups, integer widths, TX options, and a per-send TTL.
@@ -217,7 +217,7 @@ including timeouts, flow control, reconnect interval, and `outgoingMaxTTL`.
                             │   hodeco    │
                             └──┬───┬───┬──┘
                                │   │   │
-             hodeco-contract ──┘   │   └── operational log + message log
+             hodeco-contract ──┘   │   └── operational log + segmented history
              (wire types,          │
               methods, schema)     └── serial ── controller
                                                 (Z-Wave and
@@ -268,6 +268,10 @@ The method surface is grouped by job:
 | Automation | `tasks.*`, `schedules.*`, `commands.*` |
 | Events | `events.subscribe`, `events.unsubscribe` |
 
+`system.restart` tears down and rebuilds the gateway runtime in the same
+process. It reloads configuration and catalogs and resets `server.info.startedAt`;
+the process ID does not change.
+
 `messages.list` is the workhorse: timestamp-bounded paging, metadata and ID
 filters, and protocol-neutral masked `PayloadExpr` trees evaluated by the
 gateway, not the browser.
@@ -286,8 +290,9 @@ the list methods.
 The included UI is an egui app compiled to WASM. It covers services, discovery,
 message history, tasks/schedules/commands/runs, configuration, server details,
 and a console, plus a protocol builder and a demo/fixture mode that works without
-a gateway. The browser connects to `ws(s)://<page-host>/api/ws` by default; use
-`?gateway_url=` for a remote gateway or a reverse-proxy prefix.
+a gateway. The browser connects to
+`ws(s)://<page-host><page-directory>/api/ws` by default; use `?gateway_url=`
+for a remote gateway or a different reverse-proxy prefix.
 
 See [HTTP API](wiki/HTTP-API.md) for recipes and [WebSocket](wiki/WebSocket.md)
 for the event stream and reconnect sequence.
@@ -328,7 +333,8 @@ defaults. These are the paths to know:
 | Config | `<exe_dir>\config.yaml` | `/etc/hodeco/config.yaml` |
 | Working directory | `<exe_dir>` | `/var/lib/hodeco` |
 | Log file | `<exe_dir>\log\hodeco.log` | `/var/log/hodeco/hodeco.log` |
-| Message log | `<exe_dir>\messages.log` | `/var/lib/hodeco/messages.log` |
+| Message history | `<exe_dir>\messages` | `/var/lib/hodeco/messages` |
+| Task history | `<exe_dir>\tasks` | `/var/lib/hodeco/tasks` |
 | Static assets | `<exe_dir>\site` | `/usr/share/hodeco/site` |
 
 The configuration is split into five sibling files. `config.yaml` holds the core
@@ -336,7 +342,7 @@ settings and points at the catalogs.
 
 | File | Purpose |
 | --- | --- |
-| `config.yaml` | Server, logging, message history, file paths, task-engine limits. |
+| `config.yaml` | Server, logging, message/task history, file paths, task-engine limits. |
 | `services.yaml` | One entry per controller. |
 | `commands.yaml` | External programs that tasks can run. |
 | `schedules.yaml` | Shared timezone/location and reusable schedules. |
@@ -370,9 +376,9 @@ The `.deb` and `.rpm` packages install the systemd unit and manage the account
 and permissions:
 
 ```sh
-sudo apt install ./hodeco_0.3.4_amd64.deb
+sudo apt install ./hodeco_0.4.0_amd64.deb
 # or
-sudo dnf install ./hodeco-0.3.4-1.x86_64.rpm
+sudo dnf install ./hodeco-0.4.0-1.x86_64.rpm
 ```
 
 Installation creates the `hodeco` system user and group, adds the account to

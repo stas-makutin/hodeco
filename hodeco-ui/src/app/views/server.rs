@@ -120,7 +120,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let restart = ui
                 .button("Restart server…")
-                .on_hover_text("Gracefully stop the gateway and start it again.");
+                .on_hover_text("Restart the gateway in place without starting a new process.");
             if restart.clicked() {
                 app.dialog = Some(Dialog::ConfirmRestart);
             }

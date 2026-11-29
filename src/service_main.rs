@@ -3,15 +3,14 @@ use crate::command_line::CommandLine;
 use crate::config;
 use crate::config::ConfigBundle;
 use crate::logging::{self, ServiceLogLevel, ServiceLogger};
+use crate::logging::{error, info, warn};
 use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
-use tracing::{error, info, warn};
 
 /// Result of one gateway process lifetime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceOutcome {
     Stopped,
-    Restarting,
     Failed,
 }
 
@@ -21,57 +20,18 @@ impl ServiceOutcome {
     }
 }
 
-/// Runs the gateway from process startup through shutdown. A failed load,
-/// runtime setup, or gateway run returns [`ServiceOutcome::Failed`]; a requested
-/// restart returns [`ServiceOutcome::Restarting`] so the caller can start a new
-/// process.
-pub fn service_main(logger: ServiceLogger, cancel_token: CancellationToken) -> ServiceOutcome {
+/// Runs the gateway from process startup through shutdown. A requested
+/// `system.restart` loops in place: only the per-run cancellation token is
+/// cancelled while the process, Tokio runtime, and signal handlers stay alive.
+pub fn service_main(logger: ServiceLogger, root_cancel: CancellationToken) -> ServiceOutcome {
     let command_line = CommandLine::from_env();
     let loaded = match load_config(&command_line, logger) {
         Some(config) => config,
         None => return ServiceOutcome::Failed,
     };
-    let config = loaded.bundle.config.clone();
-    let services_count = loaded.bundle.services.services.len();
     let config_path = loaded.config_path.clone();
-
-    if let Err(error) = config::prepare_working_directory(&config) {
-        logger(ServiceLogLevel::Error, &format!("{error}"));
-        return ServiceOutcome::Failed;
-    }
-
-    let warnings = match config::prepare_runtime_directories(&config) {
-        Ok(warnings) => warnings,
-        Err(error) => {
-            logger(ServiceLogLevel::Error, &format!("{error}"));
-            return ServiceOutcome::Failed;
-        }
-    };
-
-    if let Err(error) = logging::init(&config.log, logger) {
-        logger(
-            ServiceLogLevel::Error,
-            &format!("Failed to initialize logging: {error}"),
-        );
-        return ServiceOutcome::Failed;
-    }
-
-    for warning in warnings {
-        warn!("{warning}");
-    }
-    if let Some(path) = loaded.default_config_missing {
-        info!(
-            path = %path.display(),
-            "configuration file not found; using defaults"
-        );
-    }
-
-    info!(
-        http = %format!("{}:{}", config.http_server.bind, config.http_server.port),
-        services = services_count,
-        "configuration loaded"
-    );
-    info!("service started");
+    let default_config_missing = loaded.default_config_missing.clone();
+    let mut next_bundle = Some(loaded.bundle);
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -80,38 +40,99 @@ pub fn service_main(logger: ServiceLogger, cancel_token: CancellationToken) -> S
     {
         Ok(runtime) => runtime,
         Err(error) => {
-            error!(error = %error, "failed to initialize service runtime");
             logger(
                 ServiceLogLevel::Error,
                 &format!("Failed to initialize service runtime: {error}"),
             );
-            logging::shutdown();
             return ServiceOutcome::Failed;
         }
     };
 
-    let shutdown = cancel_token.clone();
-    let outcome = match runtime.block_on(async move {
-        install_signal_handlers(cancel_token);
-        app::run(loaded.bundle, config_path, shutdown).await
-    }) {
-        Ok(ShutdownReason::Stopped) => {
-            info!("service stopped");
-            ServiceOutcome::Stopped
-        }
-        Ok(ShutdownReason::Restart) => {
-            info!("service restarting");
-            ServiceOutcome::Restarting
-        }
-        Err(error) => {
-            error!(error = %error, "service failed");
-            logger(ServiceLogLevel::Error, &format!("Service failed: {error}"));
-            ServiceOutcome::Failed
-        }
-    };
+    let mut signals_installed = false;
 
-    logging::shutdown();
-    outcome
+    loop {
+        if root_cancel.is_cancelled() {
+            return ServiceOutcome::Stopped;
+        }
+        let bundle = match next_bundle.take() {
+            Some(bundle) => bundle,
+            None => match reload_config(&config_path, default_config_missing.as_deref(), logger) {
+                Some(bundle) => bundle,
+                None => return ServiceOutcome::Failed,
+            },
+        };
+        let config = bundle.config.clone();
+        let services_count = bundle.services.services.len();
+
+        if let Err(error) = config::prepare_working_directory(&config) {
+            logger(ServiceLogLevel::Error, &format!("{error}"));
+            return ServiceOutcome::Failed;
+        }
+
+        let warnings = match config::prepare_runtime_directories(&config) {
+            Ok(warnings) => warnings,
+            Err(error) => {
+                logger(ServiceLogLevel::Error, &format!("{error}"));
+                return ServiceOutcome::Failed;
+            }
+        };
+
+        if let Err(error) = logging::init(&config.log, logger) {
+            logger(
+                ServiceLogLevel::Error,
+                &format!("Failed to initialize logging: {error}"),
+            );
+            return ServiceOutcome::Failed;
+        }
+
+        for warning in warnings {
+            warn!("{warning}");
+        }
+        if let Some(path) = &default_config_missing {
+            info!(
+                path = %path.display(),
+                "configuration file not found; using defaults"
+            );
+        }
+
+        info!(
+            http = %format!("{}:{}", config.http_server.bind, config.http_server.port),
+            services = services_count,
+            "configuration loaded"
+        );
+        info!("service started");
+
+        if !signals_installed {
+            runtime.block_on(async {
+                install_signal_handlers(root_cancel.clone());
+            });
+            signals_installed = true;
+        }
+
+        let run_cancel = root_cancel.child_token();
+        let outcome = runtime.block_on(app::run(bundle, config_path.clone(), run_cancel));
+
+        match outcome {
+            Ok(ShutdownReason::Stopped) => {
+                info!("service stopped");
+                logging::shutdown();
+                return ServiceOutcome::Stopped;
+            }
+            Ok(ShutdownReason::Restart) => {
+                info!("service restarting");
+                logging::shutdown();
+                if root_cancel.is_cancelled() {
+                    return ServiceOutcome::Stopped;
+                }
+            }
+            Err(error) => {
+                error!(error = %error, "service failed");
+                logger(ServiceLogLevel::Error, &format!("Service failed: {error}"));
+                logging::shutdown();
+                return ServiceOutcome::Failed;
+            }
+        }
+    }
 }
 
 /// Installs console and SIGTERM handling on the service runtime. This keeps
@@ -206,23 +227,74 @@ fn load_config(command_line: &CommandLine, logger: ServiceLogger) -> Option<Load
                     }
                 }
             } else {
-                let config = hodeco_contract::config::Config::default();
-                if let Err(error) = config::validate(&config) {
-                    logger(ServiceLogLevel::Error, &format!("{error}"));
-                    return None;
-                }
                 Some(LoadedConfig {
-                    bundle: ConfigBundle {
-                        config,
-                        services: hodeco_contract::config::ServicesFile::default(),
-                        tasks: hodeco_contract::config::TasksFile::default(),
-                        schedules: hodeco_contract::config::SchedulesFile::default(),
-                        commands: hodeco_contract::config::CommandsFile::default(),
-                    },
+                    bundle: default_bundle(logger)?,
                     config_path: path.clone(),
                     default_config_missing: Some(path),
                 })
             }
         }
+    }
+}
+
+fn reload_config(
+    config_path: &Path,
+    default_config_missing: Option<&Path>,
+    logger: ServiceLogger,
+) -> Option<ConfigBundle> {
+    if default_config_missing.is_some_and(|path| path == config_path) && !config_path.exists() {
+        return default_bundle(logger);
+    }
+    match config::load_bundle(config_path) {
+        Ok(bundle) => Some(bundle),
+        Err(error) => {
+            logger(ServiceLogLevel::Error, &format!("{error}"));
+            None
+        }
+    }
+}
+
+fn default_bundle(logger: ServiceLogger) -> Option<ConfigBundle> {
+    let config = hodeco_contract::config::Config::default();
+    if let Err(error) = config::validate(&config) {
+        logger(ServiceLogLevel::Error, &format!("{error}"));
+        return None;
+    }
+    Some(ConfigBundle {
+        config,
+        services: hodeco_contract::config::ServicesFile::default(),
+        tasks: hodeco_contract::config::TasksFile::default(),
+        schedules: hodeco_contract::config::SchedulesFile::default(),
+        commands: hodeco_contract::config::CommandsFile::default(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn logger(_level: ServiceLogLevel, _message: &str) {}
+
+    #[test]
+    fn reloads_changed_config_and_rejects_invalid_config() {
+        let dir =
+            std::env::temp_dir().join(format!("hodeco-service-reload-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.yaml");
+        std::fs::write(&path, "{}").unwrap();
+        let bundle = reload_config(&path, None, logger).expect("valid config");
+        assert_eq!(bundle.config.http_server.port, 8180);
+
+        std::fs::write(&path, "httpServer:\n  port: 0\n").unwrap();
+        assert!(reload_config(&path, None, logger).is_none());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn default_bundle_is_valid() {
+        let bundle = default_bundle(logger).expect("defaults validate");
+        assert_eq!(bundle.tasks.tasks.len(), 0);
+        assert_eq!(bundle.services.services.len(), 0);
     }
 }

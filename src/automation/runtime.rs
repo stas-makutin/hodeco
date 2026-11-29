@@ -163,7 +163,7 @@ impl TaskRuntime {
             }
         };
         if tokio::time::timeout(timeout, drain).await.is_err() {
-            tracing::warn!("timed out waiting for active task runs to finish");
+            crate::logging::warn!("timed out waiting for active task runs to finish");
         }
     }
 
@@ -398,7 +398,6 @@ impl Drop for RunGuard {
             }
         }
         self.runtime.drained.notify_one();
-        self.runtime.wake_scheduler();
     }
 }
 

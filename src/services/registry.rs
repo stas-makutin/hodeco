@@ -3,6 +3,7 @@ use super::serial::{PortOpener, SystemPortOpener};
 use super::zigbee::ZigBeeHandle;
 use super::zwave::ZWaveHandle;
 use super::{ServiceError, StatusEvent};
+use crate::logging::warn;
 use crate::messages::MessageRecorder;
 use hodeco_contract::domain::{
     Message, ParamValues, ServiceInfo, ServiceKey, ServiceRef, ServiceStatus,
@@ -13,7 +14,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
-use tracing::warn;
 
 const STATUS_EVENT_CHANNEL_CAPACITY: usize = 1024;
 
@@ -241,10 +241,16 @@ impl ServiceRegistry {
         service: &ServiceRef,
         overrides: &ParamValues,
     ) -> Result<ServiceInfo, ServiceError> {
-        let (key, alias, old_overrides, old_effective, old_handle, effective) = {
+        let (key, alias, order_index, old_overrides, old_effective, old_handle, effective) = {
             let mut inner = self.inner.lock();
             let key = inner.resolve(service)?;
             let effective = catalog::validate_service(&key.protocol, &key.transport, overrides)?;
+            let order_index = inner
+                .order
+                .iter()
+                .position(|candidate| candidate == &key)
+                .unwrap_or(inner.order.len());
+            inner.order.retain(|candidate| candidate != &key);
             let entry = inner.services.remove(&key).ok_or(ServiceError::NotFound)?;
             if let Some(alias) = &entry.alias {
                 inner.aliases.remove(alias);
@@ -252,6 +258,7 @@ impl ServiceRegistry {
             (
                 key,
                 entry.alias,
+                order_index,
                 entry.overrides,
                 entry.params,
                 entry.handle,
@@ -270,6 +277,8 @@ impl ServiceRegistry {
                         if let Some(alias) = &alias {
                             inner.aliases.insert(alias.clone(), key.clone());
                         }
+                        let index = order_index.min(inner.order.len());
+                        inner.order.insert(index, key.clone());
                         inner.services.insert(
                             key,
                             ServiceEntry {
@@ -296,6 +305,8 @@ impl ServiceRegistry {
         if let Some(alias) = &alias {
             inner.aliases.insert(alias.clone(), key.clone());
         }
+        let index = order_index.min(inner.order.len());
+        inner.order.insert(index, key.clone());
         inner.services.insert(
             key.clone(),
             ServiceEntry {

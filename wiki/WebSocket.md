@@ -6,7 +6,8 @@ same connection. If you are building a dashboard or anything that should react
 to frames as they arrive, this is usually simpler than polling the HTTP API.
 
 Connect to `GET /api/ws` with `ws://` or `wss://`. The browser UI connects to
-`ws(s)://<page-host>/api/ws` by default.
+`ws(s)://<page-host><page-directory>/api/ws` by default, for example
+`wss://host/hodeco/api/ws` when the UI is served at `/hodeco/`.
 
 ## Connect and subscribe
 
@@ -35,7 +36,7 @@ gap.
 
 | Topic | Notifications |
 | --- | --- |
-| `messages` | `events.messageNew`, `events.messageDropped`, `events.messageStateChanged` |
+| `messages` | `events.messageNew`, `events.messageTrimmed`, `events.messageStateChanged`; `events.messageDropped` is reserved for compatibility |
 | `discovery` | `events.discoveryStarted`, `events.discoveryFinished` |
 | `services` | `events.serviceStateChanged` |
 | `tasks` | `events.taskRunStarted`, `events.taskRunFinished`, `events.taskRunDropped` |
@@ -44,8 +45,14 @@ The `messages` topic includes both application frames and raw ZigBee ASH link
 frames (ACK/NAK/RST/RSTACK/ERROR). Task message triggers ignore ASH link frames;
 only EZSP and other protocol data messages can start a task.
 
+`events.messageTrimmed` carries `{ before, storeTotal }` after history retention
+deletes old segments. `before` is the oldest retained message time; drop local
+rows older than it and replace the local total with `storeTotal`. The hot store
+no longer emits `events.messageDropped`; the method stays defined so older
+clients do not break.
+
 `events.taskRunStarted` carries `{ runId, taskId, trigger, startedAt }` plus
-`delayedUntil` when the run has a start delay.
+`delayedUntil` when the run starts with a Delay action.
 
 `events.taskRunFinished` carries the run summary, including outcome, action and
 next counts, and the error. Fetch `tasks.getRun` for full action output.

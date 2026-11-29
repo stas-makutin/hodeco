@@ -1,22 +1,26 @@
 use crate::messages::MessageRecorder;
+#[cfg(test)]
+use crate::paging::{empty_range, next_bounds};
 use chrono::{DateTime, TimeDelta, Utc};
 use hodeco_contract::api::payloads::MessageTimeRange;
-use hodeco_contract::domain::{
-    Message, MessageDirection, MessageOrder, MessageState, PayloadExpr, ServiceKey,
-};
+#[cfg(test)]
+use hodeco_contract::domain::MessageOrder;
+use hodeco_contract::domain::{Message, MessageDirection, MessageState, PayloadExpr, ServiceKey};
 use parking_lot::RwLock;
-use std::collections::{HashMap, HashSet, VecDeque};
+#[cfg(test)]
+use std::collections::HashSet;
+use std::collections::{HashMap, VecDeque};
 use tokio::sync::broadcast;
 use uuid::Uuid;
-pub const MESSAGE_ENTRY_OVERHEAD: u64 = 29;
-pub const MINIMUM_STORE_SIZE: u64 = 8 * 1024;
+const MESSAGE_ENTRY_OVERHEAD: u64 = 29;
+const MINIMUM_STORE_SIZE: u64 = 8 * 1024;
 const EVENT_CHANNEL_CAPACITY: usize = 4096;
 
-pub fn message_entry_length(payload_length: usize) -> u64 {
+fn message_entry_length(payload_length: usize) -> u64 {
     MESSAGE_ENTRY_OVERHEAD + payload_length as u64
 }
 
-pub fn service_entry_length(service: &ServiceKey) -> u64 {
+fn service_entry_length(service: &ServiceKey) -> u64 {
     4 + service.protocol.len() as u64 + service.transport.len() as u64 + service.entry.len() as u64
 }
 
@@ -40,7 +44,7 @@ pub struct MessageFilter {
 }
 
 impl MessageFilter {
-    fn matches(&self, key: &ServiceKey, message: &Message) -> bool {
+    pub(crate) fn matches(&self, key: &ServiceKey, message: &Message) -> bool {
         if !self.states.is_empty() && !self.states.contains(&message.state) {
             return false;
         }
@@ -127,12 +131,8 @@ impl MessageStore {
         self.events.subscribe()
     }
 
-    pub fn len(&self) -> usize {
+    fn len(&self) -> usize {
         self.inner.read().entries.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
     }
 
     pub fn bytes(&self) -> u64 {
@@ -244,6 +244,10 @@ impl MessageStore {
     ///
     /// `from` is inclusive and `until` is exclusive. The returned `next` bound
     /// pair continues from the last row in the same paging direction.
+    ///
+    /// Production listing goes through the persistent history; this remains as
+    /// a focused in-memory query for unit tests.
+    #[cfg(test)]
     pub fn list(
         &self,
         from: Option<DateTime<Utc>>,
@@ -262,7 +266,7 @@ impl MessageStore {
             next: None,
             store_total,
         };
-        if from.is_some_and(|from| until.is_some_and(|until| from >= until)) {
+        if empty_range(from, until) {
             return empty;
         }
 
@@ -323,19 +327,9 @@ impl MessageStore {
         }
 
         let next = if has_more {
-            messages.last().map(|message| match order {
-                MessageOrder::NewestFirst => MessageTimeRange {
-                    from,
-                    until: Some(message.time),
-                },
-                MessageOrder::OldestFirst => MessageTimeRange {
-                    from: message
-                        .time
-                        .checked_add_signed(TimeDelta::nanoseconds(1))
-                        .or(from),
-                    until,
-                },
-            })
+            messages
+                .last()
+                .map(|message| next_bounds(order, from, until, message.time))
         } else {
             None
         };
@@ -347,7 +341,8 @@ impl MessageStore {
         }
     }
 
-    pub(crate) fn snapshot(&self) -> (Vec<(ServiceKey, Message)>, u64) {
+    /// Returns a consistent snapshot of the live entries and their byte count.
+    pub fn snapshot(&self) -> (Vec<(ServiceKey, Message)>, u64) {
         let inner = self.inner.read();
         let entries = inner
             .entries
@@ -355,33 +350,6 @@ impl MessageStore {
             .map(|entry| (entry.key.clone(), entry.message.clone()))
             .collect();
         (entries, inner.bytes)
-    }
-
-    pub(crate) fn replace_all(&self, entries: Vec<(ServiceKey, Message)>, bytes: u64) {
-        let mut inner = self.inner.write();
-        inner.entries.clear();
-        inner.index.clear();
-        inner.service_counts.clear();
-        inner.next_seq = 0;
-        inner.base_seq = 0;
-        inner.bytes = bytes;
-        inner.last_time = None;
-
-        for (key, mut message) in entries {
-            if let Some(last) = inner.last_time
-                && message.time <= last
-            {
-                message.time = last
-                    .checked_add_signed(TimeDelta::nanoseconds(1))
-                    .unwrap_or(last);
-            }
-            inner.last_time = Some(message.time);
-            let seq = inner.next_seq;
-            inner.next_seq += 1;
-            inner.index.insert(message.id, seq);
-            *inner.service_counts.entry(key.clone()).or_insert(0) += 1;
-            inner.entries.push_back(StoredMessage { key, message });
-        }
     }
 }
 
@@ -410,7 +378,6 @@ impl std::fmt::Debug for MessageStore {
 mod tests {
     use super::*;
     use chrono::TimeDelta;
-    use hodeco_contract::domain::PayloadOffset;
 
     fn key(entry: &str) -> ServiceKey {
         ServiceKey {
@@ -465,31 +432,6 @@ mod tests {
         assert_eq!(page.messages[0].state, MessageState::Outgoing);
         assert_eq!(page.messages[1].id, second.id);
         assert_eq!(store.get(second.id).unwrap().state, MessageState::Incoming);
-    }
-
-    #[test]
-    fn filters_metadata_and_payload() {
-        let store = MessageStore::new(1024 * 1024);
-        let first_key = key("COM3");
-        let second_key = key("COM4");
-
-        store.register(&first_key, &[1, 2, 3], MessageState::Incoming);
-        store.register(&second_key, &[4, 5, 6], MessageState::Outgoing);
-        store.register(&second_key, &[1, 2, 3], MessageState::Outgoing);
-
-        let filter = MessageFilter {
-            states: vec![MessageState::Outgoing],
-            services: vec![second_key.clone()],
-            payload: Some(PayloadExpr::and(vec![
-                PayloadExpr::leaf(PayloadOffset::At(0), vec![1]),
-                PayloadExpr::leaf(PayloadOffset::At(2), vec![3]),
-            ])),
-            ..Default::default()
-        };
-        let page = list(&store, &filter);
-        assert_eq!(page.messages.len(), 1);
-        assert_eq!(page.messages[0].payload.as_slice(), &[1, 2, 3]);
-        assert_eq!(page.messages[0].state, MessageState::Outgoing);
     }
 
     #[test]
@@ -679,40 +621,6 @@ mod tests {
             &MessageFilter::default(),
         );
         assert!(empty.messages.is_empty());
-    }
-
-    #[test]
-    fn normalizes_persisted_timestamps_in_insertion_order() {
-        let store = MessageStore::new(1024 * 1024);
-        let key = key("COM3");
-        let base = Utc::now();
-        let entries = vec![
-            (
-                key.clone(),
-                Message::from_key(Uuid::new_v4(), base, &key, MessageState::Incoming, vec![1]),
-            ),
-            (
-                key.clone(),
-                Message::from_key(Uuid::new_v4(), base, &key, MessageState::Incoming, vec![2]),
-            ),
-            (
-                key.clone(),
-                Message::from_key(
-                    Uuid::new_v4(),
-                    base - TimeDelta::seconds(1),
-                    &key,
-                    MessageState::OutgoingPending,
-                    vec![3],
-                ),
-            ),
-        ];
-        store.replace_all(entries, 0);
-        let page = list(&store, &MessageFilter::default());
-        assert!(page.messages[0].time < page.messages[1].time);
-        assert!(page.messages[1].time < page.messages[2].time);
-
-        let next = store.register(&key, &[4], MessageState::Incoming);
-        assert!(next.time > page.messages[2].time);
     }
 
     #[test]

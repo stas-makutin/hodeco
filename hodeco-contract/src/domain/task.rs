@@ -20,8 +20,8 @@ pub const DEFAULT_HISTORY_SIZE: u64 = 100 * 1024;
 /// until a task explicitly enables history.
 pub const DEFAULT_HISTORY_ROWS: u32 = 0;
 
-/// Upper bound for a task's optional start delay and its jitter.
-pub const MAX_TASK_START_DELAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// Upper bound for a task's delay action and its jitter.
+pub const MAX_ACTION_DELAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Maximum number of labels a task may carry.
 pub const MAX_TASK_LABELS: usize = 32;
@@ -63,10 +63,6 @@ pub struct TaskDefinition {
     pub enabled: bool,
     pub fail_fast: bool,
     pub run_timeout: HumanDuration,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delay: Option<HumanDuration>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub jitter: Option<HumanDuration>,
     pub max_runs_per_minute: u32,
     pub history: TaskHistoryConfig,
     pub triggers: Vec<TaskTrigger>,
@@ -84,8 +80,6 @@ impl Default for TaskDefinition {
             enabled: true,
             fail_fast: true,
             run_timeout: default_run_timeout(),
-            delay: None,
-            jitter: None,
             max_runs_per_minute: default_max_runs_per_minute(),
             history: TaskHistoryConfig::default(),
             triggers: Vec::new(),
@@ -356,6 +350,21 @@ pub struct MessageActionPayload {
     pub ttl: Option<HumanDuration>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DelayAction {
+    pub delay: HumanDuration,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jitter: Option<HumanDuration>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TaskEnabledAction {
+    pub task: String,
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TaskAction {
     pub id: String,
@@ -366,13 +375,15 @@ pub struct TaskAction {
 pub enum ActionKind {
     Command(CommandAction),
     Message(MessageAction),
+    Delay(DelayAction),
+    TaskEnabled(TaskEnabledAction),
 }
 
 impl TaskAction {
     pub fn command(&self) -> Option<&CommandAction> {
         match &self.kind {
             ActionKind::Command(action) => Some(action),
-            ActionKind::Message(_) => None,
+            _ => None,
         }
     }
 }
@@ -395,6 +406,15 @@ impl Serialize for TaskAction {
             ActionKind::Message(action) => {
                 map.serialize_entry("message", &action.message)?;
             }
+            ActionKind::Delay(action) => {
+                map.serialize_entry("delay", &action.delay)?;
+                if let Some(jitter) = action.jitter {
+                    map.serialize_entry("jitter", &jitter)?;
+                }
+            }
+            ActionKind::TaskEnabled(action) => {
+                map.serialize_entry("taskEnabled", action)?;
+            }
         }
         map.end()
     }
@@ -415,25 +435,62 @@ impl<'de> Deserialize<'de> for TaskAction {
             #[serde(default)]
             output: OutputMode,
             message: Option<MessageActionPayload>,
+            delay: Option<HumanDuration>,
+            jitter: Option<HumanDuration>,
+            task_enabled: Option<TaskEnabledAction>,
         }
 
         let repr = Repr::deserialize(deserializer)?;
-        match (repr.command, repr.message) {
-            (Some(command), None) => Ok(Self {
+        let kinds = [
+            repr.command.is_some(),
+            repr.message.is_some(),
+            repr.delay.is_some(),
+            repr.task_enabled.is_some(),
+        ];
+        if kinds.iter().filter(|present| **present).count() != 1 {
+            return Err(de::Error::custom(
+                "an action must contain exactly one of 'command', 'message', 'delay', or 'taskEnabled'",
+            ));
+        }
+        if (!repr.args.is_empty() || repr.output != OutputMode::Ignore) && repr.command.is_none() {
+            return Err(de::Error::custom(
+                "'args' and 'output' require a command action",
+            ));
+        }
+        if repr.jitter.is_some() && repr.delay.is_none() {
+            return Err(de::Error::custom("'jitter' requires a delay action"));
+        }
+        if let Some(command) = repr.command {
+            Ok(Self {
                 id: repr.id,
                 kind: ActionKind::Command(CommandAction {
                     command,
                     args: repr.args,
                     output: repr.output,
                 }),
-            }),
-            (None, Some(message)) => Ok(Self {
+            })
+        } else if let Some(message) = repr.message {
+            Ok(Self {
                 id: repr.id,
                 kind: ActionKind::Message(MessageAction { message }),
-            }),
-            _ => Err(de::Error::custom(
-                "an action must contain exactly one of 'command' or 'message'",
-            )),
+            })
+        } else if let Some(delay) = repr.delay {
+            Ok(Self {
+                id: repr.id,
+                kind: ActionKind::Delay(DelayAction {
+                    delay,
+                    jitter: repr.jitter,
+                }),
+            })
+        } else if let Some(task_enabled) = repr.task_enabled {
+            Ok(Self {
+                id: repr.id,
+                kind: ActionKind::TaskEnabled(task_enabled),
+            })
+        } else {
+            Err(de::Error::custom(
+                "an action must contain exactly one of 'command', 'message', 'delay', or 'taskEnabled'",
+            ))
         }
     }
 }
@@ -782,6 +839,10 @@ pub struct RunAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<RunMessageAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay: Option<RunDelayAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_enabled: Option<RunTaskEnabledAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
@@ -818,6 +879,22 @@ pub struct RunMessageAction {
     pub ttl: Option<HumanDuration>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RunDelayAction {
+    pub duration: HumanDuration,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jitter: Option<HumanDuration>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RunTaskEnabledAction {
+    pub task_id: String,
+    pub enabled: bool,
+    pub changed: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SelectorOutcome {
@@ -852,6 +929,46 @@ pub struct NextTaskRecord {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub enum NextSkipReason {
+    TaskMissing,
+    TaskDisabled,
+    FanOutLimit,
+    ChainDepth,
+    TaskBusy,
+    RateLimited,
+    TaskLimitExceeded,
+    PayloadTooLarge,
+    TriggerNotFound,
+}
+
+impl NextSkipReason {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::TaskMissing => "task no longer exists",
+            Self::TaskDisabled => "task is disabled",
+            Self::FanOutLimit => "fan-out limit reached",
+            Self::ChainDepth => "chain depth limit reached",
+            Self::TaskBusy => "task is already running",
+            Self::RateLimited => "task rate limit reached",
+            Self::TaskLimitExceeded => "global run limit reached",
+            Self::PayloadTooLarge => "trigger payload too large",
+            Self::TriggerNotFound => "trigger not found",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct NextSkipRecord {
+    pub task_id: String,
+    pub rule: NextCondition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector_exit_code: Option<u8>,
+    pub reason: NextSkipReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum RunStage {
     Trigger,
     Actions,
@@ -877,6 +994,8 @@ pub struct TaskRun {
     pub selector: Option<SelectorResult>,
     #[serde(default)]
     pub next_tasks: Vec<NextTaskRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_next: Vec<NextSkipRecord>,
     pub chain: RunChain,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<RunError>,
@@ -907,8 +1026,6 @@ labels: [automated, lighting]
 enabled: true
 failFast: true
 runTimeout: 10m
-delay: 5m
-jitter: 30s
 maxRunsPerMinute: 60
 history:
   maxSize: 100 KiB
@@ -936,6 +1053,13 @@ actions:
       service: { alias: ZW }
       payload: "AQID"
       ttl: 30s
+  - id: settle
+    delay: 5s
+    jitter: 500ms
+  - id: enable-retry
+    taskEnabled:
+      task: retry
+      enabled: true
 next:
   - when: allSucceeded
     tasks: log-success
@@ -949,24 +1073,32 @@ next:
         let task: TaskDefinition = serde_yaml_ng::from_str(yaml).unwrap();
         assert_eq!(task.id, "evening-lights");
         assert_eq!(task.labels, vec!["automated", "lighting"]);
-        assert_eq!(
-            task.delay,
-            Some(HumanDuration::from_std(Duration::from_secs(5 * 60)))
-        );
-        assert_eq!(
-            task.jitter,
-            Some(HumanDuration::from_std(Duration::from_secs(30)))
-        );
         assert_eq!(task.triggers.len(), 3);
         assert_eq!(task.triggers[0].kind(), TriggerType::Message);
         assert_eq!(task.triggers[1].kind(), TriggerType::Schedule);
         assert_eq!(task.triggers[2].kind(), TriggerType::Http);
-        assert_eq!(task.actions.len(), 2);
+        assert_eq!(task.actions.len(), 4);
         assert_eq!(task.actions[0].command().unwrap().command, "lights-on");
         let ActionKind::Message(action) = &task.actions[1].kind else {
             panic!("second action must be a message action");
         };
         assert_eq!(action.message.payload, Base64Bytes::from(vec![1, 2, 3]));
+        let ActionKind::Delay(action) = &task.actions[2].kind else {
+            panic!("third action must be a delay action");
+        };
+        assert_eq!(
+            action.delay,
+            HumanDuration::from_std(Duration::from_secs(5))
+        );
+        assert_eq!(
+            action.jitter,
+            Some(HumanDuration::from_std(Duration::from_millis(500)))
+        );
+        let ActionKind::TaskEnabled(action) = &task.actions[3].kind else {
+            panic!("fourth action must be a task-enabled action");
+        };
+        assert_eq!(action.task, "retry");
+        assert!(action.enabled);
         assert_eq!(task.next[0].when, NextCondition::AllSucceeded);
         assert_eq!(task.next[0].targets(), vec!["log-success"]);
         assert_eq!(task.next[1].case_targets(1), vec!["notify", "retry"]);
@@ -1042,6 +1174,20 @@ next:
                     },
                 }),
             },
+            TaskAction {
+                id: "settle".to_string(),
+                kind: ActionKind::Delay(DelayAction {
+                    delay: HumanDuration::from_std(Duration::from_secs(5)),
+                    jitter: Some(HumanDuration::from_std(Duration::from_millis(500))),
+                }),
+            },
+            TaskAction {
+                id: "pause-pump".to_string(),
+                kind: ActionKind::TaskEnabled(TaskEnabledAction {
+                    task: "pump".to_string(),
+                    enabled: false,
+                }),
+            },
         ];
         let yaml = serde_yaml_ng::to_string(&actions).unwrap();
         let parsed: Vec<TaskAction> = serde_yaml_ng::from_str(&yaml).unwrap();
@@ -1049,7 +1195,7 @@ next:
     }
 
     #[test]
-    fn rejects_actions_with_zero_or_two_kinds() {
+    fn rejects_invalid_action_shapes() {
         let none: Result<TaskAction, _> = serde_yaml_ng::from_str("id: x\nargs: []\n");
         assert!(none.is_err());
 
@@ -1057,6 +1203,14 @@ next:
             "id: x\ncommand: meter\nmessage:\n  service: {alias: ZW}\n  payload: AQID\n",
         );
         assert!(both.is_err());
+
+        let jitter_without_delay: Result<TaskAction, _> =
+            serde_yaml_ng::from_str("id: x\njitter: 1s\n");
+        assert!(jitter_without_delay.is_err());
+
+        let args_on_delay: Result<TaskAction, _> =
+            serde_yaml_ng::from_str("id: x\ndelay: 1s\nargs: [--flag]\n");
+        assert!(args_on_delay.is_err());
     }
 
     #[test]

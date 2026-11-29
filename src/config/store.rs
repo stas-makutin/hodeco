@@ -1,7 +1,7 @@
 use super::{ConfigError, save, save_yaml};
 use hodeco_contract::config::{Config, ServiceConfig, ServicesFile};
+use parking_lot::{Mutex, MutexGuard};
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
 use tokio::sync::Mutex as AsyncMutex;
 
 /// Owns the core configuration and serializes write-back operations.
@@ -54,9 +54,7 @@ impl ConfigStore {
     }
 
     fn config(&self) -> MutexGuard<'_, Config> {
-        self.config
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.config.lock()
     }
 }
 
@@ -79,30 +77,21 @@ impl ServicesStore {
     }
 
     pub fn snapshot(&self) -> Vec<ServiceConfig> {
-        self.services
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        self.services.lock().clone()
     }
 
-    pub fn file(&self) -> ServicesFile {
+    fn file(&self) -> ServicesFile {
         ServicesFile {
             services: self.snapshot(),
         }
     }
 
     pub fn replace(&self, services: Vec<ServiceConfig>) {
-        *self
-            .services
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = services;
+        *self.services.lock() = services;
     }
 
     pub fn update(&self, update: impl FnOnce(&mut Vec<ServiceConfig>)) {
-        let mut services = self
-            .services
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut services = self.services.lock();
         update(&mut services);
     }
 

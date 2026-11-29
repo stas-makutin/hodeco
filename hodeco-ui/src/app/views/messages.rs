@@ -179,6 +179,12 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                     palette.muted,
                     Some("Searching the filtered messages.".to_string()),
                 )
+            } else if app.messages.locating.is_some() {
+                (
+                    "Locating…".to_string(),
+                    palette.muted,
+                    Some("Looking up the linked message.".to_string()),
+                )
             } else if let Some(status) = &app.messages.search_status {
                 ("Not found".to_string(), palette.amber, Some(status.clone()))
             } else {
@@ -233,6 +239,25 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         app.open_search_options();
     }
     filter_chips(app, ui, theme);
+
+    if let Some(notice) = &app.messages.notice {
+        let mut dismiss = false;
+        widgets::banner(
+            ui,
+            theme,
+            notice.tone,
+            &notice.title,
+            notice.detail.as_deref(),
+            |ui| {
+                if ui.button("Dismiss").clicked() {
+                    dismiss = true;
+                }
+            },
+        );
+        if dismiss {
+            app.messages.notice = None;
+        }
+    }
 
     if let Some(error) = &app.messages.error {
         let message = error.clone();
@@ -318,11 +343,11 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         let last_index = total.saturating_sub(1);
         let mut selected_row = app.messages.selected_row();
         if let Some(nav) = list_nav {
-            let target = nav_target(
-                nav,
+            let target = nav.apply_from(
                 selected_row,
                 app.messages.visible_start.min(last_index as u64) as usize,
                 last_index,
+                10,
             );
             if let Some(message) = app.messages.message_at(target).cloned() {
                 if nav == widgets::ListNav::Activate {
@@ -345,6 +370,10 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         if request_scroll_selected {
             app.messages.scroll_to_selected = false;
         }
+        let request_scroll_top = app.messages.scroll_to_top;
+        if request_scroll_top {
+            app.messages.scroll_to_top = false;
+        }
         let scroll_to = if request_scroll_selected {
             selected_row
         } else if let Some(anchor) = app.messages.scroll_anchor.take() {
@@ -352,6 +381,8 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 .messages
                 .iter()
                 .position(|message| message.id == anchor)
+        } else if request_scroll_top {
+            Some(0)
         } else if app.messages.scroll_to_bottom {
             Some(last_index)
         } else {
@@ -650,24 +681,6 @@ fn filter_chips(app: &mut App, ui: &mut Ui, theme: UiTheme) {
         }
     }
     app.filters_changed();
-}
-
-fn nav_target(
-    nav: widgets::ListNav,
-    selected: Option<usize>,
-    visible_start: usize,
-    last: usize,
-) -> usize {
-    let current = selected.unwrap_or(visible_start.min(last));
-    match nav {
-        widgets::ListNav::Up => selected.map_or(current, |index| index.saturating_sub(1)),
-        widgets::ListNav::Down => selected.map_or(current, |index| (index + 1).min(last)),
-        widgets::ListNav::PageUp => selected.map_or(current, |index| index.saturating_sub(20)),
-        widgets::ListNav::PageDown => selected.map_or(current, |index| (index + 20).min(last)),
-        widgets::ListNav::Home => 0,
-        widgets::ListNav::End => last,
-        widgets::ListNav::Activate => current,
-    }
 }
 
 fn direction_label(direction: MessageDirection) -> &'static str {
@@ -3253,19 +3266,20 @@ mod tests {
 
     #[test]
     fn navigation_targets_move_from_selection_or_visible_start() {
+        let from = widgets::ListNav::apply_from;
         assert_eq!(
-            nav_target(widgets::ListNav::Down, None, 5, 9),
+            from(widgets::ListNav::Down, None, 5, 9, 10),
             5,
             "first Down selects the first visible row"
         );
-        assert_eq!(nav_target(widgets::ListNav::Down, Some(5), 0, 9), 6);
-        assert_eq!(nav_target(widgets::ListNav::Up, Some(0), 0, 9), 0);
-        assert_eq!(nav_target(widgets::ListNav::PageDown, Some(1), 0, 30), 21);
-        assert_eq!(nav_target(widgets::ListNav::PageUp, Some(21), 0, 30), 1);
-        assert_eq!(nav_target(widgets::ListNav::Home, Some(7), 0, 9), 0);
-        assert_eq!(nav_target(widgets::ListNav::End, Some(7), 0, 9), 9);
+        assert_eq!(from(widgets::ListNav::Down, Some(5), 0, 9, 10), 6);
+        assert_eq!(from(widgets::ListNav::Up, Some(0), 0, 9, 10), 0);
+        assert_eq!(from(widgets::ListNav::PageDown, Some(1), 0, 30, 10), 11);
+        assert_eq!(from(widgets::ListNav::PageUp, Some(21), 0, 30, 10), 11);
+        assert_eq!(from(widgets::ListNav::Home, Some(7), 0, 9, 10), 0);
+        assert_eq!(from(widgets::ListNav::End, Some(7), 0, 9, 10), 9);
         assert_eq!(
-            nav_target(widgets::ListNav::Down, None, 99, 9),
+            from(widgets::ListNav::Down, None, 99, 9, 10),
             9,
             "stale visible start is clamped"
         );

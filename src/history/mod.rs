@@ -1,0 +1,42 @@
+//! Unified message and task history storage.
+//!
+//! Message history and each task history use the same segmented `.hseg` frame
+//! format. Message payloads and full run bodies are never loaded at startup.
+
+pub mod codec;
+pub mod format;
+pub mod messages;
+pub mod partition;
+pub mod segment;
+pub mod tasks;
+
+pub use messages::MessageHistory;
+pub use tasks::{HistoryLoadReport, TaskHistory};
+
+use hodeco_contract::utils::FileMode;
+use std::path::Path;
+
+#[derive(Debug, thiserror::Error)]
+pub enum HistoryError {
+    #[error("unable to access history storage: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("history storage is corrupt: {0}")]
+    Corrupt(String),
+    #[error("history operation failed: {0}")]
+    Task(String),
+}
+
+pub(crate) fn apply_file_mode(path: &Path, mode: FileMode) -> Result<(), HistoryError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode.as_u32()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+    }
+    Ok(())
+}
+
+pub(crate) use segment::segment_time;

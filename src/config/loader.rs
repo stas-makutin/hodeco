@@ -77,6 +77,12 @@ pub enum ConfigError {
     Task(String),
 }
 
+fn config_base(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
 pub fn parse_str(input: &str) -> Result<Config, ConfigError> {
     Ok(serde_yaml_ng::from_str(input)?)
 }
@@ -101,10 +107,7 @@ pub fn load(path: &Path) -> Result<Config, ConfigError> {
 /// or cross-file reference fails startup with a path-specific error.
 pub fn load_bundle(path: &Path) -> Result<ConfigBundle, ConfigError> {
     let config = load(path)?;
-    let base = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let base = config_base(path);
 
     let services: ServicesFile = read_optional_yaml(&base.join(&config.files.services))?;
     let mut tasks: TasksFile = read_optional_yaml(&base.join(&config.files.tasks))?;
@@ -142,6 +145,7 @@ where
     }
 }
 
+/// Reads a YAML file that must exist.
 pub fn read_yaml<T>(path: &Path) -> Result<T, ConfigError>
 where
     T: DeserializeOwned,
@@ -156,9 +160,6 @@ where
     })
 }
 
-/// Writes the configuration atomically through a temporary file in the same
-/// directory. Comments and formatting from the original file are not
-/// preserved.
 pub fn save(path: &Path, config: &Config) -> Result<(), ConfigError> {
     validate(config)?;
     let output = to_yaml_string(config)?;
@@ -174,6 +175,8 @@ where
     write_yaml_atomic(path, &output)
 }
 
+/// Writes the file atomically through a temporary file in the same directory.
+/// Comments and formatting from the original file are not preserved.
 fn write_yaml_atomic(path: &Path, output: &str) -> Result<(), ConfigError> {
     let file_name = path.file_name().ok_or_else(|| ConfigError::Write {
         path: path.to_path_buf(),
@@ -182,10 +185,7 @@ fn write_yaml_atomic(path: &Path, output: &str) -> Result<(), ConfigError> {
             "configuration path must include a file name",
         ),
     })?;
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let parent = config_base(path);
     std::fs::create_dir_all(parent).map_err(|source| ConfigError::Write {
         path: path.to_path_buf(),
         source,
@@ -219,11 +219,7 @@ fn write_yaml_atomic(path: &Path, output: &str) -> Result<(), ConfigError> {
 
 /// Resolves the four catalog paths against the core configuration directory.
 pub fn catalog_path(config_path: &Path, config: &Config) -> CatalogPaths {
-    let base = config_path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-        .to_path_buf();
+    let base = config_base(config_path).to_path_buf();
     CatalogPaths {
         services: base.join(&config.files.services),
         tasks: base.join(&config.files.tasks),
@@ -331,14 +327,8 @@ pub fn prepare_working_directory(config: &Config) -> Result<(), ConfigError> {
 /// not prevent the service from starting.
 pub fn prepare_runtime_directories(config: &Config) -> Result<Vec<String>, ConfigError> {
     ensure_directory(&config.log.dir, Some(config.log.dir_mode))?;
-
-    if let Some(parent) = config.message_log.file.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        ensure_directory(parent, None)?;
-    }
-
-    ensure_directory(&config.task_log.dir, None)?;
+    ensure_directory(&config.history.messages.dir, Some(config.log.dir_mode))?;
+    ensure_directory(&config.history.tasks.dir, None)?;
 
     let static_assets = &config.http_server.static_assets;
     let mut warnings = Vec::new();
@@ -420,15 +410,18 @@ mod tests {
         assert_eq!(config.http_server.max_connections, 1000);
         assert_eq!(config.http_server.static_assets.index, "index.html");
         assert_eq!(
-            config.message_log.max_size,
+            config.history.messages.memory_size,
             Size::from_bytes(10 * 1024 * 1024)
         );
         assert_eq!(
-            config.message_log.auto_persist,
-            HumanDuration::from_std(Duration::from_secs(60))
+            config.history.flush_interval,
+            HumanDuration::from_std(Duration::from_secs(30))
         );
         assert_eq!(config.files.services, PathBuf::from("services.yaml"));
-        assert_eq!(config.task_log.compaction_factor, 2.0);
+        assert_eq!(
+            config.history.tasks.segment_size,
+            Size::from_bytes(1024 * 1024)
+        );
         assert_eq!(config.task_engine.max_concurrent_runs, 32);
     }
 
@@ -449,10 +442,14 @@ httpServer:
     dir: ./site
     index: index.html
     spaFallback: true
-messageLog:
-  maxSize: 10 MiB
-  autoPersist: 60 s
+history:
+  flushInterval: 45 s
   onCorrupt: fail
+  messages:
+    memorySize: 12 MiB
+    historySize: 100 MiB
+    segmentSize: 4 MiB
+    pendingTimeout: 5 min
 "#;
 
         let config = parse_str(yaml).unwrap();
@@ -465,7 +462,11 @@ messageLog:
         assert_eq!(config.log.archive, Archive::Zip);
         assert_eq!(config.http_server.port, 9000);
         assert!(config.http_server.static_assets.spa_fallback);
-        assert_eq!(config.message_log.on_corrupt, CorruptPolicy::Fail);
+        assert_eq!(config.history.on_corrupt, CorruptPolicy::Fail);
+        assert_eq!(
+            config.history.messages.history_size,
+            Size::from_bytes(100 * 1024 * 1024)
+        );
     }
 
     #[test]
@@ -600,16 +601,19 @@ messageLog:
         let root =
             std::env::temp_dir().join(format!("hodeco-runtime-dirs-test-{}", uuid::Uuid::new_v4()));
         let log_dir = root.join("log");
-        let message_log = root.join("state").join("messages.log");
+        let messages_dir = root.join("messages");
+        let tasks_dir = root.join("tasks");
         let mut config = Config::default();
         config.log.dir = log_dir.clone();
-        config.message_log.file = message_log.clone();
+        config.history.messages.dir = messages_dir.clone();
+        config.history.tasks.dir = tasks_dir.clone();
         config.http_server.static_assets.dir = root.join("missing-site");
 
         let warnings = prepare_runtime_directories(&config).unwrap();
 
         assert!(log_dir.is_dir());
-        assert!(message_log.parent().unwrap().is_dir());
+        assert!(messages_dir.is_dir());
+        assert!(tasks_dir.is_dir());
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("missing-site"));
 
@@ -645,7 +649,8 @@ messageLog:
         let mut config = Config::default();
         config.log.dir = log_dir.clone();
         config.log.dir_mode = FileMode::new(0o750);
-        config.message_log.file = root.join("messages.log");
+        config.history.messages.dir = root.join("messages");
+        config.history.tasks.dir = root.join("tasks");
         config.http_server.static_assets.dir = root.join("site");
 
         prepare_runtime_directories(&config).unwrap();
@@ -698,9 +703,11 @@ log:
   archive: zip
 httpServer:
   port: 9000
-messageLog:
-  autoPersist: 60 s
+history:
+  flushInterval: 45 s
   onCorrupt: fail
+  messages:
+    historySize: 100 MiB
 "#,
         )
         .unwrap();

@@ -38,7 +38,7 @@ A successful response looks like:
 {
   "id": "1",
   "result": {
-    "version": "0.3.4",
+    "version": "0.4.0",
     "protocolVersion": "1.0",
     "startedAt": "2026-01-01T12:00:00Z"
   }
@@ -89,6 +89,10 @@ UI and the documentation are organized.
 | Commands | `commands.list`, `commands.get`, `commands.add`, `commands.update`, `commands.remove` | [Tasks](Tasks) |
 | Events | `events.subscribe`, `events.unsubscribe` | [WebSocket](WebSocket) |
 
+`system.restart` returns its response before restarting. The gateway then shuts
+down its runtime, reloads configuration and catalogs, and starts again inside the
+same process; the response does not wait for the new listener.
+
 `discovery.*` is a serial-port scan, not device pairing: it probes the host's
 ports with the selected protocol and reports which entries respond, so you can
 choose an `entry` for a service.
@@ -125,7 +129,17 @@ string; ZigBee services use it for the negotiated EZSP version, for example
 
 The result includes `messages`, a `storeTotal`, and a `next` object with
 absolute `from`/`until` bounds for the next page. `order` is `0` for
-newest-first (the default) and `1` for oldest-first.
+newest-first (the default) and `1` for oldest-first. `storeTotal` counts retained
+history rows plus pending and live-store rows that are not written to history
+yet, not just the current page. Pending and live-store messages are merged into
+the page and deduplicated by ID.
+
+Message history is bounded on disk. After retention deletes old segments,
+subscribed clients receive `events.messageTrimmed` with the oldest retained
+message time and the new store total. `events.messageDropped` remains defined
+for protocol compatibility but is no longer sent when the in-memory hot store
+evicts a message; use `messages.get` or a list refresh to resolve a trimmed or
+evicted ID.
 
 ### Send a message
 

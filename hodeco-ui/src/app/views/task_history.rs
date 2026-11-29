@@ -10,12 +10,14 @@ use egui::{RichText, Ui};
 use egui_extras::{Column, TableBuilder};
 use hodeco_contract::api::Method;
 use hodeco_contract::api::payloads::{MessageTimeRange, TasksHistoryParams};
-use hodeco_contract::domain::{MessageOrder, RunOutcome, RunSummary, TaskRun, TriggerType};
+#[cfg(test)]
+use hodeco_contract::domain::MessageOrder;
+use hodeco_contract::domain::{RunOutcome, RunSummary, TaskRun, TriggerType};
 use serde_json::json;
 use uuid::Uuid;
 
-pub(crate) const PAGE_LIMIT: u32 = 50;
-pub(crate) const WINDOW_CAP: usize = 1_000;
+pub(crate) const PAGE_LIMIT: u32 = runs::RUN_PAGE_LIMIT;
+pub(crate) const WINDOW_CAP: usize = runs::RUN_LIST_CAP;
 
 #[derive(Debug, Clone)]
 pub struct TaskHistoryUi {
@@ -34,7 +36,6 @@ pub struct TaskHistoryUi {
     pub detail_loading: bool,
     pub detail_error: Option<String>,
     pub generation: u64,
-    pub at_bottom: bool,
     pub scroll_to_bottom: bool,
     pub scroll_to_selected: bool,
     pub scroll_anchor: Option<Uuid>,
@@ -61,7 +62,6 @@ impl TaskHistoryUi {
             detail_loading: false,
             detail_error: None,
             generation: 0,
-            at_bottom: true,
             scroll_to_bottom: true,
             scroll_to_selected: false,
             scroll_anchor: None,
@@ -84,25 +84,8 @@ impl TaskHistoryUi {
 fn page_params(dialog: &TaskHistoryUi, kind: RunPageKind) -> TasksHistoryParams {
     let period_from =
         (dialog.period_hours > 0).then(|| Utc::now() - Duration::hours(dialog.period_hours as i64));
-    let (from, until, order) = match kind {
-        RunPageKind::Refresh => (period_from, None, MessageOrder::NewestFirst),
-        RunPageKind::Older => {
-            let bounds = dialog.older_next.as_ref();
-            (
-                bounds.and_then(|bounds| bounds.from).or(period_from),
-                bounds.and_then(|bounds| bounds.until),
-                MessageOrder::NewestFirst,
-            )
-        }
-        RunPageKind::Newer => {
-            let bounds = dialog.newer_next.as_ref();
-            (
-                bounds.and_then(|bounds| bounds.from).or(period_from),
-                bounds.and_then(|bounds| bounds.until),
-                MessageOrder::OldestFirst,
-            )
-        }
-    };
+    let (from, until, order) =
+        runs::run_page_bounds(period_from, kind, &dialog.older_next, &dialog.newer_next);
     TasksHistoryParams {
         task_ids: vec![dialog.task_id.clone()],
         types: dialog.filter_type.into_iter().collect(),
@@ -117,17 +100,14 @@ fn page_params(dialog: &TaskHistoryUi, kind: RunPageKind) -> TasksHistoryParams 
 }
 
 pub(crate) fn request_page(app: &mut App, dialog: &mut TaskHistoryUi, kind: RunPageKind) {
-    if kind != RunPageKind::Refresh && dialog.loading {
-        return;
-    }
-    if kind == RunPageKind::Older
-        && (dialog.loading_older || dialog.loading_newer || dialog.older_next.is_none())
-    {
-        return;
-    }
-    if kind == RunPageKind::Newer
-        && (dialog.loading_newer || dialog.loading_older || dialog.newer_next.is_none())
-    {
+    if !runs::run_page_request_allowed(
+        kind,
+        dialog.loading,
+        dialog.loading_older,
+        dialog.loading_newer,
+        &dialog.older_next,
+        &dialog.newer_next,
+    ) {
         return;
     }
     dialog.generation = dialog.generation.wrapping_add(1);
@@ -145,7 +125,6 @@ pub(crate) fn request_page(app: &mut App, dialog: &mut TaskHistoryUi, kind: RunP
                 dialog.newer_next = None;
                 dialog.scroll_anchor = None;
                 dialog.scroll_to_bottom = dialog.selected.is_none();
-                dialog.at_bottom = true;
             }
             RunPageKind::Older => dialog.loading_older = true,
             RunPageKind::Newer => dialog.loading_newer = true,
@@ -187,6 +166,8 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     let mut load_older = false;
     let mut load_newer = false;
     let mut select = None;
+    let mut detail_actions = runs::RunDetailActions::default();
+    let mut leave_history = false;
 
     if app.dialog.is_none()
         && !ui.ctx().any_popup_open()
@@ -337,20 +318,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     };
     if let Some(nav) = nav {
         let last = total.saturating_sub(1);
-        let current = selected_row.unwrap_or((history.visible_start as usize).min(last));
-        let target = match nav {
-            widgets::ListNav::Up => selected_row.map_or(current, |index| index.saturating_sub(1)),
-            widgets::ListNav::Down => selected_row.map_or(current, |index| (index + 1).min(last)),
-            widgets::ListNav::PageUp => {
-                selected_row.map_or(current, |index| index.saturating_sub(10))
-            }
-            widgets::ListNav::PageDown => {
-                selected_row.map_or(current, |index| (index + 10).min(last))
-            }
-            widgets::ListNav::Home => 0,
-            widgets::ListNav::End => last,
-            widgets::ListNav::Activate => current,
-        };
+        let target = nav.apply_from(selected_row, history.visible_start as usize, last, 10);
         select = history.runs.get(target).map(|run| run.id);
         selected_row = Some(target);
         if let Some(id) = select {
@@ -379,7 +347,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
 
     let full_rect = ui.available_rect_before_wrap();
     let detail_height = if history.selected.is_some() {
-        300.0
+        360.0
     } else {
         0.0
     };
@@ -522,8 +490,6 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                     });
 
                 history.visible_start = first_visible.unwrap_or(0) as u64;
-                history.at_bottom =
-                    total == 0 || last_visible.is_some_and(|last| last.saturating_add(1) >= total);
                 if first_visible == Some(0) && history.older_next.is_some() && !history.loading_older {
                     load_older = true;
                 } else if last_visible.is_some_and(|last| last.saturating_add(1) >= total)
@@ -548,9 +514,17 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 .max_rect(detail_rect)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
             |ui| {
-                detail_frame(app, ui, &mut history);
+                detail_actions = detail_frame(app, ui, &mut history);
             },
         );
+    }
+
+    if let Some(id) = detail_actions.locate_message {
+        app.locate_message(id);
+    }
+    if let Some((task_id, run_id)) = detail_actions.open_run {
+        app.open_run(&task_id, run_id);
+        leave_history = true;
     }
 
     if let Some(run_id) = select {
@@ -565,19 +539,20 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         request_page(app, &mut history, RunPageKind::Newer);
     }
 
-    if back {
+    if back || leave_history {
         app.tasks.history = None;
     } else {
         app.tasks.history = Some(history);
     }
 }
 
-fn detail_frame(app: &App, ui: &mut Ui, history: &mut TaskHistoryUi) {
+fn detail_frame(app: &App, ui: &mut Ui, history: &mut TaskHistoryUi) -> runs::RunDetailActions {
     let Some(run_id) = history.selected else {
-        return;
+        return runs::RunDetailActions::default();
     };
     let palette = app.palette();
     let mut close = false;
+    let mut detail_actions = runs::RunDetailActions::default();
     egui::Frame::new()
         .fill(palette.panel)
         .stroke(egui::Stroke::new(1.0, palette.border))
@@ -585,7 +560,7 @@ fn detail_frame(app: &App, ui: &mut Ui, history: &mut TaskHistoryUi) {
         .show(ui, |ui| {
             widgets::allow_text_selection(ui);
             ui.set_min_width(ui.available_width());
-            ui.set_min_height(280.0);
+            ui.set_min_height(360.0);
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Run detail").strong());
@@ -613,16 +588,17 @@ fn detail_frame(app: &App, ui: &mut Ui, history: &mut TaskHistoryUi) {
             } else if let Some(run) = history.detail.clone() {
                 egui::ScrollArea::vertical()
                     .id_salt("task-history-detail")
-                    .max_height(235.0)
+                    .max_height(320.0)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        runs::detail_ui(ui, &run, app);
+                        detail_actions = runs::detail_ui(ui, &run, app);
                     });
             }
         });
     if close {
         history.clear_selection();
     }
+    detail_actions
 }
 
 #[cfg(test)]

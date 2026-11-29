@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 
-use hodeco::logging::ServiceLogLevel;
+use hodeco::logging::{ServiceLogLevel, info, warn};
 use hodeco_contract::config::LogConfig;
 use hodeco_contract::utils::FileMode;
 
@@ -11,7 +11,7 @@ fn capture(level: ServiceLogLevel, message: &str) {
 }
 
 #[test]
-fn writes_tracing_events_to_the_configured_file() {
+fn writes_operational_events_to_the_configured_file() {
     let dir = tempfile::tempdir().unwrap();
     let config = LogConfig {
         dir: dir.path().to_path_buf(),
@@ -23,8 +23,8 @@ fn writes_tracing_events_to_the_configured_file() {
 
     hodeco::logging::init(&config, capture).unwrap();
 
-    tracing::info!(answer = 42, "hello");
-    tracing::warn!("careful");
+    info!(answer = 42, "hello");
+    warn!("careful");
     hodeco::logging::flush();
 
     let contents = std::fs::read_to_string(dir.path().join("hodeco.log")).unwrap();
@@ -45,6 +45,22 @@ fn writes_tracing_events_to_the_configured_file() {
         logs.is_empty(),
         "operational events must not use the service logger: {logs:?}"
     );
+    drop(logs);
 
+    hodeco::logging::shutdown();
+
+    let second = tempfile::tempdir().unwrap();
+    let config = LogConfig {
+        dir: second.path().to_path_buf(),
+        file: "second.log".to_string(),
+        dir_mode: FileMode::new(0o750),
+        file_mode: FileMode::new(0o640),
+        ..LogConfig::default()
+    };
+    hodeco::logging::init(&config, capture).unwrap();
+    info!("second writer");
+    hodeco::logging::flush();
+    let contents = std::fs::read_to_string(second.path().join("second.log")).unwrap();
+    assert!(contents.contains("second writer"), "{contents}");
     hodeco::logging::shutdown();
 }

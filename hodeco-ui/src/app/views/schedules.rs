@@ -3002,7 +3002,7 @@ fn summary(schedule: &ScheduleDefinition) -> String {
         parts.push(at);
     }
     if let Some(every) = schedule.every {
-        parts.push(format!("every {}", every_label(every)));
+        parts.push(format!("every {}", every_text(every)));
     }
     if !schedule.days.is_empty() {
         parts.push(
@@ -3029,16 +3029,6 @@ fn summary(schedule: &ScheduleDefinition) -> String {
         }
     }
     parts.join(" · ")
-}
-
-fn every_label(every: hodeco_contract::domain::ScheduleEvery) -> String {
-    match every {
-        hodeco_contract::domain::ScheduleEvery::Duration(duration) => duration.to_string(),
-        hodeco_contract::domain::ScheduleEvery::Days(days) => format!("{days}d"),
-        hodeco_contract::domain::ScheduleEvery::Weeks(weeks) => format!("{weeks}w"),
-        hodeco_contract::domain::ScheduleEvery::Months(months) => format!("{months}mo"),
-        hodeco_contract::domain::ScheduleEvery::Years(years) => format!("{years}y"),
-    }
 }
 
 fn nonempty(value: &str) -> Option<String> {

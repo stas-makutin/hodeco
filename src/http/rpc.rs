@@ -5,7 +5,9 @@ use crate::config::{
     validate_task_id,
 };
 use crate::events::Topic;
+use crate::logging::warn;
 use crate::messages::MessageFilter;
+use crate::paging::page_limit;
 use crate::services::{ServiceError, catalog};
 use hodeco_contract::api::envelope::empty_object;
 use hodeco_contract::api::payloads::{
@@ -40,12 +42,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
-use tracing::warn;
 
 pub const PROTOCOL_VERSION: &str = "1.0";
 
-const DEFAULT_MESSAGE_LIMIT: u32 = 100;
-const MAX_MESSAGE_LIMIT: u32 = 10_000;
 const MAX_MESSAGE_IDS: usize = 10_000;
 
 #[derive(Debug, serde::Deserialize)]
@@ -393,7 +392,23 @@ async fn dispatch(
         }
         Method::MessagesGet => {
             let params: MessagesGetParams = parse_params(method, params)?;
-            let message = state.store.get(params.id).ok_or_else(|| {
+            let message = match state.store.get(params.id) {
+                Some(message) => Some(message),
+                None => {
+                    let history = state.message_history.clone();
+                    let id = params.id;
+                    tokio::task::spawn_blocking(move || history.get(id))
+                        .await
+                        .map_err(|error| {
+                            ApiError::new(
+                                ErrorCode::InternalError,
+                                format!("message history task failed: {error}"),
+                            )
+                        })?
+                        .map_err(message_history_error)?
+                }
+            }
+            .ok_or_else(|| {
                 ApiError::new(
                     ErrorCode::MessageNotFound,
                     format!("message '{}' not found", params.id),
@@ -420,13 +435,19 @@ async fn dispatch(
                 params.ids,
                 params.payload,
             )?;
-            let limit = params
-                .limit
-                .unwrap_or(DEFAULT_MESSAGE_LIMIT)
-                .clamp(1, MAX_MESSAGE_LIMIT) as usize;
+            let limit = page_limit(params.limit);
+            let history = state.message_history.clone();
             let store = state.store.clone();
             let page = tokio::task::spawn_blocking(move || {
-                store.list(params.from, params.until, params.order, limit, &filter)
+                let hot = store.snapshot().0;
+                history.list_with_hot(
+                    params.from,
+                    params.until,
+                    params.order,
+                    limit,
+                    &filter,
+                    &hot,
+                )
             })
             .await
             .map_err(|error| {
@@ -434,7 +455,8 @@ async fn dispatch(
                     ErrorCode::InternalError,
                     format!("message query task failed: {error}"),
                 )
-            })?;
+            })?
+            .map_err(message_history_error)?;
             ok(MessagesListResult {
                 messages: page.messages,
                 next: page.next,
@@ -511,6 +533,13 @@ async fn dispatch(
                 state.automation.replace_snapshot(snapshot);
                 return Err(catalog_write_error(error));
             }
+            if let Err(error) = state
+                .history
+                .load_task_async(task.id.clone(), task.history.clone())
+                .await
+            {
+                warn!(error = %error, task = %task.id, "unable to load task history");
+            }
             state.runtime.wake_scheduler();
             ok(TasksAddResult {
                 task: engine::task_info(state, &task),
@@ -555,6 +584,13 @@ async fn dispatch(
                 state.runtime.reset_rate(&task.id);
                 state.runtime.reset_trigger_runs(&task.id);
             }
+            if let Err(error) = state
+                .history
+                .load_task_async(task.id.clone(), task.history.clone())
+                .await
+            {
+                warn!(error = %error, task = %task.id, "unable to load task history");
+            }
             state.runtime.wake_scheduler();
             ok(TasksUpdateResult {
                 task: engine::task_info(state, &task),
@@ -562,7 +598,7 @@ async fn dispatch(
         }
         Method::TasksRemove => {
             let params: TasksRemoveParams = parse_params(method, params)?;
-            let _guard = state.automation.lock().await;
+            let guard = state.automation.lock().await;
             let snapshot = state.automation.snapshot();
             if !snapshot.tasks.contains_key(&params.task_id) {
                 return Err(task_not_found(&params.task_id));
@@ -581,7 +617,16 @@ async fn dispatch(
                 return Err(catalog_write_error(error));
             }
             state.runtime.forget_task(&params.task_id);
-            if let Err(error) = state.history.remove_task(&params.task_id).await {
+            drop(guard);
+            // Do not hold the catalog lock across the directory deletion, but
+            // avoid deleting a partition if the ID was recreated meanwhile.
+            if !state
+                .automation
+                .snapshot()
+                .tasks
+                .contains_key(&params.task_id)
+                && let Err(error) = state.history.purge(&params.task_id).await
+            {
                 warn!(error = %error, task = %params.task_id, "unable to remove task history");
             }
             let dropped = state.run_feed.remove_task(&params.task_id);
@@ -607,7 +652,12 @@ async fn dispatch(
         }
         Method::TasksCancelRun => {
             let params: TasksCancelRunParams = parse_params(method, params)?;
-            if !state.runtime.cancel_run(&params.task_id, params.run_id) {
+            // A run can be visible in the feed just before its guard is
+            // released and its history write completes; it is no longer
+            // cancellable at that point.
+            if state.run_feed.contains(&params.task_id, params.run_id)
+                || !state.runtime.cancel_run(&params.task_id, params.run_id)
+            {
                 return Err(ApiError::new(ErrorCode::RunNotFound, "run is not active")
                     .with_details(json!({
                         "taskId": params.task_id,
@@ -1127,6 +1177,8 @@ fn tasks_using_service(state: &AppState, reference: &ServiceRef, key: &ServiceKe
                     service_reference_matches(&action.message.service, reference, key)
                 }
                 hodeco_contract::domain::ActionKind::Command(_) => false,
+                hodeco_contract::domain::ActionKind::Delay(_)
+                | hodeco_contract::domain::ActionKind::TaskEnabled(_) => false,
             })
         })
         .map(|task| task.id.clone())
@@ -1246,13 +1298,19 @@ fn fire_error(error: FireError) -> ApiError {
         FireError::TaskDisabled => ErrorCode::TaskDisabled,
         FireError::TaskBusy => ErrorCode::TaskBusy,
         FireError::TaskLimitExceeded => ErrorCode::TaskLimitExceeded,
+        FireError::RateLimited => ErrorCode::TaskLimitExceeded,
         FireError::TriggerNotFound => ErrorCode::TriggerNotFound,
         FireError::PayloadTooLarge => ErrorCode::PayloadTooLarge,
     };
     ApiError::new(code, error.reason())
 }
 
-fn history_error(error: crate::automation::history::HistoryError) -> ApiError {
+fn message_history_error(error: crate::history::HistoryError) -> ApiError {
+    warn!(error = %error, "message history operation failed");
+    ApiError::new(ErrorCode::InternalError, "message history operation failed")
+}
+
+fn history_error(error: crate::history::HistoryError) -> ApiError {
     warn!(error = %error, "task history operation failed");
     ApiError::new(ErrorCode::InternalError, "task history operation failed")
 }

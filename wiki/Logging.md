@@ -5,7 +5,7 @@ hodeco writes two different things, for two different questions:
 | File | Question it answers |
 | --- | --- |
 | `hodeco.log` | What did the service do? Startup, configuration, HTTP, serial, and error events. |
-| `messages.log` | What did the devices say? The persisted frame history that powers the message views. |
+| `messages/*.hseg` | What did the devices say? The segmented frame history that powers the message views. |
 
 They have separate retention and rotation settings because they grow at very
 different rates. If you are troubleshooting, start with the table below.
@@ -17,7 +17,7 @@ different rates. If you are troubleshooting, start with the table below.
 | The process will not start | `hodeco.log`, then stdout/stderr or the Event Log if the log file was never opened. |
 | The HTTP server is not listening | `hodeco.log` for the bind address and bind errors. |
 | A controller will not connect | `hodeco.log` for the serial open error, then check the port and permissions. |
-| Frames are missing or decode oddly | The Messages view first, then `messages.log` for persistence issues. |
+| Frames are missing or decode oddly | The Messages view first, then the message history directory for persistence issues. |
 | A task did not run or failed | The Runs view or `tasks.getRun`; `hodeco.log` may show spawn or configuration errors. |
 | History disappeared after a restart | [Persistence](Persistence) — message history and task history have different rules. |
 
@@ -47,8 +47,8 @@ log:
 Log records are queued to a dedicated writer thread, so file I/O, rotation, and
 archiving never block Tokio request or serial tasks. The queue is bounded: if
 the writer cannot keep up, new records are dropped rather than stalling the
-gateway. Message-log appends, flushes, compaction, initial loading, task-history
-reads/writes, and configuration write-back run on the blocking pool too.
+gateway. Message-history appends, flushes, task-history reads/writes, and
+configuration write-back run on the blocking pool too.
 
 File log lines use a single-letter level and one space before the message:
 
@@ -59,32 +59,57 @@ File log lines use a single-letter level and one space before the message:
 
 Levels are `E` (error), `W` (warning), `I` (info), `D` (debug), and `T` (trace).
 
+The `RUST_LOG` environment variable selects how much is logged. It accepts a
+comma-separated list of bare levels and `target=level` directives, where a
+target is a crate or module path prefix such as `hodeco` or
+`hodeco::services::zwave`. Examples:
+
+```text
+RUST_LOG=debug                # everything at debug or above
+RUST_LOG=warn,hodeco=debug    # warn globally, more detail from hodeco
+RUST_LOG=off,hodeco::ws=trace # trace only the WebSocket module
+```
+
+When several directives match a module, the last one wins; `off` disables a
+target or the global default. Without `RUST_LOG`, or with an unparsable value,
+everything logs at `info`. The filter is re-read on every start and soft
+restart.
+
 stdout/stderr and the Windows Event Log are reserved for initialization and
 fatal process failures. Linux does not use logrotate or stdout redirection for
 the application log.
 
-## Message log
+## History storage
 
-The message log persists the in-memory message history across restarts:
+Message and task history are covered by the `history` section:
 
 ```yaml
-messageLog:
-  maxSize: 10 MiB
-  file: /var/lib/hodeco/messages.log
-  fileMode: "0644"
-  autoPersist: 60 s
+history:
+  flushInterval: 30 s
+  fileMode: "0640"
   onCorrupt: ignore  # ignore or fail
+  messages:
+    dir: /var/lib/hodeco/messages
+    memorySize: 10 MiB
+    historySize: 10 MiB
+    segmentSize: 4 MiB
+    pendingTimeout: 5 min
+  tasks:
+    dir: /var/lib/hodeco/tasks
+    segmentSize: 1 MiB
 ```
 
-- `maxSize` bounds the in-memory message store.
-- `autoPersist` controls periodic persistence; the store is also saved on
-  shutdown.
-- `onCorrupt` decides whether a corrupt snapshot is ignored or treated as a
-  startup failure.
+- `messages.memorySize` bounds the live in-memory store.
+- `messages.historySize` bounds the retained on-disk segments.
+- `flushInterval` controls periodic `sync_data`; records are visible as soon as
+  they are written.
+- `onCorrupt` decides whether corrupt segments are skipped/truncated or treated
+  as a startup failure.
 
-The message file is the one to keep if you want history after an upgrade or a
-move. Deleting it starts the gateway with an empty history. See
-[Persistence](Persistence) for compaction, retention, and crash behavior.
+The message and task history directories are the ones to keep if you want
+history after an upgrade or a move. See [Persistence](Persistence) for the
+segment layout, retention, and crash behavior. The old `messageLog` and
+`taskLog` sections and their `messages.log` / `*.tlog` files are not read.
 
 ## Service logs
 
@@ -106,6 +131,6 @@ ownership when the service starts.
 
 ## Related pages
 
-- [Configuration](Configuration) — the full `log` and `messageLog` sections.
+- [Configuration](Configuration) — the full `log` and `history` sections.
 - [Persistence](Persistence) — message and task history on disk.
 - [Releases](Releases) — package layout and service management.

@@ -9,7 +9,8 @@ use chrono::{DateTime, TimeDelta, Utc};
 use hodeco_codec::zigbee;
 use hodeco_codec::zwave::{request as frame_request, response as frame_response};
 use hodeco_contract::api::notifications::{
-    DiscoveryNotification, MessageNotification, Notification, TaskRunFinishedNotification,
+    DiscoveryNotification, MessageNotification, MessageTrimmedNotification, Notification,
+    TaskRunFinishedNotification,
 };
 use hodeco_contract::api::payloads::{
     CommandsAddParams, CommandsAddResult, CommandsGetParams, CommandsGetResult, CommandsListResult,
@@ -599,10 +600,13 @@ impl DemoServer {
                         output_truncated: false,
                     }),
                     message: None,
+                    delay: None,
+                    task_enabled: None,
                     error: None,
                 }],
                 selector: None,
                 next_tasks: Vec::new(),
+                skipped_next: Vec::new(),
                 chain: RunChain {
                     chain_id: Uuid::new_v4(),
                     parent_run_id: None,
@@ -639,10 +643,13 @@ impl DemoServer {
                         message_id: None,
                         ttl: None,
                     }),
+                    delay: None,
+                    task_enabled: None,
                     error: Some("service is not ready".to_string()),
                 }],
                 selector: None,
                 next_tasks: Vec::new(),
+                skipped_next: Vec::new(),
                 chain: RunChain {
                     chain_id: Uuid::new_v4(),
                     parent_run_id: None,
@@ -1210,6 +1217,7 @@ impl DemoServer {
                     actions: Vec::new(),
                     selector: None,
                     next_tasks: Vec::new(),
+                    skipped_next: Vec::new(),
                     chain: RunChain {
                         chain_id: Uuid::new_v4(),
                         parent_run_id: None,
@@ -1615,8 +1623,23 @@ impl DemoServer {
             );
             self.messages.push(message.clone());
             output.push(notification(Notification::MessageNew(
-                MessageNotification { message },
+                MessageNotification {
+                    message: message.clone(),
+                },
             )));
+            if self.messages.len() > 1000 {
+                let excess = self.messages.len() - 1000;
+                self.messages.drain(0..excess);
+                output.push(notification(Notification::MessageTrimmed(
+                    MessageTrimmedNotification {
+                        before: self
+                            .messages
+                            .first()
+                            .map_or_else(Utc::now, |message| message.time),
+                        store_total: self.messages.len() as u64,
+                    },
+                )));
+            }
         }
 
         output
@@ -2025,8 +2048,14 @@ fn demo_restart_required(previous: &Config, next: &Config) -> Vec<String> {
     if previous.http_server != next.http_server {
         fields.push("httpServer".to_string());
     }
-    if previous.message_log != next.message_log {
-        fields.push("messageLog".to_string());
+    if previous.history != next.history {
+        fields.push("history".to_string());
+    }
+    if previous.files != next.files {
+        fields.push("files".to_string());
+    }
+    if previous.task_engine != next.task_engine {
+        fields.push("taskEngine".to_string());
     }
     fields
 }
@@ -2048,8 +2077,11 @@ fn validate_demo_config(config: &Config) -> Result<(), ApiError> {
     if config.http_server.port == 0 {
         errors.push("httpServer.port must be greater than 0".to_string());
     }
-    if config.message_log.file.as_os_str().is_empty() {
-        errors.push("messageLog.file must not be empty".to_string());
+    if config.history.messages.dir.as_os_str().is_empty() {
+        errors.push("history.messages.dir must not be empty".to_string());
+    }
+    if config.history.tasks.dir.as_os_str().is_empty() {
+        errors.push("history.tasks.dir must not be empty".to_string());
     }
     if errors.is_empty() {
         Ok(())

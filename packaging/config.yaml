@@ -16,10 +16,9 @@ httpServer:
   static:
     dir: /usr/share/hodeco/site
 
-messageLog:
-  file: /var/lib/hodeco/messages.log
+history:
   fileMode: "0640"
-
-taskLog:
-  dir: tasks
-  fileMode: "0640"
+  messages:
+    dir: /var/lib/hodeco/messages
+  tasks:
+    dir: /var/lib/hodeco/tasks

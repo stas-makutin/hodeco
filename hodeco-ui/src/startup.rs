@@ -86,7 +86,7 @@ pub fn from_web_location(href: &str) -> Result<Startup, String> {
         Some(port) => format!("{host}:{port}"),
         None => host.to_string(),
     };
-    let mut endpoint = endpoint::web_default(location.scheme(), &host)
+    let mut endpoint = endpoint::web_default(location.scheme(), &host, location.path())
         .map_err(|error| format!("cannot derive a WebSocket endpoint: {error}"))?;
     let mut gateway_override = None;
     let mut legacy_override = None;
@@ -208,6 +208,27 @@ mod tests {
                 .unwrap();
         assert_eq!(startup.endpoint, "ws://gateway.example/prefix/api/ws");
         assert!(startup.demo);
+    }
+
+    #[test]
+    fn web_defaults_follow_the_page_directory() {
+        for (page, endpoint) in [
+            ("http://host/", "ws://host/api/ws"),
+            ("http://host/index.html", "ws://host/api/ws"),
+            ("http://host/hodeco/", "ws://host/hodeco/api/ws"),
+            ("http://host/hodeco/index.html", "ws://host/hodeco/api/ws"),
+            ("https://host/hodeco/", "wss://host/hodeco/api/ws"),
+            ("http://host/hodeco/tasks", "ws://host/hodeco/api/ws"),
+        ] {
+            let startup = from_web_location(page).unwrap();
+            assert_eq!(startup.endpoint, endpoint, "{page}");
+        }
+    }
+
+    #[test]
+    fn query_override_replaces_the_page_directory() {
+        let startup = from_web_location("http://host/hodeco/?gateway_url=%2Fother%2F").unwrap();
+        assert_eq!(startup.endpoint, "ws://host/other/api/ws");
     }
 
     #[test]

@@ -68,8 +68,12 @@ pub fn normalize(input: &str) -> Result<String, EndpointError> {
     Ok(url.to_string())
 }
 
-/// Builds the browser default: the same host as the page, with `/api/ws`.
-pub fn web_default(protocol: &str, host: &str) -> Result<String, EndpointError> {
+/// Builds the browser default: the same host and page directory, with `/api/ws`.
+///
+/// The page directory follows normal relative-URL resolution: a trailing slash
+/// names the directory itself, otherwise the last segment is treated as a page
+/// or SPA route and its parent directory is used.
+pub fn web_default(protocol: &str, host: &str, path: &str) -> Result<String, EndpointError> {
     if host.is_empty() {
         return Err(EndpointError::MissingHost);
     }
@@ -82,7 +86,15 @@ pub fn web_default(protocol: &str, host: &str) -> Result<String, EndpointError> 
             });
         }
     };
-    normalize(&format!("{scheme}://{host}/api/ws"))
+    normalize(&format!("{scheme}://{host}{}/api/ws", page_directory(path)))
+}
+
+fn page_directory(path: &str) -> &str {
+    if path.ends_with('/') {
+        path.trim_end_matches('/')
+    } else {
+        path.rsplit_once('/').map_or("", |(parent, _)| parent)
+    }
 }
 
 /// Resolves the `?gateway_url=` web override (the legacy `?server=` key is
@@ -177,14 +189,34 @@ mod tests {
     }
 
     #[test]
-    fn web_defaults_follow_the_page_scheme() {
+    fn web_defaults_follow_the_page_scheme_and_directory() {
         assert_eq!(
-            web_default("http:", "127.0.0.1:8080").unwrap(),
+            web_default("http:", "127.0.0.1:8080", "/").unwrap(),
             "ws://127.0.0.1:8080/api/ws"
         );
         assert_eq!(
-            web_default("https:", "gateway.example").unwrap(),
-            "wss://gateway.example/api/ws"
+            web_default("http:", "127.0.0.1:8080", "/index.html").unwrap(),
+            "ws://127.0.0.1:8080/api/ws"
+        );
+        assert_eq!(
+            web_default("http:", "gateway.example", "/hodeco/").unwrap(),
+            "ws://gateway.example/hodeco/api/ws"
+        );
+        assert_eq!(
+            web_default("http:", "gateway.example", "/hodeco/index.html").unwrap(),
+            "ws://gateway.example/hodeco/api/ws"
+        );
+        assert_eq!(
+            web_default("https:", "gateway.example", "/hodeco/").unwrap(),
+            "wss://gateway.example/hodeco/api/ws"
+        );
+        assert_eq!(
+            web_default("https:", "gateway.example", "/hodeco/tasks").unwrap(),
+            "wss://gateway.example/hodeco/api/ws"
+        );
+        assert_eq!(
+            web_default("http:", "gateway.example", "/hodeco").unwrap(),
+            "ws://gateway.example/api/ws"
         );
     }
 

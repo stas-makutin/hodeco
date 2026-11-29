@@ -1,22 +1,11 @@
+mod macros;
 mod rotation;
 
 use hodeco_contract::config::LogConfig;
 use std::fmt;
-use std::io;
-use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::{Mutex, RwLock};
 use std::thread::{self, JoinHandle};
-use tracing::{
-    Event, Level, Subscriber,
-    field::{Field, Visit},
-};
-use tracing_subscriber::{
-    EnvFilter,
-    fmt::{FmtContext, MakeWriter, format::FormatEvent, format::FormatFields, format::Writer},
-    layer::SubscriberExt,
-    registry::LookupSpan,
-    util::SubscriberInitExt,
-};
 
 const LOG_CHANNEL_CAPACITY: usize = 8192;
 
@@ -31,14 +20,47 @@ pub enum ServiceLogLevel {
 
 pub type ServiceLogger = fn(ServiceLogLevel, &str);
 
+/// Operational log level used by the `info!` / `warn!` / `error!` / `debug!` /
+/// `trace!` macros. Ordered so `level <= limit` means the level is enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum Level {
+    Error = 0,
+    Warn = 1,
+    Info = 2,
+    Debug = 3,
+    Trace = 4,
+}
+
+impl Level {
+    fn prefix(self) -> char {
+        match self {
+            Self::Error => 'E',
+            Self::Warn => 'W',
+            Self::Info => 'I',
+            Self::Debug => 'D',
+            Self::Trace => 'T',
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text.to_ascii_lowercase().as_str() {
+            "error" | "1" => Some(Self::Error),
+            "warn" | "warning" | "2" => Some(Self::Warn),
+            "info" | "3" => Some(Self::Info),
+            "debug" | "4" => Some(Self::Debug),
+            "trace" | "5" => Some(Self::Trace),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum LoggingError {
     #[error("failed to open the log file: {0}")]
     File(#[from] std::io::Error),
     #[error("failed to start the log writer thread: {0}")]
     Thread(#[source] std::io::Error),
-    #[error("failed to install the tracing subscriber: {0}")]
-    Subscriber(#[from] tracing_subscriber::util::TryInitError),
 }
 
 enum LogCommand {
@@ -54,10 +76,98 @@ struct LoggingHandle {
 
 static LOGGING: Mutex<Option<LoggingHandle>> = Mutex::new(None);
 
-/// Installs the global tracing subscriber. Operational events are formatted on
-/// the emitting thread and handed to a dedicated writer thread, so filesystem
-/// I/O and rotation never block a Tokio worker.
+/// Level selection read from the `RUST_LOG` environment variable: a
+/// comma-separated list of bare levels and `target=level` directives, where a
+/// target is a crate or module path prefix. `off` disables a target or the
+/// default. When several directives match, the last one wins. Without `RUST_LOG`
+/// everything defaults to `info`, matching the previous subscriber default.
+#[derive(Debug)]
+struct LogFilter {
+    default: Option<Level>,
+    directives: Vec<(String, Option<Level>)>,
+}
+
+impl Default for LogFilter {
+    fn default() -> Self {
+        Self {
+            default: Some(Level::Info),
+            directives: Vec::new(),
+        }
+    }
+}
+
+impl LogFilter {
+    fn from_env() -> Option<Self> {
+        let value = std::env::var("RUST_LOG").ok()?;
+        Self::parse(&value)
+    }
+
+    fn parse(input: &str) -> Option<Self> {
+        let mut directives = Vec::new();
+        // `None` means no bare-level directive was seen; `Some(None)` means an
+        // explicit `off`.
+        let mut default: Option<Option<Level>> = None;
+        for piece in input
+            .split(',')
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            let Some((target, level)) = piece.split_once('=') else {
+                default = Some(
+                    if matches!(piece.to_ascii_lowercase().as_str(), "off" | "0") {
+                        None
+                    } else {
+                        Some(Level::parse(piece)?)
+                    },
+                );
+                continue;
+            };
+            let target = target.trim();
+            if target.is_empty() {
+                return None;
+            }
+            let level = match level.trim() {
+                "off" | "0" => None,
+                text => Some(Level::parse(text)?),
+            };
+            directives.push((target.to_string(), level));
+        }
+        Some(Self {
+            // Unset or empty input keeps the previous subscriber's `info` level.
+            default: default.unwrap_or(Some(Level::Info)),
+            directives,
+        })
+    }
+
+    fn enabled(&self, level: Level, target: &str) -> bool {
+        let resolved = self
+            .directives
+            .iter()
+            .rev()
+            .find_map(|(prefix, limit)| target_matches(prefix, target).then_some(*limit))
+            .unwrap_or(self.default);
+        resolved.is_some_and(|limit| level <= limit)
+    }
+}
+
+fn target_matches(prefix: &str, target: &str) -> bool {
+    target == prefix
+        || target
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with("::"))
+}
+
+static FILTER: RwLock<LogFilter> = RwLock::new(LogFilter {
+    default: Some(Level::Info),
+    directives: Vec::new(),
+});
+
+/// Starts or replaces the log writer with a fresh rotation configuration and
+/// re-reads the `RUST_LOG` filter. Repeated calls are safe, which makes
+/// in-process restarts work even when the log path or rotation settings change.
 pub fn init(config: &LogConfig, logger: ServiceLogger) -> Result<(), LoggingError> {
+    stop_writer();
+
     let writer = rotation::RotatingWriter::new(config, logger)?;
     let (sender, receiver) = sync_channel(LOG_CHANNEL_CAPACITY);
     let join = thread::Builder::new()
@@ -65,54 +175,41 @@ pub fn init(config: &LogConfig, logger: ServiceLogger) -> Result<(), LoggingErro
         .spawn(move || run_writer(writer, receiver))
         .map_err(LoggingError::Thread)?;
 
-    let channel_writer = ChannelWriter {
-        sender: sender.clone(),
-    };
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-
-    if let Err(error) = tracing_subscriber::registry()
-        .with(filter)
-        .with(
-            tracing_subscriber::fmt::layer()
-                .with_writer(channel_writer)
-                .with_ansi(false)
-                .event_format(FileLogFormatter),
-        )
-        .try_init()
-    {
-        let _ = sender.send(LogCommand::Shutdown);
-        let _ = join.join();
-        return Err(error.into());
-    }
-
     *LOGGING
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(LoggingHandle { sender, join });
+    *FILTER
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+        LogFilter::from_env().unwrap_or_default();
 
     Ok(())
 }
 
 /// Waits until every record queued before this call has been written.
 pub fn flush() {
-    let guard = LOGGING
+    let sender = LOGGING
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(handle) = guard.as_ref() else {
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .map(|handle| handle.sender.clone());
+    let Some(sender) = sender else {
         return;
     };
 
     let (reply, wait) = sync_channel(1);
-    if handle.sender.send(LogCommand::Flush(reply)).is_ok() {
-        // Do not hold the global lock while the writer thread flushes to disk;
-        // a slow disk would otherwise block every other logging caller.
-        drop(guard);
+    if sender.send(LogCommand::Flush(reply)).is_ok() {
         let _ = wait.recv();
     }
 }
 
-/// Stops the dedicated writer thread and flushes pending records. Intended for
-/// process shutdown; no further operational records are written afterwards.
+/// Stops the dedicated writer thread and flushes pending records. A later
+/// [`init`] starts a fresh writer.
 pub fn shutdown() {
+    stop_writer();
+}
+
+fn stop_writer() {
     let handle = LOGGING
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -123,36 +220,70 @@ pub fn shutdown() {
     }
 }
 
-#[derive(Clone)]
-struct ChannelWriter {
-    sender: SyncSender<LogCommand>,
+/// Constructs one key/value field pair for [`emit`]. Used by the log macros.
+#[doc(hidden)]
+pub fn field(name: &'static str, value: String) -> (&'static str, String) {
+    (name, value)
 }
 
-impl std::io::Write for ChannelWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        // Never block a request, service, or Tokio worker on the log writer.
-        // A full queue or a completed shutdown drops the record; the service
-        // remains responsive while the writer catches up.
-        match self.sender.try_send(LogCommand::Record(buf.to_vec())) {
-            Ok(()) | Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
-                Ok(buf.len())
+/// Formats one record and queues it for the writer thread. Never blocks a
+/// request, service, or Tokio worker: when the writer is not running or cannot
+/// keep up, the record is dropped and the service stays responsive.
+pub fn emit(
+    level: Level,
+    target: &'static str,
+    message: fmt::Arguments<'_>,
+    fields: &[(&'static str, String)],
+) {
+    let sender = LOGGING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .map(|handle| handle.sender.clone());
+    let Some(sender) = sender else {
+        return;
+    };
+    if !FILTER
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .enabled(level, target)
+    {
+        return;
+    }
+
+    let mut record = String::with_capacity(128);
+    {
+        use std::fmt::Write as _;
+        // One level character and one separator: no fixed-width padding, so the
+        // message starts immediately after a single space.
+        let _ = write!(
+            record,
+            "{} {} ",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"),
+            level.prefix()
+        );
+
+        let message = message.to_string();
+        if !target.starts_with("hodeco") {
+            if message.is_empty() {
+                let _ = write!(record, "{target}");
+            } else {
+                let _ = write!(record, "{target}: {message}");
             }
+        } else if !message.is_empty() {
+            let _ = write!(record, "{message}");
+        } else {
+            let _ = write!(record, "{target}");
         }
+
+        for (name, value) in fields {
+            let _ = write!(record, " {name}={value}");
+        }
+        record.push('\n');
     }
 
-    fn flush(&mut self) -> io::Result<()> {
-        // Records are handed to the writer immediately, so there is nothing
-        // buffered here to flush. Use `logging::flush` when a caller needs to
-        // wait for the writer thread.
-        Ok(())
-    }
-}
-
-impl<'a> MakeWriter<'a> for ChannelWriter {
-    type Writer = ChannelWriter;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
+    match sender.try_send(LogCommand::Record(record.into_bytes())) {
+        Ok(()) | Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {}
     }
 }
 
@@ -173,82 +304,65 @@ fn run_writer(mut writer: rotation::RotatingWriter, receiver: Receiver<LogComman
     let _ = std::io::Write::flush(&mut writer);
 }
 
-struct FileLogFormatter;
+// Make the macros available as `crate::logging::{debug, error, info, trace,
+// warn}` in every backend module.
+pub use crate::{debug, error, info, trace, warn};
 
-impl<S, N> FormatEvent<S, N> for FileLogFormatter
-where
-    S: Subscriber + for<'a> LookupSpan<'a>,
-    N: for<'a> FormatFields<'a> + 'static,
-{
-    fn format_event(
-        &self,
-        _ctx: &FmtContext<'_, S, N>,
-        mut writer: Writer<'_>,
-        event: &Event<'_>,
-    ) -> fmt::Result {
-        let metadata = event.metadata();
-        let level = match *metadata.level() {
-            Level::ERROR => 'E',
-            Level::WARN => 'W',
-            Level::INFO => 'I',
-            Level::DEBUG => 'D',
-            Level::TRACE => 'T',
-        };
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        let mut visitor = FieldVisitor::default();
-        event.record(&mut visitor);
-
-        // One level character and one separator: no fixed-width padding, so the
-        // message starts immediately after a single space.
-        write!(
-            writer,
-            "{} {} ",
-            chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"),
-            level
-        )?;
-
-        let message = visitor.message.unwrap_or_default();
-        if !metadata.target().starts_with("hodeco") {
-            if message.is_empty() {
-                write!(writer, "{}", metadata.target())?;
-            } else {
-                write!(writer, "{}: {message}", metadata.target())?;
-            }
-        } else if !message.is_empty() {
-            write!(writer, "{message}")?;
-        } else {
-            write!(writer, "{}", metadata.target())?;
-        }
-
-        for field in visitor.fields {
-            write!(writer, " {field}")?;
-        }
-        writeln!(writer)
-    }
-}
-
-#[derive(Default)]
-struct FieldVisitor {
-    message: Option<String>,
-    fields: Vec<String>,
-}
-
-impl FieldVisitor {
-    fn push(&mut self, field: &Field, value: String) {
-        if field.name() == "message" {
-            self.message = Some(value);
-        } else {
-            self.fields.push(format!("{}={value}", field.name()));
-        }
-    }
-}
-
-impl Visit for FieldVisitor {
-    fn record_str(&mut self, field: &Field, value: &str) {
-        self.push(field, value.to_string());
+    #[test]
+    fn filter_defaults_to_info_without_a_directive() {
+        let filter = LogFilter::parse("").expect("empty input falls back");
+        assert!(filter.enabled(Level::Info, "hodeco::app"));
+        assert!(!filter.enabled(Level::Debug, "hodeco::app"));
     }
 
-    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        self.push(field, format!("{value:?}"));
+    #[test]
+    fn filter_applies_global_levels_and_off() {
+        let filter = LogFilter::parse("trace").unwrap();
+        assert!(filter.enabled(Level::Trace, "anything"));
+        assert!(filter.enabled(Level::Debug, "hodeco::app"));
+
+        let filter = LogFilter::parse("warn").unwrap();
+        assert!(filter.enabled(Level::Warn, "anything"));
+        assert!(!filter.enabled(Level::Info, "anything"));
+
+        let filter = LogFilter::parse("info,trace").unwrap();
+        assert!(filter.enabled(Level::Trace, "anything"));
+
+        let filter = LogFilter::parse("off").unwrap();
+        assert!(!filter.enabled(Level::Error, "anything"));
+    }
+
+    #[test]
+    fn filter_matches_target_prefixes_and_keeps_the_info_default() {
+        let filter = LogFilter::parse("hodeco::services=trace").unwrap();
+        assert!(filter.enabled(Level::Trace, "hodeco::services::zwave"));
+        assert!(filter.enabled(Level::Info, "hodeco::app"));
+        assert!(!filter.enabled(Level::Debug, "hodeco::app"));
+        assert!(!filter.enabled(Level::Trace, "hodeco::services_next"));
+    }
+
+    #[test]
+    fn filter_uses_the_last_matching_directive() {
+        let filter = LogFilter::parse("hodeco=debug,hodeco::services=off").unwrap();
+        assert!(filter.enabled(Level::Debug, "hodeco::app"));
+        assert!(!filter.enabled(Level::Error, "hodeco::services::zwave"));
+    }
+
+    #[test]
+    fn filter_rejects_malformed_input() {
+        assert!(LogFilter::parse("hodeco=nope").is_none());
+        assert!(LogFilter::parse("=info").is_none());
+    }
+
+    #[test]
+    fn levels_parse_letters_and_numbers() {
+        assert_eq!(Level::parse("warn"), Some(Level::Warn));
+        assert_eq!(Level::parse("WARNING"), Some(Level::Warn));
+        assert_eq!(Level::parse("5"), Some(Level::Trace));
+        assert!(Level::parse("verbose").is_none());
     }
 }

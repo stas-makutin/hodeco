@@ -1,6 +1,7 @@
 use crate::config::{
-    Archive, Config, CorruptPolicy, FileSetConfig, HttpServerConfig, LogConfig, MessageLogConfig,
-    RunFeedConfig, StaticAssetsConfig, TaskEngineConfig, TaskLogConfig,
+    Archive, Config, CorruptPolicy, FileSetConfig, HistoryConfig, HistoryTasksConfig,
+    HttpServerConfig, LogConfig, MessageHistoryConfig, RunFeedConfig, StaticAssetsConfig,
+    TaskEngineConfig,
 };
 use crate::utils::{FileMode, HumanDuration, Size};
 use std::path::PathBuf;
@@ -36,9 +37,8 @@ impl Default for Config {
             working_dir: default_working_dir(),
             log: LogConfig::default(),
             http_server: HttpServerConfig::default(),
-            message_log: MessageLogConfig::default(),
+            history: HistoryConfig::default(),
             files: FileSetConfig::default(),
-            task_log: TaskLogConfig::default(),
             task_engine: TaskEngineConfig::default(),
         }
     }
@@ -55,14 +55,35 @@ impl Default for FileSetConfig {
     }
 }
 
-impl Default for TaskLogConfig {
+impl Default for HistoryConfig {
     fn default() -> Self {
         Self {
-            dir: PathBuf::from("tasks"),
+            flush_interval: HumanDuration::from_std(Duration::from_secs(30)),
             file_mode: FileMode::new(0o640),
-            compaction_factor: 2.0,
-            compact_interval: HumanDuration::from_std(Duration::from_secs(30 * 24 * 60 * 60)),
             on_corrupt: CorruptPolicy::Ignore,
+            messages: MessageHistoryConfig::default(),
+            tasks: HistoryTasksConfig::default(),
+        }
+    }
+}
+
+impl Default for MessageHistoryConfig {
+    fn default() -> Self {
+        Self {
+            dir: PathBuf::from(default_message_history_dir()),
+            memory_size: Size::from_bytes(10 * 1024 * 1024),
+            history_size: Size::from_bytes(10 * 1024 * 1024),
+            segment_size: Size::from_bytes(4 * 1024 * 1024),
+            pending_timeout: HumanDuration::from_std(Duration::from_secs(5 * 60)),
+        }
+    }
+}
+
+impl Default for HistoryTasksConfig {
+    fn default() -> Self {
+        Self {
+            dir: PathBuf::from(default_task_history_dir()),
+            segment_size: Size::from_bytes(1024 * 1024),
         }
     }
 }
@@ -131,20 +152,6 @@ impl Default for StaticAssetsConfig {
     }
 }
 
-impl Default for MessageLogConfig {
-    fn default() -> Self {
-        Self {
-            max_size: Size::from_bytes(10 * 1024 * 1024),
-            file: PathBuf::from(default_message_log_file()),
-            file_mode: FileMode::new(0o644),
-            auto_persist: HumanDuration::from_std(Duration::from_secs(60)),
-            compaction_factor: 2.0,
-            compact_interval: HumanDuration::from_std(Duration::from_secs(30 * 24 * 60 * 60)),
-            on_corrupt: CorruptPolicy::Ignore,
-        }
-    }
-}
-
 #[cfg(all(feature = "server-defaults", windows))]
 const fn default_log_dir() -> &'static str {
     "./log"
@@ -161,18 +168,33 @@ const fn default_log_dir() -> &'static str {
 }
 
 #[cfg(all(feature = "server-defaults", windows))]
-const fn default_message_log_file() -> &'static str {
-    "./messages.log"
+const fn default_message_history_dir() -> &'static str {
+    "./messages"
 }
 
 #[cfg(all(feature = "server-defaults", not(windows)))]
-const fn default_message_log_file() -> &'static str {
-    "/var/lib/hodeco/messages.log"
+const fn default_message_history_dir() -> &'static str {
+    "/var/lib/hodeco/messages"
 }
 
 #[cfg(not(feature = "server-defaults"))]
-const fn default_message_log_file() -> &'static str {
-    "./messages.log"
+const fn default_message_history_dir() -> &'static str {
+    "./messages"
+}
+
+#[cfg(all(feature = "server-defaults", windows))]
+const fn default_task_history_dir() -> &'static str {
+    "./tasks"
+}
+
+#[cfg(all(feature = "server-defaults", not(windows)))]
+const fn default_task_history_dir() -> &'static str {
+    "/var/lib/hodeco/tasks"
+}
+
+#[cfg(not(feature = "server-defaults"))]
+const fn default_task_history_dir() -> &'static str {
+    "./tasks"
 }
 
 #[cfg(all(feature = "server-defaults", windows))]
@@ -203,7 +225,8 @@ mod tests {
         {
             assert_eq!(config.working_dir, executable_directory());
             assert_eq!(config.log.dir, PathBuf::from("./log"));
-            assert_eq!(config.message_log.file, PathBuf::from("./messages.log"));
+            assert_eq!(config.history.messages.dir, PathBuf::from("./messages"));
+            assert_eq!(config.history.tasks.dir, PathBuf::from("./tasks"));
             assert_eq!(
                 config.http_server.static_assets.dir,
                 PathBuf::from("./site")
@@ -215,8 +238,12 @@ mod tests {
             assert_eq!(config.working_dir, PathBuf::from("/var/lib/hodeco"));
             assert_eq!(config.log.dir, PathBuf::from("/var/log/hodeco"));
             assert_eq!(
-                config.message_log.file,
-                PathBuf::from("/var/lib/hodeco/messages.log")
+                config.history.messages.dir,
+                PathBuf::from("/var/lib/hodeco/messages")
+            );
+            assert_eq!(
+                config.history.tasks.dir,
+                PathBuf::from("/var/lib/hodeco/tasks")
             );
             assert_eq!(
                 config.http_server.static_assets.dir,
@@ -228,7 +255,8 @@ mod tests {
         {
             assert_eq!(config.working_dir, PathBuf::from("."));
             assert_eq!(config.log.dir, PathBuf::from("./log"));
-            assert_eq!(config.message_log.file, PathBuf::from("./messages.log"));
+            assert_eq!(config.history.messages.dir, PathBuf::from("./messages"));
+            assert_eq!(config.history.tasks.dir, PathBuf::from("./tasks"));
             assert_eq!(
                 config.http_server.static_assets.dir,
                 PathBuf::from("./site")
