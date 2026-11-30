@@ -698,6 +698,7 @@ pub fn field_with_note(ui: &mut Ui, theme: UiTheme, note: &str, add: impl FnOnce
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TimeUnit {
+    Milliseconds,
     Seconds,
     Minutes,
     Hours,
@@ -706,7 +707,8 @@ enum TimeUnit {
 }
 
 impl TimeUnit {
-    const ALL: [Self; 5] = [
+    /// Units offered when millisecond precision is not requested.
+    const WHOLE_SECONDS: [Self; 5] = [
         Self::Seconds,
         Self::Minutes,
         Self::Hours,
@@ -714,8 +716,26 @@ impl TimeUnit {
         Self::Weeks,
     ];
 
+    const ALL: [Self; 6] = [
+        Self::Milliseconds,
+        Self::Seconds,
+        Self::Minutes,
+        Self::Hours,
+        Self::Days,
+        Self::Weeks,
+    ];
+
+    fn units(allow_millis: bool) -> &'static [Self] {
+        if allow_millis {
+            &Self::ALL
+        } else {
+            &Self::WHOLE_SECONDS
+        }
+    }
+
     const fn suffix(self) -> &'static str {
         match self {
+            Self::Milliseconds => "ms",
             Self::Seconds => "s",
             Self::Minutes => "m",
             Self::Hours => "h",
@@ -726,6 +746,7 @@ impl TimeUnit {
 
     const fn nanos(self) -> u128 {
         match self {
+            Self::Milliseconds => 1_000_000,
             Self::Seconds => 1_000_000_000,
             Self::Minutes => 60_000_000_000,
             Self::Hours => 3_600_000_000_000,
@@ -735,34 +756,23 @@ impl TimeUnit {
     }
 }
 
-fn parse_duration_parts(value: &str) -> Option<(u64, TimeUnit)> {
+fn parse_duration_parts(value: &str, allow_millis: bool) -> Option<(u64, TimeUnit)> {
     let value = value.trim();
-    for unit in [
-        TimeUnit::Weeks,
-        TimeUnit::Days,
-        TimeUnit::Hours,
-        TimeUnit::Minutes,
-        TimeUnit::Seconds,
-    ] {
+    let units = TimeUnit::units(allow_millis);
+    for unit in units.iter().rev() {
         if let Some(amount) = value.strip_suffix(unit.suffix())
             && let Ok(amount) = amount.trim().parse::<u64>()
         {
-            return Some((amount, unit));
+            return Some((amount, *unit));
         }
     }
     let nanos = value.parse::<HumanDuration>().ok()?.as_std().as_nanos();
     if nanos == 0 {
         return Some((0, TimeUnit::Seconds));
     }
-    for unit in [
-        TimeUnit::Weeks,
-        TimeUnit::Days,
-        TimeUnit::Hours,
-        TimeUnit::Minutes,
-        TimeUnit::Seconds,
-    ] {
+    for unit in units.iter().rev() {
         if nanos.is_multiple_of(unit.nanos()) {
-            return Some((u64::try_from(nanos / unit.nanos()).ok()?, unit));
+            return Some((u64::try_from(nanos / unit.nanos()).ok()?, *unit));
         }
     }
     None
@@ -770,10 +780,29 @@ fn parse_duration_parts(value: &str) -> Option<(u64, TimeUnit)> {
 
 /// Number-plus-unit duration editor shared by task and schedule forms.
 pub fn duration_editor(ui: &mut Ui, value: &mut String, minimum: std::time::Duration) -> bool {
-    let Some((mut amount, original_unit)) = parse_duration_parts(value) else {
+    duration_editor_impl(ui, value, minimum, false)
+}
+
+/// Same as [`duration_editor`] but also offers milliseconds, for fields such
+/// as task delay actions where sub-second precision matters.
+pub fn duration_editor_millis(
+    ui: &mut Ui,
+    value: &mut String,
+    minimum: std::time::Duration,
+) -> bool {
+    duration_editor_impl(ui, value, minimum, true)
+}
+
+fn duration_editor_impl(
+    ui: &mut Ui,
+    value: &mut String,
+    minimum: std::time::Duration,
+    allow_millis: bool,
+) -> bool {
+    let Some((mut amount, original_unit)) = parse_duration_parts(value, allow_millis) else {
         let response = ui.add(
             egui::TextEdit::singleline(value)
-                .hint_text("5m")
+                .hint_text(if allow_millis { "150 ms" } else { "5m" })
                 .desired_width(160.0),
         );
         return response.changed();
@@ -791,8 +820,8 @@ pub fn duration_editor(ui: &mut Ui, value: &mut String, minimum: std::time::Dura
             .selected_text(unit.suffix())
             .width(56.0)
             .show_ui(ui, |ui| {
-                for candidate in TimeUnit::ALL {
-                    ui.selectable_value(&mut unit, candidate, candidate.suffix());
+                for candidate in TimeUnit::units(allow_millis) {
+                    ui.selectable_value(&mut unit, *candidate, candidate.suffix());
                 }
             });
         let mut clamped = false;
@@ -1568,9 +1597,31 @@ mod tests {
 
     #[test]
     fn duration_parts_keep_the_literal_unit() {
-        assert_eq!(parse_duration_parts("60 m"), Some((60, TimeUnit::Minutes)));
-        assert_eq!(parse_duration_parts("60 s"), Some((60, TimeUnit::Seconds)));
-        assert_eq!(parse_duration_parts("1 h"), Some((1, TimeUnit::Hours)));
+        assert_eq!(
+            parse_duration_parts("60 m", false),
+            Some((60, TimeUnit::Minutes))
+        );
+        assert_eq!(
+            parse_duration_parts("60 s", false),
+            Some((60, TimeUnit::Seconds))
+        );
+        assert_eq!(
+            parse_duration_parts("1 h", false),
+            Some((1, TimeUnit::Hours))
+        );
+    }
+
+    #[test]
+    fn duration_parts_only_offer_milliseconds_when_requested() {
+        assert_eq!(parse_duration_parts("150 ms", false), None);
+        assert_eq!(
+            parse_duration_parts("150 ms", true),
+            Some((150, TimeUnit::Milliseconds))
+        );
+        assert_eq!(
+            parse_duration_parts("0.25s", true),
+            Some((250, TimeUnit::Milliseconds))
+        );
     }
 
     #[test]

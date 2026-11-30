@@ -204,7 +204,7 @@ async fn app_restarts_in_place_with_a_new_port_and_started_at() {
         .unwrap()
         .to_string();
     assert_ne!(first_started, second_started);
-    assert_eq!(second_info["result"]["version"], "0.4.0");
+    assert_eq!(second_info["result"]["version"], env!("CARGO_PKG_VERSION"));
 
     second_cancel.cancel();
     let outcome = second.await.unwrap().unwrap();

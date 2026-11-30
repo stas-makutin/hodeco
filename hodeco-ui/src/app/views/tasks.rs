@@ -1820,10 +1820,10 @@ fn actions_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
                     if let Some(Some(draft)) = action_delays.get_mut(index) {
                         ui.horizontal(|ui| {
                             widgets::field_label(ui, app.theme, "Delay");
-                            widgets::duration_editor(
+                            widgets::duration_editor_millis(
                                 ui,
                                 &mut draft.delay,
-                                std::time::Duration::from_secs(1),
+                                std::time::Duration::from_millis(1),
                             );
                         });
                         ui.horizontal(|ui| {
@@ -1838,17 +1838,17 @@ fn actions_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
                             ui.add_enabled_ui(draft.jitter_enabled, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new("±").monospace());
-                                    widgets::duration_editor(
+                                    widgets::duration_editor_millis(
                                         ui,
                                         &mut draft.jitter,
-                                        std::time::Duration::from_secs(1),
+                                        std::time::Duration::from_millis(1),
                                     );
                                 });
                             });
                         });
                         ui.label(
                             RichText::new(
-                                "The run pauses here before the next action. The wait counts toward Run timeout. Jitter is a positive magnitude; offsets range from −jitter to +jitter.",
+                                "The run pauses here before the next action; milliseconds are supported. The wait counts toward Run timeout. Jitter is a positive magnitude; offsets range from −jitter to +jitter.",
                             )
                             .small()
                             .color(palette.muted),
@@ -3790,6 +3790,42 @@ mod tests {
             panic!("delay action expected");
         };
         assert_eq!(delay.jitter, None);
+    }
+
+    #[test]
+    fn task_editor_accepts_millisecond_delay_actions() {
+        let mut editor = TaskEditor::new(
+            TaskDefinition {
+                name: "Delayed".to_string(),
+                actions: vec![TaskAction {
+                    id: "wait".to_string(),
+                    kind: ActionKind::Delay(DelayAction {
+                        delay: HumanDuration::from_std(std::time::Duration::from_millis(250)),
+                        jitter: Some(HumanDuration::from_std(std::time::Duration::from_millis(
+                            50,
+                        ))),
+                    }),
+                }],
+                ..TaskDefinition::default()
+            },
+            true,
+        );
+        let task = editor.build().unwrap();
+        let ActionKind::Delay(delay) = &task.actions[0].kind else {
+            panic!("delay action expected");
+        };
+        assert_eq!(delay.delay.as_std(), std::time::Duration::from_millis(250));
+        assert_eq!(
+            delay.jitter.unwrap().as_std(),
+            std::time::Duration::from_millis(50)
+        );
+
+        editor.action_delays[0].as_mut().unwrap().delay = "750ms".to_string();
+        let task = editor.build().unwrap();
+        let ActionKind::Delay(delay) = &task.actions[0].kind else {
+            panic!("delay action expected");
+        };
+        assert_eq!(delay.delay.as_std(), std::time::Duration::from_millis(750));
     }
 
     #[test]

@@ -4,6 +4,22 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The JSON-RPC protocol version is listed
 separately because it can stay compatible across releases.
 
+## 0.4.1 - 2026-11-29
+
+Patch release that adds millisecond precision to task delay actions in the UI.
+There are no configuration or protocol changes.
+
+### Fixed
+
+- **Task delay actions with milliseconds.** The task editor's Delay and jitter
+  fields now offer `ms` units and accept values below one second, down to
+  `1 ms`. Previously the duration picker only exposed seconds and larger units.
+
+### Protocol
+
+- Protocol version stays `1.0`. There are no JSON-RPC request or response
+  changes in this release.
+
 ## 0.4.0 - 2026-11-29
 
 Release focused on in-process restart, unified bounded history storage,
