@@ -1594,7 +1594,8 @@ fn frame_condition_editor(
     if spec.frame.uses_callback_id() {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Callback ID").strong());
+            ui.label(RichText::new("Callback ID").strong())
+                .on_hover_text("0 disables the callback");
             ui.add(DragValue::new(&mut spec.callback_id).range(0..=u8::MAX));
             match_checkbox(ui, &mut spec.includes.callback_id, true);
         });

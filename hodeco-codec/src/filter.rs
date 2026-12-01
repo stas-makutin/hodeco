@@ -281,6 +281,7 @@ pub struct FilterSpec {
     /// prefix is built from these and `command_data_hex` becomes an extra tail.
     pub command_fields: BTreeMap<String, CommandFieldMatch>,
     pub tx_options: u8,
+    /// Callback ID used when the condition includes it. `0` disables callbacks.
     pub callback_id: u8,
     pub rx_status: u8,
     pub tx_status: u8,
@@ -299,7 +300,7 @@ impl Default for FilterSpec {
             command_data_hex: String::new(),
             command_fields: BTreeMap::new(),
             tx_options: 0,
-            callback_id: 1,
+            callback_id: 0,
             rx_status: 0,
             tx_status: 0,
             includes: Includes::default(),
@@ -1044,6 +1045,11 @@ mod tests {
     }
 
     #[test]
+    fn filter_defaults_callback_id_to_zero() {
+        assert_eq!(FilterSpec::default().callback_id, 0);
+    }
+
+    #[test]
     fn filter_layouts_come_from_serial_command_roles() {
         let definitions = definitions::current();
 
@@ -1227,13 +1233,13 @@ mod tests {
     #[test]
     fn raw_command_bytes_work_for_classes_without_definitions() {
         let spec = FilterSpec {
-            command_class: Some(0x2A),
+            command_class: Some(0x23),
             command: Some(0x01),
             command_data: vec![0x1e],
             ..FilterSpec::default()
         };
         assert!(spec.command_field_spans().unwrap().is_empty());
-        assert_eq!(spec.command_payload().unwrap(), vec![0x2A, 0x01, 0x1e]);
+        assert_eq!(spec.command_payload().unwrap(), vec![0x23, 0x01, 0x1e]);
     }
 
     #[test]

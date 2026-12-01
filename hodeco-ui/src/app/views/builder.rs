@@ -141,8 +141,6 @@ enum CommandPreset {
     SwitchMultilevelSet,
     SwitchMultilevelGet,
     SwitchMultilevelReport,
-    MeterGet,
-    MeterReport,
     SceneActivationSet,
     Generic,
 }
@@ -159,8 +157,6 @@ impl CommandPreset {
             (0x26, 0x01) => Self::SwitchMultilevelSet,
             (0x26, 0x02) => Self::SwitchMultilevelGet,
             (0x26, 0x03) => Self::SwitchMultilevelReport,
-            (0x32, 0x01) => Self::MeterGet,
-            (0x32, 0x02) => Self::MeterReport,
             (0x2B, 0x01) => Self::SceneActivationSet,
             _ => Self::Generic,
         }
@@ -184,10 +180,6 @@ impl CommandPreset {
 
     fn uses_scene(self) -> bool {
         self == Self::SceneActivationSet
-    }
-
-    fn uses_meter(self) -> bool {
-        self == Self::MeterReport
     }
 }
 
@@ -219,14 +211,13 @@ pub struct BuilderDialog {
     /// `None` selects the raw command-class byte editor.
     pub command_class: Option<u8>,
     pub command_id: Option<u8>,
+    /// Callback ID for SendData-style operations. `0` disables callbacks.
     pub callback_id: String,
     pub node: String,
     pub nodes: String,
     pub value: String,
     pub scene_id: String,
     pub dimming: String,
-    pub meter_type: String,
-    pub meter_value: String,
     pub raw_cc: String,
     pub raw_serial: String,
     pub raw_payload: String,
@@ -270,14 +261,12 @@ pub fn new_builder(
         operation: BuilderOperation::default_for_protocol(&protocol),
         command_class: Some(hodeco_codec::builder::CC_BASIC),
         command_id: Some(hodeco_codec::builder::BASIC_SET),
-        callback_id: "1".to_string(),
+        callback_id: "0".to_string(),
         node: String::new(),
         nodes: String::new(),
         value: "255".to_string(),
         scene_id: "1".to_string(),
         dimming: "0".to_string(),
-        meter_type: "0x01".to_string(),
-        meter_value: String::new(),
         raw_cc: String::new(),
         raw_serial: "01 03 00 15".to_string(),
         raw_payload: String::new(),
@@ -623,7 +612,7 @@ fn restore_zwave_command(dialog: &mut BuilderDialog) -> bool {
             }
             dialog.value = params[0].to_string();
         }
-        CommandPreset::SwitchMultilevelGet | CommandPreset::MeterGet => {
+        CommandPreset::SwitchMultilevelGet => {
             if !params.is_empty() {
                 return false;
             }
@@ -632,13 +621,6 @@ fn restore_zwave_command(dialog: &mut BuilderDialog) -> bool {
             if !params.is_empty() {
                 return false;
             }
-        }
-        CommandPreset::MeterReport => {
-            if params.len() < 2 {
-                return false;
-            }
-            dialog.meter_type = format!("0x{:02x}", params[0]);
-            dialog.meter_value = spaced_hex(&params[1..]);
         }
         CommandPreset::SceneActivationSet => {
             if params.len() != 2 {
@@ -755,7 +737,12 @@ fn field_width(
                 .find(|value| u64::from(value.value) == raw)
                 .and_then(|value| value.length)
         })?;
-        return matches!(width, 1 | 2 | 4).then_some(width);
+        let supported = if field.kind == FieldType::Uint {
+            (1..=8).contains(&width)
+        } else {
+            matches!(width, 1 | 2 | 4)
+        };
+        return supported.then_some(width);
     }
     if let Some(width) = field.kind.fixed_width() {
         return Some(width);
@@ -867,11 +854,13 @@ fn group_field_state(field: &FieldDef, value: u64) -> Option<SerialFieldState> {
 }
 
 fn serial_number_state(field: &FieldDef, value: u64, width: usize) -> Option<SerialFieldState> {
-    let max = match width {
-        1 => u64::from(u8::MAX),
-        2 => u64::from(u16::MAX),
-        4 => u64::from(u32::MAX),
-        _ => return None,
+    if !(1..=8).contains(&width) {
+        return None;
+    }
+    let max = if width >= 8 {
+        u64::MAX
+    } else {
+        (1u64 << (width * 8)) - 1
     };
     if value > max {
         return None;
@@ -1143,11 +1132,7 @@ impl BuilderDialog {
         let definitions = definitions::current();
         self.command_id = class_id
             .and_then(|id| definitions.command_class(id))
-            .and_then(|class| {
-                self.command_id
-                    .filter(|command| class.commands.iter().any(|item| item.id == *command))
-                    .or_else(|| class.commands.first().map(|command| command.id))
-            });
+            .and_then(|class| class.commands.first().map(|command| command.id));
         self.reset_command_fields();
     }
 
@@ -1252,16 +1237,6 @@ impl BuilderDialog {
             CommandPreset::SwitchMultilevelSet => codec::switch_multilevel_set(value()?),
             CommandPreset::SwitchMultilevelGet => codec::switch_multilevel_get(),
             CommandPreset::SwitchMultilevelReport => codec::switch_multilevel_report(value()?),
-            CommandPreset::MeterGet => codec::meter_get(),
-            CommandPreset::MeterReport => {
-                let meter_type = parse_u8(&self.meter_type, "meter type")?;
-                let value = hodeco_codec::parse_hex(&self.meter_value)
-                    .map_err(|error| format!("invalid meter value: {error}"))?;
-                if value.is_empty() {
-                    return Err("meter value is empty".to_string());
-                }
-                codec::meter_report(meter_type, &value)
-            }
             CommandPreset::SceneActivationSet => {
                 let scene = parse_u8(&self.scene_id, "scene ID")?;
                 let dimming = parse_u8(&self.dimming, "dimming duration")?;
@@ -2024,9 +1999,10 @@ fn default_serial_state(field: &FieldDef) -> SerialFieldState {
             }
         }
         FieldType::CallbackId if field.format == FieldFormat::Hex => {
-            SerialFieldState::Text("01".to_string())
+            SerialFieldState::Text("00".to_string())
         }
-        FieldType::CallbackId | FieldType::Duration => SerialFieldState::Text("1".to_string()),
+        FieldType::CallbackId => SerialFieldState::Text("0".to_string()),
+        FieldType::Duration => SerialFieldState::Text("1".to_string()),
         FieldType::Int | FieldType::Uint => SerialFieldState::Text("0".to_string()),
         FieldType::Hex | FieldType::CommandClassData => SerialFieldState::Text(
             field
@@ -2127,10 +2103,21 @@ fn int_width(
             .ok_or_else(|| format!("{} references unknown length field {source}", field.label))?;
         selected_enum_length(source_field, states)?
     };
-    if !matches!(width, 1 | 2 | 4) {
+    let max_width = if field.kind == FieldType::Uint { 8 } else { 4 };
+    let supported = if field.kind == FieldType::Uint {
+        (1..=max_width).contains(&width)
+    } else {
+        matches!(width, 1 | 2 | 4)
+    };
+    if !supported {
         return Err(format!(
-            "{} width must be 1, 2, or 4 bytes, got {width}",
-            field.label
+            "{} width must be {}, got {width}",
+            field.label,
+            if field.kind == FieldType::Uint {
+                "1 to 8 bytes".to_string()
+            } else {
+                "1, 2, or 4 bytes".to_string()
+            }
         ));
     }
     Ok(width)
@@ -2370,11 +2357,12 @@ fn encode_serial_number(field: &FieldDef, value: u64, bytes: &mut Vec<u8>) -> Re
         .kind
         .fixed_width()
         .ok_or_else(|| format!("{} is not a numeric field", field.label))?;
-    let max = match width {
-        1 => u64::from(u8::MAX),
-        2 => u64::from(u16::MAX),
-        4 => u64::from(u32::MAX),
-        _ => return Err(format!("{} has an unsupported width", field.label)),
+    let max = if width >= 8 {
+        u64::MAX
+    } else if width == 0 {
+        return Err(format!("{} has an unsupported width", field.label));
+    } else {
+        (1u64 << (width * 8)) - 1
     };
     if value > max {
         return Err(format!("{} is out of range", field.label));
@@ -2461,11 +2449,12 @@ fn parse_serial_uint(
             .parse::<u64>()
             .map_err(|_| format!("invalid {label} '{text}'"))?
     };
-    let max = match width {
-        1 => u64::from(u8::MAX),
-        2 => u64::from(u16::MAX),
-        4 => u64::from(u32::MAX),
-        _ => return Err(format!("{label} has an unsupported width")),
+    let max = if width >= 8 {
+        u64::MAX
+    } else if width == 0 {
+        return Err(format!("{label} has an unsupported width"));
+    } else {
+        (1u64 << (width * 8)) - 1
     };
     if value > max {
         return Err(format!("{label} is out of range"));
@@ -3014,28 +3003,6 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                                                 );
                                                 ui.end_row();
                                             }
-                                            if preset.uses_meter() {
-                                                ui.label("Meter type (hex)");
-                                                widgets::hex_input(
-                                                    ui,
-                                                    &mut dialog.meter_type,
-                                                    "e.g. 01",
-                                                    false,
-                                                    1,
-                                                    110.0,
-                                                );
-                                                ui.end_row();
-                                                ui.label("Value (hex)");
-                                                widgets::hex_input(
-                                                    ui,
-                                                    &mut dialog.meter_value,
-                                                    "e.g. 21 01",
-                                                    false,
-                                                    1,
-                                                    160.0,
-                                                );
-                                                ui.end_row();
-                                            }
                                         });
                                 }
                                 ui.add_space(4.0);
@@ -3112,11 +3079,12 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                     }
                     if dialog.operation.uses_callback() {
                         ui.horizontal(|ui| {
-                            ui.label("Callback ID");
+                            ui.label("Callback ID")
+                                .on_hover_text("0 disables the callback");
                             widgets::numeric_input(
                                 ui,
                                 &mut dialog.callback_id,
-                                "1–255",
+                                "0–255",
                                 80.0,
                                 false,
                             );
@@ -3652,7 +3620,34 @@ mod tests {
         let dialog = new_builder(None, &[], &[]);
         assert_eq!(dialog.command_class, Some(hodeco_codec::builder::CC_BASIC));
         assert_eq!(dialog.command_id, Some(hodeco_codec::builder::BASIC_SET));
+        assert_eq!(dialog.callback_id, "0");
         assert_eq!(dialog.command_preset(), CommandPreset::BasicSet);
+    }
+
+    #[test]
+    fn callback_id_fields_default_to_zero() {
+        let definitions = definitions::current();
+        let command = definitions.serial_command(0x13).unwrap();
+        let field = command
+            .fields
+            .iter()
+            .flat_map(LayoutField::fields)
+            .find(|field| field.kind == FieldType::CallbackId)
+            .expect("ZW_SEND_DATA has a callbackId field");
+        assert_eq!(
+            default_serial_state(field),
+            SerialFieldState::Text("0".to_string())
+        );
+
+        let hex_field = FieldDef {
+            default_value: None,
+            format: hodeco_codec::definitions::FieldFormat::Hex,
+            ..field.clone()
+        };
+        assert_eq!(
+            default_serial_state(&hex_field),
+            SerialFieldState::Text("00".to_string())
+        );
     }
 
     #[test]
@@ -3829,17 +3824,17 @@ mod tests {
     fn builds_raw_command_bytes_for_classes_without_named_commands() {
         let mut dialog = new_builder(None, &[], &[]);
         dialog.node = "2".to_string();
-        dialog.command_class = Some(0x2A);
+        dialog.command_class = Some(0x23);
         dialog.command_id = None;
         dialog.raw_command = "01 1e".to_string();
-        assert_eq!(dialog.command_bytes().unwrap(), vec![0x2A, 0x01, 0x1e]);
+        assert_eq!(dialog.command_bytes().unwrap(), vec![0x23, 0x01, 0x1e]);
         assert_eq!(
             dialog.build().unwrap(),
             codec::build_send_data(
                 2,
-                &[0x2A, 0x01, 0x1e],
+                &[0x23, 0x01, 0x1e],
                 codec::TX_OPTION_ACK | codec::TX_OPTION_AUTO_ROUTE,
-                1
+                0
             )
             .unwrap()
         );
@@ -3847,12 +3842,12 @@ mod tests {
 
     #[test]
     fn restores_unknown_command_in_a_known_class_as_raw_bytes() {
-        let frame = codec::build_send_data(2, &[0x2A, 0x01, 0x1e], 0, 1).unwrap();
+        let frame = codec::build_send_data(2, &[0x2A, 0xFE, 0x1e], 0, 1).unwrap();
         let mut dialog = new_builder(None, &[], &[]);
         assert!(restore_protocol_builder(&mut dialog, &frame));
         assert_eq!(dialog.command_class, Some(0x2A));
         assert_eq!(dialog.command_id, None);
-        assert_eq!(dialog.raw_command, "01 1e");
+        assert_eq!(dialog.raw_command, "fe 1e");
         assert_eq!(dialog.build().unwrap(), frame);
     }
 
@@ -3993,7 +3988,7 @@ mod tests {
         let command = definitions.serial_command(0x14).unwrap();
         assert_eq!(
             encode_serial_fields(command, &dialog.serial_fields).unwrap(),
-            [0x02, 0x02, 0x03, 0x03, 0x20, 0x01, 0xff, 0x05, 0x01]
+            [0x02, 0x02, 0x03, 0x03, 0x20, 0x01, 0xff, 0x05, 0x00]
         );
     }
 
@@ -4030,8 +4025,113 @@ mod tests {
         let command = definitions.serial_command(0x5C).unwrap();
         assert_eq!(
             encode_serial_fields(command, &dialog.serial_fields).unwrap(),
-            [0x02, 0x03, 0x00, 0x00, 0x00, 0x01]
+            [0x02, 0x03, 0x00, 0x00, 0x00, 0x00]
         );
+    }
+
+    #[test]
+    fn builds_meter_get_and_report_from_typed_fields() {
+        let mut dialog = new_builder(None, &[], &[]);
+        dialog.select_command_class(Some(0x32));
+        assert_eq!(dialog.command_id, Some(0x01));
+        dialog
+            .serial_fields
+            .insert("rateType".to_string(), SerialFieldState::Enum(1));
+        dialog
+            .serial_fields
+            .insert("scale".to_string(), SerialFieldState::Text("5".to_string()));
+        assert_eq!(
+            dialog.command_bytes().unwrap(),
+            vec![0x32, 0x01, 0x40 | 0x28]
+        );
+
+        dialog.select_command(Some(0x02));
+        for (name, state) in [
+            ("meterType", SerialFieldState::Enum(1)),
+            ("rateType", SerialFieldState::Enum(1)),
+            ("scaleBit2", SerialFieldState::Bool(false)),
+            ("size", SerialFieldState::Enum(1)),
+            ("scale", SerialFieldState::Text("0".to_string())),
+            ("precision", SerialFieldState::Text("1".to_string())),
+            ("value", SerialFieldState::Text("123".to_string())),
+        ] {
+            dialog.serial_fields.insert(name.to_string(), state);
+        }
+        assert_eq!(
+            dialog.command_bytes().unwrap(),
+            vec![0x32, 0x02, 0x21, 0x21, 123]
+        );
+    }
+
+    #[test]
+    fn builds_three_byte_unsigned_fields() {
+        let mut dialog = new_builder(None, &[], &[]);
+        dialog.select_command_class(Some(0x3D));
+        dialog.select_command(Some(0x08));
+        dialog.serial_fields.insert(
+            "supportedOperatingStatus".to_string(),
+            SerialFieldState::Text("01 02 03".to_string()),
+        );
+        dialog.serial_fields.insert(
+            "statusEventLogDepth".to_string(),
+            SerialFieldState::Text("4".to_string()),
+        );
+        assert_eq!(
+            dialog.command_bytes().unwrap(),
+            vec![0x3D, 0x08, 0x01, 0x02, 0x03, 0x04]
+        );
+    }
+
+    #[test]
+    fn restores_three_byte_unsigned_fields() {
+        let payload = vec![0x3D, 0x08, 0x01, 0x02, 0x03, 0x04];
+        let frame = codec::build_send_data(2, &payload, 0, 1).unwrap();
+        let mut dialog = new_builder(None, &[], &[]);
+        assert!(restore_protocol_builder(&mut dialog, &frame));
+        assert_eq!(
+            dialog.serial_fields.get("supportedOperatingStatus"),
+            Some(&SerialFieldState::Text("01 02 03".to_string()))
+        );
+        assert_eq!(dialog.build().unwrap(), frame);
+    }
+
+    #[test]
+    fn builds_meter_supported_report_flags() {
+        let mut dialog = new_builder(None, &[], &[]);
+        dialog.select_command_class(Some(0x32));
+        dialog.select_command(Some(0x04));
+        for (name, state) in [
+            ("meterType", SerialFieldState::Enum(1)),
+            ("supportedRateTypes", SerialFieldState::Flags(1)),
+            ("meterReset", SerialFieldState::Bool(false)),
+            ("supportedScales", SerialFieldState::Flags(1)),
+            ("moreScaleTypes", SerialFieldState::Bool(false)),
+        ] {
+            dialog.serial_fields.insert(name.to_string(), state);
+        }
+        assert_eq!(
+            dialog.command_bytes().unwrap(),
+            vec![0x32, 0x04, 0x21, 0x01]
+        );
+    }
+
+    #[test]
+    fn restores_typed_meter_report_fields() {
+        let payload = vec![0x32, 0x02, 0x21, 0x21, 123];
+        let frame = codec::build_send_data(2, &payload, 0, 1).unwrap();
+        let mut dialog = new_builder(None, &[], &[]);
+        assert!(restore_protocol_builder(&mut dialog, &frame));
+        assert_eq!(dialog.command_class, Some(0x32));
+        assert_eq!(dialog.command_id, Some(0x02));
+        assert_eq!(
+            dialog.serial_fields.get("meterType"),
+            Some(&SerialFieldState::Enum(1))
+        );
+        assert_eq!(
+            dialog.serial_fields.get("value"),
+            Some(&SerialFieldState::Text("123".to_string()))
+        );
+        assert_eq!(dialog.build().unwrap(), frame);
     }
 
     #[test]

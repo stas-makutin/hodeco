@@ -631,6 +631,104 @@ mod tests {
     }
 
     #[test]
+    fn meter_commands_expose_rate_type_and_scale_fields() {
+        let definitions = bundled();
+
+        let get = definitions.command(0x32, 0x01).unwrap();
+        for name in ["rateType", "scale"] {
+            assert!(
+                get.fields
+                    .iter()
+                    .flat_map(LayoutField::fields)
+                    .any(|field| field.name == name),
+                "Meter Get is missing {name}"
+            );
+        }
+
+        let report = definitions.command(0x32, 0x02).unwrap();
+        for name in [
+            "meterType",
+            "rateType",
+            "scaleBit2",
+            "size",
+            "scale",
+            "precision",
+            "value",
+        ] {
+            assert!(
+                report
+                    .fields
+                    .iter()
+                    .flat_map(LayoutField::fields)
+                    .any(|field| field.name == name),
+                "Meter Report is missing {name}"
+            );
+        }
+        assert_eq!(
+            report.summary.as_deref(),
+            Some("{meterType} {rateType} {value}")
+        );
+
+        let supported = definitions.command(0x32, 0x04).unwrap();
+        for name in [
+            "meterType",
+            "supportedRateTypes",
+            "meterReset",
+            "supportedScales",
+            "moreScaleTypes",
+        ] {
+            assert!(
+                supported
+                    .fields
+                    .iter()
+                    .flat_map(LayoutField::fields)
+                    .any(|field| field.name == name),
+                "Meter Supported Report is missing {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn metering_utility_commands_use_the_standard_ids() {
+        let definitions = bundled();
+        assert_eq!(
+            definitions
+                .command(0x90, 0x02)
+                .map(|command| command.name.as_str()),
+            Some("Get")
+        );
+        assert_eq!(
+            definitions
+                .command(0x90, 0x03)
+                .map(|command| command.name.as_str()),
+            Some("Report")
+        );
+        assert_eq!(
+            definitions
+                .command(0x35, 0x04)
+                .map(|command| command.name.as_str()),
+            Some("Get")
+        );
+        assert_eq!(
+            definitions
+                .command(0x35, 0x05)
+                .map(|command| command.name.as_str()),
+            Some("Report")
+        );
+        assert_eq!(
+            definitions
+                .command(0x35, 0x05)
+                .unwrap()
+                .fields
+                .iter()
+                .flat_map(LayoutField::fields)
+                .find(|field| field.name == "pulseCount")
+                .map(|field| field.kind),
+            Some(FieldType::Uint32)
+        );
+    }
+
+    #[test]
     fn configuration_and_setback_values_use_integer_types() {
         let definitions = bundled();
         for (command_id, field_name) in [(0x04, "value"), (0x06, "value")] {

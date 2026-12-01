@@ -4,6 +4,54 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The JSON-RPC protocol version is listed
 separately because it can stay compatible across releases.
 
+## 0.4.2 - 2026-11-30
+
+Release focused on Z-Wave command-class coverage and readable long-name
+pickers. There are no configuration or protocol changes.
+
+### Added
+
+- **Complete Meter command class.** Meter Get now exposes rate type and scale,
+  Meter Report exposes meter type, rate type, scale, precision, size, and value,
+  and Meter Supported Report exposes supported rate types, reset support, and
+  supported scales. Meter Pulse, Energy Production, Basic Tariff Info,
+  Prepayment, Meter Table, Rate Table, and Tariff Table classes also gained
+  their standard commands and typed fields.
+- **Typed Meter fields in the builder.** Meter Get and Meter Report now use the
+  catalog fields instead of a fixed preset, so rate type, meter type, scale,
+  precision, and size are editable in the Send message dialog.
+- **Missing commands across the Z-Wave catalog.** Multilevel Switch, Multilevel
+  Sensor, Configuration, Thermostat Setpoint, Thermostat Operating State,
+  Humidity Control Setpoint, Firmware Update, Time, Multi Channel, Association
+  Group Information, Security, Security 2, User Code, Schedule Entry Lock,
+  Door Lock Logging, Climate Control Schedule, Entry Control, Irrigation,
+  Lock, Grouping Name, Geographic Location, IP Association, Z/IP Naming,
+  Mailbox, DMX, and other classes now list their standard commands.
+- **Wider searchable dropdowns.** Known-node, command-class, command, operation,
+  and task selectors now size their popup to the widest option, up to a screen
+  cap. Labels that still do not fit show their full text in a hover tooltip.
+
+### Fixed
+
+- **Incorrect catalog command IDs.** Energy Production now uses Get `0x02` and
+  Report `0x03`; Security uses the standard `0x02`/`0x03` supported commands,
+  `0x40`/`0x80` nonces, and `0x81` encapsulation; Multi Channel uses the
+  standard `0x0D` encapsulation and `0x0E`/`0x0F` aggregated-members commands;
+  Time includes Time Offset Set and the correct offset IDs.
+- **Command selection in the builder.** Choosing a different command class now
+  always selects that class's first command instead of keeping a same-numbered
+  command from the previous class.
+- **Three-byte unsigned fields.** The builder now parses, encodes, and restores
+  unsigned fields of one to eight bytes, covering the Meter Table status,
+  dataset, and Prepayment currency fields.
+- **Callback ID defaults.** Z-Wave commands with a callback ID now default to
+  `0` (callback disabled) in the builder and filter editors instead of `1`.
+
+### Protocol
+
+- Protocol version stays `1.0`. There are no JSON-RPC request or response
+  changes in this release.
+
 ## 0.4.1 - 2026-11-29
 
 Patch release that adds millisecond precision to task delay actions in the UI.

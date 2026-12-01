@@ -48,6 +48,35 @@ pub struct ComboOptions<'a, T> {
 /// popup.
 pub(crate) const LIST_MAX_HEIGHT: f32 = 270.0;
 
+/// Widest a searchable combo popup may grow to fit long labels. Wider labels
+/// are truncated and reveal their full text in a hover tooltip.
+const POPUP_MAX_WIDTH: f32 = 720.0;
+
+/// Width of `text` in the button font, used to size combo popups before
+/// rendering their rows.
+fn text_width(ui: &mut Ui, text: &str) -> f32 {
+    let font = TextStyle::Button.resolve(ui.style());
+    ui.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER)
+            .size()
+            .x
+    })
+}
+
+/// Popup width that fits the widest option label, clamped to the button width
+/// and the screen.
+fn fit_popup_width<T>(ui: &mut Ui, button_width: f32, items: &[(T, String)]) -> f32 {
+    let mut desired = button_width;
+    for (_, label) in items {
+        desired = desired.max(text_width(ui, label) + 40.0);
+    }
+    let screen_cap = (ui.ctx().content_rect().width() - 48.0).max(button_width);
+    desired
+        .min(POPUP_MAX_WIDTH.max(button_width))
+        .min(screen_cap)
+}
+
 /// A combo box with a filter field in its popup.
 ///
 /// The filter text is kept in egui's temporary data so callers do not need to
@@ -76,33 +105,39 @@ pub fn searchable_combo<T: Clone + PartialEq>(
         .data_mut(|data| data.get_temp::<String>(filter_id))
         .unwrap_or_default();
     let filter_before = filter.clone();
+    let selected_tooltip =
+        (text_width(ui, &selected_text) > width - 24.0).then(|| selected_text.clone());
+    let popup_width_id = ui.make_persistent_id((id_salt, "popup-width"));
 
-    ComboBox::from_id_salt(id_salt)
+    let response = ComboBox::from_id_salt(id_salt)
         .selected_text(selected_text)
         .width(width)
         .height(360.0)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
-            // ComboBox normally lets long labels expand its popup. Cap the
-            // content at the width captured on open so focusing the filter
-            // does not resize the whole dropdown.
+            // Capture the widest label when the popup opens and keep that
+            // width while it stays open, so focusing the filter or typing
+            // does not resize it.
+            let screen_cap = (ui.ctx().content_rect().width() - 48.0).max(width);
+            let popup_width = if was_open {
+                ui.data(|data| data.get_temp::<f32>(popup_width_id))
+                    .unwrap_or(width)
+                    .min(screen_cap)
+                    .max(width)
+            } else {
+                let desired = fit_popup_width(ui, width, items);
+                ui.data_mut(|data| data.insert_temp(popup_width_id, desired));
+                desired
+            };
+            // The popup is sized to its widest label, so only labels beyond
+            // the screen cap are truncated. Those rows explain themselves in
+            // a hover tooltip.
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+            ui.set_min_width(popup_width);
+            ui.set_max_width(popup_width);
             // Keep the filter outside the list's scroll area so it remains
             // visible while the user scrolls through the catalog.
             const CLEAR_WIDTH: f32 = 58.0;
-            let row_width_id = ui.make_persistent_id((id_salt, "filter-row-width"));
-            // The popup sizes itself from its content. Asking for the full
-            // available width every frame creates a feedback loop once the
-            // Clear button appears, so keep the width captured when it opens.
-            let row_width = if was_open {
-                ui.data(|data| data.get_temp::<f32>(row_width_id))
-                    .unwrap_or_else(|| ui.available_width())
-            } else {
-                let width = ui.available_width();
-                ui.data_mut(|data| data.insert_temp(row_width_id, width));
-                width
-            };
-            ui.set_max_width(row_width);
             // egui popups are laid out inside the previous frame's rect
             // (`egui::containers::Area::content_ui`) and can therefore only
             // shrink while they are open, never grow back. Reserve the full
@@ -123,7 +158,7 @@ pub fn searchable_combo<T: Clone + PartialEq>(
                 } else {
                     0.0
                 };
-                let filter_width = (row_width - reserved).max(80.0);
+                let filter_width = (popup_width - reserved).max(80.0);
                 let filter_response = ui.add_sized(
                     [filter_width, ui.spacing().interact_size.y],
                     TextEdit::singleline(&mut filter).hint_text("Filter…"),
@@ -149,6 +184,7 @@ pub fn searchable_combo<T: Clone + PartialEq>(
             let needle = filter.trim().to_ascii_lowercase();
             let matches =
                 |label: &str| needle.is_empty() || label.to_ascii_lowercase().contains(&needle);
+            let fits = |ui: &mut Ui, label: &str| text_width(ui, label) <= popup_width - 24.0;
 
             let list = ScrollArea::vertical()
                 .max_height(LIST_MAX_HEIGHT)
@@ -166,7 +202,12 @@ pub fn searchable_combo<T: Clone + PartialEq>(
                     && matches(any_label)
                 {
                     shown = true;
-                    if ui.selectable_label(selected.is_none(), any_label).clicked() {
+                    let row = ui.selectable_label(selected.is_none(), any_label);
+                    let clicked = row.clicked();
+                    if !fits(ui, any_label) {
+                        row.on_hover_text(any_label);
+                    }
+                    if clicked {
                         *selected = None;
                         filter.clear();
                         Popup::close_id(ui.ctx(), popup_id);
@@ -185,10 +226,12 @@ pub fn searchable_combo<T: Clone + PartialEq>(
                     } else {
                         RichText::new(label.as_str())
                     };
-                    if ui
-                        .selectable_label(selected.as_ref() == Some(value), text)
-                        .clicked()
-                    {
+                    let row = ui.selectable_label(selected.as_ref() == Some(value), text);
+                    let clicked = row.clicked();
+                    if !fits(ui, label) {
+                        row.on_hover_text(label.as_str());
+                    }
+                    if clicked {
                         *selected = Some(value.clone());
                         filter.clear();
                         Popup::close_id(ui.ctx(), popup_id);
@@ -203,6 +246,9 @@ pub fn searchable_combo<T: Clone + PartialEq>(
                 }
             });
         });
+    if let Some(tooltip) = selected_tooltip {
+        response.response.on_hover_text(tooltip);
+    }
 
     ui.data_mut(|data| data.insert_temp(filter_id, filter));
 }
@@ -229,25 +275,31 @@ pub fn searchable_multi_combo<T: Clone + PartialEq + std::fmt::Display>(
         .data_mut(|data| data.get_temp::<String>(filter_id))
         .unwrap_or_default();
     let filter_before = filter.clone();
+    let selected_tooltip =
+        (text_width(ui, &selected_text) > width - 24.0).then(|| selected_text.clone());
+    let popup_width_id = ui.make_persistent_id((id_salt, "popup-width"));
 
-    ComboBox::from_id_salt(id_salt)
+    let response = ComboBox::from_id_salt(id_salt)
         .selected_text(selected_text)
         .width(width)
         .height(360.0)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-            const CLEAR_WIDTH: f32 = 58.0;
-            let row_width_id = ui.make_persistent_id((id_salt, "filter-row-width"));
-            let row_width = if was_open {
-                ui.data(|data| data.get_temp::<f32>(row_width_id))
-                    .unwrap_or_else(|| ui.available_width())
+            let screen_cap = (ui.ctx().content_rect().width() - 48.0).max(width);
+            let popup_width = if was_open {
+                ui.data(|data| data.get_temp::<f32>(popup_width_id))
+                    .unwrap_or(width)
+                    .min(screen_cap)
+                    .max(width)
             } else {
-                let width = ui.available_width();
-                ui.data_mut(|data| data.insert_temp(row_width_id, width));
-                width
+                let desired = fit_popup_width(ui, width, items);
+                ui.data_mut(|data| data.insert_temp(popup_width_id, desired));
+                desired
             };
-            ui.set_max_width(row_width);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+            ui.set_min_width(popup_width);
+            ui.set_max_width(popup_width);
+            const CLEAR_WIDTH: f32 = 58.0;
             ui.set_min_height(
                 ui.spacing().interact_size.y + ui.spacing().item_spacing.y * 2.0 + LIST_MAX_HEIGHT,
             );
@@ -259,7 +311,7 @@ pub fn searchable_multi_combo<T: Clone + PartialEq + std::fmt::Display>(
                 } else {
                     0.0
                 };
-                let filter_width = (row_width - reserved).max(80.0);
+                let filter_width = (popup_width - reserved).max(80.0);
                 let filter_response = ui.add_sized(
                     [filter_width, ui.spacing().interact_size.y],
                     TextEdit::singleline(&mut filter).hint_text("Filter…"),
@@ -285,6 +337,7 @@ pub fn searchable_multi_combo<T: Clone + PartialEq + std::fmt::Display>(
             let needle = filter.trim().to_ascii_lowercase();
             let matches =
                 |label: &str| needle.is_empty() || label.to_ascii_lowercase().contains(&needle);
+            let fits = |ui: &mut Ui, label: &str| text_width(ui, label) <= popup_width - 24.0;
 
             let list = ScrollArea::vertical()
                 .max_height(LIST_MAX_HEIGHT)
@@ -302,7 +355,12 @@ pub fn searchable_multi_combo<T: Clone + PartialEq + std::fmt::Display>(
                     }
                     shown = true;
                     let mut checked = selected.contains(value);
-                    if ui.checkbox(&mut checked, label).changed() {
+                    let response = ui.checkbox(&mut checked, label);
+                    let changed = response.changed();
+                    if !fits(ui, label) {
+                        response.on_hover_text(label.as_str());
+                    }
+                    if changed {
                         if checked {
                             selected.push(value.clone());
                         } else {
@@ -322,7 +380,12 @@ pub fn searchable_multi_combo<T: Clone + PartialEq + std::fmt::Display>(
                     }
                     shown = true;
                     let mut checked = true;
-                    if ui.checkbox(&mut checked, label).changed() && !checked {
+                    let response = ui.checkbox(&mut checked, &label);
+                    let changed = response.changed();
+                    if !fits(ui, &label) {
+                        response.on_hover_text(label.as_str());
+                    }
+                    if changed && !checked {
                         selected.retain(|candidate| candidate != &value);
                     }
                 }
@@ -335,6 +398,9 @@ pub fn searchable_multi_combo<T: Clone + PartialEq + std::fmt::Display>(
                 }
             });
         });
+    if let Some(tooltip) = selected_tooltip {
+        response.response.on_hover_text(tooltip);
+    }
 
     ui.data_mut(|data| data.insert_temp(filter_id, filter));
 }
@@ -1560,6 +1626,37 @@ mod tests {
             output.textures_delta.clear();
         }
         assert!((heights[0] - heights[1]).abs() < 1.0);
+    }
+
+    #[test]
+    fn combo_popup_width_grows_for_long_labels() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let items = vec![
+                    (0u8, "3  Hallway dimmer".to_string()),
+                    (
+                        1u8,
+                        "17  A very long device label that does not fit in 200 points (Living room)"
+                            .to_string(),
+                    ),
+                ];
+                let width = fit_popup_width(ui, 200.0, &items);
+                assert!(width > 200.0, "popup width did not grow: {width}");
+                assert!(
+                    width <= POPUP_MAX_WIDTH,
+                    "popup width exceeded the cap: {width}"
+                );
+            },
+        );
+        output.textures_delta.clear();
     }
 
     #[test]

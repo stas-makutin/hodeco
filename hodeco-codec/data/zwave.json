@@ -4582,7 +4582,183 @@
     {
       "id": 1,
       "name": "ZWAVEPROTOCOL",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Node Information Frame",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "Request Node Information Frame",
+          "fields": []
+        },
+        {
+          "id": 3,
+          "name": "Assign IDs",
+          "fields": []
+        },
+        {
+          "id": 4,
+          "name": "Find Nodes In Range",
+          "fields": []
+        },
+        {
+          "id": 5,
+          "name": "Get Nodes In Range",
+          "fields": []
+        },
+        {
+          "id": 6,
+          "name": "Range Info",
+          "fields": []
+        },
+        {
+          "id": 7,
+          "name": "Command Complete",
+          "fields": []
+        },
+        {
+          "id": 8,
+          "name": "Transfer Presentation",
+          "fields": []
+        },
+        {
+          "id": 9,
+          "name": "Transfer Node Information",
+          "fields": []
+        },
+        {
+          "id": 10,
+          "name": "Transfer Range Information",
+          "fields": []
+        },
+        {
+          "id": 11,
+          "name": "Transfer End",
+          "fields": []
+        },
+        {
+          "id": 12,
+          "name": "Assign Return Route",
+          "fields": []
+        },
+        {
+          "id": 13,
+          "name": "New Node Registered",
+          "fields": []
+        },
+        {
+          "id": 14,
+          "name": "New Range Registered",
+          "fields": []
+        },
+        {
+          "id": 15,
+          "name": "Transfer New Primary Controller Complete",
+          "fields": []
+        },
+        {
+          "id": 16,
+          "name": "Automatic Controller Update Start",
+          "fields": []
+        },
+        {
+          "id": 17,
+          "name": "SUC Node ID",
+          "fields": []
+        },
+        {
+          "id": 18,
+          "name": "Set SUC",
+          "fields": []
+        },
+        {
+          "id": 19,
+          "name": "Set SUC Ack",
+          "fields": []
+        },
+        {
+          "id": 20,
+          "name": "Assign SUC Return Route",
+          "fields": []
+        },
+        {
+          "id": 21,
+          "name": "Static Route Request",
+          "fields": []
+        },
+        {
+          "id": 22,
+          "name": "Lost",
+          "fields": []
+        },
+        {
+          "id": 23,
+          "name": "Accept Lost",
+          "fields": []
+        },
+        {
+          "id": 24,
+          "name": "NOP Power",
+          "fields": []
+        },
+        {
+          "id": 25,
+          "name": "Reserve Node IDs",
+          "fields": []
+        },
+        {
+          "id": 26,
+          "name": "Reserved IDs",
+          "fields": []
+        },
+        {
+          "id": 31,
+          "name": "Nodes Exist",
+          "fields": []
+        },
+        {
+          "id": 32,
+          "name": "Nodes Exist Reply",
+          "fields": []
+        },
+        {
+          "id": 34,
+          "name": "Set NWI Mode",
+          "fields": []
+        },
+        {
+          "id": 35,
+          "name": "Exclude Request",
+          "fields": []
+        },
+        {
+          "id": 36,
+          "name": "Assign Return Route Priority",
+          "fields": []
+        },
+        {
+          "id": 37,
+          "name": "Assign SUC Return Route Priority",
+          "fields": []
+        },
+        {
+          "id": 38,
+          "name": "Smart Start Included Node Information",
+          "fields": []
+        },
+        {
+          "id": 39,
+          "name": "Smart Start Prime",
+          "fields": []
+        },
+        {
+          "id": 40,
+          "name": "Smart Start Inclusion Request",
+          "fields": []
+        }
+      ]
     },
     {
       "id": 2,
@@ -4927,6 +5103,49 @@
           "name": "Stop Level Change",
           "description": "This command is displayed as raw command data.",
           "fields": []
+        },
+        {
+          "id": 6,
+          "name": "Supported Get",
+          "fields": []
+        },
+        {
+          "id": 7,
+          "name": "Supported Report",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "primarySwitchType",
+                  "label": "Primary switch type",
+                  "kind": "uint8",
+                  "mask": 31,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 31
+                }
+              ]
+            },
+            {
+              "group": "properties2",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "secondarySwitchType",
+                  "label": "Secondary switch type",
+                  "kind": "uint8",
+                  "mask": 31,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 31
+                }
+              ]
+            }
+          ]
         }
       ]
     },
@@ -5133,7 +5352,203 @@
       "id": 42,
       "name": "CHIMNEY_FAN",
       "description": "Legacy command class.",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "State Set",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "State Get",
+          "fields": []
+        },
+        {
+          "id": 3,
+          "name": "State Report",
+          "fields": []
+        },
+        {
+          "id": 4,
+          "name": "Speed Set",
+          "fields": []
+        },
+        {
+          "id": 5,
+          "name": "Speed Get",
+          "fields": []
+        },
+        {
+          "id": 6,
+          "name": "Speed Report",
+          "fields": []
+        },
+        {
+          "id": 7,
+          "name": "Start Temperature Set",
+          "fields": []
+        },
+        {
+          "id": 8,
+          "name": "Start Temperature Get",
+          "fields": []
+        },
+        {
+          "id": 9,
+          "name": "Start Temperature Report",
+          "fields": []
+        },
+        {
+          "id": 10,
+          "name": "Stop Temperature Set",
+          "fields": []
+        },
+        {
+          "id": 11,
+          "name": "Stop Temperature Get",
+          "fields": []
+        },
+        {
+          "id": 12,
+          "name": "Stop Temperature Report",
+          "fields": []
+        },
+        {
+          "id": 13,
+          "name": "Alarm Temperature Set",
+          "fields": []
+        },
+        {
+          "id": 14,
+          "name": "Alarm Temperature Get",
+          "fields": []
+        },
+        {
+          "id": 15,
+          "name": "Alarm Temperature Report",
+          "fields": []
+        },
+        {
+          "id": 16,
+          "name": "Boost Time Set",
+          "fields": []
+        },
+        {
+          "id": 17,
+          "name": "Boost Time Get",
+          "fields": []
+        },
+        {
+          "id": 18,
+          "name": "Boost Time Report",
+          "fields": []
+        },
+        {
+          "id": 19,
+          "name": "Stop Time Set",
+          "fields": []
+        },
+        {
+          "id": 20,
+          "name": "Stop Time Get",
+          "fields": []
+        },
+        {
+          "id": 21,
+          "name": "Stop Time Report",
+          "fields": []
+        },
+        {
+          "id": 22,
+          "name": "Mode Set",
+          "fields": []
+        },
+        {
+          "id": 23,
+          "name": "Mode Get",
+          "fields": []
+        },
+        {
+          "id": 24,
+          "name": "Mode Report",
+          "fields": []
+        },
+        {
+          "id": 25,
+          "name": "Setup Set",
+          "fields": []
+        },
+        {
+          "id": 26,
+          "name": "Setup Get",
+          "fields": []
+        },
+        {
+          "id": 27,
+          "name": "Setup Report",
+          "fields": []
+        },
+        {
+          "id": 29,
+          "name": "Status Get",
+          "fields": []
+        },
+        {
+          "id": 30,
+          "name": "Status Report",
+          "fields": []
+        },
+        {
+          "id": 31,
+          "name": "Alarm Log Set",
+          "fields": []
+        },
+        {
+          "id": 32,
+          "name": "Alarm Log Get",
+          "fields": []
+        },
+        {
+          "id": 33,
+          "name": "Alarm Log Report",
+          "fields": []
+        },
+        {
+          "id": 34,
+          "name": "Alarm Status Set",
+          "fields": []
+        },
+        {
+          "id": 35,
+          "name": "Alarm Status Get",
+          "fields": []
+        },
+        {
+          "id": 36,
+          "name": "Alarm Status Report",
+          "fields": []
+        },
+        {
+          "id": 37,
+          "name": "Minimum Speed Set",
+          "fields": []
+        },
+        {
+          "id": 38,
+          "name": "Minimum Speed Get",
+          "fields": []
+        },
+        {
+          "id": 39,
+          "name": "Minimum Speed Report",
+          "fields": []
+        },
+        {
+          "id": 40,
+          "name": "Default Set",
+          "fields": []
+        }
+      ]
     },
     {
       "id": 43,
@@ -5439,6 +5854,19 @@
           ]
         },
         {
+          "id": 3,
+          "name": "Get Supported Scale",
+          "fields": [
+            {
+              "name": "sensorType",
+              "label": "Sensor type",
+              "kind": "uint8",
+              "format": "hex",
+              "required": true
+            }
+          ]
+        },
+        {
           "id": 4,
           "name": "Get"
         },
@@ -5513,32 +5941,99 @@
               "lengthFrom": "size"
             }
           ]
+        },
+        {
+          "id": 6,
+          "name": "Supported Scale Report",
+          "fields": [
+            {
+              "name": "sensorType",
+              "label": "Sensor type",
+              "kind": "uint8",
+              "format": "hex",
+              "required": true
+            },
+            {
+              "name": "scaleBitMask",
+              "label": "Supported scales",
+              "kind": "flags",
+              "values": [
+                {
+                  "value": 1,
+                  "name": "Scale 0"
+                },
+                {
+                  "value": 2,
+                  "name": "Scale 1"
+                },
+                {
+                  "value": 4,
+                  "name": "Scale 2"
+                },
+                {
+                  "value": 8,
+                  "name": "Scale 3"
+                }
+              ],
+              "mask": 15,
+              "shift": 0,
+              "required": true
+            }
+          ]
         }
       ]
     },
     {
       "id": 50,
       "name": "METER",
-      "description": "Meter report command class.",
+      "description": "Electric, gas, water, heating, and cooling meter readings.",
       "commands": [
         {
           "id": 1,
           "name": "Get",
+          "description": "Request the current meter value for a rate type and scale.",
           "fields": [
             {
-              "group": "meterScale",
+              "group": "meterGetProperties1",
               "length": 1,
               "fields": [
+                {
+                  "name": "rateType",
+                  "label": "Rate type",
+                  "kind": "enum",
+                  "values": [
+                    {
+                      "value": 0,
+                      "name": "Default"
+                    },
+                    {
+                      "value": 1,
+                      "name": "Import (consumed)"
+                    },
+                    {
+                      "value": 2,
+                      "name": "Export (produced)"
+                    },
+                    {
+                      "value": 3,
+                      "name": "Reserved"
+                    }
+                  ],
+                  "mask": 192,
+                  "shift": 6,
+                  "required": true,
+                  "rawSuffix": true
+                },
                 {
                   "name": "scale",
                   "label": "Scale",
                   "kind": "uint8",
                   "mask": 56,
                   "shift": 3,
+                  "required": true,
+                  "description": "Meter scale 0-6. Scale 7 requests the extended scale byte in the next byte.",
                   "min": 0,
-                  "max": 7,
-                  "required": false,
-                  "description": "Optional meter scale selector."
+                  "max": 7
                 }
               ]
             }
@@ -5547,7 +6042,8 @@
         {
           "id": 2,
           "name": "Report",
-          "summary": "{meterType} {value}",
+          "summary": "{meterType} {rateType} {value}",
+          "description": "Current meter value. Newer versions append delta time, a previous value, and an extended scale byte.",
           "fields": [
             {
               "group": "meterProperties1",
@@ -5557,11 +6053,11 @@
                   "name": "meterType",
                   "label": "Meter type",
                   "kind": "enum",
-                  "mask": 31,
-                  "shift": 0,
-                  "rawSuffix": true,
-                  "required": true,
                   "values": [
+                    {
+                      "value": 0,
+                      "name": "Unknown"
+                    },
                     {
                       "value": 1,
                       "name": "Electric"
@@ -5582,16 +6078,16 @@
                       "value": 5,
                       "name": "Cooling"
                     }
-                  ]
+                  ],
+                  "mask": 31,
+                  "shift": 0,
+                  "required": true,
+                  "rawSuffix": true
                 },
                 {
                   "name": "rateType",
                   "label": "Rate type",
                   "kind": "enum",
-                  "mask": 96,
-                  "shift": 5,
-                  "rawSuffix": true,
-                  "required": true,
                   "values": [
                     {
                       "value": 0,
@@ -5599,17 +6095,21 @@
                     },
                     {
                       "value": 1,
-                      "name": "Import"
+                      "name": "Import (consumed)"
                     },
                     {
                       "value": 2,
-                      "name": "Export"
+                      "name": "Export (produced)"
                     },
                     {
                       "value": 3,
-                      "name": "Import and export"
+                      "name": "Reserved"
                     }
-                  ]
+                  ],
+                  "mask": 96,
+                  "shift": 5,
+                  "required": true,
+                  "rawSuffix": true
                 },
                 {
                   "name": "scaleBit2",
@@ -5617,7 +6117,8 @@
                   "kind": "bool",
                   "mask": 128,
                   "shift": 7,
-                  "required": true
+                  "required": true,
+                  "description": "Set for meter scales 4-7; clear for scales 0-3."
                 }
               ]
             },
@@ -5656,9 +6157,10 @@
                   "kind": "uint8",
                   "mask": 24,
                   "shift": 3,
+                  "required": true,
+                  "description": "Least significant scale bits; combine with Scale (bit 2) for values 0-7.",
                   "min": 0,
-                  "max": 3,
-                  "required": true
+                  "max": 3
                 },
                 {
                   "name": "precision",
@@ -5666,9 +6168,9 @@
                   "kind": "uint8",
                   "mask": 224,
                   "shift": 5,
+                  "required": true,
                   "min": 0,
-                  "max": 7,
-                  "required": true
+                  "max": 7
                 }
               ]
             },
@@ -5677,6 +6179,7 @@
               "label": "Value",
               "kind": "int",
               "required": true,
+              "description": "Signed meter value scaled by the precision.",
               "lengthFrom": "size"
             }
           ]
@@ -5689,54 +6192,22 @@
         {
           "id": 4,
           "name": "Supported Report",
-          "description": "This command is displayed as raw command data.",
+          "summary": "{meterType}",
+          "description": "Meter type, reset support, supported scales 0-6, and supported rate types.",
           "fields": [
             {
-              "group": "supportedProperties",
+              "group": "meterSupportedProperties1",
               "length": 1,
               "fields": [
-                {
-                  "name": "meterReset",
-                  "label": "Meter reset supported",
-                  "kind": "bool",
-                  "mask": 128,
-                  "shift": 7,
-                  "required": true
-                },
-                {
-                  "name": "rateType",
-                  "label": "Rate type",
-                  "kind": "enum",
-                  "mask": 96,
-                  "shift": 5,
-                  "required": true,
-                  "values": [
-                    {
-                      "value": 0,
-                      "name": "Default"
-                    },
-                    {
-                      "value": 1,
-                      "name": "Import"
-                    },
-                    {
-                      "value": 2,
-                      "name": "Export"
-                    },
-                    {
-                      "value": 3,
-                      "name": "Import and export"
-                    }
-                  ]
-                },
                 {
                   "name": "meterType",
                   "label": "Meter type",
                   "kind": "enum",
-                  "mask": 31,
-                  "shift": 0,
-                  "required": true,
                   "values": [
+                    {
+                      "value": 0,
+                      "name": "Unknown"
+                    },
                     {
                       "value": 1,
                       "name": "Electric"
@@ -5757,27 +6228,99 @@
                       "value": 5,
                       "name": "Cooling"
                     }
-                  ]
+                  ],
+                  "mask": 31,
+                  "shift": 0,
+                  "required": true,
+                  "rawSuffix": true
+                },
+                {
+                  "name": "supportedRateTypes",
+                  "label": "Supported rate types",
+                  "kind": "flags",
+                  "values": [
+                    {
+                      "value": 1,
+                      "name": "Import (consumed)"
+                    },
+                    {
+                      "value": 2,
+                      "name": "Export (produced)"
+                    }
+                  ],
+                  "mask": 96,
+                  "shift": 5,
+                  "required": true
+                },
+                {
+                  "name": "meterReset",
+                  "label": "Meter reset supported",
+                  "kind": "bool",
+                  "mask": 128,
+                  "shift": 7,
+                  "required": true
                 }
               ]
             },
             {
-              "name": "supportedScales1",
-              "label": "Supported scales (byte 1)",
-              "kind": "uint8",
-              "required": true
-            },
-            {
-              "name": "supportedScales2",
-              "label": "Supported scales (byte 2)",
-              "kind": "uint8",
-              "required": false
+              "group": "meterSupportedScales",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "supportedScales",
+                  "label": "Supported scales 0-6",
+                  "kind": "flags",
+                  "values": [
+                    {
+                      "value": 1,
+                      "name": "Scale 0"
+                    },
+                    {
+                      "value": 2,
+                      "name": "Scale 1"
+                    },
+                    {
+                      "value": 4,
+                      "name": "Scale 2"
+                    },
+                    {
+                      "value": 8,
+                      "name": "Scale 3"
+                    },
+                    {
+                      "value": 16,
+                      "name": "Scale 4"
+                    },
+                    {
+                      "value": 32,
+                      "name": "Scale 5"
+                    },
+                    {
+                      "value": 64,
+                      "name": "Scale 6"
+                    }
+                  ],
+                  "mask": 127,
+                  "shift": 0,
+                  "required": true
+                },
+                {
+                  "name": "moreScaleTypes",
+                  "label": "More scale types",
+                  "kind": "bool",
+                  "mask": 128,
+                  "shift": 7,
+                  "required": true,
+                  "description": "When set, the scale byte count and extended scale bytes follow."
+                }
+              ]
             }
           ]
         },
         {
           "id": 5,
           "name": "Reset",
+          "description": "Reset all accumulated meter values (v1-v3) or the value selected by the optional payload (v4+).",
           "fields": []
         }
       ]
@@ -6151,33 +6694,133 @@
     {
       "id": 53,
       "name": "METER_PULSE",
+      "description": "Pulse counter meter.",
       "commands": [
         {
-          "id": 1,
-          "name": "Supported Get"
-        },
-        {
-          "id": 2,
-          "name": "Supported Report"
-        },
-        {
-          "id": 3,
-          "name": "Reset"
-        },
-        {
           "id": 4,
-          "name": "Get"
+          "name": "Get",
+          "description": "Request the pulse count.",
+          "fields": []
         },
         {
           "id": 5,
-          "name": "Report"
+          "name": "Report",
+          "summary": "{pulseCount} pulses",
+          "fields": [
+            {
+              "name": "pulseCount",
+              "label": "Pulse count",
+              "kind": "uint32",
+              "required": true,
+              "description": "Unsigned 32-bit pulse count."
+            }
+          ]
         }
       ]
     },
     {
       "id": 54,
       "name": "BASIC_TARIFF_INFO",
-      "commands": []
+      "description": "Basic electricity tariff information.",
+      "commands": [
+        {
+          "id": 1,
+          "name": "Get",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "Report",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "totalNoImportRates",
+                  "label": "Total number of import rates",
+                  "kind": "uint8",
+                  "mask": 15,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 15
+                },
+                {
+                  "name": "dual",
+                  "label": "Dual tariff",
+                  "kind": "bool",
+                  "mask": 128,
+                  "shift": 7,
+                  "required": true
+                }
+              ]
+            },
+            {
+              "group": "properties2",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "e1CurrentRateInUse",
+                  "label": "E1 current rate in use",
+                  "kind": "uint8",
+                  "mask": 15,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 15
+                }
+              ]
+            },
+            {
+              "name": "e1RateConsumptionRegister",
+              "label": "E1 rate consumption register",
+              "kind": "uint32",
+              "required": true
+            },
+            {
+              "name": "e1TimeForNextRateHours",
+              "label": "Hours until next E1 rate",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "e1TimeForNextRateMinutes",
+              "label": "Minutes until next E1 rate",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "e1TimeForNextRateSeconds",
+              "label": "Seconds until next E1 rate",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "group": "properties3",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "e2CurrentRateInUse",
+                  "label": "E2 current rate in use",
+                  "kind": "uint8",
+                  "mask": 15,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 15
+                }
+              ]
+            },
+            {
+              "name": "e2RateConsumptionRegister",
+              "label": "E2 rate consumption register",
+              "kind": "uint32",
+              "required": true
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 55,
@@ -6197,7 +6840,68 @@
       "id": 56,
       "name": "THERMOSTAT_HEATING",
       "description": "Legacy command class.",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Mode Set",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "Mode Get",
+          "fields": []
+        },
+        {
+          "id": 3,
+          "name": "Mode Report",
+          "fields": []
+        },
+        {
+          "id": 4,
+          "name": "Setpoint Set",
+          "fields": []
+        },
+        {
+          "id": 5,
+          "name": "Setpoint Get",
+          "fields": []
+        },
+        {
+          "id": 6,
+          "name": "Setpoint Report",
+          "fields": []
+        },
+        {
+          "id": 9,
+          "name": "Relay Status Get",
+          "fields": []
+        },
+        {
+          "id": 10,
+          "name": "Relay Status Report",
+          "fields": []
+        },
+        {
+          "id": 11,
+          "name": "Status Set",
+          "fields": []
+        },
+        {
+          "id": 12,
+          "name": "Status Get",
+          "fields": []
+        },
+        {
+          "id": 13,
+          "name": "Status Report",
+          "fields": []
+        },
+        {
+          "id": 17,
+          "name": "Timed Off Set",
+          "fields": []
+        }
+      ]
     },
     {
       "id": 57,
@@ -6230,22 +6934,883 @@
     {
       "id": 60,
       "name": "METER_TBL_CONFIG",
-      "commands": []
+      "description": "Meter table configuration.",
+      "commands": [
+        {
+          "id": 1,
+          "name": "Table Point Adm No Set",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "numberOfCharacters",
+                  "label": "Number of characters",
+                  "kind": "uint8",
+                  "mask": 31,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 31
+                }
+              ]
+            },
+            {
+              "name": "meterPointAdmNumber",
+              "label": "Meter point administration number",
+              "kind": "text",
+              "lengthFrom": "numberOfCharacters",
+              "required": true
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 61,
       "name": "METER_TBL_MONITOR",
-      "commands": []
+      "description": "Meter table status and historical data.",
+      "commands": [
+        {
+          "id": 1,
+          "name": "Table Point Adm No Get",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "Table Point Adm No Report",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "numberOfCharacters",
+                  "label": "Number of characters",
+                  "kind": "uint8",
+                  "mask": 31,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 31
+                }
+              ]
+            },
+            {
+              "name": "meterPointAdmNumber",
+              "label": "Meter point administration number",
+              "kind": "text",
+              "lengthFrom": "numberOfCharacters",
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "name": "Table ID Get",
+          "fields": []
+        },
+        {
+          "id": 4,
+          "name": "Table ID Report",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "numberOfCharacters",
+                  "label": "Number of characters",
+                  "kind": "uint8",
+                  "mask": 31,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 31
+                }
+              ]
+            },
+            {
+              "name": "meterTableId",
+              "label": "Meter table ID",
+              "kind": "text",
+              "lengthFrom": "numberOfCharacters",
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 5,
+          "name": "Table Capability Get",
+          "fields": []
+        },
+        {
+          "id": 6,
+          "name": "Table Capability Report",
+          "fields": []
+        },
+        {
+          "id": 7,
+          "name": "Status Supported Get",
+          "fields": []
+        },
+        {
+          "id": 8,
+          "name": "Status Supported Report",
+          "fields": [
+            {
+              "name": "supportedOperatingStatus",
+              "label": "Supported operating status",
+              "kind": "uint",
+              "length": 3,
+              "required": true,
+              "description": "24-bit bitmask of supported operating status values.",
+              "format": "hex"
+            },
+            {
+              "name": "statusEventLogDepth",
+              "label": "Status event log depth",
+              "kind": "uint8",
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 9,
+          "name": "Status Depth Get",
+          "fields": [
+            {
+              "name": "statusEventLogDepth",
+              "label": "Status event log depth",
+              "kind": "uint8",
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 10,
+          "name": "Status Date Get",
+          "fields": [
+            {
+              "name": "maximumReports",
+              "label": "Maximum reports",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "startYear",
+              "label": "Start year",
+              "kind": "uint16",
+              "required": true
+            },
+            {
+              "name": "startMonth",
+              "label": "Start month",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "startDay",
+              "label": "Start day",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "startHour",
+              "label": "Start hour",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "startMinute",
+              "label": "Start minute",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "startSecond",
+              "label": "Start second",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "stopYear",
+              "label": "Stop year",
+              "kind": "uint16",
+              "required": true
+            },
+            {
+              "name": "stopMonth",
+              "label": "Stop month",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "stopDay",
+              "label": "Stop day",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "stopHour",
+              "label": "Stop hour",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "stopMinute",
+              "label": "Stop minute",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "stopSecond",
+              "label": "Stop second",
+              "kind": "uint8",
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 11,
+          "name": "Status Report",
+          "fields": [
+            {
+              "name": "reportsToFollow",
+              "label": "Reports to follow",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "currentOperatingStatus",
+              "label": "Current operating status",
+              "kind": "uint",
+              "length": 3,
+              "required": true,
+              "format": "hex"
+            },
+            {
+              "name": "statusEntries",
+              "label": "Status entries",
+              "kind": "hex",
+              "remaining": true,
+              "required": false,
+              "description": "Repeated operating-status entries, each with its own timestamp."
+            }
+          ]
+        },
+        {
+          "id": 12,
+          "name": "Current Data Get",
+          "fields": [
+            {
+              "name": "datasetRequested",
+              "label": "Dataset requested",
+              "kind": "uint",
+              "length": 3,
+              "required": true,
+              "format": "hex"
+            }
+          ]
+        },
+        {
+          "id": 13,
+          "name": "Current Data Report",
+          "fields": [
+            {
+              "name": "reportsToFollow",
+              "label": "Reports to follow",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "rateType",
+                  "label": "Rate type",
+                  "kind": "enum",
+                  "values": [
+                    {
+                      "value": 0,
+                      "name": "Default"
+                    },
+                    {
+                      "value": 1,
+                      "name": "Import (consumed)"
+                    },
+                    {
+                      "value": 2,
+                      "name": "Export (produced)"
+                    },
+                    {
+                      "value": 3,
+                      "name": "Reserved"
+                    }
+                  ],
+                  "mask": 3,
+                  "shift": 0,
+                  "required": true,
+                  "rawSuffix": true
+                }
+              ]
+            },
+            {
+              "name": "dataset",
+              "label": "Dataset",
+              "kind": "uint",
+              "length": 3,
+              "required": true,
+              "format": "hex"
+            },
+            {
+              "name": "year",
+              "label": "Year",
+              "kind": "uint16",
+              "required": true
+            },
+            {
+              "name": "month",
+              "label": "Month",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "day",
+              "label": "Day",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "hour",
+              "label": "Hour",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "minute",
+              "label": "Minute",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "second",
+              "label": "Second",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "currentValues",
+              "label": "Current values",
+              "kind": "hex",
+              "remaining": true,
+              "required": false,
+              "description": "Repeated scaled meter values for the dataset."
+            }
+          ]
+        },
+        {
+          "id": 14,
+          "name": "Historical Data Get",
+          "fields": [
+            {
+              "name": "maximumReports",
+              "label": "Maximum reports",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "historicalDatasetRequested",
+              "label": "Historical dataset requested",
+              "kind": "uint",
+              "length": 3,
+              "required": true,
+              "format": "hex"
+            },
+            {
+              "name": "startYear",
+              "label": "Start year",
+              "kind": "uint16",
+              "required": true
+            },
+            {
+              "name": "startMonth",
+              "label": "Start month",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "startDay",
+              "label": "Start day",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "startHour",
+              "label": "Start hour",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "startMinute",
+              "label": "Start minute",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "startSecond",
+              "label": "Start second",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "stopYear",
+              "label": "Stop year",
+              "kind": "uint16",
+              "required": true
+            },
+            {
+              "name": "stopMonth",
+              "label": "Stop month",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "stopDay",
+              "label": "Stop day",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "stopHour",
+              "label": "Stop hour",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "stopMinute",
+              "label": "Stop minute",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "stopSecond",
+              "label": "Stop second",
+              "kind": "uint8",
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 15,
+          "name": "Historical Data Report",
+          "fields": [
+            {
+              "name": "reportsToFollow",
+              "label": "Reports to follow",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "rateType",
+                  "label": "Rate type",
+                  "kind": "enum",
+                  "values": [
+                    {
+                      "value": 0,
+                      "name": "Default"
+                    },
+                    {
+                      "value": 1,
+                      "name": "Import (consumed)"
+                    },
+                    {
+                      "value": 2,
+                      "name": "Export (produced)"
+                    },
+                    {
+                      "value": 3,
+                      "name": "Reserved"
+                    }
+                  ],
+                  "mask": 3,
+                  "shift": 0,
+                  "required": true,
+                  "rawSuffix": true
+                }
+              ]
+            },
+            {
+              "name": "dataset",
+              "label": "Dataset",
+              "kind": "uint",
+              "length": 3,
+              "required": true,
+              "format": "hex"
+            },
+            {
+              "name": "year",
+              "label": "Year",
+              "kind": "uint16",
+              "required": true
+            },
+            {
+              "name": "month",
+              "label": "Month",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "day",
+              "label": "Day",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "hour",
+              "label": "Hour",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "minute",
+              "label": "Minute",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "second",
+              "label": "Second",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "historicalValues",
+              "label": "Historical values",
+              "kind": "hex",
+              "remaining": true,
+              "required": false,
+              "description": "Repeated scaled meter values for the dataset."
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 62,
       "name": "METER_TBL_PUSH",
-      "commands": []
+      "description": "Meter table push configuration.",
+      "commands": [
+        {
+          "id": 1,
+          "name": "Configuration Set",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "operatingStatusPushMode",
+                  "label": "Operating status push mode",
+                  "kind": "uint8",
+                  "mask": 15,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 15
+                },
+                {
+                  "name": "pushMode",
+                  "label": "Push mode",
+                  "kind": "bool",
+                  "mask": 16,
+                  "shift": 4,
+                  "required": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "name": "Configuration Get",
+          "fields": []
+        },
+        {
+          "id": 3,
+          "name": "Configuration Report",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "operatingStatusPushMode",
+                  "label": "Operating status push mode",
+                  "kind": "uint8",
+                  "mask": 15,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 15
+                },
+                {
+                  "name": "pushMode",
+                  "label": "Push mode",
+                  "kind": "bool",
+                  "mask": 16,
+                  "shift": 4,
+                  "required": true
+                }
+              ]
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 63,
       "name": "PREPAYMENT",
-      "commands": []
+      "description": "Prepayment balance and debt reporting.",
+      "commands": [
+        {
+          "id": 1,
+          "name": "Balance Get",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "balanceType",
+                  "label": "Balance type",
+                  "kind": "enum",
+                  "values": [
+                    {
+                      "value": 0,
+                      "name": "Utility"
+                    },
+                    {
+                      "value": 1,
+                      "name": "Monetary"
+                    }
+                  ],
+                  "mask": 192,
+                  "shift": 6,
+                  "required": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "name": "Balance Report",
+          "summary": "{balanceValue}",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "meterType",
+                  "label": "Meter type",
+                  "kind": "enum",
+                  "values": [
+                    {
+                      "value": 0,
+                      "name": "Unknown"
+                    },
+                    {
+                      "value": 1,
+                      "name": "Electric"
+                    },
+                    {
+                      "value": 2,
+                      "name": "Gas"
+                    },
+                    {
+                      "value": 3,
+                      "name": "Water"
+                    },
+                    {
+                      "value": 4,
+                      "name": "Heating"
+                    },
+                    {
+                      "value": 5,
+                      "name": "Cooling"
+                    }
+                  ],
+                  "mask": 63,
+                  "shift": 0,
+                  "required": true,
+                  "rawSuffix": true
+                },
+                {
+                  "name": "balanceType",
+                  "label": "Balance type",
+                  "kind": "enum",
+                  "values": [
+                    {
+                      "value": 0,
+                      "name": "Utility"
+                    },
+                    {
+                      "value": 1,
+                      "name": "Monetary"
+                    }
+                  ],
+                  "mask": 192,
+                  "shift": 6,
+                  "required": true
+                }
+              ]
+            },
+            {
+              "group": "properties2",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "scale",
+                  "label": "Scale",
+                  "kind": "uint8",
+                  "mask": 31,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 31
+                },
+                {
+                  "name": "balancePrecision",
+                  "label": "Balance precision",
+                  "kind": "uint8",
+                  "mask": 224,
+                  "shift": 5,
+                  "required": true,
+                  "min": 0,
+                  "max": 7
+                }
+              ]
+            },
+            {
+              "name": "balanceValue",
+              "label": "Balance value",
+              "kind": "int",
+              "length": 4,
+              "required": true
+            },
+            {
+              "group": "properties3",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "debtPrecision",
+                  "label": "Debt precision",
+                  "kind": "uint8",
+                  "mask": 224,
+                  "shift": 5,
+                  "required": true,
+                  "min": 0,
+                  "max": 7
+                }
+              ]
+            },
+            {
+              "name": "debt",
+              "label": "Debt",
+              "kind": "int",
+              "length": 4,
+              "required": true
+            },
+            {
+              "group": "properties4",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "emerCreditPrecision",
+                  "label": "Emergency credit precision",
+                  "kind": "uint8",
+                  "mask": 224,
+                  "shift": 5,
+                  "required": true,
+                  "min": 0,
+                  "max": 7
+                }
+              ]
+            },
+            {
+              "name": "emerCredit",
+              "label": "Emergency credit",
+              "kind": "int",
+              "length": 4,
+              "required": true
+            },
+            {
+              "name": "currency",
+              "label": "Currency",
+              "kind": "uint",
+              "length": 3,
+              "required": true
+            },
+            {
+              "name": "debtRecoveryPercentage",
+              "label": "Debt recovery percentage",
+              "kind": "uint8",
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "name": "Supported Get",
+          "fields": []
+        },
+        {
+          "id": 4,
+          "name": "Supported Report",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "typesSupported",
+                  "label": "Types supported",
+                  "kind": "flags",
+                  "values": [
+                    {
+                      "value": 1,
+                      "name": "Utility balance"
+                    },
+                    {
+                      "value": 2,
+                      "name": "Monetary balance"
+                    },
+                    {
+                      "value": 4,
+                      "name": "Debt"
+                    },
+                    {
+                      "value": 8,
+                      "name": "Emergency credit"
+                    }
+                  ],
+                  "mask": 15,
+                  "shift": 0,
+                  "required": true
+                }
+              ]
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 64,
@@ -6476,6 +8041,56 @@
               ],
               "rawSuffix": true,
               "required": true
+            }
+          ]
+        },
+        {
+          "id": 1,
+          "name": "Logging Supported Get",
+          "fields": []
+        },
+        {
+          "id": 4,
+          "name": "Logging Supported Report",
+          "fields": [
+            {
+              "name": "supportedLogs",
+              "label": "Supported logs",
+              "kind": "hex",
+              "remaining": true,
+              "required": false
+            }
+          ]
+        },
+        {
+          "id": 5,
+          "name": "Logging Get",
+          "fields": [
+            {
+              "name": "logTypes",
+              "label": "Log types",
+              "kind": "hex",
+              "remaining": true,
+              "required": false
+            }
+          ]
+        },
+        {
+          "id": 6,
+          "name": "Logging Report",
+          "fields": [
+            {
+              "name": "reportsToFollow",
+              "label": "Reports to follow",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "logs",
+              "label": "Logs",
+              "kind": "hex",
+              "remaining": true,
+              "required": false
             }
           ]
         }
@@ -6808,6 +8423,246 @@
               "description": "Bitmask of supported setpoint types."
             }
           ]
+        },
+        {
+          "id": 9,
+          "name": "Capabilities Get",
+          "fields": [
+            {
+              "name": "setpointType",
+              "label": "Setpoint type",
+              "kind": "enum",
+              "values": [
+                {
+                  "value": 0,
+                  "name": "Not supported"
+                },
+                {
+                  "value": 1,
+                  "name": "Heating"
+                },
+                {
+                  "value": 2,
+                  "name": "Cooling"
+                },
+                {
+                  "value": 7,
+                  "name": "Furnace"
+                },
+                {
+                  "value": 8,
+                  "name": "Dry air"
+                },
+                {
+                  "value": 9,
+                  "name": "Moist air"
+                },
+                {
+                  "value": 10,
+                  "name": "Auto changeover"
+                },
+                {
+                  "value": 11,
+                  "name": "Heating economy"
+                },
+                {
+                  "value": 12,
+                  "name": "Cooling economy"
+                },
+                {
+                  "value": 13,
+                  "name": "Away heating"
+                },
+                {
+                  "value": 14,
+                  "name": "Away cooling"
+                },
+                {
+                  "value": 15,
+                  "name": "Full power"
+                }
+              ],
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 10,
+          "name": "Capabilities Report",
+          "fields": [
+            {
+              "name": "setpointType",
+              "label": "Setpoint type",
+              "kind": "enum",
+              "values": [
+                {
+                  "value": 0,
+                  "name": "Not supported"
+                },
+                {
+                  "value": 1,
+                  "name": "Heating"
+                },
+                {
+                  "value": 2,
+                  "name": "Cooling"
+                },
+                {
+                  "value": 7,
+                  "name": "Furnace"
+                },
+                {
+                  "value": 8,
+                  "name": "Dry air"
+                },
+                {
+                  "value": 9,
+                  "name": "Moist air"
+                },
+                {
+                  "value": 10,
+                  "name": "Auto changeover"
+                },
+                {
+                  "value": 11,
+                  "name": "Heating economy"
+                },
+                {
+                  "value": 12,
+                  "name": "Cooling economy"
+                },
+                {
+                  "value": 13,
+                  "name": "Away heating"
+                },
+                {
+                  "value": 14,
+                  "name": "Away cooling"
+                },
+                {
+                  "value": 15,
+                  "name": "Full power"
+                }
+              ],
+              "required": true
+            },
+            {
+              "group": "minProperties",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "minSize",
+                  "label": "Minimum size",
+                  "kind": "enum",
+                  "mask": 7,
+                  "shift": 0,
+                  "required": true,
+                  "values": [
+                    {
+                      "value": 1,
+                      "name": "1 byte (8 bits)",
+                      "length": 1
+                    },
+                    {
+                      "value": 2,
+                      "name": "2 bytes (16 bits)",
+                      "length": 2
+                    },
+                    {
+                      "value": 4,
+                      "name": "4 bytes (32 bits)",
+                      "length": 4
+                    }
+                  ]
+                },
+                {
+                  "name": "minScale",
+                  "label": "Minimum scale",
+                  "kind": "uint8",
+                  "mask": 24,
+                  "shift": 3,
+                  "required": true,
+                  "min": 0,
+                  "max": 3
+                },
+                {
+                  "name": "minPrecision",
+                  "label": "Minimum precision",
+                  "kind": "uint8",
+                  "mask": 224,
+                  "shift": 5,
+                  "required": true,
+                  "min": 0,
+                  "max": 7
+                }
+              ]
+            },
+            {
+              "name": "minimumValue",
+              "label": "Minimum value",
+              "kind": "int",
+              "lengthFrom": "minSize",
+              "required": true
+            },
+            {
+              "group": "maxProperties",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "maxSize",
+                  "label": "Maximum size",
+                  "kind": "enum",
+                  "mask": 7,
+                  "shift": 0,
+                  "required": true,
+                  "values": [
+                    {
+                      "value": 1,
+                      "name": "1 byte (8 bits)",
+                      "length": 1
+                    },
+                    {
+                      "value": 2,
+                      "name": "2 bytes (16 bits)",
+                      "length": 2
+                    },
+                    {
+                      "value": 4,
+                      "name": "4 bytes (32 bits)",
+                      "length": 4
+                    }
+                  ]
+                },
+                {
+                  "name": "maxScale",
+                  "label": "Maximum scale",
+                  "kind": "uint8",
+                  "mask": 24,
+                  "shift": 3,
+                  "required": true,
+                  "min": 0,
+                  "max": 3
+                },
+                {
+                  "name": "maxPrecision",
+                  "label": "Maximum precision",
+                  "kind": "uint8",
+                  "mask": 224,
+                  "shift": 5,
+                  "required": true,
+                  "min": 0,
+                  "max": 7
+                }
+              ]
+            },
+            {
+              "name": "maximumValue",
+              "label": "Maximum value",
+              "kind": "int",
+              "lengthFrom": "maxSize",
+              "required": true
+            }
+          ]
         }
       ]
     },
@@ -6957,7 +8812,48 @@
     {
       "id": 70,
       "name": "CLIMATE_CONTROL_SCHEDULE",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Set",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "Get",
+          "fields": []
+        },
+        {
+          "id": 3,
+          "name": "Report",
+          "fields": []
+        },
+        {
+          "id": 4,
+          "name": "Changed Get",
+          "fields": []
+        },
+        {
+          "id": 5,
+          "name": "Changed Report",
+          "fields": []
+        },
+        {
+          "id": 6,
+          "name": "Override Set",
+          "fields": []
+        },
+        {
+          "id": 7,
+          "name": "Override Get",
+          "fields": []
+        },
+        {
+          "id": 8,
+          "name": "Override Report",
+          "fields": []
+        }
+      ]
     },
     {
       "id": 71,
@@ -7042,27 +8938,623 @@
     {
       "id": 72,
       "name": "RATE_TBL_CONFIG",
-      "commands": []
+      "description": "Rate table configuration.",
+      "commands": [
+        {
+          "id": 1,
+          "name": "Set",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "numberOfRateChars",
+                  "label": "Number of rate characters",
+                  "kind": "uint8",
+                  "mask": 31,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 31
+                },
+                {
+                  "name": "rateType",
+                  "label": "Rate type",
+                  "kind": "enum",
+                  "values": [
+                    {
+                      "value": 0,
+                      "name": "Default"
+                    },
+                    {
+                      "value": 1,
+                      "name": "Import (consumed)"
+                    },
+                    {
+                      "value": 2,
+                      "name": "Export (produced)"
+                    },
+                    {
+                      "value": 3,
+                      "name": "Reserved"
+                    }
+                  ],
+                  "mask": 96,
+                  "shift": 5,
+                  "required": true,
+                  "rawSuffix": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "name": "Remove",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "rateParameterSetIds",
+                  "label": "Rate parameter set IDs",
+                  "kind": "uint8",
+                  "mask": 63,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 63
+                }
+              ]
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 73,
       "name": "RATE_TBL_MONITOR",
-      "commands": []
+      "description": "Rate table data.",
+      "commands": [
+        {
+          "id": 1,
+          "name": "Supported Get",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "Supported Report",
+          "fields": [
+            {
+              "name": "ratesSupported",
+              "label": "Rates supported",
+              "kind": "uint8",
+              "required": true,
+              "description": "Number of rate parameter sets supported."
+            },
+            {
+              "name": "parameterSetSupported",
+              "label": "Supported parameter sets",
+              "kind": "uint16",
+              "required": true,
+              "description": "Bitmask of supported rate parameter set IDs."
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "name": "Get",
+          "fields": [
+            {
+              "name": "rateParameterSetId",
+              "label": "Rate parameter set ID",
+              "kind": "uint8",
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "name": "Report",
+          "fields": []
+        },
+        {
+          "id": 5,
+          "name": "Active Rate Get",
+          "fields": []
+        },
+        {
+          "id": 6,
+          "name": "Active Rate Report",
+          "fields": [
+            {
+              "name": "rateParameterSetId",
+              "label": "Rate parameter set ID",
+              "kind": "uint8",
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 7,
+          "name": "Current Data Get",
+          "fields": [
+            {
+              "name": "rateParameterSetId",
+              "label": "Rate parameter set ID",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "datasetRequested",
+              "label": "Dataset requested",
+              "kind": "uint",
+              "length": 3,
+              "required": true,
+              "format": "hex"
+            }
+          ]
+        },
+        {
+          "id": 8,
+          "name": "Current Data Report",
+          "fields": [
+            {
+              "name": "reportsToFollow",
+              "label": "Reports to follow",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "rateParameterSetId",
+              "label": "Rate parameter set ID",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "dataset",
+              "label": "Dataset",
+              "kind": "uint",
+              "length": 3,
+              "required": true,
+              "format": "hex"
+            },
+            {
+              "name": "year",
+              "label": "Year",
+              "kind": "uint16",
+              "required": true
+            },
+            {
+              "name": "month",
+              "label": "Month",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "day",
+              "label": "Day",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "hour",
+              "label": "Hour",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "minute",
+              "label": "Minute",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "second",
+              "label": "Second",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "values",
+              "label": "Values",
+              "kind": "hex",
+              "remaining": true,
+              "required": false,
+              "description": "Repeated scaled values for the dataset."
+            }
+          ]
+        },
+        {
+          "id": 9,
+          "name": "Historical Data Get",
+          "fields": [
+            {
+              "name": "maximumReports",
+              "label": "Maximum reports",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "rateParameterSetId",
+              "label": "Rate parameter set ID",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "historicalDatasetRequested",
+              "label": "Historical dataset requested",
+              "kind": "uint",
+              "length": 3,
+              "required": true,
+              "format": "hex"
+            },
+            {
+              "name": "startYear",
+              "label": "Start year",
+              "kind": "uint16",
+              "required": true
+            },
+            {
+              "name": "startMonth",
+              "label": "Start month",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "startDay",
+              "label": "Start day",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "startHour",
+              "label": "Start hour",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "startMinute",
+              "label": "Start minute",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "startSecond",
+              "label": "Start second",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "stopYear",
+              "label": "Stop year",
+              "kind": "uint16",
+              "required": true
+            },
+            {
+              "name": "stopMonth",
+              "label": "Stop month",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "stopDay",
+              "label": "Stop day",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "stopHour",
+              "label": "Stop hour",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "stopMinute",
+              "label": "Stop minute",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "stopSecond",
+              "label": "Stop second",
+              "kind": "uint8",
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 10,
+          "name": "Historical Data Report",
+          "fields": [
+            {
+              "name": "reportsToFollow",
+              "label": "Reports to follow",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "rateParameterSetId",
+              "label": "Rate parameter set ID",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "dataset",
+              "label": "Dataset",
+              "kind": "uint",
+              "length": 3,
+              "required": true,
+              "format": "hex"
+            },
+            {
+              "name": "year",
+              "label": "Year",
+              "kind": "uint16",
+              "required": true
+            },
+            {
+              "name": "month",
+              "label": "Month",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "day",
+              "label": "Day",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "hour",
+              "label": "Hour",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "minute",
+              "label": "Minute",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "second",
+              "label": "Second",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "values",
+              "label": "Values",
+              "kind": "hex",
+              "remaining": true,
+              "required": false,
+              "description": "Repeated scaled values for the dataset."
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 74,
       "name": "TARIFF_CONFIG",
-      "commands": []
+      "description": "Tariff table configuration.",
+      "commands": [
+        {
+          "id": 1,
+          "name": "Supplier Set",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "Set",
+          "fields": []
+        },
+        {
+          "id": 3,
+          "name": "Remove",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "rateParameterSetIds",
+                  "label": "Rate parameter set IDs",
+                  "kind": "uint8",
+                  "mask": 63,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 63
+                }
+              ]
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 75,
       "name": "TARIFF_TBL_MONITOR",
-      "commands": []
+      "description": "Tariff table supplier and cost data.",
+      "commands": [
+        {
+          "id": 1,
+          "name": "Supplier Get",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "Supplier Report",
+          "fields": []
+        },
+        {
+          "id": 3,
+          "name": "Get",
+          "fields": [
+            {
+              "name": "rateParameterSetId",
+              "label": "Rate parameter set ID",
+              "kind": "uint8",
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "name": "Report",
+          "fields": []
+        },
+        {
+          "id": 5,
+          "name": "Cost Get",
+          "fields": []
+        },
+        {
+          "id": 6,
+          "name": "Cost Report",
+          "fields": []
+        }
+      ]
     },
     {
       "id": 76,
       "name": "DOOR_LOCK_LOGGING",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Records Supported Get",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "Records Supported Report",
+          "fields": [
+            {
+              "name": "maxRecordsStored",
+              "label": "Maximum records stored",
+              "kind": "uint8",
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "name": "Record Get",
+          "fields": [
+            {
+              "name": "recordNumber",
+              "label": "Record number",
+              "kind": "uint8",
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "name": "Record Report",
+          "fields": [
+            {
+              "name": "recordNumber",
+              "label": "Record number",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "year",
+              "label": "Year",
+              "kind": "uint16",
+              "required": true
+            },
+            {
+              "name": "month",
+              "label": "Month",
+              "kind": "uint8",
+              "min": 1,
+              "max": 12,
+              "required": true
+            },
+            {
+              "name": "day",
+              "label": "Day",
+              "kind": "uint8",
+              "min": 1,
+              "max": 31,
+              "required": true
+            },
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "hourLocalTime",
+                  "label": "Hour local time",
+                  "kind": "uint8",
+                  "mask": 31,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 31
+                },
+                {
+                  "name": "recordStatus",
+                  "label": "Record status",
+                  "kind": "uint8",
+                  "mask": 224,
+                  "shift": 5,
+                  "required": true,
+                  "min": 0,
+                  "max": 7
+                }
+              ]
+            },
+            {
+              "name": "minuteLocalTime",
+              "label": "Minute local time",
+              "kind": "uint8",
+              "min": 0,
+              "max": 59,
+              "required": true
+            },
+            {
+              "name": "secondLocalTime",
+              "label": "Second local time",
+              "kind": "uint8",
+              "min": 0,
+              "max": 59,
+              "required": true
+            },
+            {
+              "name": "eventType",
+              "label": "Event type",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "userIdentifier",
+              "label": "User identifier",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "userCodeLength",
+              "label": "User code length",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "userCode",
+              "label": "User code",
+              "kind": "text",
+              "lengthFrom": "userCodeLength",
+              "required": false
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 77,
@@ -7108,39 +9600,456 @@
       "commands": [
         {
           "id": 1,
-          "name": "Enable Set"
+          "name": "Enable Set",
+          "fields": [
+            {
+              "name": "userIdentifier",
+              "label": "User identifier",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "enabled",
+              "label": "Enabled",
+              "kind": "bool",
+              "mask": 1,
+              "shift": 0,
+              "required": true
+            }
+          ]
         },
         {
           "id": 2,
-          "name": "Enable Get"
+          "name": "Enable All Set",
+          "fields": [
+            {
+              "name": "enabled",
+              "label": "Enabled",
+              "kind": "bool",
+              "mask": 1,
+              "shift": 0,
+              "required": true
+            }
+          ]
         },
         {
           "id": 3,
-          "name": "Enable Report"
+          "name": "Week Day Schedule Set",
+          "fields": [
+            {
+              "name": "userIdentifier",
+              "label": "User identifier",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "scheduleSlotId",
+              "label": "Schedule slot ID",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "weekday",
+              "label": "Weekday",
+              "kind": "enum",
+              "values": [
+                {
+                  "value": 0,
+                  "name": "Sunday"
+                },
+                {
+                  "value": 1,
+                  "name": "Monday"
+                },
+                {
+                  "value": 2,
+                  "name": "Tuesday"
+                },
+                {
+                  "value": 3,
+                  "name": "Wednesday"
+                },
+                {
+                  "value": 4,
+                  "name": "Thursday"
+                },
+                {
+                  "value": 5,
+                  "name": "Friday"
+                },
+                {
+                  "value": 6,
+                  "name": "Saturday"
+                }
+              ],
+              "required": true
+            },
+            {
+              "name": "startHour",
+              "label": "Start hour",
+              "kind": "uint8",
+              "min": 0,
+              "max": 23,
+              "required": true
+            },
+            {
+              "name": "startMinute",
+              "label": "Start minute",
+              "kind": "uint8",
+              "min": 0,
+              "max": 59,
+              "required": true
+            },
+            {
+              "name": "stopHour",
+              "label": "Stop hour",
+              "kind": "uint8",
+              "min": 0,
+              "max": 23,
+              "required": true
+            },
+            {
+              "name": "stopMinute",
+              "label": "Stop minute",
+              "kind": "uint8",
+              "min": 0,
+              "max": 59,
+              "required": true
+            }
+          ]
         },
         {
           "id": 4,
-          "name": "Week Day Set"
+          "name": "Week Day Schedule Get",
+          "fields": [
+            {
+              "name": "userIdentifier",
+              "label": "User identifier",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "scheduleSlotId",
+              "label": "Schedule slot ID",
+              "kind": "uint8",
+              "required": true
+            }
+          ]
         },
         {
           "id": 5,
-          "name": "Week Day Get"
+          "name": "Week Day Schedule Report",
+          "fields": [
+            {
+              "name": "userIdentifier",
+              "label": "User identifier",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "scheduleSlotId",
+              "label": "Schedule slot ID",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "weekday",
+              "label": "Weekday",
+              "kind": "enum",
+              "values": [
+                {
+                  "value": 0,
+                  "name": "Sunday"
+                },
+                {
+                  "value": 1,
+                  "name": "Monday"
+                },
+                {
+                  "value": 2,
+                  "name": "Tuesday"
+                },
+                {
+                  "value": 3,
+                  "name": "Wednesday"
+                },
+                {
+                  "value": 4,
+                  "name": "Thursday"
+                },
+                {
+                  "value": 5,
+                  "name": "Friday"
+                },
+                {
+                  "value": 6,
+                  "name": "Saturday"
+                }
+              ],
+              "required": true
+            },
+            {
+              "name": "startHour",
+              "label": "Start hour",
+              "kind": "uint8",
+              "min": 0,
+              "max": 23,
+              "required": true
+            },
+            {
+              "name": "startMinute",
+              "label": "Start minute",
+              "kind": "uint8",
+              "min": 0,
+              "max": 59,
+              "required": true
+            },
+            {
+              "name": "stopHour",
+              "label": "Stop hour",
+              "kind": "uint8",
+              "min": 0,
+              "max": 23,
+              "required": true
+            },
+            {
+              "name": "stopMinute",
+              "label": "Stop minute",
+              "kind": "uint8",
+              "min": 0,
+              "max": 59,
+              "required": true
+            }
+          ]
         },
         {
           "id": 6,
-          "name": "Week Day Report"
+          "name": "Year Day Schedule Set",
+          "fields": []
         },
         {
           "id": 7,
-          "name": "Year Day Set"
+          "name": "Year Day Schedule Get",
+          "fields": []
         },
         {
           "id": 8,
-          "name": "Year Day Get"
+          "name": "Year Day Schedule Report",
+          "fields": []
         },
         {
           "id": 9,
-          "name": "Year Day Report"
+          "name": "Supported Get",
+          "fields": []
+        },
+        {
+          "id": 10,
+          "name": "Supported Report",
+          "fields": []
+        },
+        {
+          "id": 11,
+          "name": "Time Offset Get",
+          "fields": []
+        },
+        {
+          "id": 12,
+          "name": "Time Offset Report",
+          "fields": [
+            {
+              "group": "level",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "hourTzo",
+                  "label": "Hour TZO",
+                  "kind": "uint8",
+                  "mask": 127,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 127
+                },
+                {
+                  "name": "signTzo",
+                  "label": "Sign TZO",
+                  "kind": "bool",
+                  "mask": 128,
+                  "shift": 7,
+                  "required": true
+                }
+              ]
+            },
+            {
+              "name": "minuteTzo",
+              "label": "Minute TZO",
+              "kind": "uint8",
+              "min": 0,
+              "max": 59,
+              "required": true
+            },
+            {
+              "group": "level2",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "minuteOffsetDst",
+                  "label": "Minute offset DST",
+                  "kind": "uint8",
+                  "mask": 127,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 127
+                },
+                {
+                  "name": "signOffsetDst",
+                  "label": "Sign offset DST",
+                  "kind": "bool",
+                  "mask": 128,
+                  "shift": 7,
+                  "required": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": 13,
+          "name": "Time Offset Set",
+          "fields": []
+        },
+        {
+          "id": 14,
+          "name": "Daily Repeating Schedule Get",
+          "fields": [
+            {
+              "name": "userIdentifier",
+              "label": "User identifier",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "scheduleSlotId",
+              "label": "Schedule slot ID",
+              "kind": "uint8",
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 15,
+          "name": "Daily Repeating Schedule Report",
+          "fields": [
+            {
+              "name": "userIdentifier",
+              "label": "User identifier",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "scheduleSlotId",
+              "label": "Schedule slot ID",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "weekDayBitmask",
+              "label": "Weekday bitmask",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "startHour",
+              "label": "Start hour",
+              "kind": "uint8",
+              "min": 0,
+              "max": 23,
+              "required": true
+            },
+            {
+              "name": "startMinute",
+              "label": "Start minute",
+              "kind": "uint8",
+              "min": 0,
+              "max": 59,
+              "required": true
+            },
+            {
+              "name": "durationHour",
+              "label": "Duration hours",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "durationMinute",
+              "label": "Duration minutes",
+              "kind": "uint8",
+              "min": 0,
+              "max": 59,
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 16,
+          "name": "Daily Repeating Schedule Set",
+          "fields": [
+            {
+              "name": "setAction",
+              "label": "Set action",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "userIdentifier",
+              "label": "User identifier",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "scheduleSlotId",
+              "label": "Schedule slot ID",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "weekDayBitmask",
+              "label": "Weekday bitmask",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "startHour",
+              "label": "Start hour",
+              "kind": "uint8",
+              "min": 0,
+              "max": 23,
+              "required": true
+            },
+            {
+              "name": "startMinute",
+              "label": "Start minute",
+              "kind": "uint8",
+              "min": 0,
+              "max": 59,
+              "required": true
+            },
+            {
+              "name": "durationHour",
+              "label": "Duration hours",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "durationMinute",
+              "label": "Duration minutes",
+              "kind": "uint8",
+              "min": 0,
+              "max": 59,
+              "required": true
+            }
+          ]
         }
       ]
     },
@@ -7218,7 +10127,63 @@
     {
       "id": 83,
       "name": "SCHEDULE",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Set",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "Get",
+          "fields": []
+        },
+        {
+          "id": 3,
+          "name": "Report",
+          "fields": []
+        },
+        {
+          "id": 4,
+          "name": "Changed Get",
+          "fields": []
+        },
+        {
+          "id": 5,
+          "name": "Changed Report",
+          "fields": []
+        },
+        {
+          "id": 6,
+          "name": "Override Set",
+          "fields": []
+        },
+        {
+          "id": 7,
+          "name": "Override Get",
+          "fields": []
+        },
+        {
+          "id": 8,
+          "name": "Override Report",
+          "fields": []
+        },
+        {
+          "id": 9,
+          "name": "State Set",
+          "fields": []
+        },
+        {
+          "id": 10,
+          "name": "State Get",
+          "fields": []
+        },
+        {
+          "id": 11,
+          "name": "State Report",
+          "fields": []
+        }
+      ]
     },
     {
       "id": 84,
@@ -7230,12 +10195,29 @@
       "name": "TRANSPORT_SERVICE",
       "commands": [
         {
-          "id": 1,
-          "name": "Command"
+          "id": 192,
+          "name": "First Segment",
+          "fields": []
         },
         {
-          "id": 2,
-          "name": "Report"
+          "id": 200,
+          "name": "Segment Request",
+          "fields": []
+        },
+        {
+          "id": 224,
+          "name": "Subsequent Segment",
+          "fields": []
+        },
+        {
+          "id": 232,
+          "name": "Segment Complete",
+          "fields": []
+        },
+        {
+          "id": 240,
+          "name": "Segment Wait",
+          "fields": []
         }
       ]
     },
@@ -7252,12 +10234,39 @@
     {
       "id": 87,
       "name": "APPLICATION_CAPABILITY",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Command Class Get",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "Command Class Report",
+          "fields": []
+        }
+      ]
     },
     {
       "id": 88,
       "name": "ZIP_ND",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Node Advertisement",
+          "fields": []
+        },
+        {
+          "id": 3,
+          "name": "Node Solicitation",
+          "fields": []
+        },
+        {
+          "id": 4,
+          "name": "Inverse Node Solicitation",
+          "fields": []
+        }
+      ]
     },
     {
       "id": 89,
@@ -7265,60 +10274,83 @@
       "commands": [
         {
           "id": 1,
-          "name": "Groupings Get"
+          "name": "Name Get",
+          "fields": [
+            {
+              "name": "groupId",
+              "label": "Group ID",
+              "kind": "uint8",
+              "required": true
+            }
+          ]
         },
         {
           "id": 2,
-          "name": "Groupings Report",
+          "name": "Name Report",
           "fields": [
             {
-              "name": "supportedGroupings",
-              "label": "Supported groupings",
+              "name": "groupId",
+              "label": "Group ID",
               "kind": "uint8",
-              "min": 0,
-              "max": 255,
+              "required": true
+            },
+            {
+              "name": "nameLength",
+              "label": "Name length",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "name",
+              "label": "Name",
+              "kind": "text",
+              "lengthFrom": "nameLength",
               "required": true
             }
           ]
         },
         {
           "id": 3,
-          "name": "Group Get",
+          "name": "Info Get",
           "fields": [
             {
-              "name": "groupId",
-              "label": "Group",
-              "kind": "uint8",
-              "min": 1,
-              "max": 255,
-              "required": true
-            }
-          ]
-        },
-        {
-          "id": 4,
-          "name": "Group Report",
-          "fields": [
-            {
-              "group": "reportProperties",
+              "group": "properties1",
               "length": 1,
               "fields": [
                 {
                   "name": "listMode",
                   "label": "List mode",
                   "kind": "bool",
-                  "mask": 128,
-                  "shift": 7,
-                  "required": true
-                },
-                {
-                  "name": "dynamic",
-                  "label": "Dynamic information",
-                  "kind": "bool",
                   "mask": 64,
                   "shift": 6,
-                  "required": true
+                  "required": false
                 },
+                {
+                  "name": "refreshCache",
+                  "label": "Refresh cache",
+                  "kind": "bool",
+                  "mask": 128,
+                  "shift": 7,
+                  "required": false
+                }
+              ]
+            },
+            {
+              "name": "groupId",
+              "label": "Group ID",
+              "kind": "uint8",
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "name": "Info Report",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
                 {
                   "name": "groupCount",
                   "label": "Group count",
@@ -7328,16 +10360,32 @@
                   "min": 0,
                   "max": 63,
                   "required": true
+                },
+                {
+                  "name": "dynamicInfo",
+                  "label": "Dynamic info",
+                  "kind": "bool",
+                  "mask": 64,
+                  "shift": 6,
+                  "required": true
+                },
+                {
+                  "name": "listMode",
+                  "label": "List mode",
+                  "kind": "bool",
+                  "mask": 128,
+                  "shift": 7,
+                  "required": true
                 }
               ]
             },
             {
-              "name": "groups",
-              "label": "Group information",
+              "name": "groupInfo",
+              "label": "Group info",
               "kind": "hex",
-              "description": "Seven-byte group info entries.",
               "remaining": true,
-              "required": true
+              "required": false,
+              "description": "Repeated group entries: group ID, mode, profile, reserved byte, and event code."
             }
           ]
         },
@@ -7346,15 +10394,7 @@
           "name": "Command List Get",
           "fields": [
             {
-              "name": "groupId",
-              "label": "Group",
-              "kind": "uint8",
-              "min": 1,
-              "max": 255,
-              "required": true
-            },
-            {
-              "group": "commandListOptions",
+              "group": "properties1",
               "length": 1,
               "fields": [
                 {
@@ -7363,9 +10403,15 @@
                   "kind": "bool",
                   "mask": 128,
                   "shift": 7,
-                  "required": true
+                  "required": false
                 }
               ]
+            },
+            {
+              "name": "groupId",
+              "label": "Group ID",
+              "kind": "uint8",
+              "required": true
             }
           ]
         },
@@ -7375,81 +10421,21 @@
           "fields": [
             {
               "name": "groupId",
-              "label": "Group",
+              "label": "Group ID",
               "kind": "uint8",
-              "min": 1,
-              "max": 255,
               "required": true
             },
             {
               "name": "commandListLength",
               "label": "Command list length",
               "kind": "uint8",
-              "role": "length",
               "required": true
             },
             {
-              "name": "commands",
-              "label": "Commands",
+              "name": "commandClasses",
+              "label": "Command classes",
               "kind": "hex",
-              "description": "Command class/command pairs.",
               "lengthFrom": "commandListLength",
-              "required": true
-            }
-          ]
-        },
-        {
-          "id": 7,
-          "name": "Command Get",
-          "fields": [
-            {
-              "name": "groupId",
-              "label": "Group",
-              "kind": "uint8",
-              "min": 1,
-              "max": 255,
-              "required": true
-            },
-            {
-              "name": "commandClass",
-              "label": "Command class",
-              "kind": "uint8",
-              "format": "hex",
-              "required": true
-            },
-            {
-              "name": "command",
-              "label": "Command",
-              "kind": "uint8",
-              "format": "hex",
-              "required": true
-            }
-          ]
-        },
-        {
-          "id": 8,
-          "name": "Command Report",
-          "fields": [
-            {
-              "name": "groupId",
-              "label": "Group",
-              "kind": "uint8",
-              "min": 1,
-              "max": 255,
-              "required": true
-            },
-            {
-              "name": "commandClass",
-              "label": "Command class",
-              "kind": "uint8",
-              "format": "hex",
-              "required": true
-            },
-            {
-              "name": "command",
-              "label": "Command",
-              "kind": "uint8",
-              "format": "hex",
               "required": true
             }
           ]
@@ -7645,12 +10631,156 @@
     {
       "id": 92,
       "name": "IP_ASSOCIATION",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Set",
+          "fields": [
+            {
+              "name": "groupingIdentifier",
+              "label": "Grouping identifier",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "ipv6Address",
+              "label": "IPv6 address",
+              "kind": "hex",
+              "length": 16,
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "name": "Get",
+          "fields": [
+            {
+              "name": "groupingIdentifier",
+              "label": "Grouping identifier",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "index",
+              "label": "Index",
+              "kind": "uint8",
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "name": "Report",
+          "fields": [
+            {
+              "name": "groupingIdentifier",
+              "label": "Grouping identifier",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "index",
+              "label": "Index",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "actualNodes",
+              "label": "Actual nodes",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "ipv6Address",
+              "label": "IPv6 address",
+              "kind": "hex",
+              "length": 16,
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "name": "Remove",
+          "fields": [
+            {
+              "name": "groupingIdentifier",
+              "label": "Grouping identifier",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "ipv6Address",
+              "label": "IPv6 address",
+              "kind": "hex",
+              "length": 16,
+              "required": true
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 93,
       "name": "ANTITHEFT",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Set",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "numberOfMagicCodeBytes",
+                  "label": "Number of magic code bytes",
+                  "kind": "uint8",
+                  "mask": 127,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 127
+                },
+                {
+                  "name": "enable",
+                  "label": "Enable",
+                  "kind": "bool",
+                  "mask": 128,
+                  "shift": 7,
+                  "required": true
+                }
+              ]
+            },
+            {
+              "name": "magicCode",
+              "label": "Magic code",
+              "kind": "hex",
+              "lengthFrom": "numberOfMagicCodeBytes",
+              "required": false
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "name": "Get",
+          "fields": []
+        },
+        {
+          "id": 3,
+          "name": "Report",
+          "fields": [
+            {
+              "name": "magicCode",
+              "label": "Magic code",
+              "kind": "hex",
+              "remaining": true,
+              "required": false
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 94,
@@ -7881,37 +11011,71 @@
           ]
         },
         {
-          "id": 13,
-          "name": "Command Class Get",
-          "fields": [
-            {
-              "name": "endpoint",
-              "label": "Endpoint",
-              "kind": "uint8",
-              "min": 0,
-              "max": 127,
-              "required": true
-            },
-            {
-              "name": "commandClass",
-              "label": "Requested command class",
-              "kind": "uint8",
-              "format": "hex",
-              "required": true
-            }
-          ]
+          "id": 4,
+          "name": "Get",
+          "fields": []
         },
         {
-          "id": 14,
-          "name": "Command Class Report",
+          "id": 5,
+          "name": "Report",
+          "fields": []
+        },
+        {
+          "id": 6,
+          "name": "Command Encapsulation",
+          "fields": []
+        },
+        {
+          "id": 13,
+          "name": "Command Encapsulation",
           "fields": [
             {
-              "name": "endpoint",
-              "label": "Endpoint",
-              "kind": "uint8",
-              "min": 0,
-              "max": 127,
-              "required": true
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "sourceEndpoint",
+                  "label": "Source endpoint",
+                  "kind": "uint8",
+                  "mask": 127,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 127
+                },
+                {
+                  "name": "res",
+                  "label": "Reserved",
+                  "kind": "bool",
+                  "mask": 128,
+                  "shift": 7,
+                  "required": false
+                }
+              ]
+            },
+            {
+              "group": "properties2",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "destinationEndpoint",
+                  "label": "Destination endpoint",
+                  "kind": "uint8",
+                  "mask": 127,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 127
+                },
+                {
+                  "name": "bitAddress",
+                  "label": "Bit address",
+                  "kind": "bool",
+                  "mask": 128,
+                  "shift": 7,
+                  "required": false
+                }
+              ]
             },
             {
               "name": "commandClass",
@@ -7921,8 +11085,28 @@
               "required": true
             },
             {
-              "name": "commandClassVersion",
-              "label": "Command class version",
+              "name": "command",
+              "label": "Command",
+              "kind": "uint8",
+              "format": "hex",
+              "required": true
+            },
+            {
+              "name": "data",
+              "label": "Command data",
+              "kind": "hex",
+              "remaining": true,
+              "required": false
+            }
+          ]
+        },
+        {
+          "id": 14,
+          "name": "Aggregated Members Get",
+          "fields": [
+            {
+              "name": "endpoint",
+              "label": "Endpoint",
               "kind": "uint8",
               "required": true
             }
@@ -7930,28 +11114,12 @@
         },
         {
           "id": 15,
-          "name": "Aggregated Members Get",
-          "fields": [
-            {
-              "name": "endpoint",
-              "label": "Endpoint",
-              "kind": "uint8",
-              "min": 0,
-              "max": 127,
-              "required": true
-            }
-          ]
-        },
-        {
-          "id": 16,
           "name": "Aggregated Members Report",
           "fields": [
             {
               "name": "endpoint",
               "label": "Endpoint",
               "kind": "uint8",
-              "min": 0,
-              "max": 127,
               "required": true
             },
             {
@@ -7959,8 +11127,7 @@
               "label": "Aggregated members",
               "kind": "hex",
               "remaining": true,
-              "description": "Endpoint IDs, one per byte (low 7 bits).",
-              "required": true
+              "required": false
             }
           ]
         }
@@ -8747,6 +11914,150 @@
               "required": true
             }
           ]
+        },
+        {
+          "id": 8,
+          "name": "Keypad Mode Set",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "keypadMode",
+                  "label": "Keypad mode",
+                  "kind": "enum",
+                  "values": [
+                    {
+                      "value": 0,
+                      "name": "Normal"
+                    },
+                    {
+                      "value": 1,
+                      "name": "Vacation"
+                    },
+                    {
+                      "value": 2,
+                      "name": "Privacy"
+                    },
+                    {
+                      "value": 3,
+                      "name": "Locked out"
+                    }
+                  ],
+                  "mask": 15,
+                  "shift": 0,
+                  "required": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": 9,
+          "name": "Keypad Mode Get",
+          "fields": []
+        },
+        {
+          "id": 10,
+          "name": "Keypad Mode Report",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "keypadMode",
+                  "label": "Keypad mode",
+                  "kind": "enum",
+                  "values": [
+                    {
+                      "value": 0,
+                      "name": "Normal"
+                    },
+                    {
+                      "value": 1,
+                      "name": "Vacation"
+                    },
+                    {
+                      "value": 2,
+                      "name": "Privacy"
+                    },
+                    {
+                      "value": 3,
+                      "name": "Locked out"
+                    }
+                  ],
+                  "mask": 15,
+                  "shift": 0,
+                  "required": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": 11,
+          "name": "Extended User Code Set",
+          "fields": []
+        },
+        {
+          "id": 12,
+          "name": "Extended User Code Get",
+          "fields": []
+        },
+        {
+          "id": 13,
+          "name": "Extended User Code Report",
+          "fields": []
+        },
+        {
+          "id": 14,
+          "name": "Admin Code Set",
+          "fields": [
+            {
+              "name": "adminCode",
+              "label": "Admin code",
+              "kind": "text",
+              "remaining": true,
+              "required": false
+            }
+          ]
+        },
+        {
+          "id": 15,
+          "name": "Admin Code Get",
+          "fields": []
+        },
+        {
+          "id": 16,
+          "name": "Admin Code Report",
+          "fields": [
+            {
+              "name": "adminCode",
+              "label": "Admin code",
+              "kind": "text",
+              "remaining": true,
+              "required": false
+            }
+          ]
+        },
+        {
+          "id": 17,
+          "name": "User Code Checksum Get",
+          "fields": []
+        },
+        {
+          "id": 18,
+          "name": "User Code Checksum Report",
+          "fields": [
+            {
+              "name": "checksum",
+              "label": "Checksum",
+              "kind": "uint16",
+              "required": true
+            }
+          ]
         }
       ]
     },
@@ -9005,6 +12316,242 @@
               "required": true
             }
           ]
+        },
+        {
+          "id": 6,
+          "name": "Scale Supported Get",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "setpointType",
+                  "label": "Setpoint type",
+                  "kind": "enum",
+                  "values": [
+                    {
+                      "value": 1,
+                      "name": "Humidify"
+                    },
+                    {
+                      "value": 2,
+                      "name": "Dehumidify"
+                    }
+                  ],
+                  "mask": 15,
+                  "shift": 0,
+                  "required": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": 7,
+          "name": "Scale Supported Report",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "scaleBitMask",
+                  "label": "Supported scales",
+                  "kind": "flags",
+                  "values": [
+                    {
+                      "value": 1,
+                      "name": "Percentage"
+                    },
+                    {
+                      "value": 2,
+                      "name": "Absolute"
+                    }
+                  ],
+                  "mask": 15,
+                  "shift": 0,
+                  "required": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": 8,
+          "name": "Capabilities Get",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "setpointType",
+                  "label": "Setpoint type",
+                  "kind": "enum",
+                  "values": [
+                    {
+                      "value": 1,
+                      "name": "Humidify"
+                    },
+                    {
+                      "value": 2,
+                      "name": "Dehumidify"
+                    }
+                  ],
+                  "mask": 15,
+                  "shift": 0,
+                  "required": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": 9,
+          "name": "Capabilities Report",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "setpointType",
+                  "label": "Setpoint type",
+                  "kind": "enum",
+                  "values": [
+                    {
+                      "value": 1,
+                      "name": "Humidify"
+                    },
+                    {
+                      "value": 2,
+                      "name": "Dehumidify"
+                    }
+                  ],
+                  "mask": 15,
+                  "shift": 0,
+                  "required": true
+                }
+              ]
+            },
+            {
+              "group": "minProperties",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "minSize",
+                  "label": "Minimum size",
+                  "kind": "enum",
+                  "mask": 7,
+                  "shift": 0,
+                  "required": true,
+                  "values": [
+                    {
+                      "value": 1,
+                      "name": "1 byte (8 bits)",
+                      "length": 1
+                    },
+                    {
+                      "value": 2,
+                      "name": "2 bytes (16 bits)",
+                      "length": 2
+                    },
+                    {
+                      "value": 4,
+                      "name": "4 bytes (32 bits)",
+                      "length": 4
+                    }
+                  ]
+                },
+                {
+                  "name": "minScale",
+                  "label": "Minimum scale",
+                  "kind": "uint8",
+                  "mask": 24,
+                  "shift": 3,
+                  "required": true,
+                  "min": 0,
+                  "max": 3
+                },
+                {
+                  "name": "minPrecision",
+                  "label": "Minimum precision",
+                  "kind": "uint8",
+                  "mask": 224,
+                  "shift": 5,
+                  "required": true,
+                  "min": 0,
+                  "max": 7
+                }
+              ]
+            },
+            {
+              "name": "minimumValue",
+              "label": "Minimum value",
+              "kind": "int",
+              "lengthFrom": "minSize",
+              "required": true
+            },
+            {
+              "group": "maxProperties",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "maxSize",
+                  "label": "Maximum size",
+                  "kind": "enum",
+                  "mask": 7,
+                  "shift": 0,
+                  "required": true,
+                  "values": [
+                    {
+                      "value": 1,
+                      "name": "1 byte (8 bits)",
+                      "length": 1
+                    },
+                    {
+                      "value": 2,
+                      "name": "2 bytes (16 bits)",
+                      "length": 2
+                    },
+                    {
+                      "value": 4,
+                      "name": "4 bytes (32 bits)",
+                      "length": 4
+                    }
+                  ]
+                },
+                {
+                  "name": "maxScale",
+                  "label": "Maximum scale",
+                  "kind": "uint8",
+                  "mask": 24,
+                  "shift": 3,
+                  "required": true,
+                  "min": 0,
+                  "max": 3
+                },
+                {
+                  "name": "maxPrecision",
+                  "label": "Maximum precision",
+                  "kind": "uint8",
+                  "mask": 224,
+                  "shift": 5,
+                  "required": true,
+                  "min": 0,
+                  "max": 7
+                }
+              ]
+            },
+            {
+              "name": "maximumValue",
+              "label": "Maximum value",
+              "kind": "int",
+              "lengthFrom": "maxSize",
+              "required": true
+            }
+          ]
         }
       ]
     },
@@ -9012,7 +12559,104 @@
       "id": 101,
       "name": "DMX",
       "description": "Legacy command class.",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Address Set",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "pageId",
+                  "label": "Page ID",
+                  "kind": "uint8",
+                  "mask": 15,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 15
+                }
+              ]
+            },
+            {
+              "name": "channelId",
+              "label": "Channel ID",
+              "kind": "uint8",
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "name": "Address Get",
+          "fields": []
+        },
+        {
+          "id": 3,
+          "name": "Address Report",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "pageId",
+                  "label": "Page ID",
+                  "kind": "uint8",
+                  "mask": 15,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 15
+                }
+              ]
+            },
+            {
+              "name": "channelId",
+              "label": "Channel ID",
+              "kind": "uint8",
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "name": "Capability Get",
+          "fields": []
+        },
+        {
+          "id": 5,
+          "name": "Capability Report",
+          "fields": [
+            {
+              "name": "channelId",
+              "label": "Channel ID",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "propertyId",
+              "label": "Property ID",
+              "kind": "uint16",
+              "required": true
+            },
+            {
+              "name": "deviceChannels",
+              "label": "Device channels",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "maxChannels",
+              "label": "Maximum channels",
+              "kind": "uint8",
+              "required": true
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 102,
@@ -9224,12 +12868,199 @@
     {
       "id": 104,
       "name": "ZIP_NAMING",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Name Set",
+          "fields": [
+            {
+              "name": "name",
+              "label": "Name",
+              "kind": "text",
+              "remaining": true,
+              "required": false
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "name": "Name Get",
+          "fields": []
+        },
+        {
+          "id": 3,
+          "name": "Name Report",
+          "fields": [
+            {
+              "name": "name",
+              "label": "Name",
+              "kind": "text",
+              "remaining": true,
+              "required": false
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "name": "Location Set",
+          "fields": [
+            {
+              "name": "location",
+              "label": "Location",
+              "kind": "text",
+              "remaining": true,
+              "required": false
+            }
+          ]
+        },
+        {
+          "id": 5,
+          "name": "Location Get",
+          "fields": []
+        },
+        {
+          "id": 6,
+          "name": "Location Report",
+          "fields": [
+            {
+              "name": "location",
+              "label": "Location",
+              "kind": "text",
+              "remaining": true,
+              "required": false
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 105,
       "name": "MAILBOX",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Configuration Get",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "Configuration Set",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "mode",
+                  "label": "Mode",
+                  "kind": "enum",
+                  "values": [
+                    {
+                      "value": 0,
+                      "name": "Disable"
+                    },
+                    {
+                      "value": 1,
+                      "name": "Mailbox service"
+                    },
+                    {
+                      "value": 2,
+                      "name": "Mailbox proxy"
+                    }
+                  ],
+                  "mask": 7,
+                  "shift": 0,
+                  "required": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "name": "Configuration Report",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "mode",
+                  "label": "Mode",
+                  "kind": "enum",
+                  "values": [
+                    {
+                      "value": 0,
+                      "name": "Disable"
+                    },
+                    {
+                      "value": 1,
+                      "name": "Mailbox service"
+                    },
+                    {
+                      "value": 2,
+                      "name": "Mailbox proxy"
+                    }
+                  ],
+                  "mask": 7,
+                  "shift": 0,
+                  "required": true
+                },
+                {
+                  "name": "supportedModes",
+                  "label": "Supported modes",
+                  "kind": "uint8",
+                  "mask": 24,
+                  "shift": 3,
+                  "required": true,
+                  "min": 0,
+                  "max": 3
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "name": "Queue",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "mode",
+                  "label": "Mode",
+                  "kind": "uint8",
+                  "mask": 7,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 7
+                },
+                {
+                  "name": "last",
+                  "label": "Last",
+                  "kind": "bool",
+                  "mask": 8,
+                  "shift": 3,
+                  "required": false
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": 5,
+          "name": "Wakeup Notification",
+          "fields": []
+        },
+        {
+          "id": 6,
+          "name": "Node Failing",
+          "fields": []
+        }
+      ]
     },
     {
       "id": 106,
@@ -9795,7 +13626,98 @@
     {
       "id": 107,
       "name": "IRRIGATION",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "System Info Get",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "System Info Report",
+          "fields": []
+        },
+        {
+          "id": 3,
+          "name": "System Status Get",
+          "fields": []
+        },
+        {
+          "id": 4,
+          "name": "System Status Report",
+          "fields": []
+        },
+        {
+          "id": 5,
+          "name": "System Config Set",
+          "fields": []
+        },
+        {
+          "id": 6,
+          "name": "System Config Get",
+          "fields": []
+        },
+        {
+          "id": 7,
+          "name": "System Config Report",
+          "fields": []
+        },
+        {
+          "id": 8,
+          "name": "Valve Info Get",
+          "fields": []
+        },
+        {
+          "id": 9,
+          "name": "Valve Info Report",
+          "fields": []
+        },
+        {
+          "id": 10,
+          "name": "Valve Config Set",
+          "fields": []
+        },
+        {
+          "id": 11,
+          "name": "Valve Config Get",
+          "fields": []
+        },
+        {
+          "id": 12,
+          "name": "Valve Config Report",
+          "fields": []
+        },
+        {
+          "id": 13,
+          "name": "Valve Run",
+          "fields": []
+        },
+        {
+          "id": 14,
+          "name": "Valve Table Set",
+          "fields": []
+        },
+        {
+          "id": 15,
+          "name": "Valve Table Get",
+          "fields": []
+        },
+        {
+          "id": 16,
+          "name": "Valve Table Report",
+          "fields": []
+        },
+        {
+          "id": 17,
+          "name": "Valve Table Run",
+          "fields": []
+        },
+        {
+          "id": 18,
+          "name": "System Shutoff",
+          "fields": []
+        }
+      ]
     },
     {
       "id": 108,
@@ -10019,7 +13941,48 @@
     {
       "id": 111,
       "name": "ENTRY_CONTROL",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Notification",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "Key Supported Get",
+          "fields": []
+        },
+        {
+          "id": 3,
+          "name": "Key Supported Report",
+          "fields": []
+        },
+        {
+          "id": 4,
+          "name": "Event Supported Get",
+          "fields": []
+        },
+        {
+          "id": 5,
+          "name": "Event Supported Report",
+          "fields": []
+        },
+        {
+          "id": 6,
+          "name": "Configuration Set",
+          "fields": []
+        },
+        {
+          "id": 7,
+          "name": "Configuration Get",
+          "fields": []
+        },
+        {
+          "id": 8,
+          "name": "Configuration Report",
+          "fields": []
+        }
+      ]
     },
     {
       "id": 112,
@@ -10302,6 +14265,80 @@
           ]
         },
         {
+          "id": 10,
+          "name": "Name Get",
+          "fields": [
+            {
+              "name": "parameterNumber",
+              "label": "Parameter number",
+              "kind": "uint16",
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 11,
+          "name": "Name Report",
+          "fields": [
+            {
+              "name": "parameterNumber",
+              "label": "Parameter number",
+              "kind": "uint16",
+              "required": true
+            },
+            {
+              "name": "reportsToFollow",
+              "label": "Reports to follow",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "name",
+              "label": "Parameter name",
+              "kind": "text",
+              "remaining": true,
+              "required": false
+            }
+          ]
+        },
+        {
+          "id": 12,
+          "name": "Info Get",
+          "fields": [
+            {
+              "name": "parameterNumber",
+              "label": "Parameter number",
+              "kind": "uint16",
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 13,
+          "name": "Info Report",
+          "fields": [
+            {
+              "name": "parameterNumber",
+              "label": "Parameter number",
+              "kind": "uint16",
+              "required": true
+            },
+            {
+              "name": "reportsToFollow",
+              "label": "Reports to follow",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "info",
+              "label": "Parameter info",
+              "kind": "text",
+              "remaining": true,
+              "required": false
+            }
+          ]
+        },
+        {
           "id": 14,
           "name": "Properties Get",
           "fields": [
@@ -10447,6 +14484,11 @@
               ]
             }
           ]
+        },
+        {
+          "id": 1,
+          "name": "Default Reset",
+          "fields": []
         }
       ]
     },
@@ -11289,7 +15331,65 @@
     {
       "id": 118,
       "name": "LOCK",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Set",
+          "fields": [
+            {
+              "name": "lockState",
+              "label": "Lock state",
+              "kind": "enum",
+              "values": [
+                {
+                  "value": 0,
+                  "name": "Unsecured"
+                },
+                {
+                  "value": 1,
+                  "name": "Unsecured with timeout"
+                },
+                {
+                  "value": 255,
+                  "name": "Secured"
+                }
+              ],
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "name": "Get",
+          "fields": []
+        },
+        {
+          "id": 3,
+          "name": "Report",
+          "fields": [
+            {
+              "name": "lockState",
+              "label": "Lock state",
+              "kind": "enum",
+              "values": [
+                {
+                  "value": 0,
+                  "name": "Unsecured"
+                },
+                {
+                  "value": 1,
+                  "name": "Unsecured with timeout"
+                },
+                {
+                  "value": 255,
+                  "name": "Secured"
+                }
+              ],
+              "required": true
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 119,
@@ -11360,7 +15460,38 @@
     {
       "id": 120,
       "name": "NODE_PROVISIONING",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Node Provisioning Set",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "Node Provisioning Delete",
+          "fields": []
+        },
+        {
+          "id": 3,
+          "name": "Node Provisioning List Iteration Get",
+          "fields": []
+        },
+        {
+          "id": 4,
+          "name": "Node Provisioning List Iteration Report",
+          "fields": []
+        },
+        {
+          "id": 5,
+          "name": "Node Provisioning Get",
+          "fields": []
+        },
+        {
+          "id": 6,
+          "name": "Node Provisioning Report",
+          "fields": []
+        }
+      ]
     },
     {
       "id": 121,
@@ -11557,28 +15688,367 @@
         {
           "id": 6,
           "name": "Meta Data Report"
+        },
+        {
+          "id": 7,
+          "name": "Status Report",
+          "fields": [
+            {
+              "name": "status",
+              "label": "Status",
+              "kind": "enum",
+              "values": [
+                {
+                  "value": 0,
+                  "name": "Unable to receive without checksum error"
+                },
+                {
+                  "value": 1,
+                  "name": "Unable to receive"
+                },
+                {
+                  "value": 2,
+                  "name": "Does not match manufacturer ID"
+                },
+                {
+                  "value": 3,
+                  "name": "Does not match firmware ID"
+                },
+                {
+                  "value": 4,
+                  "name": "Does not match firmware target"
+                },
+                {
+                  "value": 5,
+                  "name": "Invalid file header information"
+                },
+                {
+                  "value": 6,
+                  "name": "Invalid file header format"
+                },
+                {
+                  "value": 7,
+                  "name": "Insufficient memory"
+                },
+                {
+                  "value": 253,
+                  "name": "Successfully waiting for activation"
+                },
+                {
+                  "value": 254,
+                  "name": "Successfully stored"
+                },
+                {
+                  "value": 255,
+                  "name": "Successfully"
+                }
+              ],
+              "required": true
+            },
+            {
+              "name": "waitTime",
+              "label": "Wait time",
+              "kind": "uint16",
+              "required": false,
+              "description": "Seconds to wait before the next request (v3+)."
+            }
+          ]
+        },
+        {
+          "id": 8,
+          "name": "Activation Set",
+          "fields": [
+            {
+              "name": "manufacturerId",
+              "label": "Manufacturer ID",
+              "kind": "uint16",
+              "required": true
+            },
+            {
+              "name": "firmwareId",
+              "label": "Firmware ID",
+              "kind": "uint16",
+              "required": true
+            },
+            {
+              "name": "checksum",
+              "label": "Checksum",
+              "kind": "uint16",
+              "required": true
+            },
+            {
+              "name": "firmwareTarget",
+              "label": "Firmware target",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "hardwareVersion",
+              "label": "Hardware version",
+              "kind": "uint8",
+              "required": false
+            }
+          ]
+        },
+        {
+          "id": 9,
+          "name": "Activation Report",
+          "fields": [
+            {
+              "name": "status",
+              "label": "Status",
+              "kind": "enum",
+              "required": true,
+              "values": [
+                {
+                  "value": 0,
+                  "name": "Invalid combination"
+                },
+                {
+                  "value": 1,
+                  "name": "Error activating firmware"
+                },
+                {
+                  "value": 255,
+                  "name": "Firmware update completed successfully"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": 10,
+          "name": "Prepare Get",
+          "fields": [
+            {
+              "name": "manufacturerId",
+              "label": "Manufacturer ID",
+              "kind": "uint16",
+              "required": true
+            },
+            {
+              "name": "firmwareId",
+              "label": "Firmware ID",
+              "kind": "uint16",
+              "required": true
+            },
+            {
+              "name": "firmwareTarget",
+              "label": "Firmware target",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "fragmentSize",
+              "label": "Fragment size",
+              "kind": "uint16",
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 11,
+          "name": "Prepare Report",
+          "fields": [
+            {
+              "name": "status",
+              "label": "Status",
+              "kind": "enum",
+              "values": [
+                {
+                  "value": 0,
+                  "name": "Unable to receive without checksum error"
+                },
+                {
+                  "value": 1,
+                  "name": "Unable to receive"
+                },
+                {
+                  "value": 2,
+                  "name": "Does not match manufacturer ID"
+                },
+                {
+                  "value": 3,
+                  "name": "Does not match firmware ID"
+                },
+                {
+                  "value": 4,
+                  "name": "Does not match firmware target"
+                },
+                {
+                  "value": 5,
+                  "name": "Invalid file header information"
+                },
+                {
+                  "value": 6,
+                  "name": "Invalid file header format"
+                },
+                {
+                  "value": 7,
+                  "name": "Insufficient memory"
+                },
+                {
+                  "value": 253,
+                  "name": "Successfully waiting for activation"
+                },
+                {
+                  "value": 254,
+                  "name": "Successfully stored"
+                },
+                {
+                  "value": 255,
+                  "name": "Successfully"
+                }
+              ],
+              "required": true
+            },
+            {
+              "name": "firmwareChecksum",
+              "label": "Firmware checksum",
+              "kind": "uint16",
+              "required": true
+            }
+          ]
         }
       ]
     },
     {
       "id": 123,
       "name": "GROUPING_NAME",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Set",
+          "fields": [
+            {
+              "name": "groupingIdentifier",
+              "label": "Grouping identifier",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "charPresentation",
+                  "label": "Character presentation",
+                  "kind": "uint8",
+                  "mask": 7,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 7
+                }
+              ]
+            },
+            {
+              "name": "groupingName",
+              "label": "Grouping name",
+              "kind": "text",
+              "length": 16,
+              "required": false
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "name": "Get",
+          "fields": [
+            {
+              "name": "groupingIdentifier",
+              "label": "Grouping identifier",
+              "kind": "uint8",
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "name": "Report",
+          "fields": [
+            {
+              "name": "groupingIdentifier",
+              "label": "Grouping identifier",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "charPresentation",
+                  "label": "Character presentation",
+                  "kind": "uint8",
+                  "mask": 7,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 7
+                }
+              ]
+            },
+            {
+              "name": "groupingName",
+              "label": "Grouping name",
+              "kind": "text",
+              "length": 16,
+              "required": false
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 124,
       "name": "REMOTE_ASSOCIATION_ACTIVATE",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Activate Set",
+          "fields": [
+            {
+              "name": "groupingIdentifier",
+              "label": "Grouping identifier",
+              "kind": "uint8",
+              "required": true
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 125,
       "name": "REMOTE_ASSOCIATION",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Configuration Set",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "Configuration Get",
+          "fields": []
+        },
+        {
+          "id": 3,
+          "name": "Configuration Report",
+          "fields": []
+        }
+      ]
     },
     {
       "id": 126,
       "name": "ANTITHEFT_UNLOCK",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Unlock Set",
+          "fields": []
+        }
+      ]
     },
     {
       "id": 128,
@@ -11697,7 +16167,153 @@
     {
       "id": 131,
       "name": "USER_CREDENTIAL",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "User Capabilities Get",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "User Capabilities Report",
+          "fields": []
+        },
+        {
+          "id": 3,
+          "name": "Credential Capabilities Get",
+          "fields": []
+        },
+        {
+          "id": 4,
+          "name": "Credential Capabilities Report",
+          "fields": []
+        },
+        {
+          "id": 5,
+          "name": "User Set",
+          "fields": []
+        },
+        {
+          "id": 6,
+          "name": "User Get",
+          "fields": []
+        },
+        {
+          "id": 7,
+          "name": "User Report",
+          "fields": []
+        },
+        {
+          "id": 10,
+          "name": "Credential Set",
+          "fields": []
+        },
+        {
+          "id": 11,
+          "name": "Credential Get",
+          "fields": []
+        },
+        {
+          "id": 12,
+          "name": "Credential Report",
+          "fields": []
+        },
+        {
+          "id": 15,
+          "name": "Credential Learn Start",
+          "fields": []
+        },
+        {
+          "id": 16,
+          "name": "Credential Learn Cancel",
+          "fields": []
+        },
+        {
+          "id": 17,
+          "name": "Credential Learn Report",
+          "fields": []
+        },
+        {
+          "id": 18,
+          "name": "User Credential Association Set",
+          "fields": []
+        },
+        {
+          "id": 19,
+          "name": "User Credential Association Report",
+          "fields": []
+        },
+        {
+          "id": 20,
+          "name": "All Users Checksum Get",
+          "fields": []
+        },
+        {
+          "id": 21,
+          "name": "All Users Checksum Report",
+          "fields": []
+        },
+        {
+          "id": 22,
+          "name": "User Checksum Get",
+          "fields": []
+        },
+        {
+          "id": 23,
+          "name": "User Checksum Report",
+          "fields": []
+        },
+        {
+          "id": 24,
+          "name": "Credential Checksum Get",
+          "fields": []
+        },
+        {
+          "id": 25,
+          "name": "Credential Checksum Report",
+          "fields": []
+        },
+        {
+          "id": 26,
+          "name": "Admin PIN Code Set",
+          "fields": []
+        },
+        {
+          "id": 27,
+          "name": "Admin PIN Code Get",
+          "fields": []
+        },
+        {
+          "id": 28,
+          "name": "Admin PIN Code Report",
+          "fields": []
+        },
+        {
+          "id": 29,
+          "name": "Key Locker Capabilities Get",
+          "fields": []
+        },
+        {
+          "id": 30,
+          "name": "Key Locker Capabilities Report",
+          "fields": []
+        },
+        {
+          "id": 31,
+          "name": "Key Locker Entry Set",
+          "fields": []
+        },
+        {
+          "id": 32,
+          "name": "Key Locker Entry Get",
+          "fields": []
+        },
+        {
+          "id": 33,
+          "name": "Key Locker Entry Report",
+          "fields": []
+        }
+      ]
     },
     {
       "id": 132,
@@ -12119,7 +16735,47 @@
     {
       "id": 136,
       "name": "PROPRIETARY",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Set",
+          "fields": [
+            {
+              "name": "data",
+              "label": "Data",
+              "kind": "hex",
+              "remaining": true,
+              "required": false
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "name": "Get",
+          "fields": [
+            {
+              "name": "data",
+              "label": "Data",
+              "kind": "hex",
+              "remaining": true,
+              "required": false
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "name": "Report",
+          "fields": [
+            {
+              "name": "data",
+              "label": "Data",
+              "kind": "hex",
+              "remaining": true,
+              "required": false
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 137,
@@ -12219,52 +16875,225 @@
         },
         {
           "id": 5,
-          "name": "Time Offset Get"
-        },
-        {
-          "id": 6,
-          "name": "Time Offset Report",
+          "name": "Time Offset Set",
           "fields": [
             {
-              "group": "offsetProperties",
+              "group": "level",
               "length": 1,
               "fields": [
                 {
-                  "name": "sign",
-                  "label": "Sign",
-                  "kind": "enum",
-                  "mask": 128,
-                  "shift": 7,
-                  "required": true,
-                  "values": [
-                    {
-                      "value": 0,
-                      "name": "Positive"
-                    },
-                    {
-                      "value": 1,
-                      "name": "Negative"
-                    }
-                  ]
-                },
-                {
-                  "name": "hour",
-                  "label": "Hour",
+                  "name": "hourTzo",
+                  "label": "Hour TZO",
                   "kind": "uint8",
                   "mask": 127,
                   "shift": 0,
+                  "required": true,
                   "min": 0,
-                  "max": 23,
+                  "max": 127
+                },
+                {
+                  "name": "signTzo",
+                  "label": "Sign TZO",
+                  "kind": "bool",
+                  "mask": 128,
+                  "shift": 7,
                   "required": true
                 }
               ]
             },
             {
-              "name": "minute",
-              "label": "Minute",
+              "name": "minuteTzo",
+              "label": "Minute TZO",
               "kind": "uint8",
               "min": 0,
               "max": 59,
+              "required": true
+            },
+            {
+              "group": "level2",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "minuteOffsetDst",
+                  "label": "Minute offset DST",
+                  "kind": "uint8",
+                  "mask": 127,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 127
+                },
+                {
+                  "name": "signOffsetDst",
+                  "label": "Sign offset DST",
+                  "kind": "bool",
+                  "mask": 128,
+                  "shift": 7,
+                  "required": true
+                }
+              ]
+            },
+            {
+              "name": "monthStartDst",
+              "label": "DST start month",
+              "kind": "uint8",
+              "min": 1,
+              "max": 12,
+              "required": true
+            },
+            {
+              "name": "dayStartDst",
+              "label": "DST start day",
+              "kind": "uint8",
+              "min": 1,
+              "max": 31,
+              "required": true
+            },
+            {
+              "name": "hourStartDst",
+              "label": "DST start hour",
+              "kind": "uint8",
+              "min": 0,
+              "max": 23,
+              "required": true
+            },
+            {
+              "name": "monthEndDst",
+              "label": "DST end month",
+              "kind": "uint8",
+              "min": 1,
+              "max": 12,
+              "required": true
+            },
+            {
+              "name": "dayEndDst",
+              "label": "DST end day",
+              "kind": "uint8",
+              "min": 1,
+              "max": 31,
+              "required": true
+            },
+            {
+              "name": "hourEndDst",
+              "label": "DST end hour",
+              "kind": "uint8",
+              "min": 0,
+              "max": 23,
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 6,
+          "name": "Time Offset Get",
+          "fields": []
+        },
+        {
+          "id": 7,
+          "name": "Time Offset Report",
+          "fields": [
+            {
+              "group": "level",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "hourTzo",
+                  "label": "Hour TZO",
+                  "kind": "uint8",
+                  "mask": 127,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 127
+                },
+                {
+                  "name": "signTzo",
+                  "label": "Sign TZO",
+                  "kind": "bool",
+                  "mask": 128,
+                  "shift": 7,
+                  "required": true
+                }
+              ]
+            },
+            {
+              "name": "minuteTzo",
+              "label": "Minute TZO",
+              "kind": "uint8",
+              "min": 0,
+              "max": 59,
+              "required": true
+            },
+            {
+              "group": "level2",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "minuteOffsetDst",
+                  "label": "Minute offset DST",
+                  "kind": "uint8",
+                  "mask": 127,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 127
+                },
+                {
+                  "name": "signOffsetDst",
+                  "label": "Sign offset DST",
+                  "kind": "bool",
+                  "mask": 128,
+                  "shift": 7,
+                  "required": true
+                }
+              ]
+            },
+            {
+              "name": "monthStartDst",
+              "label": "DST start month",
+              "kind": "uint8",
+              "min": 1,
+              "max": 12,
+              "required": true
+            },
+            {
+              "name": "dayStartDst",
+              "label": "DST start day",
+              "kind": "uint8",
+              "min": 1,
+              "max": 31,
+              "required": true
+            },
+            {
+              "name": "hourStartDst",
+              "label": "DST start hour",
+              "kind": "uint8",
+              "min": 0,
+              "max": 23,
+              "required": true
+            },
+            {
+              "name": "monthEndDst",
+              "label": "DST end month",
+              "kind": "uint8",
+              "min": 1,
+              "max": 12,
+              "required": true
+            },
+            {
+              "name": "dayEndDst",
+              "label": "DST end day",
+              "kind": "uint8",
+              "min": 1,
+              "max": 31,
+              "required": true
+            },
+            {
+              "name": "hourEndDst",
+              "label": "DST end hour",
+              "kind": "uint8",
+              "min": 0,
+              "max": 23,
               "required": true
             }
           ]
@@ -12368,7 +17197,145 @@
     {
       "id": 140,
       "name": "GEOGRAPHIC_LOCATION",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Set",
+          "fields": [
+            {
+              "name": "longitudeDegrees",
+              "label": "Longitude degrees",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "group": "level",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "longitudeMinutes",
+                  "label": "Longitude minutes",
+                  "kind": "uint8",
+                  "mask": 127,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 127
+                },
+                {
+                  "name": "longitudeSign",
+                  "label": "Longitude sign",
+                  "kind": "bool",
+                  "mask": 128,
+                  "shift": 7,
+                  "required": true
+                }
+              ]
+            },
+            {
+              "name": "latitudeDegrees",
+              "label": "Latitude degrees",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "group": "level2",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "latitudeMinutes",
+                  "label": "Latitude minutes",
+                  "kind": "uint8",
+                  "mask": 127,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 127
+                },
+                {
+                  "name": "latitudeSign",
+                  "label": "Latitude sign",
+                  "kind": "bool",
+                  "mask": 128,
+                  "shift": 7,
+                  "required": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "name": "Get",
+          "fields": []
+        },
+        {
+          "id": 3,
+          "name": "Report",
+          "fields": [
+            {
+              "name": "longitudeDegrees",
+              "label": "Longitude degrees",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "group": "level",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "longitudeMinutes",
+                  "label": "Longitude minutes",
+                  "kind": "uint8",
+                  "mask": 127,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 127
+                },
+                {
+                  "name": "longitudeSign",
+                  "label": "Longitude sign",
+                  "kind": "bool",
+                  "mask": 128,
+                  "shift": 7,
+                  "required": true
+                }
+              ]
+            },
+            {
+              "name": "latitudeDegrees",
+              "label": "Latitude degrees",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "group": "level2",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "latitudeMinutes",
+                  "label": "Latitude minutes",
+                  "kind": "uint8",
+                  "mask": 127,
+                  "shift": 0,
+                  "required": true,
+                  "min": 0,
+                  "max": 127
+                },
+                {
+                  "name": "latitudeSign",
+                  "label": "Latitude sign",
+                  "kind": "bool",
+                  "mask": 128,
+                  "shift": 7,
+                  "required": true
+                }
+              ]
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 142,
@@ -12486,14 +17453,126 @@
     {
       "id": 144,
       "name": "ENERGY_PRODUCTION",
+      "description": "Instantaneous and accumulated energy production readings.",
       "commands": [
         {
-          "id": 1,
-          "name": "Get"
+          "id": 2,
+          "name": "Get",
+          "fields": [
+            {
+              "name": "parameterNumber",
+              "label": "Parameter",
+              "kind": "enum",
+              "values": [
+                {
+                  "value": 0,
+                  "name": "Instant energy production"
+                },
+                {
+                  "value": 1,
+                  "name": "Total energy production"
+                },
+                {
+                  "value": 2,
+                  "name": "Energy production today"
+                },
+                {
+                  "value": 3,
+                  "name": "Total production time"
+                }
+              ],
+              "required": true
+            }
+          ]
         },
         {
-          "id": 2,
-          "name": "Report"
+          "id": 3,
+          "name": "Report",
+          "summary": "{parameterNumber} {value}",
+          "fields": [
+            {
+              "name": "parameterNumber",
+              "label": "Parameter",
+              "kind": "enum",
+              "values": [
+                {
+                  "value": 0,
+                  "name": "Instant energy production"
+                },
+                {
+                  "value": 1,
+                  "name": "Total energy production"
+                },
+                {
+                  "value": 2,
+                  "name": "Energy production today"
+                },
+                {
+                  "value": 3,
+                  "name": "Total production time"
+                }
+              ],
+              "required": true
+            },
+            {
+              "group": "energyProductionLevel",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "size",
+                  "label": "Size",
+                  "kind": "enum",
+                  "mask": 7,
+                  "shift": 0,
+                  "required": true,
+                  "values": [
+                    {
+                      "value": 1,
+                      "name": "1 byte (8 bits)",
+                      "length": 1
+                    },
+                    {
+                      "value": 2,
+                      "name": "2 bytes (16 bits)",
+                      "length": 2
+                    },
+                    {
+                      "value": 4,
+                      "name": "4 bytes (32 bits)",
+                      "length": 4
+                    }
+                  ]
+                },
+                {
+                  "name": "scale",
+                  "label": "Scale",
+                  "kind": "uint8",
+                  "mask": 24,
+                  "shift": 3,
+                  "required": true,
+                  "min": 0,
+                  "max": 3
+                },
+                {
+                  "name": "precision",
+                  "label": "Precision",
+                  "kind": "uint8",
+                  "mask": 224,
+                  "shift": 5,
+                  "required": true,
+                  "min": 0,
+                  "max": 7
+                }
+              ]
+            },
+            {
+              "name": "value",
+              "label": "Value",
+              "kind": "int",
+              "required": true,
+              "lengthFrom": "size"
+            }
+          ]
         }
       ]
     },
@@ -12536,19 +17615,68 @@
       "commands": [
         {
           "id": 1,
-          "name": "Supported Get"
+          "name": "Set",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "keyAttributes",
+                  "label": "Key attributes",
+                  "kind": "uint8",
+                  "mask": 7,
+                  "shift": 0,
+                  "min": 0,
+                  "max": 7,
+                  "required": true
+                }
+              ]
+            },
+            {
+              "name": "commands",
+              "label": "AV commands",
+              "kind": "hex",
+              "remaining": true,
+              "required": false,
+              "description": "One or more 16-bit AV control commands."
+            }
+          ]
         },
         {
           "id": 2,
-          "name": "Supported Report"
+          "name": "Get",
+          "fields": []
         },
         {
           "id": 3,
-          "name": "Control"
+          "name": "Report",
+          "fields": [
+            {
+              "name": "numberOfReports",
+              "label": "Number of reports",
+              "kind": "uint8",
+              "required": true
+            }
+          ]
         },
         {
           "id": 4,
-          "name": "Report"
+          "name": "Supported Get",
+          "fields": []
+        },
+        {
+          "id": 5,
+          "name": "Supported Report",
+          "fields": [
+            {
+              "name": "supportedCommands",
+              "label": "Supported commands",
+              "kind": "hex",
+              "remaining": true,
+              "required": false
+            }
+          ]
         }
       ]
     },
@@ -12556,52 +17684,147 @@
       "id": 149,
       "name": "AV_CONTENT_DIRECTORY_MD",
       "description": "Legacy command class.",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Content Browse Get",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "Content Browse Report",
+          "fields": []
+        },
+        {
+          "id": 3,
+          "name": "Content Browse By Letter Get",
+          "fields": []
+        },
+        {
+          "id": 4,
+          "name": "Content Browse By Letter Report",
+          "fields": []
+        },
+        {
+          "id": 5,
+          "name": "Content Browse Child Count Get",
+          "fields": []
+        },
+        {
+          "id": 6,
+          "name": "Content Browse Child Count Report",
+          "fields": []
+        },
+        {
+          "id": 7,
+          "name": "Match Item To Renderer Get",
+          "fields": []
+        },
+        {
+          "id": 8,
+          "name": "Match Item To Renderer Report",
+          "fields": []
+        }
+      ]
     },
     {
       "id": 150,
       "name": "AV_RENDERER_STATUS",
       "description": "Legacy command class.",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Get",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "Report",
+          "fields": [
+            {
+              "name": "data",
+              "label": "Data",
+              "kind": "hex",
+              "remaining": true,
+              "required": false
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 151,
       "name": "AV_CONTENT_SEARCH_MD",
       "description": "Legacy command class.",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Get",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "Report",
+          "fields": [
+            {
+              "name": "data",
+              "label": "Data",
+              "kind": "hex",
+              "remaining": true,
+              "required": false
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 152,
       "name": "SECURITY",
       "commands": [
         {
-          "id": 1,
-          "name": "Supported Get"
+          "id": 2,
+          "name": "Commands Supported Get",
+          "fields": []
         },
         {
-          "id": 2,
-          "name": "Supported Report",
+          "id": 3,
+          "name": "Commands Supported Report",
           "fields": [
             {
               "name": "supportedCommands",
-              "label": "Supported command classes",
+              "label": "Supported commands",
               "kind": "hex",
-              "description": "Bitmask of supported command classes.",
               "remaining": true,
+              "required": false
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "name": "Scheme Get",
+          "fields": [
+            {
+              "name": "supportedSecuritySchemes",
+              "label": "Supported security schemes",
+              "kind": "uint8",
               "required": true
             }
           ]
         },
         {
-          "id": 3,
-          "name": "Scheme Get"
-        },
-        {
-          "id": 4,
-          "name": "Scheme Report"
-        },
-        {
           "id": 5,
+          "name": "Scheme Report",
+          "fields": [
+            {
+              "name": "supportedSecuritySchemes",
+              "label": "Supported security schemes",
+              "kind": "uint8",
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 6,
           "name": "Network Key Set",
           "fields": [
             {
@@ -12614,43 +17837,171 @@
           ]
         },
         {
-          "id": 6,
-          "name": "Network Key Verify"
+          "id": 7,
+          "name": "Network Key Verify",
+          "fields": []
         },
         {
-          "id": 64,
-          "name": "Message Encapsulation",
+          "id": 8,
+          "name": "Scheme Inherit",
           "fields": [
             {
-              "name": "nonceId",
-              "label": "Nonce ID",
+              "name": "supportedSecuritySchemes",
+              "label": "Supported security schemes",
               "kind": "uint8",
-              "format": "hex",
-              "required": true
-            },
-            {
-              "name": "encrypted",
-              "label": "Encrypted payload",
-              "kind": "hex",
-              "remaining": true,
               "required": true
             }
           ]
         },
         {
-          "id": 128,
-          "name": "Nonce Get"
+          "id": 64,
+          "name": "Nonce Get",
+          "fields": []
         },
         {
-          "id": 193,
+          "id": 128,
           "name": "Nonce Report",
           "fields": [
             {
               "name": "nonce",
               "label": "Nonce",
+              "kind": "hex",
+              "length": 8,
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 129,
+          "name": "Message Encapsulation",
+          "fields": [
+            {
+              "name": "initializationVector",
+              "label": "Initialization vector",
+              "kind": "hex",
+              "length": 8,
+              "required": true
+            },
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "sequenceCounter",
+                  "label": "Sequence counter",
+                  "kind": "uint8",
+                  "mask": 15,
+                  "shift": 0,
+                  "min": 0,
+                  "max": 15,
+                  "required": false
+                },
+                {
+                  "name": "sequenced",
+                  "label": "Sequenced",
+                  "kind": "bool",
+                  "mask": 16,
+                  "shift": 4,
+                  "required": false
+                },
+                {
+                  "name": "secondFrame",
+                  "label": "Second frame",
+                  "kind": "bool",
+                  "mask": 32,
+                  "shift": 5,
+                  "required": false
+                }
+              ]
+            },
+            {
+              "name": "commandClassIdentifier",
+              "label": "Command class identifier",
               "kind": "uint8",
               "format": "hex",
               "required": true
+            },
+            {
+              "name": "commandIdentifier",
+              "label": "Command identifier",
+              "kind": "uint8",
+              "format": "hex",
+              "required": true
+            },
+            {
+              "name": "encryptedPayload",
+              "label": "Encrypted payload",
+              "kind": "hex",
+              "remaining": true,
+              "required": false,
+              "description": "Encrypted command bytes, receiver nonce identifier, and message authentication code."
+            }
+          ]
+        },
+        {
+          "id": 193,
+          "name": "Message Encapsulation Nonce Get",
+          "fields": [
+            {
+              "name": "initializationVector",
+              "label": "Initialization vector",
+              "kind": "hex",
+              "length": 8,
+              "required": true
+            },
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "sequenceCounter",
+                  "label": "Sequence counter",
+                  "kind": "uint8",
+                  "mask": 15,
+                  "shift": 0,
+                  "min": 0,
+                  "max": 15,
+                  "required": false
+                },
+                {
+                  "name": "sequenced",
+                  "label": "Sequenced",
+                  "kind": "bool",
+                  "mask": 16,
+                  "shift": 4,
+                  "required": false
+                },
+                {
+                  "name": "secondFrame",
+                  "label": "Second frame",
+                  "kind": "bool",
+                  "mask": 32,
+                  "shift": 5,
+                  "required": false
+                }
+              ]
+            },
+            {
+              "name": "commandClassIdentifier",
+              "label": "Command class identifier",
+              "kind": "uint8",
+              "format": "hex",
+              "required": true
+            },
+            {
+              "name": "commandIdentifier",
+              "label": "Command identifier",
+              "kind": "uint8",
+              "format": "hex",
+              "required": true
+            },
+            {
+              "name": "encryptedPayload",
+              "label": "Encrypted payload",
+              "kind": "hex",
+              "remaining": true,
+              "required": false,
+              "description": "Encrypted command bytes, receiver nonce identifier, and message authentication code."
             }
           ]
         }
@@ -12660,17 +18011,78 @@
       "id": 153,
       "name": "AV_TAGGING_MD",
       "description": "Legacy command class.",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Get",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "Report",
+          "fields": [
+            {
+              "name": "data",
+              "label": "Data",
+              "kind": "hex",
+              "remaining": true,
+              "required": false
+            }
+          ]
+        }
+      ]
     },
     {
       "id": 154,
       "name": "IP_CONFIGURATION",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Set",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "Get",
+          "fields": []
+        },
+        {
+          "id": 3,
+          "name": "Report",
+          "fields": []
+        }
+      ]
     },
     {
       "id": 155,
       "name": "ASSOCIATION_COMMAND_CONFIGURATION",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Set",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "Get",
+          "fields": []
+        },
+        {
+          "id": 3,
+          "name": "Report",
+          "fields": []
+        },
+        {
+          "id": 4,
+          "name": "Records Supported Get",
+          "fields": []
+        },
+        {
+          "id": 5,
+          "name": "Records Supported Report",
+          "fields": []
+        }
+      ]
     },
     {
       "id": 156,
@@ -13118,8 +18530,30 @@
               "required": true
             },
             {
-              "name": "span",
-              "label": "SPAN",
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "sos",
+                  "label": "SOS",
+                  "kind": "bool",
+                  "mask": 1,
+                  "shift": 0,
+                  "required": false
+                },
+                {
+                  "name": "mos",
+                  "label": "MOS",
+                  "kind": "bool",
+                  "mask": 2,
+                  "shift": 1,
+                  "required": false
+                }
+              ]
+            },
+            {
+              "name": "receiversEntropyInput",
+              "label": "Receiver's entropy input",
               "kind": "hex",
               "length": 16,
               "required": true
@@ -13128,14 +18562,198 @@
         },
         {
           "id": 3,
-          "name": "Message Encapsulation"
+          "name": "Message Encapsulation",
+          "fields": [
+            {
+              "name": "sequenceNumber",
+              "label": "Sequence number",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "extension",
+                  "label": "Extension",
+                  "kind": "bool",
+                  "mask": 1,
+                  "shift": 0,
+                  "required": false
+                },
+                {
+                  "name": "encryptedExtension",
+                  "label": "Encrypted extension",
+                  "kind": "bool",
+                  "mask": 2,
+                  "shift": 1,
+                  "required": false
+                }
+              ]
+            },
+            {
+              "name": "commandClass",
+              "label": "Command class",
+              "kind": "uint8",
+              "format": "hex",
+              "required": true
+            },
+            {
+              "name": "command",
+              "label": "Command",
+              "kind": "uint8",
+              "format": "hex",
+              "required": true
+            },
+            {
+              "name": "payload",
+              "label": "Payload",
+              "kind": "hex",
+              "remaining": true,
+              "required": false
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "name": "KEX Get",
+          "fields": []
+        },
+        {
+          "id": 5,
+          "name": "KEX Report",
+          "fields": []
+        },
+        {
+          "id": 6,
+          "name": "KEX Set",
+          "fields": []
+        },
+        {
+          "id": 7,
+          "name": "KEX Fail",
+          "fields": []
+        },
+        {
+          "id": 8,
+          "name": "Public Key Report",
+          "fields": []
+        },
+        {
+          "id": 9,
+          "name": "Network Key Get",
+          "fields": []
+        },
+        {
+          "id": 10,
+          "name": "Network Key Report",
+          "fields": [
+            {
+              "name": "networkKey",
+              "label": "Network key",
+              "kind": "hex",
+              "length": 16,
+              "required": true
+            }
+          ]
+        },
+        {
+          "id": 11,
+          "name": "Network Key Verify",
+          "fields": []
+        },
+        {
+          "id": 12,
+          "name": "Transfer End",
+          "fields": [
+            {
+              "group": "properties1",
+              "length": 1,
+              "fields": [
+                {
+                  "name": "keyRequestComplete",
+                  "label": "Key request complete",
+                  "kind": "bool",
+                  "mask": 1,
+                  "shift": 0,
+                  "required": false
+                },
+                {
+                  "name": "keyVerified",
+                  "label": "Key verified",
+                  "kind": "bool",
+                  "mask": 2,
+                  "shift": 1,
+                  "required": false
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": 13,
+          "name": "Commands Supported Get",
+          "fields": []
+        },
+        {
+          "id": 14,
+          "name": "Commands Supported Report",
+          "fields": [
+            {
+              "name": "supportedCommands",
+              "label": "Supported commands",
+              "kind": "hex",
+              "remaining": true,
+              "required": false
+            }
+          ]
+        },
+        {
+          "id": 15,
+          "name": "Capabilities Get",
+          "fields": []
+        },
+        {
+          "id": 16,
+          "name": "Capabilities Report",
+          "fields": [
+            {
+              "name": "supportedSpans",
+              "label": "Supported SPANs",
+              "kind": "uint8",
+              "required": true
+            },
+            {
+              "name": "supportedMpans",
+              "label": "Supported MPANs",
+              "kind": "uint8",
+              "required": true
+            }
+          ]
         }
       ]
     },
     {
       "id": 160,
       "name": "IR_REPEATER",
-      "commands": []
+      "commands": [
+        {
+          "id": 1,
+          "name": "Set",
+          "fields": []
+        },
+        {
+          "id": 2,
+          "name": "Get",
+          "fields": []
+        },
+        {
+          "id": 3,
+          "name": "Report",
+          "fields": []
+        }
+      ]
     },
     {
       "id": 161,
