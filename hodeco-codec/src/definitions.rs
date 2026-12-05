@@ -13,6 +13,7 @@
 //! - field types, enum values, display formats, and length/count references.
 
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock, RwLock};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -235,6 +236,18 @@ pub struct FieldDef {
     /// Element count comes from an earlier numeric field.
     #[serde(default)]
     pub count_from: Option<String>,
+    /// Decimal precision comes from an earlier numeric field. The decoded
+    /// value is divided by 10^precision and rendered with fixed decimal places.
+    #[serde(default)]
+    pub precision_from: Option<String>,
+    /// Build this field from earlier numeric fields instead of consuming wire
+    /// bytes. Used for values split across bytes, such as a meter scale.
+    #[serde(default)]
+    pub combine: Vec<CombineSource>,
+    /// Enum fields may accept a numeric value outside `values`. The builder
+    /// shows the predefined choices plus an editable custom value.
+    #[serde(default)]
+    pub allow_custom: bool,
     /// Consume all remaining bytes.
     #[serde(default)]
     pub remaining: bool,
@@ -391,6 +404,26 @@ pub struct EnumValue {
     /// Wire length in bytes for enum values that select a field width.
     #[serde(default)]
     pub length: Option<usize>,
+    /// Conditions on earlier fields. All listed fields must match one of their
+    /// listed values. Empty conditions always match.
+    #[serde(default)]
+    pub when: BTreeMap<String, Vec<u64>>,
+}
+
+/// One source for a field built from earlier decoded values.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CombineSource {
+    /// Earlier numeric field name.
+    pub field: String,
+    /// Left shift applied to the source value before it is OR-ed into the
+    /// combined value.
+    #[serde(default)]
+    pub shift: u8,
+    /// Width in bits when the builder splits a combined value back into this
+    /// source field. Defaults to the source field's full width.
+    #[serde(default)]
+    pub bits: Option<u8>,
 }
 
 fn default_true() -> bool {
@@ -653,6 +686,7 @@ mod tests {
             "size",
             "scale",
             "precision",
+            "meterScale",
             "value",
         ] {
             assert!(
@@ -664,9 +698,32 @@ mod tests {
                 "Meter Report is missing {name}"
             );
         }
+        let value = report
+            .fields
+            .iter()
+            .flat_map(LayoutField::fields)
+            .find(|field| field.name == "value")
+            .unwrap();
+        assert_eq!(value.precision_from.as_deref(), Some("precision"));
+        let scale = report
+            .fields
+            .iter()
+            .flat_map(LayoutField::fields)
+            .find(|field| field.name == "meterScale")
+            .unwrap();
+        assert_eq!(scale.combine.len(), 2);
+        assert!(scale.allow_custom);
+        assert_eq!(
+            scale
+                .combine
+                .iter()
+                .map(|source| source.bits)
+                .collect::<Vec<_>>(),
+            vec![Some(1), Some(2)]
+        );
         assert_eq!(
             report.summary.as_deref(),
-            Some("{meterType} {rateType} {value}")
+            Some("{meterType} {rateType} {value} {meterScale}")
         );
 
         let supported = definitions.command(0x32, 0x04).unwrap();
@@ -1007,8 +1064,8 @@ mod tests {
             let mut names = BTreeSet::new();
             for value in &field.values {
                 assert!(
-                    values.insert(value.value),
-                    "{context}: field {} has duplicate value 0x{:02x}",
+                    values.insert((value.value, value.when.clone())),
+                    "{context}: field {} has duplicate value 0x{:02x} with the same conditions",
                     field.name,
                     value.value
                 );
@@ -1018,8 +1075,8 @@ mod tests {
                     field.name
                 );
                 assert!(
-                    names.insert(value.name.as_str()),
-                    "{context}: field {} has duplicate value name '{}'",
+                    names.insert((value.name.as_str(), value.when.clone())),
+                    "{context}: field {} has duplicate value name '{}' with the same conditions",
                     field.name,
                     value.name
                 );
@@ -1183,6 +1240,62 @@ mod tests {
                     "{context}: countFrom is only valid for nodeList fields"
                 );
             }
+            if let Some(source) = &field.precision_from {
+                assert!(
+                    numeric.contains(source.as_str()),
+                    "{context}: {} references unknown or later precision field {source}",
+                    field.name
+                );
+                assert!(
+                    matches!(field.kind, FieldType::Int | FieldType::Uint),
+                    "{context}: precisionFrom is only valid for int/uint fields"
+                );
+            }
+            if !field.combine.is_empty() {
+                assert!(
+                    field.length.is_none()
+                        && field.length_from.is_none()
+                        && field.count_from.is_none()
+                        && !field.remaining,
+                    "{context}: combined field {} cannot also consume bytes",
+                    field.name
+                );
+                for source in &field.combine {
+                    assert!(
+                        numeric.contains(source.field.as_str()),
+                        "{context}: {} combines unknown or later field {}",
+                        field.name,
+                        source.field
+                    );
+                    assert!(
+                        source.shift < 64,
+                        "{context}: {} combine shift {} is out of range",
+                        field.name,
+                        source.shift
+                    );
+                    if let Some(bits) = source.bits {
+                        assert!(
+                            (1..=64).contains(&bits),
+                            "{context}: {} combine width {} is out of range",
+                            field.name,
+                            bits
+                        );
+                        assert!(
+                            u16::from(source.shift) + u16::from(bits) <= 64,
+                            "{context}: {} combine source {} exceeds 64 bits",
+                            field.name,
+                            source.field
+                        );
+                    }
+                }
+            }
+            if field.allow_custom {
+                assert_eq!(
+                    field.kind,
+                    FieldType::Enum,
+                    "{context}: allowCustom is only valid for enum fields"
+                );
+            }
             if matches!(field.kind, FieldType::Enum | FieldType::Flags) {
                 assert!(
                     !field.values.is_empty(),
@@ -1193,11 +1306,27 @@ mod tests {
                 let mut lengths = BTreeSet::new();
                 for value in &field.values {
                     assert!(
-                        values.insert(value.value),
-                        "{context}: enum field {} has duplicate value {}",
+                        values.insert((value.value, value.when.clone())),
+                        "{context}: enum field {} has duplicate value {} with the same conditions",
                         field.name,
                         value.value
                     );
+                    for (source, expected) in &value.when {
+                        assert!(
+                            numeric.contains(source.as_str()),
+                            "{context}: enum field {} value '{}' references unknown or later field {}",
+                            field.name,
+                            value.name,
+                            source
+                        );
+                        assert!(
+                            !expected.is_empty(),
+                            "{context}: enum field {} value '{}' has an empty condition for {}",
+                            field.name,
+                            value.name,
+                            source
+                        );
+                    }
                     if let Some(length) = value.length {
                         assert!(
                             length > 0,

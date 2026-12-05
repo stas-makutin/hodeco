@@ -352,6 +352,9 @@ impl FilterSpec {
             let LayoutField::Field(field) = item else {
                 break;
             };
+            if !field.combine.is_empty() {
+                continue;
+            }
             if field.derived {
                 if let Some(width) = field.length.or_else(|| field.kind.fixed_width()) {
                     cursor += width;

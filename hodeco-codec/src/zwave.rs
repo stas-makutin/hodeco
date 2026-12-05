@@ -497,36 +497,23 @@ fn signed_group_value(raw: u64, length: usize) -> i64 {
     }
 }
 
-fn decode_group_value(field: &FieldDef, raw: u64, length: usize) -> FieldValue {
+fn decode_group_value(
+    field: &FieldDef,
+    raw: u64,
+    length: usize,
+    values: &BTreeMap<String, FieldValue>,
+) -> FieldValue {
     match field.kind {
         FieldType::Bool => FieldValue {
             text: if raw == 0 { "Off" } else { "On" }.to_string(),
             number: Some(raw),
         },
-        FieldType::Enum => {
-            let known = field
-                .values
-                .iter()
-                .find(|candidate| u64::from(candidate.value) == raw)
-                .map(|candidate| candidate.name.as_str());
-            let text = match (known, field.raw_suffix) {
-                (Some(name), true) => format!("{name} (0x{raw:0width$x})", width = length * 2),
-                (Some(name), false) => name.to_string(),
-                (None, _) => format!(
-                    "{} (0x{raw:0width$x})",
-                    field.unknown.as_deref().unwrap_or("Unknown"),
-                    width = length * 2
-                ),
-            };
-            FieldValue {
-                text,
-                number: Some(raw),
-            }
-        }
+        FieldType::Enum => enum_value(field, raw, length, values),
         FieldType::Flags => {
             let names = field
                 .values
                 .iter()
+                .filter(|candidate| conditions_match(&candidate.when, values))
                 .filter(|candidate| raw & u64::from(candidate.value) != 0)
                 .map(|candidate| candidate.name.as_str())
                 .collect::<Vec<_>>();
@@ -549,7 +536,7 @@ fn decode_group_value(field: &FieldDef, raw: u64, length: usize) -> FieldValue {
         FieldType::Int => {
             let value = signed_group_value(raw, length);
             FieldValue {
-                text: value.to_string(),
+                text: signed_field_text(field, value, values),
                 number: None,
             }
         }
@@ -559,12 +546,64 @@ fn decode_group_value(field: &FieldDef, raw: u64, length: usize) -> FieldValue {
         | FieldType::Node
         | FieldType::Duration
         | FieldType::TxOptions
-        | FieldType::CallbackId => numeric_value(field, Some(raw), length),
+        | FieldType::CallbackId => numeric_value(field, Some(raw), length, values),
         _ => FieldValue {
             text: raw.to_string(),
             number: Some(raw),
         },
     }
+}
+
+fn enum_value(
+    field: &FieldDef,
+    raw: u64,
+    length: usize,
+    values: &BTreeMap<String, FieldValue>,
+) -> FieldValue {
+    let known = select_enum_name(field, raw, values);
+    let text = match (known, field.raw_suffix) {
+        (Some(name), true) => format!("{name} (0x{raw:0width$x})", width = length * 2),
+        (Some(name), false) => name.to_string(),
+        (None, _) => format!(
+            "{} (0x{raw:0width$x})",
+            field.unknown.as_deref().unwrap_or("Unknown"),
+            width = length * 2
+        ),
+    };
+    FieldValue {
+        text,
+        number: Some(raw),
+    }
+}
+
+fn select_enum_name<'a>(
+    field: &'a FieldDef,
+    raw: u64,
+    values: &BTreeMap<String, FieldValue>,
+) -> Option<&'a str> {
+    let mut selected: Option<(&str, usize)> = None;
+    for candidate in &field.values {
+        if u64::from(candidate.value) != raw || !conditions_match(&candidate.when, values) {
+            continue;
+        }
+        let specificity = candidate.when.len();
+        if selected.is_none_or(|(_, current)| specificity > current) {
+            selected = Some((candidate.name.as_str(), specificity));
+        }
+    }
+    selected.map(|(name, _)| name)
+}
+
+fn conditions_match(
+    conditions: &BTreeMap<String, Vec<u64>>,
+    values: &BTreeMap<String, FieldValue>,
+) -> bool {
+    conditions.iter().all(|(name, expected)| {
+        values
+            .get(name)
+            .and_then(|value| value.number)
+            .is_some_and(|value| expected.contains(&value))
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -614,7 +653,7 @@ fn decode_group(
             continue;
         }
         let value = (raw & mask) >> field.shift;
-        let decoded = decode_group_value(field, value, length);
+        let decoded = decode_group_value(field, value, length, &parsed.values);
         fields.push(DecodedField {
             label: field.label.clone(),
             value: decoded.text.clone(),
@@ -661,6 +700,27 @@ fn decode_field_layout(
                 continue;
             }
         };
+
+        if !field.combine.is_empty() {
+            let Some(value) = combine_value(field, &parsed.values) else {
+                issues.push(format!(
+                    "{context}: cannot compute {} from earlier fields",
+                    field.label
+                ));
+                continue;
+            };
+            let decoded = decode_group_value(field, value, 1, &parsed.values);
+            fields.push(DecodedField {
+                label: field.label.clone(),
+                value: decoded.text.clone(),
+                kind: field_kind(field),
+                range: data_offset + cursor..data_offset + cursor,
+            });
+            if !field.name.is_empty() {
+                parsed.values.insert(field.name.clone(), decoded);
+            }
+            continue;
+        }
 
         if field.remaining {
             let bytes = &data[cursor..];
@@ -837,7 +897,7 @@ fn push_field(
     parsed: &mut LayoutResult,
     meta: &mut DecodeMeta,
 ) {
-    let value = decode_field_value(field, bytes);
+    let value = decode_field_value(field, bytes, &parsed.values);
     fields.push(DecodedField {
         label: field.label.clone(),
         value: value.text.clone(),
@@ -1183,17 +1243,21 @@ fn command_class_list(definitions: &ZWaveDefinitions, classes: &[u8]) -> String 
         .join(", ")
 }
 
-fn decode_field_value(field: &FieldDef, bytes: &[u8]) -> FieldValue {
+fn decode_field_value(
+    field: &FieldDef,
+    bytes: &[u8],
+    values: &BTreeMap<String, FieldValue>,
+) -> FieldValue {
     match field.kind {
-        FieldType::Node => numeric_value(field, bytes.first().copied().map(u64::from), 1),
-        FieldType::Uint8 => numeric_value(field, bytes.first().copied().map(u64::from), 1),
+        FieldType::Node => numeric_value(field, bytes.first().copied().map(u64::from), 1, values),
+        FieldType::Uint8 => numeric_value(field, bytes.first().copied().map(u64::from), 1, values),
         FieldType::Uint16 => {
             let value = (bytes.len() >= 2).then(|| {
                 let mut value = [0u8; 2];
                 value.copy_from_slice(&bytes[..2]);
                 field.endian.read_unsigned(&value)
             });
-            numeric_value(field, value, 2)
+            numeric_value(field, value, 2, values)
         }
         FieldType::Uint32 => {
             let value = (bytes.len() >= 4).then(|| {
@@ -1201,7 +1265,7 @@ fn decode_field_value(field: &FieldDef, bytes: &[u8]) -> FieldValue {
                 value.copy_from_slice(&bytes[..4]);
                 field.endian.read_unsigned(&value)
             });
-            numeric_value(field, value, 4)
+            numeric_value(field, value, 4, values)
         }
         FieldType::Int => {
             let value = if matches!(bytes.len(), 1 | 2 | 4) {
@@ -1215,14 +1279,14 @@ fn decode_field_value(field: &FieldDef, bytes: &[u8]) -> FieldValue {
                     number: None,
                 },
                 |value| FieldValue {
-                    text: value.to_string(),
+                    text: signed_field_text(field, value, values),
                     number: None,
                 },
             )
         }
         FieldType::Uint => {
             let value = field.endian.read_unsigned(bytes);
-            numeric_value(field, Some(value), bytes.len().max(1))
+            numeric_value(field, Some(value), bytes.len().max(1), values)
         }
         FieldType::Bool => {
             let value = bytes.first().copied().unwrap_or_default();
@@ -1244,23 +1308,7 @@ fn decode_field_value(field: &FieldDef, bytes: &[u8]) -> FieldValue {
                 },
                 _ => {
                     let masked = u64::from(value) & field.mask.unwrap_or(u64::from(u8::MAX));
-                    let known = field
-                        .values
-                        .iter()
-                        .find(|candidate| u64::from(candidate.value) == masked)
-                        .map(|candidate| candidate.name.as_str());
-                    let text = match (known, field.raw_suffix) {
-                        (Some(name), true) => format!("{name} (0x{value:02x})"),
-                        (Some(name), false) => name.to_string(),
-                        (None, _) => format!(
-                            "{} (0x{value:02x})",
-                            field.unknown.as_deref().unwrap_or("Unknown")
-                        ),
-                    };
-                    FieldValue {
-                        text,
-                        number: Some(u64::from(value)),
-                    }
+                    enum_value(field, masked, 1, values)
                 }
             }
         }
@@ -1269,6 +1317,7 @@ fn decode_field_value(field: &FieldDef, bytes: &[u8]) -> FieldValue {
             let names = field
                 .values
                 .iter()
+                .filter(|candidate| conditions_match(&candidate.when, values))
                 .filter(|candidate| value & candidate.value != 0)
                 .map(|candidate| candidate.name.as_str())
                 .collect::<Vec<_>>();
@@ -1284,9 +1333,11 @@ fn decode_field_value(field: &FieldDef, bytes: &[u8]) -> FieldValue {
                 number: Some(u64::from(value)),
             }
         }
-        FieldType::Duration => numeric_value(field, bytes.first().copied().map(u64::from), 1),
+        FieldType::Duration => {
+            numeric_value(field, bytes.first().copied().map(u64::from), 1, values)
+        }
         FieldType::TxOptions | FieldType::CallbackId => {
-            numeric_value(field, bytes.first().copied().map(u64::from), 1)
+            numeric_value(field, bytes.first().copied().map(u64::from), 1, values)
         }
         FieldType::NodeList => FieldValue {
             text: bytes
@@ -1310,17 +1361,27 @@ fn decode_field_value(field: &FieldDef, bytes: &[u8]) -> FieldValue {
     }
 }
 
-fn numeric_value(field: &FieldDef, value: Option<u64>, width: usize) -> FieldValue {
+fn numeric_value(
+    field: &FieldDef,
+    value: Option<u64>,
+    width: usize,
+    values: &BTreeMap<String, FieldValue>,
+) -> FieldValue {
     let Some(value) = value else {
         return FieldValue::default();
     };
     FieldValue {
-        text: format_numeric(field, value, width),
+        text: format_numeric(field, value, width, values),
         number: Some(value),
     }
 }
 
-fn format_numeric(field: &FieldDef, value: u64, width: usize) -> String {
+fn format_numeric(
+    field: &FieldDef,
+    value: u64,
+    width: usize,
+    values: &BTreeMap<String, FieldValue>,
+) -> String {
     let format = match field.format {
         FieldFormat::Default => match field.kind {
             FieldType::Duration => FieldFormat::Duration,
@@ -1336,6 +1397,7 @@ fn format_numeric(field: &FieldDef, value: u64, width: usize) -> String {
             let names = field
                 .values
                 .iter()
+                .filter(|candidate| conditions_match(&candidate.when, values))
                 .filter(|candidate| value & u64::from(candidate.value) != 0)
                 .map(|candidate| candidate.name.as_str())
                 .collect::<Vec<_>>();
@@ -1349,8 +1411,56 @@ fn format_numeric(field: &FieldDef, value: u64, width: usize) -> String {
         FieldFormat::Level => level_value(value as u8),
         FieldFormat::Duration => dimming_duration(value as u8),
         FieldFormat::MeterRateScale => meter_rate_scale(value as u8),
-        FieldFormat::Decimal | FieldFormat::Default => value.to_string(),
+        FieldFormat::Decimal | FieldFormat::Default => match decimal_precision(field, values) {
+            Some(precision) => format_scaled(i128::from(value), precision),
+            None => value.to_string(),
+        },
     }
+}
+
+fn signed_field_text(
+    field: &FieldDef,
+    value: i64,
+    values: &BTreeMap<String, FieldValue>,
+) -> String {
+    match decimal_precision(field, values) {
+        Some(precision) => format_scaled(i128::from(value), precision),
+        None => value.to_string(),
+    }
+}
+
+fn decimal_precision(field: &FieldDef, values: &BTreeMap<String, FieldValue>) -> Option<u32> {
+    let source = field.precision_from.as_deref()?;
+    let precision = values.get(source)?.number?;
+    u32::try_from(precision)
+        .ok()
+        .filter(|precision| *precision <= 18)
+}
+
+fn format_scaled(value: i128, precision: u32) -> String {
+    if precision == 0 {
+        return value.to_string();
+    }
+    // Insert the decimal point into the integer's text form. The value never
+    // passes through a floating-point type, so no rounding can occur.
+    let sign = if value < 0 { "-" } else { "" };
+    let precision = precision as usize;
+    let mut digits = value.unsigned_abs().to_string();
+    if digits.len() <= precision {
+        digits.insert_str(0, &"0".repeat(precision + 1 - digits.len()));
+    }
+    let point = digits.len() - precision;
+    digits.insert(point, '.');
+    format!("{sign}{digits}")
+}
+
+fn combine_value(field: &FieldDef, values: &BTreeMap<String, FieldValue>) -> Option<u64> {
+    let mut result = 0u64;
+    for source in &field.combine {
+        let value = values.get(&source.field)?.number?;
+        result |= value.checked_shl(u32::from(source.shift))?;
+    }
+    Some(result)
 }
 
 fn field_kind(field: &FieldDef) -> FieldKind {
@@ -1704,7 +1814,7 @@ mod tests {
         assert!(
             fields
                 .iter()
-                .any(|field| field.label == "Value" && field.value == "21")
+                .any(|field| field.label == "Value" && field.value == "2.1")
         );
     }
 
@@ -2043,7 +2153,13 @@ mod tests {
             decoded.frames[0]
                 .fields
                 .iter()
-                .any(|field| { field.label == "Value" && field.value == "2001" })
+                .any(|field| { field.label == "Scale" && field.value == "Celsius" })
+        );
+        assert!(
+            decoded.frames[0]
+                .fields
+                .iter()
+                .any(|field| { field.label == "Value" && field.value == "20.01" })
         );
 
         let meter = request(&[
@@ -2074,6 +2190,54 @@ mod tests {
                 .iter()
                 .any(|field| { field.label == "Size" && field.value == "4 bytes (32 bits)" })
         );
+    }
+
+    #[test]
+    fn scaled_decimal_formatting_inserts_the_point_without_rounding() {
+        assert_eq!(format_scaled(1234, 1), "123.4");
+        assert_eq!(format_scaled(-5, 1), "-0.5");
+        assert_eq!(format_scaled(5, 3), "0.005");
+        assert_eq!(format_scaled(0, 2), "0.00");
+        assert_eq!(format_scaled(i128::MAX, 0), i128::MAX.to_string());
+    }
+
+    #[test]
+    fn meter_report_combines_scale_and_applies_precision() {
+        for (type_byte, properties, value, scale, text) in [
+            (0x01u8, 0x32u8, [0x04u8, 0xD2], "W", "123.4"),
+            (0x02, 0x22, [0x00, 0x7B], "Cubic meters", "12.3"),
+            (0x81, 0x22, [0x08, 0xFC], "V", "230.0"),
+        ] {
+            let frame = request(&[
+                SERIAL_APPLICATION_COMMAND_HANDLER,
+                0,
+                9,
+                6,
+                CC_METER,
+                2,
+                type_byte,
+                properties,
+                value[0],
+                value[1],
+            ]);
+            let decoded = decode(&frame);
+            assert!(decoded.issues.is_empty(), "{:?}", decoded.issues);
+            let fields = &decoded.frames[0].fields;
+            assert!(
+                fields
+                    .iter()
+                    .any(|field| field.label == "Scale" && field.value == scale),
+                "missing scale {scale}; fields={fields:?}"
+            );
+            assert!(
+                fields
+                    .iter()
+                    .any(|field| field.label == "Value" && field.value == text),
+                "missing value {text}; fields={fields:?}"
+            );
+            assert!(decoded.summary.contains(text), "{:?}", decoded.summary);
+            assert!(decoded.summary.contains(scale), "{:?}", decoded.summary);
+        }
     }
 
     #[test]

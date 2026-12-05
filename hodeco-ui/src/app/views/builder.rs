@@ -699,6 +699,18 @@ fn decode_fields(
                 cursor = end;
             }
             LayoutField::Field(field) => {
+                if !field.combine.is_empty() {
+                    let mut value = 0u64;
+                    for source in &field.combine {
+                        let source_value = *values.get(&source.field)?;
+                        value |= source_value.checked_shl(u32::from(source.shift))?;
+                    }
+                    values.insert(field.name.clone(), value);
+                    if field.allow_custom {
+                        states.insert(field.name.clone(), combined_state(field, value));
+                    }
+                    continue;
+                }
                 let width = field_width(
                     field,
                     &field_map,
@@ -801,7 +813,7 @@ fn field_state(field: &FieldDef, bytes: &[u8]) -> Option<SerialFieldState> {
         FieldType::Bool => Some(SerialFieldState::Bool(
             bytes.first().is_some_and(|byte| *byte != 0),
         )),
-        FieldType::Enum => Some(SerialFieldState::Enum(*bytes.first()?)),
+        FieldType::Enum => Some(enum_state(field, *bytes.first()?)),
         FieldType::Flags | FieldType::TxOptions => Some(SerialFieldState::Flags(*bytes.first()?)),
         FieldType::Node => Some(SerialFieldState::Text(bytes.first()?.to_string())),
         FieldType::NodeList => Some(SerialFieldState::Text(
@@ -834,7 +846,7 @@ fn field_state(field: &FieldDef, bytes: &[u8]) -> Option<SerialFieldState> {
 fn group_field_state(field: &FieldDef, value: u64) -> Option<SerialFieldState> {
     match field.kind {
         FieldType::Bool => Some(SerialFieldState::Bool(value != 0)),
-        FieldType::Enum => Some(SerialFieldState::Enum(u8::try_from(value).ok()?)),
+        FieldType::Enum => Some(enum_state(field, u8::try_from(value).ok()?)),
         FieldType::Flags | FieldType::TxOptions => {
             Some(SerialFieldState::Flags(u8::try_from(value).ok()?))
         }
@@ -850,6 +862,82 @@ fn group_field_state(field: &FieldDef, value: u64) -> Option<SerialFieldState> {
         | FieldType::Hex
         | FieldType::Text
         | FieldType::CommandClassData => None,
+    }
+}
+
+fn enum_state(field: &FieldDef, value: u8) -> SerialFieldState {
+    if field.allow_custom {
+        SerialFieldState::Text(value.to_string())
+    } else {
+        SerialFieldState::Enum(value)
+    }
+}
+
+fn combined_state(field: &FieldDef, value: u64) -> SerialFieldState {
+    group_field_state(field, value).unwrap_or_else(|| SerialFieldState::Text(value.to_string()))
+}
+
+fn combined_source_bits(field: &FieldDef) -> u8 {
+    match field.kind {
+        FieldType::Bool => 1,
+        FieldType::Uint16 => 16,
+        FieldType::Uint32 => 32,
+        FieldType::Int | FieldType::Uint => field
+            .length
+            .map(|length| (length.saturating_mul(8)).min(64) as u8)
+            .unwrap_or(8),
+        _ => 8,
+    }
+}
+
+fn combined_value_from_states(
+    field: &FieldDef,
+    field_map: &BTreeMap<&str, &FieldDef>,
+    states: &BTreeMap<String, SerialFieldState>,
+) -> Option<u64> {
+    let mut result = 0u64;
+    for source in &field.combine {
+        let source_field = field_map.get(source.field.as_str())?;
+        let state = states.get(&source.field)?;
+        let value = numeric_state_value(source_field, state).ok()?;
+        let bits = source
+            .bits
+            .unwrap_or_else(|| combined_source_bits(source_field));
+        let mask = if bits >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << bits) - 1
+        };
+        result |= (value & mask).checked_shl(u32::from(source.shift))?;
+    }
+    Some(result)
+}
+
+fn apply_combined_value(
+    field: &FieldDef,
+    field_map: &BTreeMap<&str, &FieldDef>,
+    states: &mut BTreeMap<String, SerialFieldState>,
+    value: u64,
+) {
+    for source in &field.combine {
+        let Some(source_field) = field_map.get(source.field.as_str()).copied() else {
+            continue;
+        };
+        let bits = source
+            .bits
+            .unwrap_or_else(|| combined_source_bits(source_field));
+        if bits == 0 || u16::from(source.shift) + u16::from(bits) > 64 {
+            continue;
+        }
+        let mask = if bits >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << bits) - 1
+        };
+        let source_value = (value >> source.shift) & mask;
+        if let Some(state) = group_field_state(source_field, source_value) {
+            states.insert(source.field.clone(), state);
+        }
     }
 }
 
@@ -896,9 +984,24 @@ impl BuilderDialog {
         self.serial_fields.clear();
         self.serial_params.clear();
         if let Some(command) = definitions::current().serial_command(command_id) {
+            let field_map = layout_field_map(&command.fields);
             for field in command.fields.iter().flat_map(LayoutField::fields) {
+                if !field.combine.is_empty() {
+                    continue;
+                }
                 self.serial_fields
                     .insert(field.name.clone(), default_serial_state(field));
+            }
+            for field in command
+                .fields
+                .iter()
+                .flat_map(LayoutField::fields)
+                .filter(|field| field.allow_custom && !field.combine.is_empty())
+            {
+                let value = combined_value_from_states(field, &field_map, &self.serial_fields)
+                    .unwrap_or_default();
+                self.serial_fields
+                    .insert(field.name.clone(), combined_state(field, value));
             }
         }
     }
@@ -1117,9 +1220,24 @@ impl BuilderDialog {
         if let (Some(class_id), Some(command_id)) = (self.command_class, self.command_id)
             && let Some(command) = definitions::current().command(class_id, command_id)
         {
+            let field_map = layout_field_map(&command.fields);
             for field in command.fields.iter().flat_map(LayoutField::fields) {
+                if !field.combine.is_empty() {
+                    continue;
+                }
                 self.serial_fields
                     .insert(field.name.clone(), default_serial_state(field));
+            }
+            for field in command
+                .fields
+                .iter()
+                .flat_map(LayoutField::fields)
+                .filter(|field| field.allow_custom && !field.combine.is_empty())
+            {
+                let value = combined_value_from_states(field, &field_map, &self.serial_fields)
+                    .unwrap_or_default();
+                self.serial_fields
+                    .insert(field.name.clone(), combined_state(field, value));
             }
         }
     }
@@ -1924,17 +2042,25 @@ fn show_fields_grid(
     hidden: &[&str],
     known_nodes: &[(u8, String)],
 ) {
+    let field_map = layout_field_map(layout);
+    let editable_combined_sources: BTreeSet<&str> = layout
+        .iter()
+        .flat_map(LayoutField::fields)
+        .filter(|field| field.allow_custom && !field.combine.is_empty())
+        .flat_map(|field| field.combine.iter().map(|source| source.field.as_str()))
+        .collect();
+    let context = field_context(layout, states);
     let computed = computed_values(layout, states);
     let id_prefix = format!("{id_salt:?}");
     egui::Grid::new(id_salt)
         .num_columns(2)
         .spacing([14.0, 6.0])
         .show(ui, |ui| {
-            for field in layout
-                .iter()
-                .flat_map(LayoutField::fields)
-                .filter(|field| !hidden.contains(&field.name.as_str()))
-            {
+            for field in layout.iter().flat_map(LayoutField::fields).filter(|field| {
+                !hidden.contains(&field.name.as_str())
+                    && (field.combine.is_empty() || field.allow_custom)
+                    && !editable_combined_sources.contains(field.name.as_str())
+            }) {
                 let optional = if field.required { "" } else { " (optional)" };
                 let response = ui.label(format!(
                     "{}{}{optional}",
@@ -1950,11 +2076,31 @@ fn show_fields_grid(
                         ui.label(RichText::new("computed").size(12.5).color(muted));
                     });
                 } else {
-                    let state = states
-                        .entry(field.name.clone())
-                        .or_insert_with(|| default_serial_state(field));
-                    let node_id = format!("{id_prefix}-{}-node", field.name);
-                    serial_field_widget(ui, field, state, known_nodes, &node_id);
+                    let combined = field.allow_custom && !field.combine.is_empty();
+                    let before = combined
+                        .then(|| {
+                            states
+                                .get(&field.name)
+                                .and_then(|state| numeric_state_value(field, state).ok())
+                        })
+                        .flatten();
+                    {
+                        let state = states
+                            .entry(field.name.clone())
+                            .or_insert_with(|| default_serial_state(field));
+                        let node_id = format!("{id_prefix}-{}-node", field.name);
+                        serial_field_widget(ui, field, state, known_nodes, &node_id, &context);
+                    }
+                    if combined {
+                        let after = states
+                            .get(&field.name)
+                            .and_then(|state| numeric_state_value(field, state).ok());
+                        if before != after
+                            && let Some(value) = after
+                        {
+                            apply_combined_value(field, &field_map, states, value);
+                        }
+                    }
                 }
                 ui.end_row();
             }
@@ -1967,7 +2113,8 @@ fn default_serial_state(field: &FieldDef) -> SerialFieldState {
     }
     match field.kind {
         FieldType::Bool => SerialFieldState::Bool(false),
-        FieldType::Enum => SerialFieldState::Enum(
+        FieldType::Enum => enum_state(
+            field,
             field
                 .values
                 .first()
@@ -2017,7 +2164,8 @@ fn default_serial_state(field: &FieldDef) -> SerialFieldState {
 fn default_state_from_text(field: &FieldDef, text: &str) -> SerialFieldState {
     match field.kind {
         FieldType::Bool => SerialFieldState::Bool(parse_bool(text).unwrap_or(false)),
-        FieldType::Enum => SerialFieldState::Enum(
+        FieldType::Enum => enum_state(
+            field,
             field
                 .values
                 .iter()
@@ -2052,6 +2200,21 @@ fn layout_field_map(layout: &[LayoutField]) -> BTreeMap<&str, &FieldDef> {
         .flat_map(LayoutField::fields)
         .map(|field| (field.name.as_str(), field))
         .collect()
+}
+
+fn field_context(
+    layout: &[LayoutField],
+    states: &BTreeMap<String, SerialFieldState>,
+) -> BTreeMap<String, u64> {
+    let mut context = BTreeMap::new();
+    for field in layout.iter().flat_map(LayoutField::fields) {
+        if let Some(state) = states.get(&field.name)
+            && let Ok(value) = numeric_state_value(field, state)
+        {
+            context.insert(field.name.clone(), value);
+        }
+    }
+    context
 }
 
 fn has_length_mapping(field: &FieldDef) -> bool {
@@ -2238,6 +2401,20 @@ fn encode_fields(
     states: &BTreeMap<String, SerialFieldState>,
 ) -> Result<Vec<u8>, String> {
     let field_map = layout_field_map(layout);
+    let mut synced_states = states.clone();
+    for field in layout
+        .iter()
+        .flat_map(LayoutField::fields)
+        .filter(|field| field.allow_custom && !field.combine.is_empty())
+    {
+        let state = synced_states
+            .get(&field.name)
+            .cloned()
+            .unwrap_or_else(|| default_serial_state(field));
+        let value = numeric_state_value(field, &state)?;
+        apply_combined_value(field, &field_map, &mut synced_states, value);
+    }
+    let states = &synced_states;
     let computed = computed_values(layout, states);
     let mut bytes = Vec::new();
     for item in layout {
@@ -2248,6 +2425,10 @@ fn encode_fields(
         let LayoutField::Field(field) = item else {
             unreachable!()
         };
+
+        if !field.combine.is_empty() {
+            continue;
+        }
 
         if field.kind == FieldType::Int {
             let state = states
@@ -2468,6 +2649,7 @@ fn serial_field_widget(
     state: &mut SerialFieldState,
     known_nodes: &[(u8, String)],
     node_picker_id: &str,
+    context: &BTreeMap<String, u64>,
 ) {
     match state {
         SerialFieldState::Text(text) => match field.kind {
@@ -2528,9 +2710,13 @@ fn serial_field_widget(
                 }
             }
             FieldType::Enum => {
-                let mut value = parse_u8(text, &field.label).unwrap_or_default();
-                enum_widget(ui, field, &mut value);
-                *state = SerialFieldState::Enum(value);
+                if field.allow_custom {
+                    editable_enum_widget(ui, field, text, context);
+                } else {
+                    let mut value = parse_u8(text, &field.label).unwrap_or_default();
+                    enum_widget(ui, field, &mut value, context);
+                    *state = SerialFieldState::Enum(value);
+                }
             }
             FieldType::Flags | FieldType::TxOptions => {
                 let mut value = parse_u8(text, &field.label).unwrap_or_default();
@@ -2541,7 +2727,17 @@ fn serial_field_widget(
         SerialFieldState::Bool(value) => {
             ui.checkbox(value, "Enabled");
         }
-        SerialFieldState::Enum(value) => enum_widget(ui, field, value),
+        SerialFieldState::Enum(value) => {
+            if field.allow_custom {
+                let mut text = value.to_string();
+                editable_enum_widget(ui, field, &mut text, context);
+                if let Ok(parsed) = text.trim().parse::<u8>() {
+                    *value = parsed;
+                }
+            } else {
+                enum_widget(ui, field, value, context);
+            }
+        }
         SerialFieldState::Flags(value) => flags_widget(ui, field, value),
     }
 }
@@ -2555,7 +2751,7 @@ fn range_hint(field: &FieldDef) -> String {
     }
 }
 
-fn enum_widget(ui: &mut Ui, field: &FieldDef, value: &mut u8) {
+fn enum_widget(ui: &mut Ui, field: &FieldDef, value: &mut u8, context: &BTreeMap<String, u64>) {
     if field.values.is_empty() {
         let mut text = value.to_string();
         if widgets::numeric_input(ui, &mut text, "0–255", 120.0, false)
@@ -2566,24 +2762,99 @@ fn enum_widget(ui: &mut Ui, field: &FieldDef, value: &mut u8) {
         return;
     }
 
-    let selected = field
-        .values
+    let choices = enum_choices(field, context);
+    let selected = choices
         .iter()
-        .find(|item| item.value == *value)
-        .map(|item| format!("{} (0x{:02x})", item.name, item.value))
+        .find(|(choice, _)| *choice == *value)
+        .map(|(choice, name)| format!("{name} (0x{choice:02x})"))
         .unwrap_or_else(|| format!("0x{value:02x}"));
     ComboBox::from_id_salt(("serial-enum", field.name.as_str()))
         .selected_text(selected)
         .width(220.0)
         .show_ui(ui, |ui| {
-            for item in &field.values {
-                ui.selectable_value(
-                    value,
-                    item.value,
-                    format!("{} (0x{:02x})", item.name, item.value),
-                );
+            for (choice, name) in &choices {
+                ui.selectable_value(value, *choice, format!("{name} (0x{choice:02x})"));
             }
         });
+}
+
+fn editable_enum_widget(
+    ui: &mut Ui,
+    field: &FieldDef,
+    text: &mut String,
+    context: &BTreeMap<String, u64>,
+) {
+    let choices = enum_choices(field, context);
+    let current = text.trim().parse::<u8>().ok();
+    let selected = current
+        .and_then(|value| {
+            choices
+                .iter()
+                .find(|(choice, _)| *choice == value)
+                .map(|(choice, name)| format!("{name} (0x{choice:02x})"))
+        })
+        .unwrap_or_else(|| match current {
+            Some(value) => format!("Custom (0x{value:02x})"),
+            None => "Custom…".to_string(),
+        });
+    let mut picked = None;
+    ui.horizontal(|ui| {
+        ComboBox::from_id_salt(("serial-enum", field.name.as_str()))
+            .selected_text(selected)
+            .width(220.0)
+            .show_ui(ui, |ui| {
+                for (choice, name) in &choices {
+                    if ui
+                        .selectable_label(
+                            current == Some(*choice),
+                            format!("{name} (0x{choice:02x})"),
+                        )
+                        .clicked()
+                    {
+                        picked = Some(*choice);
+                    }
+                }
+            });
+        widgets::numeric_input(ui, text, &range_hint(field), 84.0, false);
+    });
+    if let Some(value) = picked {
+        *text = value.to_string();
+    }
+}
+
+fn enum_choices<'a>(field: &'a FieldDef, context: &BTreeMap<String, u64>) -> Vec<(u8, &'a str)> {
+    let mut choices: Vec<(u8, &'a str, usize)> = Vec::new();
+    for candidate in &field.values {
+        if !enum_conditions_match(&candidate.when, context) {
+            continue;
+        }
+        let specificity = candidate.when.len();
+        if let Some(existing) = choices
+            .iter_mut()
+            .find(|(value, _, _)| *value == candidate.value)
+        {
+            if specificity > existing.2 {
+                *existing = (candidate.value, candidate.name.as_str(), specificity);
+            }
+        } else {
+            choices.push((candidate.value, candidate.name.as_str(), specificity));
+        }
+    }
+    choices
+        .into_iter()
+        .map(|(value, name, _)| (value, name))
+        .collect()
+}
+
+fn enum_conditions_match(
+    conditions: &BTreeMap<String, Vec<u64>>,
+    context: &BTreeMap<String, u64>,
+) -> bool {
+    conditions.iter().all(|(name, expected)| {
+        context
+            .get(name)
+            .is_some_and(|value| expected.contains(value))
+    })
 }
 
 fn flags_widget(ui: &mut Ui, field: &FieldDef, value: &mut u8) {
@@ -3074,7 +3345,14 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                                 .entry(field.name.clone())
                                 .or_insert_with(|| default_serial_state(field));
                             let node_id = format!("builder-tx-{}-node", field.name);
-                            serial_field_widget(ui, field, state, &known_nodes, &node_id);
+                            serial_field_widget(
+                                ui,
+                                field,
+                                state,
+                                &known_nodes,
+                                &node_id,
+                                &BTreeMap::new(),
+                            );
                         }
                     }
                     if dialog.operation.uses_callback() {
@@ -3731,7 +4009,7 @@ mod tests {
         );
         assert_eq!(
             dialog.serial_fields.get("scale"),
-            Some(&SerialFieldState::Enum(0))
+            Some(&SerialFieldState::Text("0".to_string()))
         );
         assert_eq!(
             dialog.serial_fields.get("precision"),
@@ -4064,6 +4342,91 @@ mod tests {
     }
 
     #[test]
+    fn conditional_enum_choices_follow_the_context() {
+        let definitions = definitions::current();
+        let report = definitions.command(0x32, 0x02).unwrap();
+        let scale = report
+            .fields
+            .iter()
+            .flat_map(LayoutField::fields)
+            .find(|field| field.name == "meterScale")
+            .unwrap();
+        let mut context = BTreeMap::new();
+        context.insert("meterType".to_string(), 1);
+        let choices = enum_choices(scale, &context);
+        assert!(
+            choices
+                .iter()
+                .any(|(value, name)| *value == 0 && *name == "kWh")
+        );
+        assert!(!choices.iter().any(|(_, name)| *name == "Cubic meters"));
+
+        context.insert("meterType".to_string(), 2);
+        let choices = enum_choices(scale, &context);
+        assert!(
+            choices
+                .iter()
+                .any(|(value, name)| *value == 0 && *name == "Cubic meters")
+        );
+        assert!(!choices.iter().any(|(_, name)| *name == "kWh"));
+
+        let sensor = definitions.command(0x31, 0x05).unwrap();
+        let sensor_scale = sensor
+            .fields
+            .iter()
+            .flat_map(LayoutField::fields)
+            .find(|field| field.name == "scale")
+            .unwrap();
+        let mut context = BTreeMap::new();
+        context.insert("sensorType".to_string(), 1);
+        assert!(
+            enum_choices(sensor_scale, &context)
+                .iter()
+                .any(|(value, name)| *value == 1 && *name == "Fahrenheit")
+        );
+    }
+
+    #[test]
+    fn builds_sensor_report_with_custom_scale() {
+        let mut dialog = new_builder(None, &[], &[]);
+        dialog.select_command_class(Some(0x31));
+        dialog.select_command(Some(0x05));
+        for (name, state) in [
+            ("sensorType", SerialFieldState::Text("1".to_string())),
+            ("size", SerialFieldState::Enum(1)),
+            ("scale", SerialFieldState::Text("3".to_string())),
+            ("precision", SerialFieldState::Text("0".to_string())),
+            ("value", SerialFieldState::Text("5".to_string())),
+        ] {
+            dialog.serial_fields.insert(name.to_string(), state);
+        }
+        assert_eq!(
+            dialog.command_bytes().unwrap(),
+            vec![0x31, 0x05, 0x01, 0x19, 0x05]
+        );
+    }
+
+    #[test]
+    fn builds_meter_report_from_combined_scale_control() {
+        let mut dialog = new_builder(None, &[], &[]);
+        dialog.select_command_class(Some(0x32));
+        dialog.select_command(Some(0x02));
+        for (name, state) in [
+            ("meterType", SerialFieldState::Enum(1)),
+            ("size", SerialFieldState::Enum(1)),
+            ("precision", SerialFieldState::Text("1".to_string())),
+            ("value", SerialFieldState::Text("123".to_string())),
+            ("meterScale", SerialFieldState::Text("5".to_string())),
+        ] {
+            dialog.serial_fields.insert(name.to_string(), state);
+        }
+        assert_eq!(
+            dialog.command_bytes().unwrap(),
+            vec![0x32, 0x02, 0x81, 0x29, 123]
+        );
+    }
+
+    #[test]
     fn builds_three_byte_unsigned_fields() {
         let mut dialog = new_builder(None, &[], &[]);
         dialog.select_command_class(Some(0x3D));
@@ -4128,8 +4491,25 @@ mod tests {
             Some(&SerialFieldState::Enum(1))
         );
         assert_eq!(
+            dialog.serial_fields.get("meterScale"),
+            Some(&SerialFieldState::Text("0".to_string()))
+        );
+        assert_eq!(
             dialog.serial_fields.get("value"),
             Some(&SerialFieldState::Text("123".to_string()))
+        );
+        assert_eq!(dialog.build().unwrap(), frame);
+    }
+
+    #[test]
+    fn restores_and_round_trips_custom_meter_scale() {
+        let payload = vec![0x32, 0x02, 0x81, 0x29, 123];
+        let frame = codec::build_send_data(2, &payload, 0, 1).unwrap();
+        let mut dialog = new_builder(None, &[], &[]);
+        assert!(restore_protocol_builder(&mut dialog, &frame));
+        assert_eq!(
+            dialog.serial_fields.get("meterScale"),
+            Some(&SerialFieldState::Text("5".to_string()))
         );
         assert_eq!(dialog.build().unwrap(), frame);
     }

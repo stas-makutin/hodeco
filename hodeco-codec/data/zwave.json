@@ -5913,13 +5913,1312 @@
                 {
                   "name": "scale",
                   "label": "Scale",
-                  "kind": "uint8",
+                  "kind": "enum",
                   "mask": 24,
                   "shift": 3,
                   "min": 0,
                   "max": 3,
                   "required": true,
-                  "description": "Sensor scale; the meaning depends on the sensor type."
+                  "description": "Sensor scale; the meaning depends on the sensor type.",
+                  "allowCustom": true,
+                  "values": [
+                    {
+                      "value": 0,
+                      "name": "Celsius",
+                      "when": {
+                        "sensorType": [
+                          1
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Fahrenheit",
+                      "when": {
+                        "sensorType": [
+                          1
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Percentage value",
+                      "when": {
+                        "sensorType": [
+                          2
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Dimensionless value",
+                      "when": {
+                        "sensorType": [
+                          2
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Percentage value",
+                      "when": {
+                        "sensorType": [
+                          3
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Lux",
+                      "when": {
+                        "sensorType": [
+                          3
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Watt",
+                      "when": {
+                        "sensorType": [
+                          4
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Btu/h",
+                      "when": {
+                        "sensorType": [
+                          4
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Percentage value",
+                      "when": {
+                        "sensorType": [
+                          5
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Absolute humidity",
+                      "when": {
+                        "sensorType": [
+                          5
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "m/s",
+                      "when": {
+                        "sensorType": [
+                          6
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Mph",
+                      "when": {
+                        "sensorType": [
+                          6
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Degrees",
+                      "when": {
+                        "sensorType": [
+                          7
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Kilopascal",
+                      "when": {
+                        "sensorType": [
+                          8
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Inches of Mercury",
+                      "when": {
+                        "sensorType": [
+                          8
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Kilopascal",
+                      "when": {
+                        "sensorType": [
+                          9
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Inches of Mercury",
+                      "when": {
+                        "sensorType": [
+                          9
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Watt per square meter",
+                      "when": {
+                        "sensorType": [
+                          10
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Celsius",
+                      "when": {
+                        "sensorType": [
+                          11
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Fahrenheit",
+                      "when": {
+                        "sensorType": [
+                          11
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Millimeter/hour",
+                      "when": {
+                        "sensorType": [
+                          12
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Inches per hour",
+                      "when": {
+                        "sensorType": [
+                          12
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Meter",
+                      "when": {
+                        "sensorType": [
+                          13
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Feet",
+                      "when": {
+                        "sensorType": [
+                          13
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Kilogram",
+                      "when": {
+                        "sensorType": [
+                          14
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Pounds",
+                      "when": {
+                        "sensorType": [
+                          14
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Volt",
+                      "when": {
+                        "sensorType": [
+                          15
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Millivolt",
+                      "when": {
+                        "sensorType": [
+                          15
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Ampere",
+                      "when": {
+                        "sensorType": [
+                          16
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Milliampere",
+                      "when": {
+                        "sensorType": [
+                          16
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Parts/million",
+                      "when": {
+                        "sensorType": [
+                          17
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Cubic meter per hour",
+                      "when": {
+                        "sensorType": [
+                          18
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Cubic feet per minute",
+                      "when": {
+                        "sensorType": [
+                          18
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Liter",
+                      "when": {
+                        "sensorType": [
+                          19
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Cubic meter",
+                      "when": {
+                        "sensorType": [
+                          19
+                        ]
+                      }
+                    },
+                    {
+                      "value": 2,
+                      "name": "Gallons",
+                      "when": {
+                        "sensorType": [
+                          19
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Meter",
+                      "when": {
+                        "sensorType": [
+                          20
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Centimeter",
+                      "when": {
+                        "sensorType": [
+                          20
+                        ]
+                      }
+                    },
+                    {
+                      "value": 2,
+                      "name": "Feet",
+                      "when": {
+                        "sensorType": [
+                          20
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Percentage value",
+                      "when": {
+                        "sensorType": [
+                          21
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Degrees relative to north pole",
+                      "when": {
+                        "sensorType": [
+                          21
+                        ]
+                      }
+                    },
+                    {
+                      "value": 2,
+                      "name": "Degrees relative to south pole",
+                      "when": {
+                        "sensorType": [
+                          21
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Revolutions per minute",
+                      "when": {
+                        "sensorType": [
+                          22
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Hertz",
+                      "when": {
+                        "sensorType": [
+                          22
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Celsius",
+                      "when": {
+                        "sensorType": [
+                          23
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Fahrenheit",
+                      "when": {
+                        "sensorType": [
+                          23
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Celsius",
+                      "when": {
+                        "sensorType": [
+                          24
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Fahrenheit",
+                      "when": {
+                        "sensorType": [
+                          24
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Mercalli",
+                      "when": {
+                        "sensorType": [
+                          25
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "European Macroseismic",
+                      "when": {
+                        "sensorType": [
+                          25
+                        ]
+                      }
+                    },
+                    {
+                      "value": 2,
+                      "name": "Liedu",
+                      "when": {
+                        "sensorType": [
+                          25
+                        ]
+                      }
+                    },
+                    {
+                      "value": 3,
+                      "name": "Shindo",
+                      "when": {
+                        "sensorType": [
+                          25
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Local",
+                      "when": {
+                        "sensorType": [
+                          26
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Moment",
+                      "when": {
+                        "sensorType": [
+                          26
+                        ]
+                      }
+                    },
+                    {
+                      "value": 2,
+                      "name": "Surface wave",
+                      "when": {
+                        "sensorType": [
+                          26
+                        ]
+                      }
+                    },
+                    {
+                      "value": 3,
+                      "name": "Body wave",
+                      "when": {
+                        "sensorType": [
+                          26
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "UV index",
+                      "when": {
+                        "sensorType": [
+                          27
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Ohm meter",
+                      "when": {
+                        "sensorType": [
+                          28
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Siemens per meter",
+                      "when": {
+                        "sensorType": [
+                          29
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Decibel",
+                      "when": {
+                        "sensorType": [
+                          30
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "A-weighted decibels",
+                      "when": {
+                        "sensorType": [
+                          30
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Percentage value",
+                      "when": {
+                        "sensorType": [
+                          31
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Volume water content",
+                      "when": {
+                        "sensorType": [
+                          31
+                        ]
+                      }
+                    },
+                    {
+                      "value": 2,
+                      "name": "Impedance",
+                      "when": {
+                        "sensorType": [
+                          31
+                        ]
+                      }
+                    },
+                    {
+                      "value": 3,
+                      "name": "Water activity",
+                      "when": {
+                        "sensorType": [
+                          31
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Hertz",
+                      "when": {
+                        "sensorType": [
+                          32
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Kilohertz",
+                      "when": {
+                        "sensorType": [
+                          32
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Second",
+                      "when": {
+                        "sensorType": [
+                          33
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Celsius",
+                      "when": {
+                        "sensorType": [
+                          34
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Fahrenheit",
+                      "when": {
+                        "sensorType": [
+                          34
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Mole per cubic meter",
+                      "when": {
+                        "sensorType": [
+                          35
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Microgram per cubic meter",
+                      "when": {
+                        "sensorType": [
+                          35
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Mole per cubic meter",
+                      "when": {
+                        "sensorType": [
+                          36
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Becquerel per cubic meter",
+                      "when": {
+                        "sensorType": [
+                          37
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Picocuries per liter",
+                      "when": {
+                        "sensorType": [
+                          37
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Mole per cubic meter",
+                      "when": {
+                        "sensorType": [
+                          38
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Mole per cubic meter",
+                      "when": {
+                        "sensorType": [
+                          39
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Parts/million",
+                      "when": {
+                        "sensorType": [
+                          39
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Mole per cubic meter",
+                      "when": {
+                        "sensorType": [
+                          40
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Parts/million",
+                      "when": {
+                        "sensorType": [
+                          40
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Percentage value",
+                      "when": {
+                        "sensorType": [
+                          41
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Acidity",
+                      "when": {
+                        "sensorType": [
+                          42
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Mole per cubic meter",
+                      "when": {
+                        "sensorType": [
+                          43
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Beats per minute",
+                      "when": {
+                        "sensorType": [
+                          44
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Systolic",
+                      "when": {
+                        "sensorType": [
+                          45
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Diastolic",
+                      "when": {
+                        "sensorType": [
+                          45
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Kilogram",
+                      "when": {
+                        "sensorType": [
+                          46
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Kilogram",
+                      "when": {
+                        "sensorType": [
+                          47
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Kilogram",
+                      "when": {
+                        "sensorType": [
+                          48
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Kilogram",
+                      "when": {
+                        "sensorType": [
+                          49
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Joule",
+                      "when": {
+                        "sensorType": [
+                          50
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Body Mass Index",
+                      "when": {
+                        "sensorType": [
+                          51
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Meter per square second",
+                      "when": {
+                        "sensorType": [
+                          52
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Meter per square second",
+                      "when": {
+                        "sensorType": [
+                          53
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Meter per square second",
+                      "when": {
+                        "sensorType": [
+                          54
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Percentage value",
+                      "when": {
+                        "sensorType": [
+                          55
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Liter per hour",
+                      "when": {
+                        "sensorType": [
+                          56
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Kilopascal",
+                      "when": {
+                        "sensorType": [
+                          57
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "RSSI",
+                      "when": {
+                        "sensorType": [
+                          58
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Power Level",
+                      "when": {
+                        "sensorType": [
+                          58
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Mole per cubic meter",
+                      "when": {
+                        "sensorType": [
+                          59
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Microgram per cubic meter",
+                      "when": {
+                        "sensorType": [
+                          59
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Breaths per minute",
+                      "when": {
+                        "sensorType": [
+                          60
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Percentage value",
+                      "when": {
+                        "sensorType": [
+                          61
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Celsius",
+                      "when": {
+                        "sensorType": [
+                          62
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Fahrenheit",
+                      "when": {
+                        "sensorType": [
+                          62
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Celsius",
+                      "when": {
+                        "sensorType": [
+                          63
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Fahrenheit",
+                      "when": {
+                        "sensorType": [
+                          63
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Celsius",
+                      "when": {
+                        "sensorType": [
+                          64
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Fahrenheit",
+                      "when": {
+                        "sensorType": [
+                          64
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Celsius",
+                      "when": {
+                        "sensorType": [
+                          65
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Fahrenheit",
+                      "when": {
+                        "sensorType": [
+                          65
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Milligram per liter",
+                      "when": {
+                        "sensorType": [
+                          66
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Acidity",
+                      "when": {
+                        "sensorType": [
+                          67
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Millivolt",
+                      "when": {
+                        "sensorType": [
+                          68
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Unitless",
+                      "when": {
+                        "sensorType": [
+                          69
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Degrees",
+                      "when": {
+                        "sensorType": [
+                          70
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Newton",
+                      "when": {
+                        "sensorType": [
+                          71
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Celsius",
+                      "when": {
+                        "sensorType": [
+                          72
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Fahrenheit",
+                      "when": {
+                        "sensorType": [
+                          72
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Celsius",
+                      "when": {
+                        "sensorType": [
+                          73
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Fahrenheit",
+                      "when": {
+                        "sensorType": [
+                          73
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Celsius",
+                      "when": {
+                        "sensorType": [
+                          74
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Fahrenheit",
+                      "when": {
+                        "sensorType": [
+                          74
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Celsius",
+                      "when": {
+                        "sensorType": [
+                          75
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Fahrenheit",
+                      "when": {
+                        "sensorType": [
+                          75
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Celsius",
+                      "when": {
+                        "sensorType": [
+                          76
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Fahrenheit",
+                      "when": {
+                        "sensorType": [
+                          76
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Celsius",
+                      "when": {
+                        "sensorType": [
+                          77
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Fahrenheit",
+                      "when": {
+                        "sensorType": [
+                          77
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Kilopascal",
+                      "when": {
+                        "sensorType": [
+                          78
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Pound per square inch",
+                      "when": {
+                        "sensorType": [
+                          78
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Kilopascal",
+                      "when": {
+                        "sensorType": [
+                          79
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Pound per square inch",
+                      "when": {
+                        "sensorType": [
+                          79
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Celsius",
+                      "when": {
+                        "sensorType": [
+                          80
+                        ]
+                      }
+                    },
+                    {
+                      "value": 1,
+                      "name": "Fahrenheit",
+                      "when": {
+                        "sensorType": [
+                          80
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Density",
+                      "when": {
+                        "sensorType": [
+                          81
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Density",
+                      "when": {
+                        "sensorType": [
+                          82
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Density",
+                      "when": {
+                        "sensorType": [
+                          83
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Density",
+                      "when": {
+                        "sensorType": [
+                          84
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Density",
+                      "when": {
+                        "sensorType": [
+                          85
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Density",
+                      "when": {
+                        "sensorType": [
+                          86
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Unitless",
+                      "when": {
+                        "sensorType": [
+                          87
+                        ]
+                      }
+                    },
+                    {
+                      "value": 0,
+                      "name": "Unitless",
+                      "when": {
+                        "sensorType": [
+                          88
+                        ]
+                      }
+                    }
+                  ]
                 },
                 {
                   "name": "precision",
@@ -5938,7 +7237,8 @@
               "label": "Value",
               "kind": "int",
               "required": true,
-              "lengthFrom": "size"
+              "lengthFrom": "size",
+              "precisionFrom": "precision"
             }
           ]
         },
@@ -6042,7 +7342,7 @@
         {
           "id": 2,
           "name": "Report",
-          "summary": "{meterType} {rateType} {value}",
+          "summary": "{meterType} {rateType} {value} {meterScale}",
           "description": "Current meter value. Newer versions append delta time, a previous value, and an extended scale byte.",
           "fields": [
             {
@@ -6175,12 +7475,143 @@
               ]
             },
             {
+              "name": "meterScale",
+              "label": "Scale",
+              "kind": "enum",
+              "required": true,
+              "description": "Combined meter scale number. The unit depends on the meter type.",
+              "allowCustom": true,
+              "min": 0,
+              "max": 7,
+              "combine": [
+                {
+                  "field": "scaleBit2",
+                  "shift": 2,
+                  "bits": 1
+                },
+                {
+                  "field": "scale",
+                  "shift": 0,
+                  "bits": 2
+                }
+              ],
+              "unknown": "Reserved",
+              "values": [
+                {
+                  "value": 0,
+                  "name": "kWh",
+                  "when": {
+                    "meterType": [
+                      1,
+                      4,
+                      5
+                    ]
+                  }
+                },
+                {
+                  "value": 1,
+                  "name": "kVAh",
+                  "when": {
+                    "meterType": [
+                      1
+                    ]
+                  }
+                },
+                {
+                  "value": 2,
+                  "name": "W",
+                  "when": {
+                    "meterType": [
+                      1
+                    ]
+                  }
+                },
+                {
+                  "value": 3,
+                  "name": "Pulse count",
+                  "when": {
+                    "meterType": [
+                      1,
+                      2,
+                      3
+                    ]
+                  }
+                },
+                {
+                  "value": 4,
+                  "name": "V",
+                  "when": {
+                    "meterType": [
+                      1
+                    ]
+                  }
+                },
+                {
+                  "value": 5,
+                  "name": "A",
+                  "when": {
+                    "meterType": [
+                      1
+                    ]
+                  }
+                },
+                {
+                  "value": 6,
+                  "name": "Power factor",
+                  "when": {
+                    "meterType": [
+                      1
+                    ]
+                  }
+                },
+                {
+                  "value": 7,
+                  "name": "Reserved",
+                  "when": {
+                    "meterType": [
+                      1
+                    ]
+                  }
+                },
+                {
+                  "value": 0,
+                  "name": "Cubic meters",
+                  "when": {
+                    "meterType": [
+                      2,
+                      3
+                    ]
+                  }
+                },
+                {
+                  "value": 1,
+                  "name": "Cubic feet",
+                  "when": {
+                    "meterType": [
+                      2,
+                      3
+                    ]
+                  }
+                },
+                {
+                  "value": 2,
+                  "name": "US gallons",
+                  "when": {
+                    "meterType": [
+                      3
+                    ]
+                  }
+                }
+              ]
+            },
+            {
               "name": "value",
               "label": "Value",
               "kind": "int",
               "required": true,
               "description": "Signed meter value scaled by the precision.",
-              "lengthFrom": "size"
+              "lengthFrom": "size",
+              "precisionFrom": "precision"
             }
           ]
         },
@@ -7704,6 +9135,7 @@
               "label": "Balance value",
               "kind": "int",
               "length": 4,
+              "precisionFrom": "balancePrecision",
               "required": true
             },
             {
@@ -7727,6 +9159,7 @@
               "label": "Debt",
               "kind": "int",
               "length": 4,
+              "precisionFrom": "debtPrecision",
               "required": true
             },
             {
@@ -7750,6 +9183,7 @@
               "label": "Emergency credit",
               "kind": "int",
               "length": 4,
+              "precisionFrom": "emerCreditPrecision",
               "required": true
             },
             {
@@ -8201,7 +9635,10 @@
                       "value": 1,
                       "name": "Fahrenheit"
                     }
-                  ]
+                  ],
+                  "allowCustom": true,
+                  "min": 0,
+                  "max": 3
                 },
                 {
                   "name": "precision",
@@ -8220,7 +9657,8 @@
               "label": "Value",
               "kind": "int",
               "required": true,
-              "lengthFrom": "size"
+              "lengthFrom": "size",
+              "precisionFrom": "precision"
             }
           ]
         },
@@ -8383,7 +9821,10 @@
                       "value": 1,
                       "name": "Fahrenheit"
                     }
-                  ]
+                  ],
+                  "allowCustom": true,
+                  "min": 0,
+                  "max": 3
                 },
                 {
                   "name": "precision",
@@ -8402,7 +9843,8 @@
               "label": "Value",
               "kind": "int",
               "required": true,
-              "lengthFrom": "size"
+              "lengthFrom": "size",
+              "precisionFrom": "precision"
             }
           ]
         },
@@ -8602,6 +10044,7 @@
               "label": "Minimum value",
               "kind": "int",
               "lengthFrom": "minSize",
+              "precisionFrom": "minPrecision",
               "required": true
             },
             {
@@ -8660,6 +10103,7 @@
               "label": "Maximum value",
               "kind": "int",
               "lengthFrom": "maxSize",
+              "precisionFrom": "maxPrecision",
               "required": true
             }
           ]
@@ -12127,7 +13571,10 @@
                       "value": 1,
                       "name": "Absolute"
                     }
-                  ]
+                  ],
+                  "allowCustom": true,
+                  "min": 0,
+                  "max": 3
                 },
                 {
                   "name": "size",
@@ -12161,6 +13608,7 @@
               "label": "Value",
               "kind": "int",
               "lengthFrom": "size",
+              "precisionFrom": "precision",
               "required": true
             }
           ]
@@ -12261,7 +13709,10 @@
                       "value": 1,
                       "name": "Absolute"
                     }
-                  ]
+                  ],
+                  "allowCustom": true,
+                  "min": 0,
+                  "max": 3
                 },
                 {
                   "name": "size",
@@ -12295,6 +13746,7 @@
               "label": "Value",
               "kind": "int",
               "lengthFrom": "size",
+              "precisionFrom": "precision",
               "required": true
             }
           ]
@@ -12491,6 +13943,7 @@
               "label": "Minimum value",
               "kind": "int",
               "lengthFrom": "minSize",
+              "precisionFrom": "minPrecision",
               "required": true
             },
             {
@@ -12549,6 +14002,7 @@
               "label": "Maximum value",
               "kind": "int",
               "lengthFrom": "maxSize",
+              "precisionFrom": "maxPrecision",
               "required": true
             }
           ]
@@ -17570,7 +19024,8 @@
               "label": "Value",
               "kind": "int",
               "required": true,
-              "lengthFrom": "size"
+              "lengthFrom": "size",
+              "precisionFrom": "precision"
             }
           ]
         }

@@ -4,6 +4,38 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The JSON-RPC protocol version is listed
 separately because it can stay compatible across releases.
 
+## 0.4.3 - 2026-12-04
+
+Patch release focused on accurate Z-Wave scale and precision reporting. There
+are no configuration or protocol changes.
+
+### Added
+
+- **Editable scale controls with predefined or custom values.** Z-Wave scale
+  fields can show predefined choices while still accepting a custom numeric
+  value. The control is used by Meter Report, Multilevel Sensor Report,
+  Thermostat Setpoint, and Humidity Control Setpoint.
+- **Meter Report scale labels by meter type.** Meter Report now combines the
+  high and low scale bits and labels scale `0` as `kWh` for electric meters,
+  `Cubic meters` for gas and water meters, and the remaining known units for
+  each meter type. The mapping lives in `zwave.json`, so it can be extended
+  without changing code.
+- **Sensor Multilevel scale labels.** Scale names now follow the selected
+  sensor type from the bundled `zwave.json` catalog.
+
+### Fixed
+
+- **Precision values in command responses.** Meter Report, Multilevel Sensor
+  Report, Thermostat Setpoint, Humidity Control Setpoint, Prepayment, and Energy
+  Production values now render with the encoded decimal precision. The decimal
+  point is inserted into the integer string, so no floating-point conversion or
+  rounding is involved.
+
+### Protocol
+
+- Protocol version stays `1.0`. There are no JSON-RPC request or response
+  changes in this release.
+
 ## 0.4.2 - 2026-11-30
 
 Release focused on Z-Wave command-class coverage and readable long-name

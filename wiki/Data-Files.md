@@ -462,7 +462,7 @@ Fields are shared by serial commands and command classes.
 | `default` | string, optional | Initial builder value, parsed according to `kind`. |
 | `required` | boolean | Defaults to `true`. Missing required fields are reported as decode issues. |
 | `min`, `max` | integer, optional | Allowed range for numeric fields and builder inputs. |
-| `values` | array | `{ "value": number, "name": string, "length": number, "direct": boolean }` entries for enums and flags. `length` is optional and selects a field width. `direct` marks the destination-type value that enables the known-device picker. |
+| `values` | array | `{ "value": number, "name": string, "length": number, "direct": boolean, "when": object }` entries for enums and flags. `length` is optional and selects a field width. `direct` marks the destination-type value that enables the known-device picker. `when` maps earlier field names to one or more accepted values; the most specific matching entry wins. |
 | `mask` | integer, optional | Mask applied before looking up an enum value, or within a packed group. |
 | `shift` | integer, optional | Right-shift applied after `mask` in a packed group. Defaults to `0`. |
 | `rawSuffix` | boolean | Append the raw byte to enum/flag labels. |
@@ -473,8 +473,48 @@ Fields are shared by serial commands and command classes.
 | `length` | integer, optional | Fixed byte length for variable-width fields such as `text` and `hex`. |
 | `lengthFrom` | string, optional | Take the byte length from an earlier numeric field. If the source is an enum with `length` metadata, use that mapped length. |
 | `countFrom` | string, optional | Take a byte count from an earlier numeric field; used for byte-sized elements such as node lists. |
+| `precisionFrom` | string, optional | Take decimal precision from an earlier numeric field. The decoded `int`/`uint` value is divided by 10^precision and printed with exactly that many fractional digits. |
+| `combine` | array, optional | Build this field from earlier numeric fields instead of wire bytes: `[{ "field": "name", "shift": 2, "bits": 2 }]`. Combined fields are display-only unless `allowCustom` is set; then the builder edits the combined value and writes the bits back to the source fields. `bits` defaults to the source field's full width. |
+| `allowCustom` | boolean | For an `enum`, show the predefined choices in the builder plus an editable numeric value. Used for scale fields where vendor-specific values are possible. |
 | `remaining` | boolean | Consume all remaining bytes. |
 | `derived` | boolean | The builder computes this field; it is not a direct user input. |
+
+`precisionFrom` is used by Meter Report, Multilevel Sensor Report, Thermostat
+Setpoint, Humidity Control Setpoint, Prepayment Balance, and Energy Production
+values. A precision of `1` renders raw `1234` as `123.4`; precision `0` keeps
+`1234`. The decimal point is inserted into the integer's text form, so decoded
+values are never converted to floating point and cannot acquire rounding error.
+
+`combine` is for values whose bits are split across bytes. Combined enum fields
+can also use `when` conditions on earlier fields. The bundled Meter Report uses
+this to label scale `0` as `kWh` for an electric meter and as `Cubic meters` for
+a gas or water meter, and to combine the high scale bit with the low bits:
+
+```json
+{
+  "name": "meterScale",
+  "label": "Scale",
+  "kind": "enum",
+  "allowCustom": true,
+  "min": 0,
+  "max": 7,
+  "combine": [
+    { "field": "scaleBit2", "shift": 2, "bits": 1 },
+    { "field": "scale", "shift": 0, "bits": 2 }
+  ],
+  "values": [
+    { "value": 0, "name": "kWh", "when": { "meterType": [1, 4, 5] } },
+    { "value": 0, "name": "Cubic meters", "when": { "meterType": [2, 3] } }
+  ]
+}
+```
+
+With `allowCustom`, the builder shows one `Scale` row: a dropdown of the
+predefined choices for the current meter type plus a small editable value. The
+builder masks the value into the packed scale bits before sending, so custom
+values still round-trip through the raw fields. The same control is used for
+the Multilevel Sensor scale (keyed by `sensorType`) and the Thermostat/Humidity
+Control Setpoint scales.
 
 #### Field kinds
 
