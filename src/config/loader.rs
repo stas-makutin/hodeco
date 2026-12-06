@@ -610,10 +610,12 @@ history:
         let log_dir = root.join("log");
         let messages_dir = root.join("messages");
         let tasks_dir = root.join("tasks");
+        let states_dir = root.join("states");
         let mut config = Config::default();
         config.log.dir = log_dir.clone();
         config.history.messages.dir = messages_dir.clone();
         config.history.tasks.dir = tasks_dir.clone();
+        config.history.states.dir = states_dir.clone();
         config.http_server.static_assets.dir = root.join("missing-site");
 
         let warnings = prepare_runtime_directories(&config).unwrap();
@@ -621,6 +623,7 @@ history:
         assert!(log_dir.is_dir());
         assert!(messages_dir.is_dir());
         assert!(tasks_dir.is_dir());
+        assert!(states_dir.is_dir());
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("missing-site"));
 
@@ -658,6 +661,7 @@ history:
         config.log.dir_mode = FileMode::new(0o750);
         config.history.messages.dir = root.join("messages");
         config.history.tasks.dir = root.join("tasks");
+        config.history.states.dir = root.join("states");
         config.http_server.static_assets.dir = root.join("site");
 
         prepare_runtime_directories(&config).unwrap();
