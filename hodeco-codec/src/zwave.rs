@@ -68,6 +68,7 @@ pub fn response(body: &[u8]) -> Vec<u8> {
     build_frame(FRAME_RESPONSE, body)
 }
 
+#[cfg(test)]
 pub fn serial_command_name(command: u8) -> Option<String> {
     let definitions = definitions::current();
     definitions
@@ -2386,11 +2387,11 @@ mod tests {
         assert_eq!(address.command_class, Some(CC_BASIC));
         assert_eq!(address.command, Some(0x03));
 
-        assert!(
-            decode(&request(&[SERIAL_GET_VERSION])).frames[0]
-                .address
-                .is_empty()
-        );
+        let empty = &decode(&request(&[SERIAL_GET_VERSION])).frames[0].address;
+        assert!(empty.targets.is_empty());
+        assert!(empty.source.is_none());
+        assert!(empty.command_class.is_none());
+        assert!(empty.command.is_none());
     }
 
     #[test]

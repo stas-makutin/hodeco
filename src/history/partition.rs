@@ -24,7 +24,6 @@ struct PartitionInner {
     next_number: u64,
     rows: u64,
     bytes: u64,
-    changed: bool,
 }
 
 impl Partition {
@@ -93,7 +92,6 @@ impl Partition {
             next_number,
             rows: 0,
             bytes: 0,
-            changed: false,
         };
         inner.recount();
 
@@ -113,17 +111,16 @@ impl Partition {
         }
         inner.active.append(body, time)?;
         inner.recount();
-        inner.changed = true;
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn seal_active(&self) -> Result<(), HistoryError> {
         let inner = &mut *self.inner.lock();
         if inner.active.rows() == 0 {
             return Ok(());
         }
         self.rotate_locked(inner)?;
-        inner.changed = true;
         Ok(())
     }
 
@@ -147,9 +144,6 @@ impl Partition {
             inner.rows = inner.rows.saturating_sub(oldest.rows);
             inner.bytes = inner.bytes.saturating_sub(oldest.bytes);
             removed = true;
-        }
-        if removed {
-            inner.changed = true;
         }
         Ok(removed)
     }
@@ -211,18 +205,11 @@ impl Partition {
             break;
         }
 
-        if removed_any {
-            inner.changed = true;
-        }
         Ok(removed_any)
     }
 
     pub fn flush(&self) -> Result<(), HistoryError> {
         self.inner.lock().active.flush()
-    }
-
-    pub fn shutdown(&self) -> Result<(), HistoryError> {
-        self.flush()
     }
 
     pub fn rows(&self) -> u64 {
@@ -304,7 +291,8 @@ impl Partition {
     }
 
     /// Reads matching records in file order and returns `(time, body)` pairs.
-    /// The caller sorts and filters the result for paging.
+    /// Test helper; production queries decode one record at a time.
+    #[cfg(test)]
     pub fn read_records(
         &self,
         from: Option<i64>,
@@ -567,7 +555,6 @@ fn rewrite_segment_suffix(
 
     Ok(Some(SegmentMeta {
         path: meta.path.clone(),
-        number: meta.number,
         rows,
         bytes,
         min_time: if rows == 0 { 0 } else { min_time },

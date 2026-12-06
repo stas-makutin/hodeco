@@ -1,7 +1,7 @@
 //! Compact codec for task run records. File management lives in `history`.
 
 use crate::history::HistoryError;
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, Utc};
 use hodeco_contract::domain::{
     ActionOutcome, HttpMethod, MessageState, NextCondition, NextSkipReason, NextSkipRecord,
     NextTaskRecord, RunAction, RunChain, RunCommandAction, RunDelayAction, RunError,
@@ -877,10 +877,7 @@ impl<'a> Reader<'a> {
 
     fn time(&mut self) -> Result<DateTime<Utc>, HistoryError> {
         let nanos = i64::from_le_bytes(self.take(8)?.try_into().unwrap());
-        let seconds = nanos.div_euclid(1_000_000_000);
-        let sub = nanos.rem_euclid(1_000_000_000) as u32;
-        Utc.timestamp_opt(seconds, sub)
-            .single()
+        crate::history::wire::timestamp(nanos)
             .ok_or_else(|| HistoryError::Corrupt("timestamp is out of range".to_string()))
     }
 

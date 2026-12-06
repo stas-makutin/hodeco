@@ -134,8 +134,9 @@ states.purgeLog
 
 `states.latest` is the fast read path. It returns one entry per point and never
 reads the log files. It accepts the same `stateIds`, `targetIds`, `probeIds`,
-`devices`, and `sources` filters. Each entry has the latest raw record,
-`ageSeconds`, `intervalSeconds`, `nextPoll`, `lastError`, and `source`.
+`devices`, and `sources` filters. Each entry has the latest raw `record`,
+`ageSeconds`, `intervalSeconds`, `nextPoll`, and `lastError`; the record carries
+its own `source`.
 
 `source` is one of:
 
@@ -161,7 +162,7 @@ Topic: `states`.
 
 ## Limitations
 
-- Z-Wave only in 0.5.0. ZigBee state targets are rejected.
+- Z-Wave only in 0.5.1. ZigBee state targets are rejected.
 - No Z-Wave S0/S2 security, secure inclusion, or decryption.
 - No CRC16 or Security/S2 encapsulation matching.
 - No Z-Wave Long Range.

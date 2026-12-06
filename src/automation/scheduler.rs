@@ -72,19 +72,7 @@ fn next_wait(cursors: &BTreeMap<(String, String), TriggerCursor>) -> Duration {
 
 fn reconcile(state: &AppState, cursors: &mut BTreeMap<(String, String), TriggerCursor>) {
     let snapshot = state.automation.snapshot();
-    let context = ScheduleContext {
-        default_location: snapshot.location,
-        default_timezone: snapshot
-            .timezone
-            .as_deref()
-            .and_then(|timezone| timezone.parse().ok())
-            .or_else(|| {
-                state
-                    .system_timezone
-                    .as_deref()
-                    .and_then(|timezone| timezone.parse().ok())
-            }),
-    };
+    let context = snapshot.schedule_context(state.system_timezone.as_deref());
     let now = Utc::now();
     let mut active = BTreeSet::new();
 

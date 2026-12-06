@@ -14,8 +14,8 @@ The project uses one version for the root workspace and one for the separate
 
 All crates in the root workspace inherit the root version (`hodeco`,
 `hodeco-contract`, `hodeco-codec`, and `hodeco-schedule`), and `hodeco-ui`
-inherits its workspace version. Tags use a `v` prefix: `v0.5.0`, or
-`v0.5.0-rc.1` for a pre-release.
+inherits its workspace version. Tags use a `v` prefix: `v0.5.1`, or
+`v0.5.1-rc.1` for a pre-release.
 
 The release workflow refuses to build or publish when the tag, root workspace,
 and UI versions do not agree.
@@ -61,7 +61,7 @@ UI. It runs on pushes to `master` or `main`; update the branch filter in
 4. Tag and push:
 
    ```sh
-   git tag -a v0.5.0 -m "hodeco 0.5.0"
+   git tag -a v0.5.1 -m "hodeco 0.5.1"
    git push origin master --follow-tags
    ```
 
@@ -72,7 +72,7 @@ UI. It runs on pushes to `master` or `main`; update the branch filter in
    clippy, tests, and the wasm contract check, builds the web UI once, and then
    builds every target in parallel. The final job takes the `CHANGELOG.md`
    section whose heading matches the tag version (for example
-   `## 0.5.0 - 2026-12-05` for `v0.5.0`), uses it as the GitHub release notes,
+   `## 0.5.1 - 2026-12-06` for `v0.5.1`), uses it as the GitHub release notes,
    and attaches all archives, packages, and `SHA256SUMS`. The workflow fails if
    that section is missing; it does not fall back to generated commit notes.
 
@@ -147,17 +147,17 @@ default may be left beside the user copy as `entities.json.dpkg-dist` or
 Package filenames follow the normal conventions, for example:
 
 ```text
-hodeco_0.5.0_amd64.deb
-hodeco-0.5.0-1.x86_64.rpm
-hodeco_0.5.0_armhf.deb
+hodeco_0.5.1_amd64.deb
+hodeco-0.5.1-1.x86_64.rpm
+hodeco_0.5.1_armhf.deb
 ```
 
 Windows builds use the static MSVC CRT, so the ZIPs do not require the Visual
 C++ Redistributable. Musl builds are fully static and only get portable
 archives. The `armv7` package architecture is `armhf` for Debian and `armv7hl`
 for RPM. RPM
-dependencies use Fedora/RHEL names (`glibc`, `libgcc`); musl archives are the
-distro-independent fallback.
+dependencies use Fedora/RHEL names (`glibc`, `libgcc`, `systemd`); musl archives
+are the distro-independent fallback.
 
 The `linux-armv6` artifact (`arm-unknown-linux-musleabihf`) is the static build
 for Raspberry Pi 1, Zero, Zero W, and 32-bit Raspberry Pi OS. Those systems
@@ -169,25 +169,25 @@ requires an ARMv7 userland such as Debian or Ubuntu armhf.
 Windows (portable, static CRT):
 
 ```powershell
-Expand-Archive hodeco-0.5.0-windows-x86_64.zip -DestinationPath hodeco
-cd hodeco
+Expand-Archive hodeco-0.5.1-windows-x86_64.zip -DestinationPath hodeco
+cd hodeco\hodeco-0.5.1-windows-x86_64
 .\hodeco.exe run
 ```
 
 Linux (portable):
 
 ```sh
-tar -xzf hodeco-0.5.0-linux-x86_64.tar.gz
-cd hodeco-0.5.0-linux-x86_64
+tar -xzf hodeco-0.5.1-linux-x86_64.tar.gz
+cd hodeco-0.5.1-linux-x86_64
 ./hodeco run --config config.yaml
 ```
 
 Linux package:
 
 ```sh
-sudo apt install ./hodeco_0.5.0_amd64.deb
+sudo apt install ./hodeco_0.5.1_amd64.deb
 # or
-sudo dnf install ./hodeco-0.5.0-1.x86_64.rpm
+sudo dnf install ./hodeco-0.5.1-1.x86_64.rpm
 ```
 
 The package creates or repairs the `hodeco` system user and group, prepares
@@ -218,7 +218,7 @@ sha256sum --check SHA256SUMS
 On Windows:
 
 ```powershell
-Get-FileHash .\hodeco-0.5.0-windows-x86_64.zip -Algorithm SHA256
+Get-FileHash .\hodeco-0.5.1-windows-x86_64.zip -Algorithm SHA256
 ```
 
 ## Troubleshooting

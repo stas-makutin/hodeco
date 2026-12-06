@@ -1,28 +1,20 @@
 //! File-backed per-task run history.
 
-use crate::history::HistoryError;
 use crate::history::format::SegmentKind;
 use crate::history::partition::Partition;
+use crate::history::{HistoryError, HistoryLoadReport};
 use crate::paging::{page_by_time, page_limit};
 use hodeco_contract::api::payloads::{TaskStoreTotal, TasksHistoryParams, TasksHistoryResult};
 use hodeco_contract::domain::{RunSummary, TaskHistoryConfig, TaskRun};
 use hodeco_contract::utils::FileMode;
 use parking_lot::RwLock;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use uuid::Uuid;
 
-#[derive(Debug, Default, Clone)]
-pub struct HistoryLoadReport {
-    pub loaded: usize,
-    pub corrupt: Vec<(PathBuf, String)>,
-}
-
 #[derive(Debug, Clone, Default)]
 struct TaskMeta {
-    rows: u64,
-    bytes: u64,
     last_run: Option<RunSummary>,
     latest_time: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -34,6 +26,8 @@ pub struct TaskHistory {
     on_corrupt: hodeco_contract::config::CorruptPolicy,
     partitions: RwLock<BTreeMap<String, Arc<Partition>>>,
     meta: RwLock<BTreeMap<String, TaskMeta>>,
+    retired: RwLock<BTreeSet<String>>,
+    closed: RwLock<bool>,
 }
 
 impl TaskHistory {
@@ -55,6 +49,8 @@ impl TaskHistory {
                     on_corrupt,
                     partitions: RwLock::new(BTreeMap::new()),
                     meta: RwLock::new(BTreeMap::new()),
+                    retired: RwLock::new(BTreeSet::new()),
+                    closed: RwLock::new(false),
                 },
                 report,
             );
@@ -67,6 +63,8 @@ impl TaskHistory {
             on_corrupt,
             partitions: RwLock::new(BTreeMap::new()),
             meta: RwLock::new(BTreeMap::new()),
+            retired: RwLock::new(BTreeSet::new()),
+            closed: RwLock::new(false),
         };
         for (task_id, limits) in tasks {
             if limits.max_rows == 0 {
@@ -93,12 +91,22 @@ impl TaskHistory {
     /// Loads an existing partition after a task enables history. A task with no
     /// on-disk runs stays lazy and gets its partition on the first append.
     pub fn load_task(&self, task_id: &str, limits: &TaskHistoryConfig) -> Result<(), HistoryError> {
+        let _closed = self.closed.read();
+        self.retired.write().remove(task_id);
         if limits.max_rows == 0 || !self.root.join(task_id).is_dir() {
             return Ok(());
         }
         let partition = self.partition(task_id, limits)?;
-        let meta = load_meta(&partition);
-        self.meta.write().insert(task_id.to_string(), meta);
+        let loaded = load_meta(&partition);
+        let mut meta = self.meta.write();
+        let entry = meta.entry(task_id.to_string()).or_default();
+        // A run may have completed while the partition was being scanned.
+        if entry
+            .latest_time
+            .is_none_or(|current| loaded.latest_time.is_some_and(|loaded| loaded > current))
+        {
+            *entry = loaded;
+        }
         Ok(())
     }
 
@@ -166,7 +174,8 @@ impl TaskHistory {
         encoded: &[u8],
         limits: &TaskHistoryConfig,
     ) -> Result<(), HistoryError> {
-        if limits.max_rows == 0 {
+        let closed = self.closed.read();
+        if *closed || self.retired.read().contains(task_id) || limits.max_rows == 0 {
             return Ok(());
         }
         let partition = self.partition(task_id, limits)?;
@@ -180,11 +189,8 @@ impl TaskHistory {
             Some(limits.max_size.as_bytes()),
             Some(u64::from(limits.max_rows)),
         )?;
-        let (rows, bytes) = partition.stats();
         let mut meta_guard = self.meta.write();
         let meta = meta_guard.entry(task_id.to_string()).or_default();
-        meta.rows = rows;
-        meta.bytes = bytes;
         meta.last_run = Some(run.summary.clone());
         meta.latest_time = Some(
             meta.latest_time
@@ -209,20 +215,21 @@ impl TaskHistory {
         let Some(partition) = self.partition_if_exists(task_id) else {
             return Ok(None);
         };
-        if !partition
-            .read_run_summaries(None, None)?
-            .iter()
-            .any(|(_, summary)| summary.id == run_id)
-        {
-            return Ok(None);
-        }
-        for (_, body) in partition.read_records(None, None)? {
-            match crate::history::codec::decode_summary(&body) {
-                Ok(summary) if summary.id == run_id => {
-                    return crate::history::codec::decode_run(&body).map(Some);
+        // Segments are append-ordered. Scan newest-first and decode only the
+        // matching record; action bodies of other runs are never parsed.
+        for meta in partition.segment_metas().iter().rev() {
+            let mut found = None;
+            partition.for_each_record_in(meta, None, None, |_, body| {
+                match crate::history::codec::decode_summary(body) {
+                    Ok(summary) if summary.id == run_id => {
+                        found = Some(crate::history::codec::decode_run(body)?);
+                        Ok(false)
+                    }
+                    Ok(_) | Err(_) => Ok(true),
                 }
-                Ok(_) => {}
-                Err(_) => {}
+            })?;
+            if found.is_some() {
+                return Ok(found);
             }
         }
         Ok(None)
@@ -305,7 +312,16 @@ impl TaskHistory {
             .map_err(|error| HistoryError::Task(error.to_string()))?
     }
 
+    /// Marks a task as removed so a run admitted just before deletion cannot
+    /// recreate its history directory.
+    pub fn retire_task(&self, task_id: &str) {
+        self.retired.write().insert(task_id.to_string());
+    }
+
     fn purge_sync(&self, task_id: &str) -> Result<(), HistoryError> {
+        // Serialize with appends. A run that was admitted just before the
+        // remove check must not recreate the partition while it is deleted.
+        let _closed = self.closed.write();
         let partition = self.partitions.write().remove(task_id);
         if let Some(partition) = partition {
             let path = partition.dir().to_path_buf();
@@ -344,13 +360,20 @@ impl TaskHistory {
 
     #[cfg(test)]
     fn rows(&self, task_id: &str) -> u64 {
-        self.meta.read().get(task_id).map_or(0, |meta| meta.rows)
+        self.partition_if_exists(task_id)
+            .map_or(0, |partition| partition.rows())
     }
 
     /// Flushes every open partition so the most recent appends reach disk
     /// within `history.flushInterval` of a crash even without a rotation.
     pub fn flush(&self) {
-        for (task_id, partition) in self.partitions.read().iter() {
+        let partitions: Vec<(String, Arc<Partition>)> = self
+            .partitions
+            .read()
+            .iter()
+            .map(|(task_id, partition)| (task_id.clone(), partition.clone()))
+            .collect();
+        for (task_id, partition) in partitions {
             if let Err(error) = partition.flush() {
                 crate::logging::warn!(
                     error = %error,
@@ -362,7 +385,9 @@ impl TaskHistory {
     }
 
     /// Flushes every open partition so a soft restart can close the old store.
+    /// Later appends from an abandoned run are ignored.
     pub fn shutdown(&self) {
+        *self.closed.write() = true;
         self.flush();
     }
 
@@ -371,13 +396,14 @@ impl TaskHistory {
         task_id: &str,
         limits: &TaskHistoryConfig,
     ) -> Result<Arc<Partition>, HistoryError> {
-        if let Some(partition) = self.partition_if_exists(task_id) {
-            return Ok(partition);
+        // Keep the write lock across the open so two concurrent callers cannot
+        // create separate writers for the same active segment.
+        let mut partitions = self.partitions.write();
+        if let Some(partition) = partitions.get(task_id) {
+            return Ok(partition.clone());
         }
         let partition = self.open_partition(task_id, limits)?;
-        self.partitions
-            .write()
-            .insert(task_id.to_string(), partition.clone());
+        partitions.insert(task_id.to_string(), partition.clone());
         Ok(partition)
     }
 
@@ -408,10 +434,7 @@ fn load_meta(partition: &Partition) -> TaskMeta {
         .ok()
         .flatten()
         .and_then(|body| crate::history::codec::decode_summary(&body).ok());
-    let (rows, bytes) = partition.stats();
     TaskMeta {
-        rows,
-        bytes,
         latest_time: last_run.as_ref().map(|run| run.time),
         last_run,
     }

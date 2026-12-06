@@ -38,7 +38,7 @@ A successful response looks like:
 {
   "id": "1",
   "result": {
-    "version": "0.5.0",
+    "version": "0.5.1",
     "protocolVersion": "1.0",
     "startedAt": "2026-01-01T12:00:00Z"
   }
@@ -138,9 +138,8 @@ the page and deduplicated by ID.
 Message history is bounded on disk. After retention deletes old segments,
 subscribed clients receive `events.messageTrimmed` with the oldest retained
 message time and the new store total. `events.messageDropped` remains defined
-for protocol compatibility but is no longer sent when the in-memory hot store
-evicts a message; use `messages.get` or a list refresh to resolve a trimmed or
-evicted ID.
+for protocol compatibility but is not emitted; use `messages.get` or a list
+refresh to resolve a trimmed or evicted ID.
 
 ### Read the current device state
 
@@ -156,8 +155,8 @@ evicted ID.
 ```
 
 The result contains one entry per runtime point with the latest raw `record`,
-`ageSeconds`, `intervalSeconds`, `nextPoll`, `lastError`, and `source`.
-`source` is `polled`, `unsolicited`, or `optimistic`. Applications parse
+`ageSeconds`, `intervalSeconds`, `nextPoll`, and `lastError`.
+`record.source` is `polled`, `unsolicited`, or `optimistic`. Applications parse
 `record.payload` locally. This is a memory read and is the intended path for
 short response deadlines.
 

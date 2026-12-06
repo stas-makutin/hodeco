@@ -904,7 +904,9 @@ fn solar_event_for_date(
     let latitude = location.latitude.to_radians();
     let longitude = location.longitude;
     let julian = julian_day(date);
-    let n = julian - 2451545.0 + 0.0008;
+    // The sunrise equation uses an integer day number; without the ceiling
+    // every event is shifted by about 12 hours.
+    let n = (julian - 2451545.0 + 0.0008).ceil();
     let j_star = n - longitude / 360.0;
     let m = (357.5291 + 0.98560028 * j_star).rem_euclid(360.0);
     let m_rad = m.to_radians();
@@ -1327,6 +1329,31 @@ mod tests {
             .unwrap()
             .is_none()
         );
+    }
+
+    #[test]
+    fn solar_events_are_not_shifted_by_twelve_hours() {
+        let location = Location::new(42.027817, -71.340775, None);
+        let tz: Tz = "America/New_York".parse().unwrap();
+        let date = NaiveDate::from_ymd_opt(2026, 12, 6).unwrap();
+
+        let sunset = solar_event(date, SolarEvent::Sunset, location, tz, 0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(sunset.with_timezone(&tz).date_naive(), date);
+        assert!((sunset - at("2026-12-06T21:14:00Z")).num_minutes().abs() <= 1);
+
+        let sunrise = solar_event(date, SolarEvent::Sunrise, location, tz, 0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(sunrise.with_timezone(&tz).date_naive(), date);
+        assert!((sunrise - at("2026-12-06T11:59:00Z")).num_minutes().abs() <= 1);
+
+        let noon = solar_event(date, SolarEvent::Noon, location, tz, 0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(noon.with_timezone(&tz).date_naive(), date);
+        assert!((noon - at("2026-12-06T16:36:00Z")).num_minutes().abs() <= 1);
     }
 
     #[test]

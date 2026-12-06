@@ -409,9 +409,7 @@ impl ServiceRegistry {
                 .map(|(_, entry)| entry.handle)
                 .collect()
         };
-        for handle in handles {
-            handle.shutdown().await;
-        }
+        futures_util::future::join_all(handles.iter().map(|handle| handle.shutdown())).await;
     }
 }
 

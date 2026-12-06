@@ -144,7 +144,7 @@ async fn real_zigbee_service_queries_network_state() {
 
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let found = store.snapshot().0.iter().any(|(_, message)| {
+            let found = store.snapshot().iter().any(|(_, message)| {
                 let payload = message.payload.as_slice();
                 message.state == MessageState::Incoming
                     && payload.len() >= 6

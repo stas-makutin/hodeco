@@ -10,6 +10,7 @@ use hodeco_contract::domain::{
     CommandDefinition, CommandInfo, Location, ScheduleDefinition, ScheduleInfo, ServiceRef,
     StateDefinition, TaskDefinition,
 };
+use hodeco_schedule::ScheduleContext;
 use parking_lot::RwLock;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -78,6 +79,19 @@ impl AutomationSnapshot {
         CommandInfo {
             command: command.clone(),
             used_by: self.used_by_command(&command.id),
+        }
+    }
+
+    /// Resolves the shared schedule location and timezone, falling back to the
+    /// host timezone when `schedules.yaml` does not set one.
+    pub fn schedule_context(&self, system_timezone: Option<&str>) -> ScheduleContext {
+        ScheduleContext {
+            default_location: self.location,
+            default_timezone: self
+                .timezone
+                .as_deref()
+                .and_then(|timezone| timezone.parse().ok())
+                .or_else(|| system_timezone.and_then(|timezone| timezone.parse().ok())),
         }
     }
 
@@ -178,63 +192,58 @@ impl AutomationStore {
         self.mutation.lock().await
     }
 
-    pub fn tasks_file(&self) -> TasksFile {
-        TasksFile {
-            tasks: self.data.read().tasks.values().cloned().collect(),
-        }
-    }
-
-    pub fn schedules_file(&self) -> SchedulesFile {
-        let data = self.data.read();
-        SchedulesFile {
-            location: data.location,
-            timezone: data.timezone.clone(),
-            schedules: data.schedules.values().cloned().collect(),
-        }
-    }
-
-    pub fn commands_file(&self) -> CommandsFile {
-        CommandsFile {
-            commands: self.data.read().commands.values().cloned().collect(),
-        }
-    }
-
-    pub fn states_file(&self) -> StatesFile {
-        StatesFile {
-            states: self.data.read().states.values().cloned().collect(),
-        }
-    }
-
     pub async fn save_tasks(&self) -> Result<(), ConfigError> {
         let path = self.paths.tasks.clone();
-        let file = self.tasks_file();
-        tokio::task::spawn_blocking(move || save_yaml(&path, &file))
-            .await
-            .map_err(|error| ConfigError::Task(error.to_string()))?
+        let snapshot = self.snapshot();
+        tokio::task::spawn_blocking(move || {
+            let file = TasksFile {
+                tasks: snapshot.tasks.values().cloned().collect(),
+            };
+            save_yaml(&path, &file)
+        })
+        .await
+        .map_err(|error| ConfigError::Task(error.to_string()))?
     }
 
     pub async fn save_schedules(&self) -> Result<(), ConfigError> {
         let path = self.paths.schedules.clone();
-        let file = self.schedules_file();
-        tokio::task::spawn_blocking(move || save_yaml(&path, &file))
-            .await
-            .map_err(|error| ConfigError::Task(error.to_string()))?
+        let snapshot = self.snapshot();
+        tokio::task::spawn_blocking(move || {
+            let file = SchedulesFile {
+                location: snapshot.location,
+                timezone: snapshot.timezone.clone(),
+                schedules: snapshot.schedules.values().cloned().collect(),
+            };
+            save_yaml(&path, &file)
+        })
+        .await
+        .map_err(|error| ConfigError::Task(error.to_string()))?
     }
 
     pub async fn save_commands(&self) -> Result<(), ConfigError> {
         let path = self.paths.commands.clone();
-        let file = self.commands_file();
-        tokio::task::spawn_blocking(move || save_yaml(&path, &file))
-            .await
-            .map_err(|error| ConfigError::Task(error.to_string()))?
+        let snapshot = self.snapshot();
+        tokio::task::spawn_blocking(move || {
+            let file = CommandsFile {
+                commands: snapshot.commands.values().cloned().collect(),
+            };
+            save_yaml(&path, &file)
+        })
+        .await
+        .map_err(|error| ConfigError::Task(error.to_string()))?
     }
 
     pub async fn save_states(&self) -> Result<(), ConfigError> {
         let path = self.paths.states.clone();
-        let file = self.states_file();
-        tokio::task::spawn_blocking(move || save_yaml(&path, &file))
-            .await
-            .map_err(|error| ConfigError::Task(error.to_string()))?
+        let snapshot = self.snapshot();
+        tokio::task::spawn_blocking(move || {
+            let file = StatesFile {
+                states: snapshot.states.values().cloned().collect(),
+            };
+            save_yaml(&path, &file)
+        })
+        .await
+        .map_err(|error| ConfigError::Task(error.to_string()))?
     }
 }
 
@@ -281,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn serializes_catalog_files() {
+    fn snapshots_keep_schedule_defaults() {
         let snapshot = AutomationSnapshot {
             tasks: BTreeMap::new(),
             schedules: BTreeMap::new(),
@@ -291,9 +300,6 @@ mod tests {
             timezone: Some("Europe/Berlin".to_string()),
         };
         let store = AutomationStore::new(snapshot, paths());
-        assert_eq!(
-            store.schedules_file().timezone.as_deref(),
-            Some("Europe/Berlin")
-        );
+        assert_eq!(store.snapshot().timezone.as_deref(), Some("Europe/Berlin"));
     }
 }

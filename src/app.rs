@@ -5,18 +5,18 @@ use crate::automation::scheduler;
 use crate::automation::store::{AutomationSnapshot, AutomationStore};
 use crate::config::{ConfigBundle, ConfigStore, ServicesStore, catalog_path};
 use crate::events::{self, Event};
-use crate::history::{MessageHistory, StateHistory, TaskHistory};
+use crate::history::{MessageHistory, StateHistory, StateRecordKey, TaskHistory};
 use crate::http;
 use crate::logging::{error, info, warn};
-use crate::messages::{MessageStore, StoreEvent};
+use crate::messages::MessageStore;
 use crate::services::StatusEvent;
 use crate::services::discovery::DiscoveryRegistry;
 use crate::services::registry::ServiceRegistry;
-use crate::states::{CompiledStates, StateRuntime};
+use crate::states::{CompiledStates, PointKey, StateRuntime};
 use chrono::{DateTime, Utc};
 use hodeco_contract::config::Config;
 use hodeco_contract::domain::{ServiceKey, ServiceRef};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -141,32 +141,60 @@ impl Gateway {
                     emit_message_trim(&state);
                 }
                 event = store_events.recv() => {
+                    let mut batch = Vec::with_capacity(256);
                     match event {
-                        Ok(event) => {
-                            if !matches!(&event, StoreEvent::Dropped { .. }) {
-                                let history = state.message_history.clone();
-                                let stored = event.clone();
-                                match tokio::task::spawn_blocking(move || history.append(&stored)).await {
-                                    Ok(Ok(())) => {}
-                                    Ok(Err(error)) => warn!(error = %error, "unable to append message history"),
-                                    Err(error) => warn!(error = %error, "message history task failed"),
-                                }
-                                emit_message_trim(&state);
-                            }
-                            engine::handle_store_event(&state, &event);
-                            crate::states::engine::handle_store_event(&state, &event).await;
-                            if !matches!(&event, StoreEvent::Dropped { .. }) {
-                                let _ = state.events.send(Event::from(event));
-                            }
-                        }
+                        Ok(event) => batch.push(event),
                         Err(broadcast::error::RecvError::Lagged(skipped)) => {
                             warn!(skipped, "message event stream lagged; requesting client resync");
                             let _ = state.resync.send(());
+                            continue;
                         }
                         Err(broadcast::error::RecvError::Closed) => {
                             warn!("message event stream closed");
                             break;
                         }
+                    }
+                    while batch.len() < 256 {
+                        match store_events.try_recv() {
+                            Ok(event) => batch.push(event),
+                            Err(broadcast::error::TryRecvError::Empty) => break,
+                            Err(broadcast::error::TryRecvError::Lagged(skipped)) => {
+                                warn!(skipped, "message event stream lagged; requesting client resync");
+                                let _ = state.resync.send(());
+                                break;
+                            }
+                            Err(broadcast::error::TryRecvError::Closed) => break,
+                        }
+                    }
+
+                    // Persist a burst of store events in one blocking-pool hop.
+                    // The gateway loop can then let the UI, task engine, and
+                    // state engine see the same order without waiting for one
+                    // disk round-trip per frame.
+                    let history = state.message_history.clone();
+                    let batch = match tokio::task::spawn_blocking(move || {
+                        for event in &batch {
+                            if let Err(error) = history.append(event) {
+                                warn!(error = %error, "unable to append message history");
+                            }
+                        }
+                        batch
+                    })
+                    .await
+                    {
+                        Ok(batch) => batch,
+                        Err(error) => {
+                            warn!(error = %error, "message history task failed");
+                            continue;
+                        }
+                    };
+                    emit_message_trim(&state);
+                    for event in &batch {
+                        engine::handle_store_event(&state, event);
+                    }
+                    crate::states::engine::handle_store_events(&state, &batch).await;
+                    for event in batch {
+                        let _ = state.events.send(Event::from(event));
                     }
                 }
                 event = discovery_events.recv() => {
@@ -205,14 +233,6 @@ impl Gateway {
             }
         }
 
-        let history = state.message_history.clone();
-        match tokio::task::spawn_blocking(move || history.shutdown()).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                warn!(error = %error, "unable to flush message history during shutdown");
-            }
-            Err(error) => warn!(error = %error, "message history task failed during shutdown"),
-        }
         state.registry.shutdown().await;
         state.discovery.shutdown().await;
         Ok(())
@@ -334,30 +354,25 @@ pub async fn run(
     let state_root = config.history.states.dir.clone();
     let state_segment_size = config.history.states.segment_size.as_bytes();
     let state_on_corrupt = config.history.on_corrupt;
-    let (state_history, state_report, state_orphans, state_latest) =
-        tokio::task::spawn_blocking(move || {
-            let (history, report) = StateHistory::open(
-                state_root,
-                state_segment_size,
-                file_mode,
-                state_on_corrupt,
-                &state_history_configs,
-            );
-            let orphans = if report.corrupt.is_empty()
-                || state_on_corrupt == hodeco_contract::config::CorruptPolicy::Ignore
-            {
-                history.cleanup_orphans(&state_history_configs)
-            } else {
-                Vec::new()
-            };
-            let latest = history.latest_records().unwrap_or_else(|error| {
-                warn!(error = %error, "unable to load state latest values");
-                Vec::new()
-            });
-            (history, report, orphans, latest)
-        })
-        .await
-        .map_err(|error| -> AppError { Box::new(error) })?;
+    let (state_history, state_report, state_orphans) = tokio::task::spawn_blocking(move || {
+        let (history, report) = StateHistory::open(
+            state_root,
+            state_segment_size,
+            file_mode,
+            state_on_corrupt,
+            &state_history_configs,
+        );
+        let orphans = if report.corrupt.is_empty()
+            || state_on_corrupt == hodeco_contract::config::CorruptPolicy::Ignore
+        {
+            history.cleanup_orphans(&state_history_configs)
+        } else {
+            Vec::new()
+        };
+        (history, report, orphans)
+    })
+    .await
+    .map_err(|error| -> AppError { Box::new(error) })?;
     if state_report.loaded > 0 {
         info!(states = state_report.loaded, "state history loaded");
     }
@@ -424,6 +439,21 @@ pub async fn run(
     }
 
     let compiled_states = Arc::new(CompiledStates::compile(&automation.snapshot(), &registry));
+    let expected_state_keys: BTreeSet<StateRecordKey> = compiled_states
+        .points
+        .keys()
+        .map(PointKey::record_key)
+        .collect();
+    let latest_history = state_history.clone();
+    let state_latest = tokio::task::spawn_blocking(move || {
+        latest_history.latest_records_for(&expected_state_keys)
+    })
+    .await
+    .map_err(|error| -> AppError { Box::new(error) })?
+    .unwrap_or_else(|error| {
+        warn!(error = %error, "unable to load state latest values");
+        Vec::new()
+    });
     let state_runtime = Arc::new(StateRuntime::new(
         config.state_engine.clone(),
         compiled_states,
@@ -543,6 +573,12 @@ pub async fn run(
     }
 
     state.runtime.wait_for_runs(SHUTDOWN_TIMEOUT).await;
+    let history = state.message_history.clone();
+    match tokio::task::spawn_blocking(move || history.shutdown()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => warn!(error = %error, "unable to flush message history during shutdown"),
+        Err(error) => warn!(error = %error, "message history task failed during shutdown"),
+    }
     let history = state.history.clone();
     if let Err(error) = tokio::task::spawn_blocking(move || history.shutdown()).await {
         warn!(error = %error, "task history shutdown task failed");

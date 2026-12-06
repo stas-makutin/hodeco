@@ -27,6 +27,7 @@ const DISCOVERY_PROBE_TIMEOUT: Duration = Duration::from_millis(1_500);
 /// Keep this independent of the Z-Wave budget so discovery does not report a
 /// working ZigBee coordinator as unavailable.
 const ZIGBEE_DISCOVERY_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
+const DISCOVERY_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const EVENT_CHANNEL_CAPACITY: usize = 128;
 #[derive(Debug, Clone)]
 pub enum DiscoveryEvent {
@@ -386,8 +387,15 @@ impl DiscoveryRegistry {
                 .filter_map(|record| record.join.take())
                 .collect()
         };
-        for join in joins {
-            let _ = join.await;
+        for mut join in joins {
+            if tokio::time::timeout(DISCOVERY_STOP_TIMEOUT, &mut join)
+                .await
+                .is_err()
+            {
+                crate::logging::warn!("discovery task did not stop in time; aborting it");
+                join.abort();
+                let _ = join.await;
+            }
         }
     }
 }

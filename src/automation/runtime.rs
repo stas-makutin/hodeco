@@ -3,10 +3,11 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use hodeco_contract::domain::{NextFire, RunSummary};
 use parking_lot::Mutex;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
 use std::time::Duration;
+use tokio::task::AbortHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -18,6 +19,7 @@ pub enum AdmitError {
     Busy,
     RateLimited,
     Limit,
+    Retired,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -94,6 +96,8 @@ struct ActiveRun {
 #[derive(Debug, Default)]
 struct RuntimeInner {
     running: BTreeMap<String, ActiveRun>,
+    aborts: BTreeMap<Uuid, AbortHandle>,
+    retired: BTreeSet<String>,
     suppressed: BTreeMap<String, Suppressed>,
     rates: BTreeMap<String, VecDeque<DateTime<Utc>>>,
     next: BTreeMap<String, NextFire>,
@@ -112,25 +116,22 @@ pub struct TaskRuntime {
 
 impl TaskRuntime {
     pub fn new(max_concurrent: u32) -> Self {
-        Self {
-            inner: Mutex::new(RuntimeInner::default()),
-            max_concurrent: max_concurrent.max(1),
-            last_history_time: AtomicI64::new(NO_HISTORY_TIME),
-            wake: tokio::sync::Notify::new(),
-            drained: tokio::sync::Notify::new(),
-            shutdown: None,
-        }
+        Self::build(max_concurrent, None)
     }
 
     /// Creates a runtime whose active runs are cancelled with the application.
     pub fn with_shutdown(max_concurrent: u32, shutdown: &CancellationToken) -> Self {
+        Self::build(max_concurrent, Some(shutdown.child_token()))
+    }
+
+    fn build(max_concurrent: u32, shutdown: Option<CancellationToken>) -> Self {
         Self {
             inner: Mutex::new(RuntimeInner::default()),
             max_concurrent: max_concurrent.max(1),
             last_history_time: AtomicI64::new(NO_HISTORY_TIME),
             wake: tokio::sync::Notify::new(),
             drained: tokio::sync::Notify::new(),
-            shutdown: Some(shutdown.child_token()),
+            shutdown,
         }
     }
 
@@ -152,7 +153,8 @@ impl TaskRuntime {
         }
     }
 
-    /// Waits for active runs to finish after shutdown cancellation.
+    /// Waits for active runs to finish after shutdown cancellation, then aborts
+    /// any run that ignored cancellation.
     pub async fn wait_for_runs(&self, timeout: Duration) {
         let drain = async {
             loop {
@@ -163,7 +165,28 @@ impl TaskRuntime {
             }
         };
         if tokio::time::timeout(timeout, drain).await.is_err() {
-            crate::logging::warn!("timed out waiting for active task runs to finish");
+            let aborts: Vec<AbortHandle> = self.inner.lock().aborts.values().cloned().collect();
+            crate::logging::warn!(
+                runs = aborts.len(),
+                "timed out waiting for active task runs to finish; aborting them"
+            );
+            for abort in aborts {
+                abort.abort();
+            }
+        }
+    }
+
+    /// Tracks the task handle for a run that was just spawned. If the run
+    /// already finished, its guard has removed the active entry and the handle
+    /// is simply not stored.
+    pub fn track_run(&self, task_id: &str, run_id: Uuid, abort: AbortHandle) {
+        let mut inner = self.inner.lock();
+        if inner
+            .running
+            .get(task_id)
+            .is_some_and(|active| active.run_id == run_id)
+        {
+            inner.aborts.insert(run_id, abort);
         }
     }
 
@@ -176,6 +199,9 @@ impl TaskRuntime {
     ) -> Result<RunGuard, AdmitError> {
         let mut inner = self.inner.lock();
         inner.prune_rates(task_id, now);
+        if inner.retired.contains(task_id) {
+            return Err(AdmitError::Retired);
+        }
         if inner.running.contains_key(task_id) {
             return Err(AdmitError::Busy);
         }
@@ -277,13 +303,24 @@ impl TaskRuntime {
         self.inner.lock().last_runs.remove(task_id);
     }
 
+    /// Prevents new runs while a task removal is being persisted.
+    pub fn retire_task(&self, task_id: &str) {
+        self.inner.lock().retired.insert(task_id.to_string());
+    }
+
     pub fn forget_task(&self, task_id: &str) {
         let mut inner = self.inner.lock();
+        inner.retired.insert(task_id.to_string());
         inner.suppressed.remove(task_id);
         inner.rates.remove(task_id);
         inner.next.remove(task_id);
         inner.last_runs.remove(task_id);
         inner.trigger_runs.remove(task_id);
+    }
+
+    /// Allows a task ID that was removed to be used again by a new task.
+    pub fn revive_task(&self, task_id: &str) {
+        self.inner.lock().retired.remove(task_id);
     }
 
     pub fn reset_rate(&self, task_id: &str) {
@@ -396,6 +433,7 @@ impl Drop for RunGuard {
             {
                 inner.running.remove(&self.task_id);
             }
+            inner.aborts.remove(&self.run_id);
         }
         self.runtime.drained.notify_one();
     }
@@ -471,6 +509,38 @@ mod tests {
         assert_eq!(runtime.trigger_runs("task", "other"), 1);
         runtime.reset_trigger_runs("task");
         assert_eq!(runtime.trigger_runs("task", "sunset"), 0);
+    }
+
+    #[tokio::test]
+    async fn retired_tasks_cannot_start_until_revived() {
+        let runtime = Arc::new(TaskRuntime::new(1));
+        runtime.forget_task("task");
+        assert_eq!(
+            runtime
+                .try_start("task", Uuid::new_v4(), 10, now())
+                .unwrap_err(),
+            AdmitError::Retired
+        );
+        runtime.revive_task("task");
+        let guard = runtime
+            .try_start("task", Uuid::new_v4(), 10, now())
+            .unwrap();
+        drop(guard);
+    }
+
+    #[tokio::test]
+    async fn aborts_runs_that_ignore_the_shutdown_timeout() {
+        let runtime = Arc::new(TaskRuntime::new(1));
+        let run_id = Uuid::new_v4();
+        let guard = runtime.try_start("task", run_id, 10, now()).unwrap();
+        let handle = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+        runtime.track_run("task", run_id, handle.abort_handle());
+
+        runtime.wait_for_runs(Duration::from_millis(10)).await;
+        let _ = handle.await;
+        drop(guard);
     }
 
     #[tokio::test]

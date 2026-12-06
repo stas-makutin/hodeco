@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone)]
 pub struct SegmentMeta {
     pub path: PathBuf,
-    pub number: u64,
     pub rows: u64,
     pub bytes: u64,
     pub min_time: i64,
@@ -204,7 +203,6 @@ impl SegmentWriter {
     pub fn meta(&self) -> SegmentMeta {
         SegmentMeta {
             path: self.path.clone(),
-            number: segment_number(&self.path).unwrap_or(0),
             rows: self.rows,
             bytes: self.bytes,
             min_time: if self.rows == 0 { 0 } else { self.min_time },
@@ -256,7 +254,6 @@ pub fn scan_segment(path: &Path, kind: SegmentKind) -> Result<SegmentMeta, Histo
         {
             return Ok(SegmentMeta {
                 path: path.to_path_buf(),
-                number: segment_number(path).unwrap_or(0),
                 rows: footer.rows,
                 bytes: len,
                 min_time: footer.min_time,
@@ -286,7 +283,6 @@ pub fn scan_segment(path: &Path, kind: SegmentKind) -> Result<SegmentMeta, Histo
     }
     Ok(SegmentMeta {
         path: path.to_path_buf(),
-        number: segment_number(path).unwrap_or(0),
         rows,
         bytes: len,
         min_time: if rows == 0 { 0 } else { min_time },

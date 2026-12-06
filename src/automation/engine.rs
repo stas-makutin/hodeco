@@ -5,7 +5,6 @@ use crate::automation::command::{self, CaptureBudget};
 use crate::automation::runtime::{AdmitError, RunCancelReason, RunControl};
 use crate::logging::{debug, warn};
 use crate::messages::StoreEvent;
-use crate::services::ServiceError;
 use chrono::{DateTime, TimeDelta, Utc};
 use hodeco_contract::api::notifications::TaskRunFinishedNotification;
 use hodeco_contract::api::payloads::TaskRunNotification;
@@ -155,6 +154,7 @@ pub fn fire(
             state.runtime.suppress(&task.id, "taskLimitExceeded");
             return Err(FireError::TaskLimitExceeded);
         }
+        Err(AdmitError::Retired) => return Err(FireError::TaskNotFound),
     };
     let control = guard.control();
 
@@ -178,8 +178,9 @@ pub fn fire(
 
     let state = state.clone();
     let task = task.clone();
-    tokio::spawn(run_task(
-        state,
+    let task_id = task.id.clone();
+    let handle = tokio::spawn(run_task(
+        state.clone(),
         task,
         trigger,
         run_id,
@@ -189,6 +190,9 @@ pub fn fire(
         guard,
         control,
     ));
+    state
+        .runtime
+        .track_run(&task_id, run_id, handle.abort_handle());
 
     Ok(run_id)
 }
@@ -757,7 +761,7 @@ async fn execute_action(
                 .send(&message_action.message.service, payload.clone(), ttl);
             let (status, message_id, error) = match sent {
                 Ok(message) => (ActionOutcome::Succeeded, Some(message.id), None),
-                Err(error) => (ActionOutcome::Failed, None, Some(service_error_text(error))),
+                Err(error) => (ActionOutcome::Failed, None, Some(error.to_string())),
             };
             RunAction {
                 id: action.id.clone(),
@@ -887,16 +891,6 @@ fn failed_action(
         delay: None,
         task_enabled: None,
         error,
-    }
-}
-
-fn service_error_text(error: ServiceError) -> String {
-    match error {
-        ServiceError::NotFound => "service not found".to_string(),
-        ServiceError::NotReady => "service is not ready".to_string(),
-        ServiceError::SendFailed => "service send failed".to_string(),
-        ServiceError::InvalidPayload => "the payload is not valid".to_string(),
-        other => other.to_string(),
     }
 }
 
@@ -1087,7 +1081,6 @@ pub fn handle_store_event(state: &AppState, event: &StoreEvent) {
         StoreEvent::StateChanged { key, message } => {
             (message, key, MessageTransition::StateChanged)
         }
-        StoreEvent::Dropped { .. } => return,
     };
     // ASH link frames are diagnostics, not application messages. Never let a
     // ZigBee ACK/NAK/RST trigger a task.

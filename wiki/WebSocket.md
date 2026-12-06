@@ -48,9 +48,9 @@ only EZSP and other protocol data messages can start a task.
 
 `events.messageTrimmed` carries `{ before, storeTotal }` after history retention
 deletes old segments. `before` is the oldest retained message time; drop local
-rows older than it and replace the local total with `storeTotal`. The hot store
-no longer emits `events.messageDropped`; the method stays defined so older
-clients do not break.
+rows older than it and replace the local total with `storeTotal`. The gateway
+does not emit `events.messageDropped`; the method stays defined so older clients
+do not break.
 
 `events.stateRecordNew` carries a full state record with raw payload, source,
 target, probe, device, and message ID. `events.stateTrimmed` carries

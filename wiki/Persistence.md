@@ -59,8 +59,8 @@ temporarily.
 
 After retention runs, connected clients receive `events.messageTrimmed` with
 the oldest retained message time and the new `storeTotal`. The UI drops local
-rows older than that time. Hot-store eviction no longer emits
-`events.messageDropped`; the notification remains defined for compatibility.
+rows older than that time. The gateway does not emit `events.messageDropped`;
+the notification remains defined for compatibility.
 
 `messages.list` reads the retained history and merges pending outgoing and
 live-store messages that are not written yet. `messages.get` checks the hot

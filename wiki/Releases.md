@@ -50,7 +50,7 @@ For a portable archive, extract it and run the binary in the foreground:
 ```powershell
 # Windows
 Expand-Archive hodeco-<version>-windows-x86_64.zip -DestinationPath hodeco
-cd hodeco
+cd hodeco\hodeco-<version>-windows-x86_64
 .\hodeco.exe run
 ```
 
@@ -95,9 +95,10 @@ The web assets are shipped raw plus Brotli and gzip sidecars. The raw files are
 the fallback for clients that accept neither encoding. Licenses are
 application-level files, not part of `site/`.
 
-The backend's default static directory is `<exe_dir>\site` on Windows and
-`/usr/share/hodeco/site` on Linux. The Windows archive therefore works with the
-defaults. Linux archives include a `config.yaml` that sets the working
+The backend's default static directory is `./site` (resolved under
+`workingDir`) on Windows and `/usr/share/hodeco/site` on Linux. The Windows
+archive therefore works with the default working directory (the executable
+directory). Linux archives include a `config.yaml` that sets the working
 directory, logs, message history, and static directory relative to the extracted
 folder. Run from that folder with `--config config.yaml`.
 
@@ -221,7 +222,7 @@ Get-FileHash .\hodeco-<version>-windows-x86_64.zip -Algorithm SHA256
 
 Release tags are `v<version>` and must match both workspace versions
 (`Cargo.toml` and `hodeco-ui/Cargo.toml`). Pre-release tags such as
-`v0.4.0-rc.1` are marked as pre-releases on GitHub. The GitHub release notes are
+`v0.5.1-rc.1` are marked as pre-releases on GitHub. The GitHub release notes are
 the `CHANGELOG.md` section for the tag version. Protocol compatibility is
 tracked separately through `server.info.protocolVersion`, currently `1.0`.
 

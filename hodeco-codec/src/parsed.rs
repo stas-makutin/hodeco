@@ -37,9 +37,8 @@ pub enum FrameKind {
 
 /// Routing and command metadata extracted from a Serial API frame.
 ///
-/// The UI uses this for structured filtering so it does not have to infer
-/// meaning from display labels. Control and unrecognised frames have an empty
-/// address.
+/// Consumers can use this for structured filtering without inferring meaning
+/// from display labels. Control and unrecognised frames have an empty address.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FrameAddress {
     /// Nodes addressed by an outgoing `SendData`/`SendDataMulti` request.
@@ -51,15 +50,6 @@ pub struct FrameAddress {
     pub command_class: Option<u8>,
     /// Command within the command class, when it can be determined.
     pub command: Option<u8>,
-}
-
-impl FrameAddress {
-    pub fn is_empty(&self) -> bool {
-        self.targets.is_empty()
-            && self.source.is_none()
-            && self.command_class.is_none()
-            && self.command.is_none()
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

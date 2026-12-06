@@ -15,7 +15,7 @@ use super::catalog::{
     ZIGBEE_PARAM_ASH_ACK_TIMEOUT, ZIGBEE_PARAM_ASH_MAX_RETRIES,
 };
 use super::serial::{Port, PortOpener, SerialSettings};
-use super::{ServiceError, StatusEvent};
+use super::{Outgoing, ServiceError, StatusEvent, purge, write_with_timeout};
 use crate::logging::{debug, error, info, warn};
 use crate::messages::MessageRecorder;
 use hodeco_contract::domain::{
@@ -27,7 +27,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -225,13 +225,6 @@ impl ZigBeeSettings {
     }
 }
 
-struct Outgoing {
-    id: Uuid,
-    payload: Vec<u8>,
-    ttl: Option<Duration>,
-    created: Instant,
-}
-
 #[derive(Debug, Clone)]
 struct Pending {
     id: Uuid,
@@ -346,9 +339,7 @@ impl ZigBeeHandle {
     pub async fn stop(&self) {
         self.cancel.cancel();
         let join = self.join.lock().take();
-        if let Some(join) = join {
-            let _ = join.await;
-        }
+        super::stop_task(join).await;
     }
 }
 
@@ -932,26 +923,6 @@ async fn send_control(
     Ok(())
 }
 
-async fn write_with_timeout(
-    writer: &mut (impl AsyncWrite + Unpin),
-    payload: &[u8],
-    cancel: &CancellationToken,
-    timeout: Option<Duration>,
-) -> io::Result<()> {
-    let write = async {
-        tokio::select! {
-            _ = cancel.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "operation cancelled")),
-            result = writer.write_all(payload) => result,
-        }
-    };
-    match timeout {
-        Some(timeout) => tokio::time::timeout(timeout, write)
-            .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "serial write timed out"))?,
-        None => write.await,
-    }
-}
-
 fn control_byte(frame_num: u8, retransmit: bool, ack_num: u8) -> u8 {
     ((frame_num & 0x07) << 4) | (u8::from(retransmit) << 3) | (ack_num & 0x07)
 }
@@ -1037,12 +1008,6 @@ pub fn is_link_frame(payload: &[u8]) -> bool {
         .is_some_and(|frame| frame.raw.len() == payload.len() && frame.frame.is_link())
 }
 
-fn purge(receiver: &mut mpsc::Receiver<Outgoing>, recorder: &dyn MessageRecorder) {
-    while let Ok(outgoing) = receiver.try_recv() {
-        recorder.update_state(outgoing.id, MessageState::OutgoingRejected);
-    }
-}
-
 fn update_status(
     status: &watch::Sender<ServiceStatus>,
     state: ServiceState,
@@ -1063,7 +1028,6 @@ fn update_status(
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum AshFrame {
     Data {
-        control: u8,
         frm_num: u8,
         retransmit: bool,
         ack_num: u8,
@@ -1079,7 +1043,6 @@ enum AshFrame {
     },
     Rst,
     Rstack {
-        version: u8,
         reset_code: u8,
     },
     Error {
@@ -1192,7 +1155,6 @@ fn parse_ash_frame(raw: &[u8]) -> Option<RawAshFrame> {
         0xc0 => match control {
             0xc0 if data.is_empty() => AshFrame::Rst,
             0xc1 if data.len() == 2 => AshFrame::Rstack {
-                version: data[0],
                 reset_code: data[1],
             },
             0xc2 if data.len() == 2 => AshFrame::Error {
@@ -1205,7 +1167,6 @@ fn parse_ash_frame(raw: &[u8]) -> Option<RawAshFrame> {
                 let mut payload = data.to_vec();
                 xor_sequence(&mut payload);
                 AshFrame::Data {
-                    control,
                     frm_num: (control & 0x70) >> 4,
                     retransmit: control & 0x08 != 0,
                     ack_num: control & 0x07,
@@ -1335,15 +1296,21 @@ async fn send_version_request(
     use_format: bool,
     rx_seq: &mut u8,
 ) -> io::Result<Option<(EzspVersion, EzspFrameFormat)>> {
-    let wire = if use_format {
-        match format {
-            EzspFrameFormat::Legacy => vec![0, 0, 0, desired],
-            EzspFrameFormat::V5 => vec![1, 0, 0xff, 0x00, 0x00, desired],
-            EzspFrameFormat::Extended => vec![1, 0, 0x01, 0x00, 0x00, desired],
-        }
+    // The version request is an ordinary EZSP command 0x0000. Use the same
+    // canonical/wire conversion as every other outgoing frame instead of
+    // repeating the header layout for each EZSP generation.
+    let wire_format = if use_format {
+        format
     } else {
-        vec![0, 0, 0, desired]
+        EzspFrameFormat::Legacy
     };
+    let canonical = [0, 0, EZSP_FRAME_FORMAT_1, 0, 0, desired];
+    let wire = canonical_to_wire(wire_format, &canonical).map_err(|()| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "unsupported EZSP version request",
+        )
+    })?;
     let control = control_byte(ash_frame_num, false, ack_num);
     let raw = encode_ash_data(control, &wire);
     write_with_timeout(port, &raw, cancel, settings.write_timeout).await?;
@@ -1359,33 +1326,11 @@ async fn send_version_request(
                 let ack = encode_ash_control(0x80 | next, &[]);
                 write_with_timeout(port, &ack, cancel, settings.write_timeout).await?;
                 *rx_seq = next;
-                let (command, params) = if use_format {
-                    match format {
-                        EzspFrameFormat::Legacy => {
-                            if data.len() < 3 {
-                                continue;
-                            }
-                            (u16::from(data[2]), &data[3..])
-                        }
-                        EzspFrameFormat::V5 => {
-                            if data.len() < 5 {
-                                continue;
-                            }
-                            (u16::from(data[4]), &data[5..])
-                        }
-                        EzspFrameFormat::Extended => {
-                            if data.len() < 5 {
-                                continue;
-                            }
-                            (u16::from_le_bytes([data[3], data[4]]), &data[5..])
-                        }
-                    }
-                } else {
-                    if data.len() < 3 {
-                        continue;
-                    }
-                    (u16::from(data[2]), &data[3..])
+                let Some(canonical) = wire_to_canonical(format, &data) else {
+                    continue;
                 };
+                let command = u16::from_le_bytes([canonical[3], canonical[4]]);
+                let params = &canonical[5..];
                 if command != 0 || params.len() < 4 {
                     continue;
                 }
@@ -1394,19 +1339,11 @@ async fn send_version_request(
                 if !(4..=19).contains(&protocol) {
                     return Ok(None);
                 }
-                return Ok(Some((
-                    EzspVersion {
-                        protocol,
-                        stack_version,
-                    },
-                    if protocol >= 8 {
-                        EzspFrameFormat::Extended
-                    } else if protocol >= 5 {
-                        EzspFrameFormat::V5
-                    } else {
-                        EzspFrameFormat::Legacy
-                    },
-                )));
+                let version = EzspVersion {
+                    protocol,
+                    stack_version,
+                };
+                return Ok(Some((version, version.format())));
             }
             AshFrame::Ack { .. } | AshFrame::Nak { .. } => {}
             AshFrame::Rst | AshFrame::Rstack { .. } | AshFrame::Error { .. } => {
@@ -1472,6 +1409,7 @@ mod tests {
     use crate::services::serial::Port;
     use crate::services::test_support::MockPortOpener;
     use hodeco_contract::domain::{MessageOrder, ServiceState};
+    use tokio::io::AsyncWriteExt;
 
     #[test]
     fn crc_matches_known_ash_vectors() {

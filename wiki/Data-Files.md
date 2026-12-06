@@ -202,7 +202,7 @@ cluster ID.
 ## `zwave.json`
 
 The bundled catalog is version 1 and currently describes 135 command classes
-with 723 commands, 141 Serial API commands, and 119 packed groups. Most common
+with 723 commands, 141 Serial API commands, and 122 packed groups. Most common
 commands have typed layouts; the remaining raw fields are documented fallbacks
 for variable-length lists and vendor-specific or union payloads.
 
@@ -251,12 +251,12 @@ within one class.
 ```json
 {
   "id": 21,
-  "name": "ZW_Version",
+  "name": "ZW_GET_VERSION",
   "description": "Read the controller's Serial API library version.",
-  "requestSummary": "ZW_Version request",
+  "requestSummary": "ZW_GET_VERSION request",
   "fields": [],
   "noRequestParameters": true,
-  "responseSummary": "ZW_Version · {libraryVersion}",
+  "responseSummary": "ZW_GET_VERSION · {libraryVersion}",
   "responseFields": [
     {
       "name": "libraryVersion",
@@ -302,7 +302,7 @@ A callback looks like:
 ```json
 {
   "dataLength": 2,
-  "summary": "ZW_SendData callback · {txStatus}",
+  "summary": "ZW_SEND_DATA callback · {txStatus}",
   "fields": []
 }
 ```
@@ -330,13 +330,13 @@ The **Send message** dialog assembles its Operation list from three sources:
 2. Z-Wave host-side operations provided by `hodeco-codec`:
    - `Raw Serial API frame` — completes the frame and recalculates length and
      checksum;
-   - `ZW_SendData (broadcast)` — SendData to `0xFF` with ACK off and `NO_ROUTE`
+   - `ZW_SEND_DATA (broadcast)` — SendData to `0xFF` with ACK off and `NO_ROUTE`
      on.
 3. Z-Wave `serialCommands` from `zwave.json` that are not marked
    `incomingOnly`.
 
-Serial API names come from `serialCommands` (`ZW_Version`, `ZW_SendData`,
-`ApplicationNodeInformation`, and so on), without an extra API prefix.
+Serial API names come from `serialCommands` (`ZW_GET_VERSION`, `ZW_SEND_DATA`,
+`SERIAL_API_APPL_NODE_INFORMATION`, and so on), without an extra API prefix.
 
 Entries sort by `priority` (lower first). Equal priorities keep their source
 order. The first five entries use the accent colour:
@@ -345,11 +345,11 @@ order. The first five entries use the accent colour:
 | --- | --- | --- |
 | `Raw message` | 0 | UI base operation |
 | `Raw Serial API frame` | 5 | `hodeco-codec` |
-| `ZW_SendData` | 10 | `serialCommands` with `builder: "sendData"` |
-| `ZW_SendDataMulti` | 20 | `serialCommands` with `builder: "sendDataMulti"` |
-| `ZW_SendData (broadcast)` | 30 | `hodeco-codec` |
+| `ZW_SEND_DATA` | 10 | `serialCommands` with `builder: "sendData"` |
+| `ZW_SEND_DATA_MULTI` | 20 | `serialCommands` with `builder: "sendDataMulti"` |
+| `ZW_SEND_DATA (broadcast)` | 30 | `hodeco-codec` |
 
-`ZW_Version` uses the normal default priority, so it stays in its catalog
+`ZW_GET_VERSION` uses the normal default priority, so it stays in its catalog
 position.
 
 The `builder` value selects the editor:
@@ -359,20 +359,20 @@ The `builder` value selects the editor:
 - the codec-provided `broadcast` shows the broadcast editor;
 - `Raw Serial API frame` and `Raw message` show their raw inputs.
 
-SendData and SendDataMulti read TX options from the selected serial command's
-`txOptions` field. The bundled definitions expose `ACK`, `LOW_POWER`,
+`ZW_SEND_DATA` and `ZW_SEND_DATA_MULTI` read TX options from the selected serial
+command's `txOptions` field. The bundled definitions expose `ACK`, `LOW_POWER`,
 `AUTO_ROUTE`, `NO_ROUTE`, and `EXPLORE`; the default is ACK and `AUTO_ROUTE` on
 (`default: "5"`). Broadcast keeps the fixed recommended options (ACK off,
-`NO_ROUTE` on). Switching between SendData and SendDataMulti carries the entered
-node ID across; switching to single-node send uses the first node from a
-multi-node list while keeping the full list for switching back.
+`NO_ROUTE` on). Switching between the single- and multi-node sends carries the
+entered node ID across; switching to a single-node send uses the first node from
+a multi-node list while keeping the full list for switching back.
 
 The Z-Wave payload filter derives frame labels and offsets from the serial
 command layouts in `zwave.json`. It uses field roles and kinds rather than fixed
 byte positions: `target`, `targets`, `source`, `length`, `commandClass`,
 `rxStatus`, and `txStatus`; plus `txOptions`, `callbackId`, and `nodeList` field
-kinds. Broadcast uses the `ZW_SendData` layout with the fixed broadcast node and
-TX options. Control-frame labels come from `controlFrames`.
+kinds. Broadcast uses the `ZW_SEND_DATA` layout with the fixed broadcast node
+and TX options. Control-frame labels come from `controlFrames`.
 
 Command-class payloads also use typed fixed-width fields from `commandClasses`.
 The field editors are selected by kind: enums use a dropdown, flags use
@@ -601,7 +601,7 @@ Rules:
 - The same group schema is used by `serialCommands` and `commandClasses`,
   including request, response, and callback layouts.
 
-Bundled packed groups (119 in the current catalog) cover Thermostat Setpoint,
+Bundled packed groups (122 in the current catalog) cover Thermostat Setpoint,
 Sensor Multilevel, Meter, Configuration Properties, Multi Channel
 endpoint/capability fields, Door Lock handles/conditions/options, Central Scene
 key attributes, Supervision session flags, and the Add/Remove/Node ID inclusion

@@ -19,9 +19,6 @@ pub enum Event {
     DiscoveryStarted(DiscoveryInfo),
     DiscoveryFinished(DiscoveryInfo),
     MessageNew(Message),
-    MessageDropped {
-        message_ids: Vec<Uuid>,
-    },
     MessageTrimmed {
         before: chrono::DateTime<chrono::Utc>,
         store_total: u64,
@@ -48,10 +45,9 @@ impl Event {
     pub fn topic(&self) -> Topic {
         match self {
             Self::DiscoveryStarted(_) | Self::DiscoveryFinished(_) => Topic::Discovery,
-            Self::MessageNew(_)
-            | Self::MessageDropped { .. }
-            | Self::MessageTrimmed { .. }
-            | Self::MessageStateChanged(_) => Topic::Messages,
+            Self::MessageNew(_) | Self::MessageTrimmed { .. } | Self::MessageStateChanged(_) => {
+                Topic::Messages
+            }
             Self::StateRecordNew(_) | Self::StateTrimmed { .. } => Topic::States,
             Self::ServiceStateChanged { .. } => Topic::Services,
             Self::TaskRunStarted(_) | Self::TaskRunFinished(_) | Self::TaskRunDropped { .. } => {
@@ -66,7 +62,6 @@ impl From<StoreEvent> for Event {
         match event {
             StoreEvent::New { message, .. } => Self::MessageNew(message),
             StoreEvent::StateChanged { message, .. } => Self::MessageStateChanged(message),
-            StoreEvent::Dropped { message_ids } => Self::MessageDropped { message_ids },
         }
     }
 }
@@ -118,13 +113,6 @@ mod tests {
             Event::from(StoreEvent::StateChanged {
                 key,
                 message: message()
-            })
-            .topic(),
-            Topic::Messages
-        );
-        assert_eq!(
-            Event::from(StoreEvent::Dropped {
-                message_ids: vec![Uuid::new_v4()],
             })
             .topic(),
             Topic::Messages

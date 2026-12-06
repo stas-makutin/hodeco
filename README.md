@@ -102,7 +102,7 @@ Windows:
 
 ```powershell
 Expand-Archive hodeco-<version>-windows-x86_64.zip -DestinationPath hodeco
-cd hodeco
+cd hodeco\hodeco-<version>-windows-x86_64
 .\hodeco.exe run
 ```
 
@@ -318,8 +318,8 @@ The **Messages** view shows the history and a decoded view for each frame. The
 - Request fields use typed controls: enums, flags, packed bit groups, nodes,
   durations, text, and signed or unsigned integers. Lengths and counts are
   computed where the definition allows it.
-- Z-Wave `ZW_SendData` and `ZW_SendDataMulti` read TX options from the serial
-  command definition. Broadcast keeps its fixed recommended options.
+- Z-Wave `ZW_SEND_DATA` and `ZW_SEND_DATA_MULTI` read TX options from the
+  serial command definition. Broadcast keeps its fixed recommended options.
 - The per-send TTL overrides the service's `outgoingMaxTTL` for one message
   without changing the service configuration.
 - ZigBee operations cover the EZSP coordinator commands in `zigbee.json`. The
@@ -359,7 +359,7 @@ short response deadline read `states.latest` once and parse the raw payload
 locally. Successful outgoing Set commands can also update the cache as
 `optimistic` values.
 
-State collectors are Z-Wave-only in 0.5.0. Secure Z-Wave devices such as locks
+State collectors are Z-Wave-only in 0.5.1. Secure Z-Wave devices such as locks
 and garage openers are not supported yet. See [States](wiki/States.md) for the
 full definition format, API, and limitations.
 
@@ -378,8 +378,8 @@ defaults. These are the paths to know:
 | State history | `<working_dir>\states` | `/var/lib/hodeco/states` |
 | Static assets | `<working_dir>\site` | `/usr/share/hodeco/site` |
 
-The configuration is split into six sibling files. `config.yaml` holds the core
-settings and points at the catalogs.
+The configuration is one core `config.yaml` plus five sibling catalogs.
+`config.yaml` holds the core settings and points at the catalogs.
 
 | File | Purpose |
 | --- | --- |
@@ -418,9 +418,9 @@ The `.deb` and `.rpm` packages install the systemd unit and manage the account
 and permissions:
 
 ```sh
-sudo apt install ./hodeco_0.5.0_amd64.deb
+sudo apt install ./hodeco_0.5.1_amd64.deb
 # or
-sudo dnf install ./hodeco-0.5.0-1.x86_64.rpm
+sudo dnf install ./hodeco-0.5.1-1.x86_64.rpm
 ```
 
 Installation creates the `hodeco` system user and group, adds the account to

@@ -45,7 +45,7 @@ use hodeco_schedule::{self as schedule, ScheduleContext};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 const MAX_MESSAGE_IDS: usize = 10_000;
@@ -242,7 +242,7 @@ async fn dispatch(
                 }
                 return Err(config_write_error(error));
             }
-            reconfigure_states(state);
+            reconfigure_states(state).await;
             ok(ServicesAddResult { service })
         }
         Method::ServicesRemove => {
@@ -287,7 +287,7 @@ async fn dispatch(
                 }
                 return Err(config_write_error(error));
             }
-            reconfigure_states(state);
+            reconfigure_states(state).await;
             ok(Empty::default())
         }
         Method::ServicesAlias => {
@@ -350,7 +350,7 @@ async fn dispatch(
                 }
                 return Err(config_write_error(error));
             }
-            reconfigure_states(state);
+            reconfigure_states(state).await;
             ok(ServicesAliasResult { service })
         }
         Method::ServicesStatus => {
@@ -396,7 +396,7 @@ async fn dispatch(
                 }
                 return Err(config_write_error(error));
             }
-            reconfigure_states(state);
+            reconfigure_states(state).await;
             ok(ServicesParamsResult { service })
         }
         Method::ServicesSend => {
@@ -460,7 +460,7 @@ async fn dispatch(
             let history = state.message_history.clone();
             let store = state.store.clone();
             let page = tokio::task::spawn_blocking(move || {
-                let hot = store.snapshot().0;
+                let hot = store.snapshot();
                 history.list_with_hot(
                     params.from,
                     params.until,
@@ -525,7 +525,7 @@ async fn dispatch(
                 state.automation.replace_snapshot(previous);
                 return Err(config_write_error(error));
             }
-            reconfigure_states(state);
+            reconfigure_states(state).await;
             ok(StatesAddResult {
                 state: state_info(state, &definition),
             })
@@ -550,7 +550,7 @@ async fn dispatch(
                 state.automation.replace_snapshot(previous);
                 return Err(config_write_error(error));
             }
-            reconfigure_states(state);
+            reconfigure_states(state).await;
             ok(StatesUpdateResult {
                 state: state_info(state, &definition),
             })
@@ -582,7 +582,7 @@ async fn dispatch(
                 }
             }
             state.state_runtime.purge(&params.state_id);
-            reconfigure_states(state);
+            reconfigure_states(state).await;
             ok(Empty::default())
         }
         Method::StatesLatest => {
@@ -726,6 +726,7 @@ async fn dispatch(
                 state.automation.replace_snapshot(snapshot);
                 return Err(catalog_write_error(error));
             }
+            state.runtime.revive_task(&task.id);
             if let Err(error) = state
                 .history
                 .load_task_async(task.id.clone(), task.history.clone())
@@ -777,6 +778,7 @@ async fn dispatch(
                 state.runtime.reset_rate(&task.id);
                 state.runtime.reset_trigger_runs(&task.id);
             }
+            state.runtime.revive_task(&task.id);
             if let Err(error) = state
                 .history
                 .load_task_async(task.id.clone(), task.history.clone())
@@ -802,14 +804,17 @@ async fn dispatch(
                     "the task is running; wait for it to finish before deleting it",
                 ));
             }
+            state.runtime.retire_task(&params.task_id);
             state.automation.update_tasks(|tasks| {
                 tasks.remove(&params.task_id);
             });
             if let Err(error) = state.automation.save_tasks().await {
                 state.automation.replace_snapshot(snapshot);
+                state.runtime.revive_task(&params.task_id);
                 return Err(catalog_write_error(error));
             }
             state.runtime.forget_task(&params.task_id);
+            state.history.retire_task(&params.task_id);
             drop(guard);
             // Do not hold the catalog lock across the directory deletion, but
             // avoid deleting a partition if the ID was recreated meanwhile.
@@ -1380,18 +1385,8 @@ fn tasks_using_service(state: &AppState, reference: &ServiceRef, key: &ServiceKe
 }
 
 fn service_refs(state: &AppState) -> BTreeSet<ServiceRef> {
-    let mut refs = BTreeSet::new();
-    for service in state.services_store.snapshot() {
-        refs.insert(ServiceRef::Key {
-            protocol: service.protocol,
-            transport: service.transport,
-            entry: service.entry,
-        });
-        if let Some(alias) = service.alias {
-            refs.insert(ServiceRef::Alias { alias });
-        }
-    }
-    refs
+    let services = state.services_store.snapshot();
+    crate::config::validate::service_references(&services).0
 }
 
 fn schedule_defaults(snapshot: &crate::automation::AutomationSnapshot) -> SchedulesFile {
@@ -1406,19 +1401,7 @@ fn schedule_context(
     state: &AppState,
     snapshot: &crate::automation::AutomationSnapshot,
 ) -> ScheduleContext {
-    ScheduleContext {
-        default_location: snapshot.location,
-        default_timezone: snapshot
-            .timezone
-            .as_deref()
-            .and_then(|timezone| timezone.parse().ok())
-            .or_else(|| {
-                state
-                    .system_timezone
-                    .as_deref()
-                    .and_then(|timezone| timezone.parse().ok())
-            }),
-    }
+    snapshot.schedule_context(state.system_timezone.as_deref())
 }
 
 fn unique_id<'a>(prefix: &str, name: &str, existing: impl Iterator<Item = &'a String>) -> String {
@@ -1514,26 +1497,11 @@ fn validate_state_definition(
     definition: &StateDefinition,
 ) -> Result<(), ApiError> {
     let services = state.services_store.snapshot();
-    let mut refs = BTreeSet::new();
-    let mut protocols = BTreeMap::new();
-    for service in services {
-        let key_ref = ServiceRef::Key {
-            protocol: service.protocol.clone(),
-            transport: service.transport.clone(),
-            entry: service.entry.clone(),
-        };
-        refs.insert(key_ref.clone());
-        protocols.insert(key_ref, service.protocol.clone());
-        if let Some(alias) = service.alias {
-            let alias_ref = ServiceRef::Alias { alias };
-            refs.insert(alias_ref.clone());
-            protocols.insert(alias_ref, service.protocol);
-        }
-    }
+    let (refs, protocols) = crate::config::validate::service_references(&services);
     validate_state(definition, &refs, &protocols).map_err(validation_error)
 }
 
-fn reconfigure_states(state: &AppState) {
+async fn reconfigure_states(state: &AppState) {
     let snapshot = state.automation.snapshot();
     let compiled = Arc::new(crate::states::CompiledStates::compile(
         &snapshot,
@@ -1545,7 +1513,10 @@ fn reconfigure_states(state: &AppState) {
         .values()
         .map(|definition| (definition.id.clone(), definition.history.clone()))
         .collect();
-    state.state_history.set_limits(limits);
+    let history = state.state_history.clone();
+    if let Err(error) = tokio::task::spawn_blocking(move || history.set_limits(limits)).await {
+        warn!(error = %error, "state history limits task failed");
+    }
 }
 
 fn validate_state_filters(

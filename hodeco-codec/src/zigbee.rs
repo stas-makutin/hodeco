@@ -157,6 +157,7 @@ pub fn field_offset(command_id: u16, field_name: &str) -> Option<usize> {
 }
 
 /// Byte offset of the ZCL payload field in a canonical EZSP frame.
+#[cfg(test)]
 pub fn message_contents_offset(command_id: u16) -> Option<usize> {
     current().field_offset_by_role(command_id, FieldRole::Payload)
 }

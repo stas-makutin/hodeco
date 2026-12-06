@@ -1,9 +1,9 @@
 //! Persistent per-state response records.
 
-use crate::history::HistoryError;
 use crate::history::format::SegmentKind;
 use crate::history::partition::Partition;
 use crate::history::wire::{read_i64, read_string, read_u8, read_u32, timestamp, write_string};
+use crate::history::{HistoryError, HistoryLoadReport};
 use crate::paging::{page_by_time, page_limit};
 use chrono::{DateTime, Utc};
 use hodeco_contract::api::payloads::{StateStoreTotal, StatesLogParams, StatesLogResult};
@@ -12,16 +12,22 @@ use hodeco_contract::domain::{
 };
 use hodeco_contract::utils::FileMode;
 use parking_lot::{Mutex, RwLock};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::Arc;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Default)]
-pub struct StateHistoryLoadReport {
-    pub loaded: usize,
-    pub corrupt: Vec<(PathBuf, String)>,
+/// Identifies one state runtime point: `(state, target, probe, device)`.
+pub type StateRecordKey = (String, String, String, String);
+
+fn state_record_key(record: &StateRecord) -> StateRecordKey {
+    (
+        record.state_id.clone(),
+        record.target_id.clone(),
+        record.probe_id.clone(),
+        record.device.clone(),
+    )
 }
 
 #[derive(Debug, Clone, Default)]
@@ -45,7 +51,8 @@ pub struct StateHistory {
     partitions: RwLock<BTreeMap<String, Arc<Partition>>>,
     meta: RwLock<BTreeMap<String, StateMeta>>,
     limits: RwLock<BTreeMap<String, StateHistoryConfig>>,
-    trim: Mutex<Option<StateTrim>>,
+    trim: Mutex<Vec<StateTrim>>,
+    closed: RwLock<bool>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -79,8 +86,8 @@ impl StateHistory {
         file_mode: Option<FileMode>,
         on_corrupt: hodeco_contract::config::CorruptPolicy,
         states: &BTreeMap<String, StateHistoryConfig>,
-    ) -> (Self, StateHistoryLoadReport) {
-        let mut report = StateHistoryLoadReport::default();
+    ) -> (Self, HistoryLoadReport) {
+        let mut report = HistoryLoadReport::default();
         let history = Self {
             root: root.clone(),
             segment_size: segment_size.max(1),
@@ -89,7 +96,8 @@ impl StateHistory {
             partitions: RwLock::new(BTreeMap::new()),
             meta: RwLock::new(BTreeMap::new()),
             limits: RwLock::new(states.clone()),
-            trim: Mutex::new(None),
+            trim: Mutex::new(Vec::new()),
+            closed: RwLock::new(false),
         };
         if let Err(error) = std::fs::create_dir_all(&root) {
             report.corrupt.push((root, error.to_string()));
@@ -154,9 +162,13 @@ impl StateHistory {
     }
 
     pub fn append(&self, record: &StateRecord) -> Result<(), HistoryError> {
-        // Keep the read guard for the write. `remove` takes the write lock
-        // first, so an in-flight record cannot recreate a removed state's
-        // partition after its directory was deleted.
+        // Keep both guards for the write. `remove` takes the limits write lock
+        // first, and shutdown takes the closed write lock first, so an in-flight
+        // record cannot recreate a removed partition or write after close.
+        let closed = self.closed.read();
+        if *closed {
+            return Ok(());
+        }
         let limits_guard = self.limits.read();
         let Some(limits) = limits_guard.get(&record.state_id).cloned() else {
             return Ok(());
@@ -178,7 +190,7 @@ impl StateHistory {
                     .oldest_retained_time()
                     .and_then(timestamp)
                     .unwrap_or_else(Utc::now);
-                *self.trim.lock() = Some(StateTrim {
+                self.trim.lock().push(StateTrim {
                     state_id: record.state_id.clone(),
                     before,
                     store_total: partition.rows(),
@@ -192,36 +204,95 @@ impl StateHistory {
         Ok(())
     }
 
-    pub async fn append_async(self: &Arc<Self>, record: StateRecord) -> Result<(), HistoryError> {
+    pub async fn append_many_async(
+        self: &Arc<Self>,
+        records: Vec<StateRecord>,
+    ) -> Result<(), HistoryError> {
         let history = self.clone();
-        tokio::task::spawn_blocking(move || history.append(&record))
-            .await
-            .map_err(|error| HistoryError::Task(error.to_string()))?
+        tokio::task::spawn_blocking(move || {
+            let mut first_error = None;
+            for record in &records {
+                if let Err(error) = history.append(record) {
+                    first_error.get_or_insert(error);
+                }
+            }
+            first_error.map_or(Ok(()), Err)
+        })
+        .await
+        .map_err(|error| HistoryError::Task(error.to_string()))?
     }
 
+    #[cfg(test)]
     pub fn latest_records(&self) -> Result<Vec<StateRecord>, HistoryError> {
-        let mut latest: BTreeMap<(String, String, String, String), StateRecord> = BTreeMap::new();
+        Ok(self.latest_records_inner(None)?.0)
+    }
+
+    /// Reconstructs the latest record for each expected point.
+    ///
+    /// Segments are append-ordered, so they are scanned newest-first. Once all
+    /// expected keys for a state are found, older segments for that state are
+    /// skipped. Records whose keys are not in `expected` are ignored.
+    pub fn latest_records_for(
+        &self,
+        expected: &BTreeSet<StateRecordKey>,
+    ) -> Result<Vec<StateRecord>, HistoryError> {
+        Ok(self.latest_records_inner(Some(expected))?.0)
+    }
+
+    fn latest_records_inner(
+        &self,
+        expected: Option<&BTreeSet<StateRecordKey>>,
+    ) -> Result<(Vec<StateRecord>, usize), HistoryError> {
+        let mut latest: BTreeMap<StateRecordKey, StateRecord> = BTreeMap::new();
+        let mut scanned_segments = 0;
+        let expected_by_state = expected.map(|expected| {
+            let mut by_state: BTreeMap<String, HashSet<StateRecordKey>> = BTreeMap::new();
+            for key in expected {
+                by_state
+                    .entry(key.0.clone())
+                    .or_default()
+                    .insert(key.clone());
+            }
+            by_state
+        });
         for (state_id, partition) in self.partitions.read().clone() {
-            for meta in partition.segment_metas() {
-                partition.for_each_record_in(&meta, None, None, |_, body| {
+            let mut remaining = match &expected_by_state {
+                Some(by_state) => {
+                    let Some(keys) = by_state.get(&state_id) else {
+                        continue;
+                    };
+                    Some(keys.clone())
+                }
+                None => None,
+            };
+            for meta in partition.segment_metas().iter().rev() {
+                scanned_segments += 1;
+                let mut seen_in_segment = HashSet::new();
+                partition.for_each_record_in(meta, None, None, |_, body| {
                     let record = decode_record(&state_id, body)?;
-                    let key = (
-                        record.state_id.clone(),
-                        record.target_id.clone(),
-                        record.probe_id.clone(),
-                        record.device.clone(),
-                    );
-                    let replace = latest
-                        .get(&key)
-                        .is_none_or(|current| record.time >= current.time);
-                    if replace {
-                        latest.insert(key, record);
+                    let key = state_record_key(&record);
+                    if let Some(remaining) = &mut remaining {
+                        if remaining.remove(&key) {
+                            // First match in the newest segment containing
+                            // this point.
+                            latest.insert(key.clone(), record);
+                            seen_in_segment.insert(key);
+                        } else if seen_in_segment.contains(&key) {
+                            // Keep the last record within the same segment.
+                            latest.insert(key, record);
+                        }
+                    } else if !latest.contains_key(&key) || seen_in_segment.contains(&key) {
+                        latest.insert(key.clone(), record);
+                        seen_in_segment.insert(key);
                     }
                     Ok(true)
                 })?;
+                if remaining.as_ref().is_some_and(|keys| keys.is_empty()) {
+                    break;
+                }
             }
         }
-        Ok(latest.into_values().collect())
+        Ok((latest.into_values().collect(), scanned_segments))
     }
 
     pub fn list(
@@ -282,8 +353,8 @@ impl StateHistory {
         })
     }
 
-    pub fn take_trim(&self) -> Option<StateTrim> {
-        self.trim.lock().take()
+    pub fn take_trims(&self) -> Vec<StateTrim> {
+        std::mem::take(&mut *self.trim.lock())
     }
 
     pub fn stats_for(&self, state_id: &str) -> (u64, u64) {
@@ -316,13 +387,17 @@ impl StateHistory {
     }
 
     pub fn flush(&self) -> Result<(), HistoryError> {
-        for partition in self.partitions.read().values() {
+        // Clone the partition handles so a slow fsync does not hold the map
+        // lock against a state that is creating its partition.
+        let partitions: Vec<Arc<Partition>> = self.partitions.read().values().cloned().collect();
+        for partition in partitions {
             partition.flush()?;
         }
         Ok(())
     }
 
     pub fn shutdown(&self) {
+        *self.closed.write() = true;
         if let Err(error) = self.flush() {
             crate::logging::warn!(error = %error, "unable to flush state history");
         }
@@ -552,6 +627,77 @@ mod tests {
         history.remove(&id).unwrap();
         let _ = std::fs::remove_dir_all(root);
         let _ = limits;
+    }
+
+    fn key(id: &str, device: &str) -> StateRecordKey {
+        (
+            id.to_string(),
+            "switches".to_string(),
+            "switch".to_string(),
+            device.to_string(),
+        )
+    }
+
+    #[test]
+    fn latest_for_scans_newest_first_and_stops_early() {
+        let root = std::env::temp_dir().join(format!("hodeco-states-{}", Uuid::new_v4()));
+        let id = format!("state-early-{}", Uuid::new_v4());
+        let (history, report) = StateHistory::open(
+            root.clone(),
+            1024,
+            None,
+            hodeco_contract::config::CorruptPolicy::Ignore,
+            &BTreeMap::from([(id.clone(), config(1000))]),
+        );
+        assert!(report.corrupt.is_empty());
+        let base = Utc::now();
+        history.append(&record(&id, base, "old")).unwrap();
+        for index in 0..50 {
+            history
+                .append(&record(&id, base + TimeDelta::seconds(index + 1), "new"))
+                .unwrap();
+        }
+        let total_segments = history
+            .partitions
+            .read()
+            .get(&id)
+            .unwrap()
+            .segment_metas()
+            .len();
+        assert!(total_segments > 1);
+
+        let expected = BTreeSet::from([key(&id, "new")]);
+        let (latest, scanned) = history.latest_records_inner(Some(&expected)).unwrap();
+        assert_eq!(latest.len(), 1);
+        assert_eq!(latest[0].device, "new");
+        assert_eq!(latest[0].time, base + TimeDelta::seconds(50));
+        assert_eq!(scanned, 1);
+        assert!(scanned < total_segments);
+
+        let expected = BTreeSet::from([key(&id, "old"), key(&id, "new")]);
+        let (latest, scanned) = history.latest_records_inner(Some(&expected)).unwrap();
+        assert_eq!(latest.len(), 2);
+        assert_eq!(scanned, total_segments);
+
+        let expected = BTreeSet::from([key("other", "5")]);
+        let (latest, scanned) = history.latest_records_inner(Some(&expected)).unwrap();
+        assert!(latest.is_empty());
+        assert_eq!(scanned, 0);
+
+        let (latest, scanned) = history.latest_records_inner(None).unwrap();
+        assert_eq!(latest.len(), 2);
+        assert_eq!(scanned, total_segments);
+        assert_eq!(
+            latest
+                .iter()
+                .find(|record| record.device == "new")
+                .unwrap()
+                .time,
+            base + TimeDelta::seconds(50)
+        );
+
+        history.remove(&id).unwrap();
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

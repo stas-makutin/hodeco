@@ -1,6 +1,6 @@
 use super::catalog::{SERVICE_PARAM_OPEN_ATTEMPTS_INTERVAL, SERVICE_PARAM_OUTGOING_MAX_TTL};
 use super::serial::{Port, PortOpener, SerialSettings};
-use super::{ServiceError, StatusEvent};
+use super::{Outgoing, ServiceError, StatusEvent, purge, write_with_timeout};
 use crate::logging::{debug, info, warn};
 use crate::messages::MessageRecorder;
 use hodeco_contract::domain::{
@@ -14,7 +14,6 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use uuid::Uuid;
 
 pub const FRAME_SOF: u8 = 0x01;
 pub const FRAME_ACK: u8 = 0x06;
@@ -64,6 +63,7 @@ pub fn data_request(body: &[u8]) -> Vec<u8> {
     data_frame(FRAME_REQUEST, body)
 }
 
+#[cfg(test)]
 pub fn data_response(body: &[u8]) -> Vec<u8> {
     data_frame(FRAME_RESPONSE, body)
 }
@@ -76,6 +76,7 @@ pub fn unpack_data_frame(frame: &[u8]) -> Option<&[u8]> {
     Some(&frame[2..frame.len() - 1])
 }
 
+#[cfg(test)]
 pub fn unpack_request(frame: &[u8]) -> Option<&[u8]> {
     if frame.len() <= 4 || frame[2] != FRAME_REQUEST {
         return None;
@@ -159,13 +160,6 @@ impl ZWaveSettings {
             write_timeout,
         }
     }
-}
-
-struct Outgoing {
-    id: Uuid,
-    payload: Vec<u8>,
-    ttl: Option<Duration>,
-    created: Instant,
 }
 
 pub struct ZWaveHandle {
@@ -263,9 +257,7 @@ impl ZWaveHandle {
     pub async fn stop(&self) {
         self.cancel.cancel();
         let join = self.join.lock().take();
-        if let Some(join) = join {
-            let _ = join.await;
-        }
+        super::stop_task(join).await;
     }
 }
 
@@ -603,35 +595,6 @@ async fn process_incoming(
     Ok(())
 }
 
-async fn write_cancellable(
-    writer: &mut (impl AsyncWrite + Unpin),
-    payload: &[u8],
-    cancel: &CancellationToken,
-) -> io::Result<()> {
-    tokio::select! {
-        _ = cancel.cancelled() => Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            "operation cancelled",
-        )),
-        result = writer.write_all(payload) => result,
-    }
-}
-
-async fn write_with_timeout(
-    writer: &mut (impl AsyncWrite + Unpin),
-    payload: &[u8],
-    cancel: &CancellationToken,
-    timeout: Option<Duration>,
-) -> io::Result<()> {
-    let write = write_cancellable(writer, payload, cancel);
-    match timeout {
-        Some(timeout) => tokio::time::timeout(timeout, write)
-            .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "serial write timed out"))?,
-        None => write.await,
-    }
-}
-
 async fn write_reply(
     writer: &mut (impl AsyncWrite + Unpin),
     recorder: &dyn MessageRecorder,
@@ -737,16 +700,10 @@ fn update_status(
     });
 }
 
-fn purge(receiver: &mut mpsc::Receiver<Outgoing>, recorder: &dyn MessageRecorder) {
-    while let Ok(outgoing) = receiver.try_recv() {
-        recorder.update_state(outgoing.id, MessageState::OutgoingRejected);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::messages::{MessageStore, StoreEvent};
+    use crate::messages::MessageStore;
     use crate::services::serial::Port;
     use crate::services::test_support::MockPortOpener;
     use proptest::prelude::*;
@@ -1074,16 +1031,10 @@ mod tests {
         wait_running(&handle).await;
 
         handle.send(data_request(&[1]), None).unwrap();
-        tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                match events.recv().await.unwrap() {
-                    StoreEvent::New { .. } | StoreEvent::StateChanged { .. } => break,
-                    StoreEvent::Dropped { .. } => {}
-                }
-            }
-        })
-        .await
-        .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), events.recv())
+            .await
+            .expect("store event was not emitted")
+            .expect("store event channel closed");
 
         handle.stop().await;
         cancel.cancel();

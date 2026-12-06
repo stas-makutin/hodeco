@@ -1,7 +1,7 @@
 use super::ConfigBundle;
 use super::loader::ConfigError;
 use crate::services::catalog;
-use hodeco_contract::config::{Config, ServicesFile};
+use hodeco_contract::config::{Config, ServiceConfig, ServicesFile};
 use hodeco_contract::domain::{
     ActionKind, CommandDefinition, DaySpec, MAX_ACTION_DELAY, NextCondition, ScheduleDefinition,
     ServiceRef, StateDefinition, TaskDefinition, TaskTrigger, validate_task_labels,
@@ -198,8 +198,7 @@ pub fn validate_bundle(bundle: &ConfigBundle) -> Result<(), ConfigError> {
         .iter()
         .map(|command| command.id.clone())
         .collect();
-    let service_keys = service_keys(&bundle.services);
-    let service_protocols = service_protocols(&bundle.services);
+    let (service_keys, service_protocols) = service_references(&bundle.services.services);
     check_unique(
         bundle.tasks.tasks.iter().map(|task| task.id.as_str()),
         "task",
@@ -307,25 +306,29 @@ fn validate_services(file: &ServicesFile, errors: &mut Vec<String>) {
     }
 }
 
-fn service_protocols(file: &ServicesFile) -> BTreeMap<ServiceRef, String> {
+/// Builds the key and alias references used by task and state validation.
+pub(crate) fn service_references(
+    services: &[ServiceConfig],
+) -> (BTreeSet<ServiceRef>, BTreeMap<ServiceRef, String>) {
+    let mut keys = BTreeSet::new();
     let mut protocols = BTreeMap::new();
-    for service in &file.services {
-        let key_ref = ServiceRef::Key {
+    for service in services {
+        let key = ServiceRef::Key {
             protocol: service.protocol.clone(),
             transport: service.transport.clone(),
             entry: service.entry.clone(),
         };
-        protocols.insert(key_ref, service.protocol.clone());
+        keys.insert(key.clone());
+        protocols.insert(key, service.protocol.clone());
         if let Some(alias) = &service.alias {
-            protocols.insert(
-                ServiceRef::Alias {
-                    alias: alias.clone(),
-                },
-                service.protocol.clone(),
-            );
+            let reference = ServiceRef::Alias {
+                alias: alias.clone(),
+            };
+            keys.insert(reference.clone());
+            protocols.insert(reference, service.protocol.clone());
         }
     }
-    protocols
+    (keys, protocols)
 }
 
 pub fn validate_state(
@@ -969,23 +972,6 @@ fn validate_command_at(command: &CommandDefinition, index: usize, errors: &mut V
             errors.push(format!("{prefix}.args[{arg_index}] contains a NUL byte"));
         }
     }
-}
-
-fn service_keys(file: &ServicesFile) -> BTreeSet<ServiceRef> {
-    let mut services = BTreeSet::new();
-    for service in &file.services {
-        services.insert(ServiceRef::Key {
-            protocol: service.protocol.clone(),
-            transport: service.transport.clone(),
-            entry: service.entry.clone(),
-        });
-        if let Some(alias) = &service.alias {
-            services.insert(ServiceRef::Alias {
-                alias: alias.clone(),
-            });
-        }
-    }
-    services
 }
 
 fn finish(errors: Vec<String>) -> Result<(), ConfigError> {

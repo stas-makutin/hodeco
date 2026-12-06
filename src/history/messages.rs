@@ -99,7 +99,6 @@ impl MessageHistory {
                     }
                 }
             }
-            StoreEvent::Dropped { .. } => {}
         }
         Ok(())
     }
@@ -220,7 +219,7 @@ impl MessageHistory {
             self.partition
                 .for_each_record_in(meta, from_nanos, until_nanos, |_, body| {
                     let (key, message) = decode_message(body)?;
-                    if seen.insert(message.id) && matches_filter(filter, &key, &message) {
+                    if seen.insert(message.id) && filter.matches(&key, &message) {
                         messages.push(message);
                     }
                     Ok(true)
@@ -255,7 +254,7 @@ impl MessageHistory {
         }
 
         for entry in pending.values() {
-            if seen.insert(entry.message.id) && matches_filter(filter, &entry.key, &entry.message) {
+            if seen.insert(entry.message.id) && filter.matches(&entry.key, &entry.message) {
                 messages.push(entry.message.clone());
             }
         }
@@ -273,7 +272,7 @@ impl MessageHistory {
                 continue;
             }
             hot_extra += 1;
-            if matches_filter(filter, key, message) {
+            if filter.matches(key, message) {
                 messages.push(message.clone());
             }
         }
@@ -291,10 +290,12 @@ impl MessageHistory {
         if let Some(entry) = self.pending.lock().get(&id) {
             return Ok(Some(entry.message.clone()));
         }
-        let mut found = None;
-        for meta in self.partition.segment_metas() {
+        // Segments are append-ordered. Scan newest-first so the common lookup
+        // for a recent message does not read the whole history.
+        for meta in self.partition.segment_metas().iter().rev() {
+            let mut found = None;
             self.partition
-                .for_each_record_in(&meta, None, None, |_, body| {
+                .for_each_record_in(meta, None, None, |_, body| {
                     let (_, message) = decode_message(body)?;
                     if message.id == id {
                         found = Some(message);
@@ -303,15 +304,11 @@ impl MessageHistory {
                     Ok(true)
                 })?;
             if found.is_some() {
-                break;
+                return Ok(found);
             }
         }
-        Ok(found)
+        Ok(None)
     }
-}
-
-fn matches_filter(filter: &MessageFilter, key: &ServiceKey, message: &Message) -> bool {
-    (filter.ids.is_empty() || filter.ids.contains(&message.id)) && filter.matches(key, message)
 }
 
 fn encode_message(key: &ServiceKey, message: &Message) -> Result<Vec<u8>, HistoryError> {

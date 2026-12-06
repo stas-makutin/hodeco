@@ -28,7 +28,6 @@ fn service_entry_length(service: &ServiceKey) -> u64 {
 pub enum StoreEvent {
     New { key: ServiceKey, message: Message },
     StateChanged { key: ServiceKey, message: Message },
-    Dropped { message_ids: Vec<Uuid> },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -45,6 +44,9 @@ pub struct MessageFilter {
 
 impl MessageFilter {
     pub(crate) fn matches(&self, key: &ServiceKey, message: &Message) -> bool {
+        if !self.ids.is_empty() && !self.ids.contains(&message.id) {
+            return false;
+        }
         if !self.states.is_empty() && !self.states.contains(&message.state) {
             return false;
         }
@@ -143,7 +145,6 @@ impl MessageStore {
         let mut inner = self.inner.write();
 
         let entry_length = message_entry_length(payload.len());
-        let mut dropped = Vec::new();
 
         loop {
             // Recompute the service overhead every time: evicting a message can
@@ -174,7 +175,6 @@ impl MessageStore {
             }
 
             inner.base_seq += 1;
-            dropped.push(front.message.id);
         }
 
         let time = inner.next_timestamp(Utc::now());
@@ -203,11 +203,6 @@ impl MessageStore {
 
         drop(inner);
 
-        if !dropped.is_empty() {
-            let _ = self.events.send(StoreEvent::Dropped {
-                message_ids: dropped,
-            });
-        }
         let _ = self.events.send(StoreEvent::New {
             key: service.clone(),
             message: message.clone(),
@@ -341,15 +336,14 @@ impl MessageStore {
         }
     }
 
-    /// Returns a consistent snapshot of the live entries and their byte count.
-    pub fn snapshot(&self) -> (Vec<(ServiceKey, Message)>, u64) {
-        let inner = self.inner.read();
-        let entries = inner
+    /// Returns a consistent snapshot of the live entries.
+    pub fn snapshot(&self) -> Vec<(ServiceKey, Message)> {
+        self.inner
+            .read()
             .entries
             .iter()
             .map(|entry| (entry.key.clone(), entry.message.clone()))
-            .collect();
-        (entries, inner.bytes)
+            .collect()
     }
 }
 
@@ -636,7 +630,8 @@ mod tests {
         // overhead again for the incoming message.
         store.register(&first, &payload, MessageState::Incoming);
 
-        let (entries, bytes) = store.snapshot();
+        let entries = store.snapshot();
+        let bytes = store.bytes();
         let mut expected = 0;
         let mut services = HashSet::new();
         for (key, message) in &entries {
@@ -667,7 +662,7 @@ mod tests {
     }
 
     #[test]
-    fn reports_evicted_messages() {
+    fn broadcasts_only_new_messages_when_evicting() {
         let store = MessageStore::new(MINIMUM_STORE_SIZE);
         let key = key("COM3");
         let mut events = store.subscribe();
@@ -676,18 +671,14 @@ mod tests {
         store.register(&key, &payload, MessageState::Incoming);
         store.register(&key, &payload, MessageState::Incoming);
 
-        let mut dropped = Vec::new();
         let mut new_count = 0;
         while let Ok(event) = events.try_recv() {
             match event {
-                StoreEvent::Dropped { message_ids } => {
-                    dropped.extend(message_ids);
-                }
                 StoreEvent::New { .. } => new_count += 1,
                 StoreEvent::StateChanged { .. } => {}
             }
         }
-        assert_eq!(dropped.len(), 1);
         assert_eq!(new_count, 2);
+        assert_eq!(store.len(), 1);
     }
 }

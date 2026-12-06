@@ -84,7 +84,7 @@ Windows:
 
 ```powershell
 Expand-Archive hodeco-<version>-windows-x86_64.zip -DestinationPath hodeco
-cd hodeco
+cd hodeco\hodeco-<version>-windows-x86_64
 .\hodeco.exe run
 ```
 

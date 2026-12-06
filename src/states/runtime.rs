@@ -36,6 +36,16 @@ impl PointKey {
             device: device.to_string(),
         }
     }
+
+    /// Tuple form used by state-history lookups.
+    pub fn record_key(&self) -> (String, String, String, String) {
+        (
+            self.state_id.clone(),
+            self.target_id.clone(),
+            self.probe_id.clone(),
+            self.device.clone(),
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -707,20 +717,8 @@ impl StateRuntime {
                 last_error: runtime.and_then(|state| state.last_error.clone()),
             });
         }
-        points.sort_by(|left, right| {
-            (
-                &left.state_id,
-                &left.target_id,
-                &left.probe_id,
-                &left.device,
-            )
-                .cmp(&(
-                    &right.state_id,
-                    &right.target_id,
-                    &right.probe_id,
-                    &right.device,
-                ))
-        });
+        // `compiled.points` is a BTreeMap keyed by the same fields, so the
+        // result is already sorted.
         points
     }
 
@@ -752,13 +750,6 @@ impl StateRuntime {
                 last_poll_reason: runtime.and_then(|state| state.last_poll_reason),
             });
         }
-        points.sort_by(|left, right| {
-            (&left.target_id, &left.probe_id, &left.device).cmp(&(
-                &right.target_id,
-                &right.probe_id,
-                &right.device,
-            ))
-        });
         StateDetail {
             state: state_info_for(&compiled, &inner, state),
             points,

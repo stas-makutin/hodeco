@@ -14,11 +14,18 @@ pub mod tasks;
 mod wire;
 
 pub use messages::MessageHistory;
-pub use states::{StateHistory, StateRecordFilter};
-pub use tasks::{HistoryLoadReport, TaskHistory};
+pub use states::{StateHistory, StateRecordFilter, StateRecordKey};
+pub use tasks::TaskHistory;
 
 use hodeco_contract::utils::FileMode;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Partitions opened at startup and any segments that could not be read.
+#[derive(Debug, Default, Clone)]
+pub struct HistoryLoadReport {
+    pub loaded: usize,
+    pub corrupt: Vec<(PathBuf, String)>,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum HistoryError {

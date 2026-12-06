@@ -120,6 +120,9 @@ hodeco-ui.js.gz
 hodeco-ui_bg.wasm
 hodeco-ui_bg.wasm.br
 hodeco-ui_bg.wasm.gz
+zwave.json
+zigbee.json
+entities.json
 ```
 
 `.gz` sidecars are generated with the native gzip implementation. `.br`
@@ -259,7 +262,7 @@ retained history plus pending outgoing messages; the UI sends protocol-neutral
 
 The Send message builder selects a service first; its protocol determines the
 editor. Every protocol gets a universal `Raw message` operation. Z-Wave adds
-`Raw Serial API frame` and `ZW_SendData (broadcast)` from `hodeco-codec`, plus
+`Raw Serial API frame` and `ZW_SEND_DATA (broadcast)` from `hodeco-codec`, plus
 the command catalog from `zwave.json`. Command classes and their commands are
 JSON-driven. The command-class picker is filterable; the command picker is a
 normal dropdown.
@@ -273,8 +276,9 @@ normal dropdown.
 - Each serial command's `builder` field selects its editor. Fielded commands
   render typed controls for nodes, numbers, enums, flags, booleans, and hex
   data; lengths and counts are computed automatically.
-- `ZW_SendData` and `ZW_SendDataMulti` read TX options from the serial command's
-  `txOptions` values (`ACK`, `LOW_POWER`, `AUTO_ROUTE`, `NO_ROUTE`, `EXPLORE`);
+- `ZW_SEND_DATA` and `ZW_SEND_DATA_MULTI` read TX options from the serial
+  command's `txOptions` values (`ACK`, `LOW_POWER`, `AUTO_ROUTE`, `NO_ROUTE`,
+  `EXPLORE`);
   ACK and `AUTO_ROUTE` are selected by default.
 - The per-send TTL uses an **Override TTL** checkbox with the same
   integer-and-unit editor as service parameters; unchecked inherits the
@@ -315,22 +319,22 @@ can also be restored from a decoded frame.
 Configuration and service parameters are editable. `config.update` validates
 and atomically writes the core config, persists only, and never restarts the
 gateway automatically. Restart-scoped config sections are reported until the
-gateway is restarted. Services, tasks, schedules, and commands are managed
-separately: their RPC methods apply immediately and write the relevant catalog
-file without a restart. `services.params` stores explicit overrides and restarts
-only the affected service.
+gateway is restarted. Services, tasks, schedules, commands, and states are
+managed separately: their RPC methods apply immediately and write the relevant
+catalog file without a restart. `services.params` stores explicit overrides and
+restarts only the affected service.
+
+Codec data is bundled and can be overridden at runtime: `zwave.json`,
+`zigbee.json`, and `entities.json` are read next to the native executable or web
+bundle when present. Invalid files fall back to the embedded copies. Linux
+packages treat the installed `site/entities.json` as a conffile, so device-label
+edits survive upgrades; `zwave.json` and `zigbee.json` remain package data.
 
 Deferred:
 
 - Global `protocolDefaults` / `transportDefaults` config sections. The
   definition-time `ParamDef` defaults remain compiled in; service `params` are
   overrides.
-- Codec data is bundled, with optional runtime overrides: `zwave.json`,
-  `zigbee.json`, and `entities.json` are read next to the native executable or
-  web bundle when present. Invalid files fall back to the embedded copies.
-  Linux packages treat the installed `site/entities.json` as a conffile, so
-  device-label edits survive upgrades; `zwave.json` and `zigbee.json` remain
-  package data.
 
 ## Tests and gallery
 

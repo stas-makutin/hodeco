@@ -733,12 +733,6 @@ pub fn loading_state(ui: &mut Ui, theme: UiTheme, text: &str) {
     ui.add_space(24.0);
 }
 
-pub fn labeled_value(ui: &mut Ui, theme: UiTheme, label: &str, value: &str) {
-    let palette = palette(theme);
-    ui.label(RichText::new(label).size(13.5).color(palette.muted));
-    ui.label(RichText::new(value).size(14.0));
-}
-
 /// Muted form label used by the configuration and automation editors.
 pub fn field_label_text(theme: UiTheme, label: &str) -> RichText {
     RichText::new(label).size(13.5).color(palette(theme).muted)

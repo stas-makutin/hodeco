@@ -5,27 +5,36 @@ use crate::logging::warn;
 use crate::messages::StoreEvent;
 use hodeco_contract::domain::MessageState;
 
-pub async fn handle_store_event(state: &AppState, event: &StoreEvent) {
-    let records = match event {
-        StoreEvent::New { key, message } if message.state == MessageState::Incoming => {
-            state.state_runtime.observe_incoming(key, message)
+pub async fn handle_store_events(state: &AppState, events: &[StoreEvent]) {
+    let mut records = Vec::new();
+    for event in events {
+        match event {
+            StoreEvent::New { key, message } if message.state == MessageState::Incoming => {
+                records.extend(state.state_runtime.observe_incoming(key, message));
+            }
+            StoreEvent::StateChanged { key, message }
+                if message.state == MessageState::Outgoing =>
+            {
+                records.extend(state.state_runtime.observe_outgoing(key, message));
+            }
+            _ => {}
         }
-        StoreEvent::StateChanged { key, message } if message.state == MessageState::Outgoing => {
-            state.state_runtime.observe_outgoing(key, message)
-        }
-        _ => return,
-    };
+    }
+    if records.is_empty() {
+        return;
+    }
+
+    if let Err(error) = state.state_history.append_many_async(records.clone()).await {
+        warn!(error = %error, "unable to append state history");
+    }
+    for trim in state.state_history.take_trims() {
+        let _ = state.events.send(crate::events::Event::StateTrimmed {
+            state_id: trim.state_id,
+            before: trim.before,
+            store_total: trim.store_total,
+        });
+    }
     for record in records {
-        if let Err(error) = state.state_history.append_async(record.clone()).await {
-            warn!(error = %error, "unable to append state history");
-        }
-        if let Some(trim) = state.state_history.take_trim() {
-            let _ = state.events.send(crate::events::Event::StateTrimmed {
-                state_id: trim.state_id,
-                before: trim.before,
-                store_total: trim.store_total,
-            });
-        }
         let _ = state
             .events
             .send(crate::events::Event::StateRecordNew(record));

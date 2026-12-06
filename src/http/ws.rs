@@ -9,8 +9,8 @@ use futures_util::StreamExt;
 use futures_util::stream::SplitSink;
 use futures_util::stream::SplitStream;
 use hodeco_contract::api::notifications::{
-    DiscoveryNotification, MessageDroppedNotification, MessageNotification,
-    ServiceStateChangedNotification, StateRecordNotification, StateTrimmedNotification,
+    DiscoveryNotification, MessageNotification, ServiceStateChangedNotification,
+    StateRecordNotification, StateTrimmedNotification,
 };
 use hodeco_contract::api::{ApiError, ErrorCode, Notification, Response};
 use std::sync::Arc;
@@ -34,23 +34,33 @@ pub async fn handle(socket: WebSocket, state: AppState) {
     let last_pong = Arc::new(AtomicU64::new(now_millis()));
     let cancel = CancellationToken::new();
 
-    let mut writer = tokio::spawn(writer_loop(
+    let mut writer = AbortOnDrop(tokio::spawn(writer_loop(
         sink,
         outgoing_rx,
         close_rx,
         last_pong.clone(),
         cancel.clone(),
-    ));
+    )));
 
     read_loop(stream, &state, &outgoing, &close_tx, &last_pong, &cancel).await;
     drop(outgoing);
 
-    if tokio::time::timeout(WRITER_SHUTDOWN_TIMEOUT, &mut writer)
+    if tokio::time::timeout(WRITER_SHUTDOWN_TIMEOUT, &mut writer.0)
         .await
         .is_err()
     {
         warn!("websocket writer shutdown timed out");
-        writer.abort();
+        writer.0.abort();
+    }
+}
+
+/// Aborts the writer if the connection task is cancelled before the normal
+/// shutdown path completes.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -306,9 +316,6 @@ fn notification(event: Event) -> Notification {
             Notification::DiscoveryFinished(DiscoveryNotification { discovery })
         }
         Event::MessageNew(message) => Notification::MessageNew(MessageNotification { message }),
-        Event::MessageDropped { message_ids } => {
-            Notification::MessageDropped(MessageDroppedNotification { message_ids })
-        }
         Event::MessageTrimmed {
             before,
             store_total,

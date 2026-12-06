@@ -68,7 +68,7 @@ target is a crate or module path prefix such as `hodeco` or
 ```text
 RUST_LOG=debug                # everything at debug or above
 RUST_LOG=warn,hodeco=debug    # warn globally, more detail from hodeco
-RUST_LOG=off,hodeco::ws=debug # debug only the WebSocket module
+RUST_LOG=off,hodeco::http::ws=debug # debug only the WebSocket module
 ```
 
 When several directives match a module, the last one wins; `off` disables a

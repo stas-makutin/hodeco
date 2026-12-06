@@ -4,6 +4,38 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The JSON-RPC protocol version is listed
 separately because it can stay compatible across releases.
 
+## 0.5.1 - 2026-12-06
+
+Patch release focused on startup and history performance, shutdown safety, and
+documentation accuracy. The JSON-RPC protocol stays `1.0`; there are no request
+or response changes.
+
+### Fixed
+
+- **Solar event times.** Sunrise, sunset, dawn, dusk, and solar noon now use the
+  correct day number in the solar calculation, so events no longer shift by
+  about 12 hours.
+- **Startup with large state logs.** The gateway restores latest values only for
+  state points that are still configured and stops scanning a state once those
+  points are found, so a large or partly obsolete log no longer delays startup.
+- **Recent history lookups.** `messages.get` and `tasks.getRun` scan the newest
+  segments first and decode only the matching record, so details open quickly
+  even when the history is large.
+- **Soft-restart history safety.** Task and state history reject late writes from
+  abandoned runs after shutdown, runs that ignore the drain timeout are aborted,
+  and message history is flushed even when the gateway task exits early, so
+  files reopened by the next runtime cannot be written by the old one.
+
+### Changed
+
+- **Quieter message events.** The unused internal message-drop event path is
+  gone. The public `events.messageDropped` notification stays defined for older
+  clients, but the gateway does not emit it.
+
+### Protocol
+
+- No changes. The protocol version stays `1.0`.
+
 ## 0.5.0 - 2026-12-05
 
 Release focused on background device state collection. The JSON-RPC protocol
@@ -247,7 +279,7 @@ configuration and task schemas change.
 - `events.messageTrimmed` is added with `{ before, storeTotal }`. `messages.list`
   `storeTotal` counts retained history rows plus pending outgoing messages and
   live-store rows that are not written to history yet.
-- `messages.dropped` remains part of the protocol but is no longer sent when the
+- `events.messageDropped` remains part of the protocol but is not sent when the
   in-memory hot store evicts a message.
 
 ## 0.3.4 - 2026-11-28
