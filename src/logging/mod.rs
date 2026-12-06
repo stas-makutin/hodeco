@@ -20,8 +20,35 @@ pub enum ServiceLogLevel {
 
 pub type ServiceLogger = fn(ServiceLogLevel, &str);
 
-/// Operational log level used by the `info!` / `warn!` / `error!` / `debug!` /
-/// `trace!` macros. Ordered so `level <= limit` means the level is enabled.
+impl ServiceLogLevel {
+    /// Console prefix character and whether the line belongs on stderr.
+    fn console_parts(self) -> (char, bool) {
+        match self {
+            Self::Error => ('E', true),
+            Self::Warn => ('W', true),
+            Self::Info => ('I', false),
+            Self::Debug => ('D', false),
+        }
+    }
+}
+
+/// Writes one service log line as `timestamp level message`, errors and
+/// warnings to stderr. Used by `hodeco run` and by the systemd service before
+/// the file-based logger exists.
+pub fn console_logger(level: ServiceLogLevel, message: &str) {
+    let (level, use_stderr) = level.console_parts();
+    let line = format!("{} {} {}", crate::utils::timestamp(), level, message);
+    if use_stderr {
+        eprintln!("{line}");
+    } else {
+        println!("{line}");
+    }
+}
+
+/// Operational log level used by the `info!` / `warn!` / `error!` / `debug!`
+/// macros. Ordered so `level <= limit` means the level is enabled. `Trace` is
+/// accepted by the `RUST_LOG` filter for compatibility, although nothing
+/// currently emits trace records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum Level {
@@ -304,9 +331,9 @@ fn run_writer(mut writer: rotation::RotatingWriter, receiver: Receiver<LogComman
     let _ = std::io::Write::flush(&mut writer);
 }
 
-// Make the macros available as `crate::logging::{debug, error, info, trace,
-// warn}` in every backend module.
-pub use crate::{debug, error, info, trace, warn};
+// Make the macros available as `crate::logging::{debug, error, info, warn}`
+// in every backend module.
+pub use crate::{debug, error, info, warn};
 
 #[cfg(test)]
 mod tests {

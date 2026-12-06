@@ -9,6 +9,7 @@
 
 - [Tasks](Tasks)
 - [Schedules](Schedules)
+- [States](States)
 - [Persistence](Persistence)
 - [Logging](Logging)
 

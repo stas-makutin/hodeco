@@ -20,7 +20,7 @@ configured or how you talk to it.
 
 | Term | What it means |
 | --- | --- |
-| **Gateway** | The running `hodeco` process. It owns the configuration, the serial connections, the HTTP/WebSocket server, the message store, logging, and automation. |
+| **Gateway** | The running `hodeco` process. It owns the configuration, the serial connections, the HTTP/WebSocket server, the message store, state collectors, logging, and automation. |
 | **Service** | One controller connection. A service has an `alias` (a short name such as `ZW`), a `protocol` (`zwave` or `zigbee`), a `transport` (`serial` today), an `entry` (the serial port), and protocol parameters. |
 | **Controller** | The physical stick or adapter behind a service. |
 | **Device or node** | A home device that the controller can reach. Z-Wave calls them nodes; ZigBee also uses nodes, with endpoints on top. |
@@ -32,7 +32,7 @@ configured or how you talk to it.
 | **Trigger** | What starts a task run: a schedule, an incoming message, an HTTP hook, or a manual/API call. |
 | **Action** | One step inside a run: run a command, send a message, wait, or enable/disable another task. |
 | **Run** | One execution of a task, with an outcome, action results, and optional history. |
-| **Catalog** | In this documentation, usually one of the YAML files (`services.yaml`, `tasks.yaml`, `schedules.yaml`, `commands.yaml`). The codec JSON files are called **codec data files** instead. |
+| **Catalog** | In this documentation, usually one of the YAML files (`services.yaml`, `tasks.yaml`, `schedules.yaml`, `commands.yaml`, `states.yaml`). The codec JSON files are called **codec data files** instead. |
 
 ## A message's journey
 
@@ -56,14 +56,15 @@ controller writes it to the serial port.
 
 ## Where things live
 
-The five YAML files are siblings by default. The core file points at the other
-four, so you can move them if you keep the paths in sync.
+The six YAML files are siblings by default. The core file points at the other
+five, so you can move them if you keep the paths in sync.
 
 | File | What you put there |
 | --- | --- |
-| `config.yaml` | Core settings: server bind and port, logging, message history, file locations, task-engine limits. |
+| `config.yaml` | Core settings: server bind and port, logging, message/task/state history, file locations, task-engine and state-engine limits. |
 | `services.yaml` | One entry per controller. This is where the serial port and protocol parameters live. |
 | `commands.yaml` | External executables that tasks can run. |
+| `states.yaml` | Background state collectors and their target groups, probes, and logs. |
 | `schedules.yaml` | Shared location/timezone defaults and reusable recurrence definitions. |
 | `tasks.yaml` | Triggers, actions, limits, and next rules for your automation. |
 
@@ -74,10 +75,11 @@ At runtime hodeco also writes:
 | `hodeco.log` | The operational log: startup, configuration, HTTP, serial, and errors. |
 | `messages/` | Segmented message history (`.hseg` files). |
 | `tasks/` | Per-task run history partitions, only for tasks that enable it. |
+| `states/` | Per-state collector record partitions. |
 | `site/` | The compiled web UI served by the gateway. |
 
 See [Configuration](Configuration) for the platform defaults and full reference,
-and [Persistence](Persistence) for the difference between the two histories.
+and [Persistence](Persistence) for how message, task, and state history differ.
 
 ## What do you want to do?
 
@@ -107,12 +109,13 @@ and [Persistence](Persistence) for the difference between the two histories.
   operation and belongs to the codec data files.
 - **A schedule is not a task.** The schedule answers *when*; the task decides
   *what* happens and owns the triggers, actions, and history.
-- **History has two meanings.** Message history is the frame log. Task history
-  is the opt-in record of automation runs.
+- **History has three meanings.** Message history is the frame log. Task
+  history is the opt-in record of automation runs. State history is the opt-in
+  record of values collected for a state collector.
 
 ## Related pages
 
 - [Getting Started](Getting-Started) — install, run, and connect a controller.
-- [Configuration](Configuration) — the five files and their fields.
+- [Configuration](Configuration) — the six files and their fields.
 - [Tasks](Tasks) and [Schedules](Schedules) — automation from the ground up.
 - [HTTP API](HTTP-API) and [WebSocket](WebSocket) — build your own client.

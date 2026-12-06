@@ -8,9 +8,25 @@ pub mod zigbee;
 pub mod zwave;
 
 use hodeco_contract::domain::{ParamError, ServiceKey, ServiceStatus};
+use tokio::sync::{broadcast, watch};
 
 /// Status event shared by all protocol service handles.
 pub type StatusEvent = (ServiceKey, ServiceStatus);
+
+/// Forwards a service `watch` status stream onto the registry status broadcast,
+/// seeding the subscriber with the current value first.
+pub(crate) fn forward_status(
+    key: ServiceKey,
+    mut status: watch::Receiver<ServiceStatus>,
+    events: broadcast::Sender<StatusEvent>,
+) {
+    tokio::spawn(async move {
+        let _ = events.send((key.clone(), status.borrow().clone()));
+        while status.changed().await.is_ok() {
+            let _ = events.send((key.clone(), status.borrow().clone()));
+        }
+    });
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceError {

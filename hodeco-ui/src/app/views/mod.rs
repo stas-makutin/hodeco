@@ -15,6 +15,7 @@ pub(crate) mod runs;
 pub(crate) mod schedules;
 pub(crate) mod server;
 pub(crate) mod services;
+pub(crate) mod states;
 pub(crate) mod task_history;
 pub(crate) mod tasks;
 
@@ -57,6 +58,28 @@ impl App {
             super::TasksTab::Schedules => schedules::ui(self, ui),
             super::TasksTab::Commands => commands::ui(self, ui),
             super::TasksTab::Runs => runs::ui(self, ui),
+        }
+    }
+
+    pub(super) fn ui_states_area(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            for tab in super::StatesTab::ALL {
+                if ui
+                    .add(egui::Button::selectable(
+                        self.states_tab == tab,
+                        tab.label(),
+                    ))
+                    .clicked()
+                {
+                    self.request_states_tab(tab);
+                }
+            }
+        });
+        ui.separator();
+        match self.states_tab {
+            super::StatesTab::Collectors => states::ui_collectors(self, ui),
+            super::StatesTab::Latest => states::ui_latest(self, ui),
+            super::StatesTab::Log => states::ui_log(self, ui),
         }
     }
 

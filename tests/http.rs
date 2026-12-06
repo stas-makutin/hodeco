@@ -14,12 +14,13 @@ use hodeco::automation::runtime::TaskRuntime;
 use hodeco::automation::store::{AutomationSnapshot, AutomationStore};
 use hodeco::config::{CatalogPaths, ConfigStore, ServicesStore};
 use hodeco::events::{self, Event};
-use hodeco::history::{MessageHistory, TaskHistory};
+use hodeco::history::{MessageHistory, StateHistory, TaskHistory};
 use hodeco::http;
 use hodeco::messages::{MessageStore, StoreEvent};
 use hodeco::services::ServiceError;
 use hodeco::services::discovery::{DiscoveryBackend, DiscoveryRegistry};
 use hodeco::services::registry::ServiceRegistry;
+use hodeco::states::{CompiledStates, StateRuntime};
 use hodeco_contract::config::{Config, ServicesFile};
 use hodeco_contract::domain::{DiscoveryEntry, Message, MessageState, ParamValues, ServiceKey};
 use hodeco_contract::utils::{Base64Bytes, HumanDuration};
@@ -82,19 +83,22 @@ fn app_with_state_in(
     let config = config_store.snapshot();
     let ws_limit = config.http_server.max_connections.max(1) as usize;
     let services_store = Arc::new(ServicesStore::new(services_path, Vec::new()));
+    let automation_snapshot = AutomationSnapshot {
+        tasks: Default::default(),
+        schedules: Default::default(),
+        commands: Default::default(),
+        states: Default::default(),
+        location: None,
+        timezone: None,
+    };
     let automation = Arc::new(AutomationStore::new(
-        AutomationSnapshot {
-            tasks: Default::default(),
-            schedules: Default::default(),
-            commands: Default::default(),
-            location: None,
-            timezone: None,
-        },
+        automation_snapshot.clone(),
         CatalogPaths {
             services: catalog_dir.join("services.yaml"),
             tasks: catalog_dir.join("tasks.yaml"),
             schedules: catalog_dir.join("schedules.yaml"),
             commands: catalog_dir.join("commands.yaml"),
+            states: catalog_dir.join("states.yaml"),
         },
     ));
     let history_dir = catalog_dir.join("task-history");
@@ -110,6 +114,21 @@ fn app_with_state_in(
         &Default::default(),
     );
     let history = Arc::new(history);
+    let state_history_dir = catalog_dir.join("state-history");
+    let (state_history, _) = StateHistory::open(
+        state_history_dir,
+        config.history.states.segment_size.as_bytes(),
+        None,
+        config.history.on_corrupt,
+        &Default::default(),
+    );
+    let state_history = Arc::new(state_history);
+    let compiled_states = Arc::new(CompiledStates::compile(&automation_snapshot, &registry));
+    let state_runtime = Arc::new(StateRuntime::new(
+        config.state_engine.clone(),
+        compiled_states,
+        Vec::new(),
+    ));
     let run_feed = Arc::new(hodeco::automation::feed::RunFeed::new(
         &config.task_engine.run_feed,
     ));
@@ -122,6 +141,8 @@ fn app_with_state_in(
         runtime,
         history,
         message_history,
+        state_history,
+        state_runtime,
         run_feed,
         registry,
         discovery,
@@ -201,6 +222,42 @@ async fn health_reports_ok() {
     let (status, _headers, body) = send(&state, request).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body_json(&body), json!({"status": "ok"}));
+}
+
+#[tokio::test]
+async fn state_collectors_crud_and_empty_views() {
+    let (state, _cancel) = app(Config::default());
+    let result = rpc_json(&state, "states.list", json!({})).await;
+    assert_eq!(result["states"], json!([]));
+
+    let added = rpc_json(
+        &state,
+        "states.add",
+        json!({
+            "state": {
+                "id": "dashboard",
+                "name": "Dashboard",
+                "enabled": true,
+                "targets": []
+            }
+        }),
+    )
+    .await;
+    assert_eq!(added["state"]["state"]["id"], "dashboard");
+    assert_eq!(added["state"]["pointCount"], 0);
+
+    let listed = rpc_json(&state, "states.list", json!({})).await;
+    assert_eq!(listed["states"][0]["state"]["name"], "Dashboard");
+
+    let latest = rpc_json(&state, "states.latest", json!({"stateIds": ["dashboard"]})).await;
+    assert_eq!(latest["points"], json!([]));
+
+    let log = rpc_json(&state, "states.log", json!({"stateIds": ["dashboard"]})).await;
+    assert_eq!(log["records"], json!([]));
+
+    rpc_json(&state, "states.remove", json!({"stateId": "dashboard"})).await;
+    let listed = rpc_json(&state, "states.list", json!({})).await;
+    assert_eq!(listed["states"], json!([]));
 }
 
 #[tokio::test]

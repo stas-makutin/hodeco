@@ -38,14 +38,6 @@ macro_rules! debug {
     };
 }
 
-/// Queues a TRACE-level record.
-#[macro_export]
-macro_rules! trace {
-    ($($args:tt)+) => {
-        $crate::__hodeco_log!($crate::logging::Level::Trace, $($args)+)
-    };
-}
-
 /// Parses the `field = %value, "message"` call shape into a single
 /// [`crate::logging::emit`] call. Fields accumulate from left to right as
 /// [`crate::logging::field`] elements; the trailing literal is the message.

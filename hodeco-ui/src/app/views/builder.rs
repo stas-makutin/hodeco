@@ -668,7 +668,7 @@ fn computed_target_names(layout: &[LayoutField]) -> BTreeSet<String> {
 
 /// Decodes typed command fields from a command-class payload. Returns `None`
 /// when the bytes are not an exact fit so callers can fall back to raw bytes.
-fn decode_fields(
+pub(crate) fn decode_fields(
     layout: &[LayoutField],
     data: &[u8],
 ) -> Option<BTreeMap<String, SerialFieldState>> {
@@ -980,6 +980,28 @@ fn zcl_layout(command: &zigbee_codec::ZclCommandDef, to_client: bool) -> &[Layou
 }
 
 impl BuilderDialog {
+    fn carry_node_between_operations(&mut self, previous: BuilderOperation) {
+        if !self.operation.needs_nodes() {
+            return;
+        }
+        match (previous.kind(), self.operation.kind()) {
+            (OperationKind::SendData, OperationKind::SendDataMulti) => {
+                let node = self.node.trim();
+                if !node.is_empty() {
+                    self.nodes = node.to_string();
+                }
+            }
+            (OperationKind::SendDataMulti, OperationKind::SendData) => {
+                if let Ok(nodes) = parse_nodes(&self.nodes)
+                    && let Some(node) = nodes.first()
+                {
+                    self.node = node.to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn reset_serial_fields(&mut self, command_id: u8) {
         self.serial_fields.clear();
         self.serial_params.clear();
@@ -2033,7 +2055,57 @@ fn show_zcl_composer(
     }
 }
 
-fn show_fields_grid(
+pub(crate) fn matchable_fields(layout: &[LayoutField], hidden: &[&str]) -> Vec<String> {
+    let editable_combined_sources: BTreeSet<&str> = layout
+        .iter()
+        .flat_map(LayoutField::fields)
+        .filter(|field| field.allow_custom && !field.combine.is_empty())
+        .flat_map(|field| field.combine.iter().map(|source| source.field.as_str()))
+        .collect();
+    layout
+        .iter()
+        .flat_map(LayoutField::fields)
+        .filter(|field| {
+            !hidden.contains(&field.name.as_str())
+                && (field.combine.is_empty() || field.allow_custom)
+                && !editable_combined_sources.contains(field.name.as_str())
+        })
+        .map(|field| field.name.clone())
+        .collect()
+}
+
+/// Reconstructs the visible field selection represented by a byte mask.
+pub(crate) fn selected_match_fields(
+    layout: &[LayoutField],
+    mask: &[u8],
+    params_len: usize,
+) -> BTreeSet<String> {
+    let mut selected = BTreeSet::new();
+    if mask.is_empty() {
+        return selected;
+    }
+    for name in matchable_fields(layout, &[]) {
+        let field_mask = hodeco_codec::filter::command_match_mask(
+            layout,
+            &BTreeSet::from([name.clone()]),
+            params_len,
+        );
+        if field_mask.is_empty() || field_mask.len() > mask.len() {
+            continue;
+        }
+        if field_mask
+            .iter()
+            .zip(mask)
+            .all(|(field, mask)| mask & field == *field)
+        {
+            selected.insert(name);
+        }
+    }
+    selected
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn show_match_fields_grid(
     ui: &mut Ui,
     muted: egui::Color32,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
@@ -2041,6 +2113,51 @@ fn show_fields_grid(
     states: &mut BTreeMap<String, SerialFieldState>,
     hidden: &[&str],
     known_nodes: &[(u8, String)],
+    selected: &mut BTreeSet<String>,
+) {
+    show_fields_grid_inner(
+        ui,
+        muted,
+        id_salt,
+        layout,
+        states,
+        hidden,
+        known_nodes,
+        Some(selected),
+    );
+}
+
+pub(crate) fn show_fields_grid(
+    ui: &mut Ui,
+    muted: egui::Color32,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    layout: &[LayoutField],
+    states: &mut BTreeMap<String, SerialFieldState>,
+    hidden: &[&str],
+    known_nodes: &[(u8, String)],
+) {
+    show_fields_grid_inner(
+        ui,
+        muted,
+        id_salt,
+        layout,
+        states,
+        hidden,
+        known_nodes,
+        None,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_fields_grid_inner(
+    ui: &mut Ui,
+    muted: egui::Color32,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    layout: &[LayoutField],
+    states: &mut BTreeMap<String, SerialFieldState>,
+    hidden: &[&str],
+    known_nodes: &[(u8, String)],
+    mut selected: Option<&mut BTreeSet<String>>,
 ) {
     let field_map = layout_field_map(layout);
     let editable_combined_sources: BTreeSet<&str> = layout
@@ -2052,8 +2169,9 @@ fn show_fields_grid(
     let context = field_context(layout, states);
     let computed = computed_values(layout, states);
     let id_prefix = format!("{id_salt:?}");
+    let columns = if selected.is_some() { 3 } else { 2 };
     egui::Grid::new(id_salt)
-        .num_columns(2)
+        .num_columns(columns)
         .spacing([14.0, 6.0])
         .show(ui, |ui| {
             for field in layout.iter().flat_map(LayoutField::fields).filter(|field| {
@@ -2061,6 +2179,20 @@ fn show_fields_grid(
                     && (field.combine.is_empty() || field.allow_custom)
                     && !editable_combined_sources.contains(field.name.as_str())
             }) {
+                if let Some(selected) = selected.as_deref_mut() {
+                    let mut checked = selected.contains(&field.name);
+                    if ui
+                        .checkbox(&mut checked, "")
+                        .on_hover_text("Include this field in the update match")
+                        .changed()
+                    {
+                        if checked {
+                            selected.insert(field.name.clone());
+                        } else {
+                            selected.remove(&field.name);
+                        }
+                    }
+                }
                 let optional = if field.required { "" } else { " (optional)" };
                 let response = ui.label(format!(
                     "{}{}{optional}",
@@ -2396,7 +2528,7 @@ fn computed_values(
     computed
 }
 
-fn encode_fields(
+pub(crate) fn encode_fields(
     layout: &[LayoutField],
     states: &BTreeMap<String, SerialFieldState>,
 ) -> Result<Vec<u8>, String> {
@@ -2997,10 +3129,12 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                     .iter()
                     .any(|(operation, _)| *operation == dialog.operation)
                 {
+                    let previous = dialog.operation;
                     dialog.operation = BuilderOperation::default_for_protocol(&dialog.protocol);
                     dialog.serial_fields.clear();
                     dialog.serial_params.clear();
                     dialog.reset_zcl();
+                    dialog.carry_node_between_operations(previous);
                 }
                 ui.label(RichText::new("Operation").strong());
                 let emphasize = emphasized_operations_for(&dialog.protocol);
@@ -3020,6 +3154,7 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                 if let Some(operation) = operation_choice
                     && operation != dialog.operation
                 {
+                    let previous = dialog.operation;
                     dialog.operation = operation;
                     dialog.error = None;
                     match operation {
@@ -3027,6 +3162,7 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                         BuilderOperation::EzspCommand(id) => dialog.reset_zigbee_fields(id),
                         _ => {}
                     }
+                    dialog.carry_node_between_operations(previous);
                 }
                 let operation_kind = dialog.operation.kind();
 
@@ -4204,6 +4340,36 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn carries_nodes_between_single_and_multi_send() {
+        let mut dialog = new_builder(None, &[], &[]);
+        dialog.operation = BuilderOperation::SerialCommand(hodeco_codec::zwave::SERIAL_SEND_DATA);
+        dialog.node = "7".to_string();
+        let previous = dialog.operation;
+        dialog.operation =
+            BuilderOperation::SerialCommand(hodeco_codec::zwave::SERIAL_SEND_DATA_MULTI);
+        dialog.carry_node_between_operations(previous);
+        assert_eq!(dialog.nodes, "7");
+
+        dialog.nodes = "2, 7, 9".to_string();
+        let previous = dialog.operation;
+        dialog.operation = BuilderOperation::SerialCommand(hodeco_codec::zwave::SERIAL_SEND_DATA);
+        dialog.carry_node_between_operations(previous);
+        assert_eq!(dialog.node, "2");
+        assert_eq!(dialog.nodes, "2, 7, 9");
+    }
+
+    #[test]
+    fn reconstructs_match_fields_from_meter_mask() {
+        let definitions = definitions::current();
+        let report = definitions.command(0x32, 0x02).unwrap();
+        let selected = selected_match_fields(&report.fields, &[0x9F, 0x18], 4);
+        assert!(selected.contains("meterType"));
+        assert!(selected.contains("meterScale"));
+        assert!(!selected.contains("rateType"));
+        assert!(!selected.contains("size"));
     }
 
     #[test]

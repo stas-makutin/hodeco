@@ -1,9 +1,10 @@
 # Configuration
 
-hodeco reads a core `config.yaml` plus four sibling catalogs:
-`services.yaml`, `tasks.yaml`, `schedules.yaml`, and `commands.yaml`.
+hodeco reads a core `config.yaml` plus five sibling catalogs:
+`services.yaml`, `tasks.yaml`, `schedules.yaml`, `commands.yaml`, and
+`states.yaml`.
 
-You do not have to create all five. With no files at all hodeco starts with
+You do not have to create all six. With no files at all hodeco starts with
 sensible defaults, and the smallest useful setup is a single serial service:
 
 ```yaml
@@ -24,15 +25,16 @@ behavior that is easy to miss.
 > **New to the terms?** Read [How hodeco works](Concepts) first. It explains
 > what a service, message, task, and schedule are.
 
-## The five files
+## The six files
 
 | File | Purpose | Usually edited |
 | --- | --- | --- |
-| `config.yaml` | Core settings: server, logging, message history, paths, task-engine limits. | Rarely, after the first run. |
+| `config.yaml` | Core settings: server, logging, message/task/state history, paths, task-engine and state-engine limits. | Rarely, after the first run. |
 | `services.yaml` | One entry per controller. | When adding or moving a controller. |
 | `commands.yaml` | External executables that tasks can run. | When adding automation. |
 | `schedules.yaml` | Shared timezone/location and reusable schedules. | When adding time-based automation. |
 | `tasks.yaml` | Triggers, actions, next rules, and history settings. | When adding automation. |
+| `states.yaml` | Background state collectors, target groups, probes, and per-state history. | When building dashboards or state caches. |
 
 The catalogs can also be managed from the UI and the corresponding RPC methods.
 `config.yaml` is the only file updated through `config.update`.
@@ -45,10 +47,11 @@ The configuration file is optional. These are the platform defaults:
 | --- | --- | --- |
 | Config | `<exe_dir>\config.yaml` | `/etc/hodeco/config.yaml` |
 | Working directory | `<exe_dir>` | `/var/lib/hodeco` |
-| Log file | `<exe_dir>\log\hodeco.log` | `/var/log/hodeco/hodeco.log` |
-| Message history | `<exe_dir>\messages` | `/var/lib/hodeco/messages` |
+| Log file | `<working_dir>\log\hodeco.log` | `/var/log/hodeco/hodeco.log` |
+| Message history | `<working_dir>\messages` | `/var/lib/hodeco/messages` |
 | Task history | `<working_dir>\tasks` | `/var/lib/hodeco/tasks` |
-| Static assets | `<exe_dir>\site` | `/usr/share/hodeco/site` |
+| State history | `<working_dir>\states` | `/var/lib/hodeco/states` |
+| Static assets | `<working_dir>\site` | `/usr/share/hodeco/site` |
 
 Relative core paths are resolved after the configured `workingDir` is created
 and entered. Catalog paths in `files` are resolved against the directory that
@@ -108,12 +111,16 @@ history:
   tasks:
     dir: /var/lib/hodeco/tasks
     segmentSize: 1 MiB
+  states:
+    dir: /var/lib/hodeco/states
+    segmentSize: 1 MiB
 
 files:
   services: services.yaml
   tasks: tasks.yaml
   schedules: schedules.yaml
   commands: commands.yaml
+  states: states.yaml
 
 taskEngine:
   maxTriggerPayloadSize: 16 KiB   # hard maximum 64 KiB
@@ -123,6 +130,11 @@ taskEngine:
   runFeed:
     maxRows: 1000                 # recent runs kept in memory
     maxSize: 4 MiB                # byte cap; oldest run evicted first
+
+stateEngine:
+  minPollInterval: 3 s            # one node slot per service
+  requestGap: 250 ms              # spacing between probes in a slot
+  responseTimeout: 5 s            # matching response wait
 ```
 
 ### Paths and `workingDir`
@@ -132,8 +144,9 @@ needed and enters it before resolving relative paths. On Windows the default is
 the executable directory; on Linux it is `/var/lib/hodeco` for a system install.
 
 If you move data somewhere else, prefer absolute paths for `log.dir`,
-`history.messages.dir`, `history.tasks.dir`, and `httpServer.static.dir`. Keeping everything
-relative to a portable `config.yaml` works well for a release archive; see
+`history.messages.dir`, `history.tasks.dir`, `history.states.dir`, and
+`httpServer.static.dir`. Keeping everything relative to a portable
+`config.yaml` works well for a release archive; see
 [Getting Started](Getting-Started).
 
 ### Operational log (`log`)
@@ -191,11 +204,14 @@ newer raw file.
 | `messages.pendingTimeout` | How long an unresolved outgoing message stays pending before it is recorded as timed out. |
 | `tasks.dir` | Directory for per-task history partitions. |
 | `tasks.segmentSize` | Target size of a task segment before it is rotated. |
+| `states.dir` | Directory for per-state collector history partitions. |
+| `states.segmentSize` | Target size of a state segment before it is rotated. |
 
-History uses one `.hseg` format for messages and tasks. Message history keeps
-finalized messages only; outgoing messages are held in memory until they reach a
-terminal state, time out, or the runtime shuts down. Per-task `maxRows` and
-`maxSize` limits live in `tasks.yaml` and are trimmed exactly.
+History uses one `.hseg` format for messages, tasks, and states. Message history
+keeps finalized messages only; outgoing messages are held in memory until they
+reach a terminal state, time out, or the runtime shuts down. Per-task `maxRows`
+and `maxSize` limits live in `tasks.yaml`; per-state limits live in
+`states.yaml`. Both are trimmed exactly.
 
 `history` replaces the old `messageLog` and `taskLog` sections. There is no data
 migration: old `messages.log` and `*.tlog` files are left untouched and are never
@@ -209,6 +225,7 @@ files:
   tasks: tasks.yaml
   schedules: schedules.yaml
   commands: commands.yaml
+  states: states.yaml
 ```
 
 These paths are relative to the directory containing `config.yaml`. You can
@@ -232,6 +249,17 @@ History is opt-in per task; see [Tasks](Tasks) for `history.maxRows` and
 The run feed is independent of per-task history. It clears on restart and holds
 the most recent completed runs from every task. See [Tasks](Tasks) for the
 feed/history split.
+
+### State engine (`stateEngine`)
+
+| Field | What it controls |
+| --- | --- |
+| `minPollInterval` | Minimum spacing between state polls on one service. |
+| `requestGap` | Spacing between probes sent to one node in a slot. |
+| `responseTimeout` | How long a probe waits for a matching response. |
+
+State collectors are defined in [States](States). Their per-state history limits
+are in the state definition rather than in `config.yaml`.
 
 ## Service catalog (`services.yaml`)
 
@@ -260,7 +288,7 @@ services:
 
 | Field | Meaning |
 | --- | --- |
-| `alias` | Short name used by the UI, API, and task references. Keep it stable. |
+| `alias` | Short name used by the UI, API, task references, and state targets. Keep it stable. |
 | `protocol` | `zwave` or `zigbee`. |
 | `transport` | `serial` today. |
 | `entry` | Serial port. Use a stable by-id path on Linux when possible. |
@@ -379,7 +407,7 @@ There are two different paths:
 | Change | When it applies |
 | --- | --- |
 | `config.update` (UI or API) | The core config is validated and written atomically. The response lists sections that need a restart; use `system.restart` or the Server tab to apply them in place. |
-| `services.*`, `tasks.*`, `schedules.*`, `commands.*` | The relevant catalog is written atomically and applied immediately. No restart is needed. |
+| `services.*`, `tasks.*`, `schedules.*`, `commands.*`, `states.*` | The relevant catalog is written atomically and applied immediately. No restart is needed. |
 | Editing a YAML file directly | Requires a restart. There is no file watcher. |
 
 A restart applies restart-scoped settings in place: the gateway tears down its
@@ -393,17 +421,17 @@ write-back to succeed. The packages make `/etc/hodeco` group-writable by
 `hodeco`; a manual install may need a writable `--config` path or adjusted
 permissions.
 
-Removing a service or changing its alias is rejected while a task references
-it. Deleting a schedule or command that a task still uses is rejected with
-`scheduleInUse` or `commandInUse`; the error includes the task IDs. Disabled
-tasks still count as users. Remove the references first, then delete the catalog
-entry.
+Removing a service or changing its alias is rejected while a task or state
+target references it. Deleting a schedule or command that a task still uses is
+rejected with `scheduleInUse` or `commandInUse`; the error includes the task
+IDs. Disabled tasks still count as users. Remove the references first, then
+delete the catalog entry.
 
 ## Validation and IDs
 
-- Service aliases and keys, task/schedule/command IDs, and trigger/action IDs
-  must be unique.
-- Task, schedule, and command IDs are immutable ASCII slugs matching
+- Service aliases and keys, task/schedule/command/state IDs, and state
+  target/probe IDs must be unique within their scope.
+- Task, schedule, command, and state IDs are immutable ASCII slugs matching
   `[a-z][a-z0-9_-]{0,63}`. The server generates one when an API/UI create
   request omits it.
 - Unknown fields are rejected.
@@ -425,7 +453,7 @@ entry.
 | Startup fails with an unknown field | A typo or a field from an older version. | Remove or correct the field. Unknown fields are rejected on purpose. |
 | Duplicate ID or alias error | Two entries share a key. | Make IDs and aliases unique within their catalog. |
 | Changes in the UI do not persist | The service account cannot write the file. | Fix ownership/permissions, or use a writable `--config` path. |
-| A deleted service keeps coming back in errors | A task still references its alias. | Update or remove the task references first. |
+| A deleted service keeps coming back in errors | A task or state target still references its alias. | Update or remove the task/state references first. |
 | A duration or delay is rejected | The value is outside the allowed range, or delay actions total too much. | Keep each delay plus jitter under 24 hours and the total below `runTimeout`. |
 | The UI still uses old files after an edit | The file was edited directly. | Restart the gateway; there is no file watcher. |
 

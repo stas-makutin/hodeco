@@ -97,6 +97,7 @@ impl ScheduleDefaultsEditor {
 pub(crate) enum LocationTarget {
     Defaults,
     Schedule,
+    ScheduleDefault,
 }
 
 #[derive(Debug)]
@@ -1567,6 +1568,7 @@ fn location_dialog(app: &mut App, ui: &mut Ui) {
     let now = ui.input(|input| input.time);
     let mut keep = true;
     let mut save = false;
+    let mut use_default = false;
     let mut close = false;
     let mut request = None;
 
@@ -1594,17 +1596,19 @@ fn location_dialog(app: &mut App, ui: &mut Ui) {
         }
     }
 
+    let description = match dialog.target {
+        LocationTarget::Defaults => "Coordinates and a solar preview for the selected date.",
+        LocationTarget::Schedule => {
+            "Apply coordinates to this schedule, or save them as the shared default."
+        }
+        LocationTarget::ScheduleDefault => "Save coordinates as the shared schedule default.",
+    };
     let mut dirty = false;
     let response = egui::Modal::new(egui::Id::unique("hodeco-location-dialog"))
         .frame(widgets::modal_frame(theme))
         .show(ui.ctx(), |ui| {
             widgets::dialog_width(ui, 640.0);
-            widgets::dialog_header(
-                ui,
-                theme,
-                "Location",
-                Some("Coordinates and a solar preview for the selected date."),
-            );
+            widgets::dialog_header(ui, theme, "Location", Some(description));
             ui.columns(2, |columns| {
                 widgets::control_group_fill(&mut columns[0], "Coordinates", |ui| {
                     let field_width = (ui.available_width() - 84.0).max(100.0);
@@ -1776,12 +1780,47 @@ fn location_dialog(app: &mut App, ui: &mut Ui) {
                 if ui.button("Cancel").clicked() {
                     close = true;
                 }
-                if ui
-                    .add_enabled(ready, egui::Button::new("Apply"))
-                    .on_hover_text("Update this form; save the parent editor afterwards")
-                    .clicked()
-                {
-                    save = true;
+                match dialog.target {
+                    LocationTarget::ScheduleDefault => {
+                        if ui
+                            .add_enabled(ready, egui::Button::new("Save default"))
+                            .on_hover_text(
+                                "Save these coordinates as the shared schedule default and \
+                                 switch this schedule to Default",
+                            )
+                            .clicked()
+                        {
+                            use_default = true;
+                        }
+                    }
+                    LocationTarget::Schedule => {
+                        if ui
+                            .add_enabled(ready, egui::Button::new("Use as default"))
+                            .on_hover_text(
+                                "Save these coordinates as the shared schedule default and \
+                                 switch this schedule to Default",
+                            )
+                            .clicked()
+                        {
+                            use_default = true;
+                        }
+                        if ui
+                            .add_enabled(ready, egui::Button::new("Apply"))
+                            .on_hover_text("Update this form; save the parent editor afterwards")
+                            .clicked()
+                        {
+                            save = true;
+                        }
+                    }
+                    LocationTarget::Defaults => {
+                        if ui
+                            .add_enabled(ready, egui::Button::new("Apply"))
+                            .on_hover_text("Update this form; save the parent editor afterwards")
+                            .clicked()
+                        {
+                            save = true;
+                        }
+                    }
                 }
             });
             false
@@ -1794,7 +1833,31 @@ fn location_dialog(app: &mut App, ui: &mut Ui) {
         dialog.preview_due = Some(now + 0.35);
         dialog.error = None;
     }
-    if save {
+    if use_default {
+        let timezone = if dialog.timezone.trim().is_empty() {
+            app.schedules.defaults_timezone.clone()
+        } else {
+            Some(dialog.timezone.trim().to_string())
+        };
+        if let Some(timezone) = &timezone
+            && timezone.parse::<Tz>().is_err()
+        {
+            dialog.error = Some(format!("Unknown timezone '{timezone}'."));
+        } else if let Some(location) = dialog.active_location() {
+            if app.save_schedule_defaults(Some(location), timezone) {
+                if let Some(editor) = app.schedules.editor.as_mut() {
+                    editor.location.clear();
+                    editor.location_custom = false;
+                    editor.error = None;
+                }
+                keep = false;
+            } else {
+                dialog.error = Some("The gateway is not connected.".to_string());
+            }
+        } else {
+            dialog.error = Some("Location is not valid.".to_string());
+        }
+    } else if save {
         if let Some(location) = dialog.active_location() {
             let text = format_location(location);
             match dialog.target {
@@ -1807,7 +1870,7 @@ fn location_dialog(app: &mut App, ui: &mut Ui) {
                         editor.location_custom = true;
                     }
                 }
-                LocationTarget::Schedule => {
+                LocationTarget::Schedule | LocationTarget::ScheduleDefault => {
                     if let Some(editor) = app.schedules.editor.as_mut() {
                         editor.location = text;
                         editor.location_custom = true;
@@ -1848,7 +1911,7 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
     let mut delete = false;
     let mut discard = false;
     let mut cancel_delete = false;
-    let mut edit_location = false;
+    let mut edit_location: Option<LocationTarget> = None;
     let validation_error = editor.build().err();
     let header_error = validation_error.clone().or_else(|| editor.error.clone());
     let close_blocked = validation_error.is_some() || (editor.error.is_some() && editor.is_dirty());
@@ -2066,7 +2129,7 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
                                 widgets::field_with_note(
                                     ui,
                                     theme,
-                                    "Default inherits the shared location; custom coordinates are required for solar events.",
+                                    "Default inherits the shared location; custom coordinates override it for this schedule.",
                                     |ui| {
                                         ui.horizontal(|ui| {
                                             ui.radio_value(
@@ -2079,14 +2142,27 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
                                                 true,
                                                 "Custom",
                                             );
+                                            let location_action = if editor.location_custom {
+                                                (LocationTarget::Schedule, "Set location…")
+                                            } else if defaults_location.is_some() {
+                                                (
+                                                    LocationTarget::ScheduleDefault,
+                                                    "Edit default location…",
+                                                )
+                                            } else {
+                                                (
+                                                    LocationTarget::ScheduleDefault,
+                                                    "Set default location…",
+                                                )
+                                            };
                                             if ui
                                                 .add_enabled(
-                                                    ready && editor.location_custom,
-                                                    egui::Button::new("Set location…"),
+                                                    ready,
+                                                    egui::Button::new(location_action.1),
                                                 )
                                                 .clicked()
                                             {
-                                                edit_location = true;
+                                                edit_location = Some(location_action.0);
                                             }
                                             if editor.location_custom {
                                                 match parse_location(&editor.location)
@@ -2985,8 +3061,10 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
     if keep {
         app.schedules.editor = Some(editor);
     }
-    if edit_location && keep {
-        app.open_location_dialog(LocationTarget::Schedule);
+    if let Some(target) = edit_location
+        && keep
+    {
+        app.open_location_dialog(target);
     }
 }
 

@@ -3,9 +3,10 @@
 use crate::history::HistoryError;
 use crate::history::format::SegmentKind;
 use crate::history::partition::Partition;
+use crate::history::wire::{read_i64, read_string, read_u8, read_u32, timestamp, write_string};
 use crate::messages::store::{MessageFilter, MessagePage, StoreEvent};
 use crate::paging::page_by_time;
-use chrono::{DateTime, TimeDelta, TimeZone, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use hodeco_contract::config::MessageHistoryConfig;
 use hodeco_contract::domain::{Message, MessageOrder, MessageState, ServiceKey};
 use hodeco_contract::utils::FileMode;
@@ -313,12 +314,6 @@ fn matches_filter(filter: &MessageFilter, key: &ServiceKey, message: &Message) -
     (filter.ids.is_empty() || filter.ids.contains(&message.id)) && filter.matches(key, message)
 }
 
-fn timestamp(nanos: i64) -> Option<DateTime<Utc>> {
-    let seconds = nanos.div_euclid(1_000_000_000);
-    let sub = nanos.rem_euclid(1_000_000_000) as u32;
-    Utc.timestamp_opt(seconds, sub).single()
-}
-
 fn encode_message(key: &ServiceKey, message: &Message) -> Result<Vec<u8>, HistoryError> {
     let mut body = Vec::new();
     write_string(&mut body, &key.protocol)?;
@@ -367,49 +362,6 @@ fn decode_message(body: &[u8]) -> Result<(ServiceKey, Message), HistoryError> {
         key.clone(),
         Message::from_key(Uuid::from_bytes(uuid), time, &key, state, payload),
     ))
-}
-
-fn write_string(data: &mut Vec<u8>, value: &str) -> Result<(), HistoryError> {
-    let length = u32::try_from(value.len())
-        .map_err(|_| HistoryError::Corrupt("history string is too large".to_string()))?;
-    data.extend_from_slice(&length.to_le_bytes());
-    data.extend_from_slice(value.as_bytes());
-    Ok(())
-}
-
-fn read_u8(cursor: &mut Cursor<&[u8]>) -> Result<u8, HistoryError> {
-    let mut value = [0_u8; 1];
-    std::io::Read::read_exact(cursor, &mut value)?;
-    Ok(value[0])
-}
-
-fn read_u32(cursor: &mut Cursor<&[u8]>) -> Result<u32, HistoryError> {
-    let mut value = [0_u8; 4];
-    std::io::Read::read_exact(cursor, &mut value)?;
-    Ok(u32::from_le_bytes(value))
-}
-
-fn read_i64(cursor: &mut Cursor<&[u8]>) -> Result<i64, HistoryError> {
-    let mut value = [0_u8; 8];
-    std::io::Read::read_exact(cursor, &mut value)?;
-    Ok(i64::from_le_bytes(value))
-}
-
-fn read_string(cursor: &mut Cursor<&[u8]>) -> Result<String, HistoryError> {
-    let length = read_u32(cursor)? as usize;
-    let remaining = cursor
-        .get_ref()
-        .len()
-        .saturating_sub(cursor.position() as usize);
-    if length > remaining {
-        return Err(HistoryError::Corrupt(
-            "a history string is truncated".to_string(),
-        ));
-    }
-    let mut value = vec![0_u8; length];
-    std::io::Read::read_exact(cursor, &mut value)?;
-    String::from_utf8(value)
-        .map_err(|_| HistoryError::Corrupt("a history string is not valid UTF-8".to_string()))
 }
 
 #[cfg(test)]

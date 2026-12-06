@@ -1,6 +1,8 @@
 use super::ConfigBundle;
 use super::validate::{validate, validate_bundle};
-use hodeco_contract::config::{CommandsFile, Config, SchedulesFile, ServicesFile, TasksFile};
+use hodeco_contract::config::{
+    CommandsFile, Config, SchedulesFile, ServicesFile, StatesFile, TasksFile,
+};
 use hodeco_contract::utils::FileMode;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -101,7 +103,7 @@ pub fn load(path: &Path) -> Result<Config, ConfigError> {
     Ok(config)
 }
 
-/// Loads the core configuration and the four sibling catalogs.
+/// Loads the core configuration and the five sibling catalogs.
 ///
 /// Missing catalog files are treated as empty. A malformed core file, catalog,
 /// or cross-file reference fails startup with a path-specific error.
@@ -116,6 +118,7 @@ pub fn load_bundle(path: &Path) -> Result<ConfigBundle, ConfigError> {
     }
     let schedules: SchedulesFile = read_optional_yaml(&base.join(&config.files.schedules))?;
     let commands: CommandsFile = read_optional_yaml(&base.join(&config.files.commands))?;
+    let states: StatesFile = read_optional_yaml(&base.join(&config.files.states))?;
 
     let bundle = ConfigBundle {
         config,
@@ -123,6 +126,7 @@ pub fn load_bundle(path: &Path) -> Result<ConfigBundle, ConfigError> {
         tasks,
         schedules,
         commands,
+        states,
     };
     validate_bundle(&bundle)?;
     Ok(bundle)
@@ -217,7 +221,7 @@ fn write_yaml_atomic(path: &Path, output: &str) -> Result<(), ConfigError> {
     Ok(())
 }
 
-/// Resolves the four catalog paths against the core configuration directory.
+/// Resolves the five catalog paths against the core configuration directory.
 pub fn catalog_path(config_path: &Path, config: &Config) -> CatalogPaths {
     let base = config_base(config_path).to_path_buf();
     CatalogPaths {
@@ -225,6 +229,7 @@ pub fn catalog_path(config_path: &Path, config: &Config) -> CatalogPaths {
         tasks: base.join(&config.files.tasks),
         schedules: base.join(&config.files.schedules),
         commands: base.join(&config.files.commands),
+        states: base.join(&config.files.states),
     }
 }
 
@@ -234,6 +239,7 @@ pub struct CatalogPaths {
     pub tasks: PathBuf,
     pub schedules: PathBuf,
     pub commands: PathBuf,
+    pub states: PathBuf,
 }
 
 #[cfg(unix)]
@@ -329,6 +335,7 @@ pub fn prepare_runtime_directories(config: &Config) -> Result<Vec<String>, Confi
     ensure_directory(&config.log.dir, Some(config.log.dir_mode))?;
     ensure_directory(&config.history.messages.dir, Some(config.log.dir_mode))?;
     ensure_directory(&config.history.tasks.dir, None)?;
+    ensure_directory(&config.history.states.dir, None)?;
 
     let static_assets = &config.http_server.static_assets;
     let mut warnings = Vec::new();

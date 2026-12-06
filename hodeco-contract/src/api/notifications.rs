@@ -1,5 +1,5 @@
 use crate::api::payloads::TaskRunNotification;
-use crate::domain::{DiscoveryInfo, Message, RunSummary, ServiceRef, ServiceStatus};
+use crate::domain::{DiscoveryInfo, Message, RunSummary, ServiceRef, ServiceStatus, StateRecord};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -18,6 +18,10 @@ pub enum NotificationMethod {
     MessageTrimmed,
     #[serde(rename = "events.messageStateChanged")]
     MessageStateChanged,
+    #[serde(rename = "events.stateRecordNew")]
+    StateRecordNew,
+    #[serde(rename = "events.stateTrimmed")]
+    StateTrimmed,
     #[serde(rename = "events.serviceStateChanged")]
     ServiceStateChanged,
     #[serde(rename = "events.taskRunStarted")]
@@ -29,13 +33,15 @@ pub enum NotificationMethod {
 }
 
 impl NotificationMethod {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::DiscoveryStarted,
         Self::DiscoveryFinished,
         Self::MessageNew,
         Self::MessageDropped,
         Self::MessageTrimmed,
         Self::MessageStateChanged,
+        Self::StateRecordNew,
+        Self::StateTrimmed,
         Self::ServiceStateChanged,
         Self::TaskRunStarted,
         Self::TaskRunFinished,
@@ -50,6 +56,8 @@ impl NotificationMethod {
             Self::MessageDropped => "events.messageDropped",
             Self::MessageTrimmed => "events.messageTrimmed",
             Self::MessageStateChanged => "events.messageStateChanged",
+            Self::StateRecordNew => "events.stateRecordNew",
+            Self::StateTrimmed => "events.stateTrimmed",
             Self::ServiceStateChanged => "events.serviceStateChanged",
             Self::TaskRunStarted => "events.taskRunStarted",
             Self::TaskRunFinished => "events.taskRunFinished",
@@ -73,6 +81,10 @@ pub enum Notification {
     MessageTrimmed(MessageTrimmedNotification),
     #[serde(rename = "events.messageStateChanged")]
     MessageStateChanged(MessageNotification),
+    #[serde(rename = "events.stateRecordNew")]
+    StateRecordNew(StateRecordNotification),
+    #[serde(rename = "events.stateTrimmed")]
+    StateTrimmed(StateTrimmedNotification),
     #[serde(rename = "events.serviceStateChanged")]
     ServiceStateChanged(ServiceStateChangedNotification),
     #[serde(rename = "events.taskRunStarted")]
@@ -92,6 +104,8 @@ impl Notification {
             Self::MessageDropped(_) => NotificationMethod::MessageDropped,
             Self::MessageTrimmed(_) => NotificationMethod::MessageTrimmed,
             Self::MessageStateChanged(_) => NotificationMethod::MessageStateChanged,
+            Self::StateRecordNew(_) => NotificationMethod::StateRecordNew,
+            Self::StateTrimmed(_) => NotificationMethod::StateTrimmed,
             Self::ServiceStateChanged(_) => NotificationMethod::ServiceStateChanged,
             Self::TaskRunStarted(_) => NotificationMethod::TaskRunStarted,
             Self::TaskRunFinished(_) => NotificationMethod::TaskRunFinished,
@@ -121,6 +135,20 @@ pub struct MessageDroppedNotification {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct MessageTrimmedNotification {
+    pub before: DateTime<Utc>,
+    pub store_total: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StateRecordNotification {
+    pub record: StateRecord,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StateTrimmedNotification {
+    pub state_id: String,
     pub before: DateTime<Utc>,
     pub store_total: u64,
 }

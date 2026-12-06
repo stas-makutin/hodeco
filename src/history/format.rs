@@ -1,4 +1,4 @@
-//! Segment file format primitives shared by message and task history.
+//! Segment file format primitives shared by message, task, and state history.
 
 use crate::history::HistoryError;
 
@@ -13,6 +13,7 @@ pub const FRAME_OVERHEAD: usize = 8;
 pub enum SegmentKind {
     Messages,
     Runs,
+    States,
 }
 
 impl SegmentKind {
@@ -20,6 +21,7 @@ impl SegmentKind {
         match self {
             Self::Messages => 0,
             Self::Runs => 1,
+            Self::States => 2,
         }
     }
 
@@ -27,6 +29,7 @@ impl SegmentKind {
         match code {
             0 => Ok(Self::Messages),
             1 => Ok(Self::Runs),
+            2 => Ok(Self::States),
             other => Err(HistoryError::Corrupt(format!(
                 "unknown history segment kind {other}"
             ))),
@@ -37,6 +40,7 @@ impl SegmentKind {
         match self {
             Self::Messages => 1024 * 1024,
             Self::Runs => 64 * 1024 * 1024,
+            Self::States => 1024 * 1024,
         }
     }
 }

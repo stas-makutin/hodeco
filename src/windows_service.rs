@@ -1,10 +1,11 @@
-use super::ServiceManager as ServiceManagerTrait;
+use super::poll_for_state;
+use super::{SERVICE_WAIT_TIMEOUT, ServiceManager as ServiceManagerTrait};
 use std::env;
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicPtr, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use std::{
     ffi::{OsStr, OsString},
     os::windows::ffi::OsStrExt,
@@ -209,8 +210,6 @@ const EVENTLOG_APPLICATION_KEY: &str = r"SYSTEM\CurrentControlSet\Services\Event
 const EVENTLOG_TYPES_SUPPORTED: u32 = EVENTLOG_ERROR_TYPE.0 as u32
     | EVENTLOG_WARNING_TYPE.0 as u32
     | EVENTLOG_INFORMATION_TYPE.0 as u32;
-const SERVICE_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
-const SERVICE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 impl ServiceManagerTrait for WindowsServiceManager {
     fn install(&self, options: &ServiceOptions) -> bool {
@@ -531,31 +530,26 @@ impl WindowsServiceManager {
     }
 
     fn wait_for_state(&self, service: SC_HANDLE, target: SERVICE_STATUS_CURRENT_STATE) -> bool {
-        let deadline = Instant::now() + SERVICE_WAIT_TIMEOUT;
-        loop {
-            match query_service_status(service) {
-                Ok(status) if status.dwCurrentState == target => return true,
+        poll_for_state(
+            Instant::now() + SERVICE_WAIT_TIMEOUT,
+            || match query_service_status(service) {
+                Ok(status) if status.dwCurrentState == target => Some(true),
                 Ok(status) => {
                     let pending = status.dwCurrentState == SERVICE_START_PENDING
                         || status.dwCurrentState == SERVICE_STOP_PENDING
                         || status.dwCurrentState == SERVICE_CONTINUE_PENDING
                         || status.dwCurrentState == SERVICE_PAUSE_PENDING;
-
-                    if !pending || Instant::now() >= deadline {
-                        return false;
-                    }
+                    (!pending).then_some(false)
                 }
                 Err(e) => {
                     (self.logger)(&format!(
                         "Failed to query service '{}' status: {}",
                         DISPLAY_NAME, e
                     ));
-                    return false;
+                    Some(false)
                 }
-            }
-
-            std::thread::sleep(SERVICE_POLL_INTERVAL);
-        }
+            },
+        )
     }
 }
 

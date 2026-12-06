@@ -19,13 +19,13 @@ HTTP RPC endpoint: a string `id`, a `method`, and an object of `params`.
 ```
 
 `events.unsubscribe` takes the same `topics` array. Valid topics are `messages`,
-`discovery`, `services`, and `tasks`.
+`discovery`, `services`, `tasks`, and `states`.
 
 A typical client does four things after connecting:
 
 1. Send `events.subscribe` with the topics you need.
 2. Load the current state with the list methods (`services.list`,
-   `messages.list`, `tasks.list`).
+   `messages.list`, `states.latest`, `tasks.list`).
 3. Consume notifications as they arrive.
 4. On reconnect, repeat from step 1.
 
@@ -39,6 +39,7 @@ gap.
 | `messages` | `events.messageNew`, `events.messageTrimmed`, `events.messageStateChanged`; `events.messageDropped` is reserved for compatibility |
 | `discovery` | `events.discoveryStarted`, `events.discoveryFinished` |
 | `services` | `events.serviceStateChanged` |
+| `states` | `events.stateRecordNew`, `events.stateTrimmed` |
 | `tasks` | `events.taskRunStarted`, `events.taskRunFinished`, `events.taskRunDropped` |
 
 The `messages` topic includes both application frames and raw ZigBee ASH link
@@ -50,6 +51,11 @@ deletes old segments. `before` is the oldest retained message time; drop local
 rows older than it and replace the local total with `storeTotal`. The hot store
 no longer emits `events.messageDropped`; the method stays defined so older
 clients do not break.
+
+`events.stateRecordNew` carries a full state record with raw payload, source,
+target, probe, device, and message ID. `events.stateTrimmed` carries
+`{ stateId, before, storeTotal }` after state-log retention removes old rows.
+Use `states.latest` for the current value and `states.log` for history.
 
 `events.taskRunStarted` carries `{ runId, taskId, trigger, startedAt }` plus
 `delayedUntil` when the run starts with a Delay action.
@@ -82,7 +88,7 @@ Treat `1013` as a resubscribe signal, not a fatal error.
 1. Reconnect to `/api/ws`.
 2. Send `events.subscribe` with the topics you need.
 3. Refresh state with the list methods (`services.list`, `messages.list`,
-   `tasks.list`, and discovery results if relevant).
+   `states.latest`, `tasks.list`, and discovery results if relevant).
 4. Continue consuming notifications.
 
 This is exactly what the bundled UI does; keeping the same sequence in your own

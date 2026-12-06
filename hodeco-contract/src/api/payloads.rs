@@ -3,7 +3,8 @@ use crate::domain::{
     CommandDefinition, CommandInfo, DiscoveryInfo, Location, Message, MessageDirection,
     MessageOrder, MessageState, ParamDef, PayloadExpr, ProtocolInfo, RunOutcome, RunSummary,
     ScheduleDefinition, ScheduleInfo, ScheduleOccurrence, ServiceInfo, ServiceRef, ServiceStatus,
-    SolarEvent, TaskDefinition, TaskInfo, TaskRun, TransportInfo, TriggerRef, TriggerType,
+    SolarEvent, StateDefinition, StateDetail, StateInfo, StateLatestPoint, StateRecord,
+    StateSource, TaskDefinition, TaskInfo, TaskRun, TransportInfo, TriggerRef, TriggerType,
 };
 use crate::utils::{Base64Bytes, HumanDuration};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -253,6 +254,148 @@ pub struct MessagesListResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<MessageTimeRange>,
     pub store_total: u64,
+}
+
+// ---------------------------------------------------------------------------
+// States
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StatesListResult {
+    pub states: Vec<StateInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StatesGetParams {
+    pub state_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StatesGetResult {
+    pub state: StateDetail,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StatesAddParams {
+    pub state: StateDefinition,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StatesAddResult {
+    pub state: StateInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StatesUpdateParams {
+    pub state_id: String,
+    pub state: StateDefinition,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StatesUpdateResult {
+    pub state: StateInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StatesRemoveParams {
+    pub state_id: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StatesLatestParams {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub state_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub target_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub probe_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<StateSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StatesLatestResult {
+    pub now: DateTime<Utc>,
+    pub points: Vec<StateLatestPoint>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StatesLogParams {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub state_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub target_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub probe_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<StateSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "is_default_order")]
+    pub order: MessageOrder,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<PayloadExpr>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StateStoreTotal {
+    pub state_id: String,
+    pub rows: u64,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StatesLogResult {
+    pub records: Vec<StateRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<MessageTimeRange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub store_totals: Vec<StateStoreTotal>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StatesPollParams {
+    pub state_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub target_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub probe_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StatesPollResult {
+    pub queued: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StatesPurgeLogParams {
+    pub state_id: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -630,6 +773,7 @@ pub enum EventTopic {
     Discovery,
     Services,
     Tasks,
+    States,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,0 +1,3102 @@
+//! States tab: collector list/editor, latest values, record log, and a
+//! message-like context pane for raw state records.
+
+use super::super::{App, MessageView, StatesTab};
+use super::{builder, configuration, messages};
+use crate::model;
+use crate::theme::palette;
+use crate::ui::widgets::{self, ComboOptions, ListNav, Tone};
+use egui::{RichText, Ui};
+use egui_extras::{Column, TableBuilder};
+use hodeco_codec::definitions;
+use hodeco_contract::api::payloads::MessageTimeRange;
+use hodeco_contract::domain::{
+    Message, MessageState, ServiceRef, StateDefinition, StateInfo, StateLatestPoint, StateProbe,
+    StateRecord, StateRequest, StateResponse, StateSource, StateTarget, StateZWaveCommand,
+    StateZWaveResponse,
+};
+use hodeco_contract::utils::{Base64Bytes, HumanDuration, Size};
+use std::collections::{BTreeMap, BTreeSet};
+use std::str::FromStr;
+use std::time::Duration;
+
+const MAX_FIELD_WIDTH: f32 = 760.0;
+
+fn field_width(ui: &Ui) -> f32 {
+    ui.available_width().clamp(240.0, MAX_FIELD_WIDTH)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct StatesUi {
+    pub states: Vec<StateInfo>,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub collectors_selected: Option<usize>,
+    pub editor: Option<StateEditor>,
+    pub confirm_delete: Option<String>,
+    pub latest: Vec<StateLatestPoint>,
+    pub latest_loading: bool,
+    pub latest_error: Option<String>,
+    pub latest_generation: u64,
+    pub latest_state_filter: Option<String>,
+    pub latest_selected: Option<usize>,
+    pub log: Vec<StateRecord>,
+    pub log_next: Option<MessageTimeRange>,
+    pub log_loading: bool,
+    pub log_error: Option<String>,
+    pub log_generation: u64,
+    pub log_state_filter: Option<String>,
+    pub log_source_filter: Option<StateSource>,
+    pub log_selected: Option<usize>,
+    pub confirm_purge_log: Option<String>,
+    pub context: Option<StateRecord>,
+    pub view: MessageView,
+    pub text_encoding: model::TextEncoding,
+}
+
+impl StatesUi {
+    pub fn clear_latest(&mut self) {
+        self.latest.clear();
+        self.latest_selected = None;
+        self.latest_loading = true;
+        self.latest_error = None;
+    }
+
+    pub fn clear_log(&mut self) {
+        self.log.clear();
+        self.log_next = None;
+        self.log_selected = None;
+        self.context = None;
+        self.log_loading = true;
+        self.log_error = None;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StateSection {
+    General,
+    Targets,
+    History,
+}
+
+impl StateSection {
+    const ALL: [Self; 3] = [Self::General, Self::Targets, Self::History];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Targets => "Targets & probes",
+            Self::History => "History",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct StateEditor {
+    pub draft: StateDefinition,
+    pub original: Option<StateDefinition>,
+    initial: StateDefinition,
+    pub is_new: bool,
+    pub id_auto: bool,
+    section: StateSection,
+    pub saving: bool,
+    pub error: Option<String>,
+    pub confirm_delete: bool,
+    history_enabled: bool,
+    history_size: String,
+    target_intervals: Vec<String>,
+    target_addresses: Vec<String>,
+    target_id_auto: Vec<bool>,
+    probe_id_auto: Vec<Vec<bool>>,
+    params: BTreeMap<String, String>,
+    command_fields: BTreeMap<String, BTreeMap<String, builder::SerialFieldState>>,
+    update_matcher: BTreeMap<String, UpdateMatcher>,
+    scroll_target: Option<usize>,
+    scroll_probe: Option<(usize, usize)>,
+    scroll_update: Option<(usize, usize, usize)>,
+    copy_probes: Option<CopyProbesDialog>,
+}
+
+#[derive(Debug, Clone)]
+struct CopyProbesDialog {
+    target_index: usize,
+    filter: String,
+}
+
+#[derive(Debug, Clone)]
+enum UpdateMatcher {
+    /// Field checkboxes driven by the Z-Wave command layout.
+    Fields(BTreeSet<String>),
+    /// Exact byte prefix for commands without a field layout or legacy configs.
+    Raw,
+}
+
+impl Default for UpdateMatcher {
+    fn default() -> Self {
+        Self::Fields(BTreeSet::new())
+    }
+}
+
+impl StateEditor {
+    pub fn new(draft: StateDefinition, is_new: bool) -> Self {
+        let history_enabled = draft.history.max_rows > 0;
+        let history_size = draft.history.max_size.to_string();
+        let target_intervals = draft
+            .targets
+            .iter()
+            .map(|target| {
+                target
+                    .interval
+                    .map(|value| value.to_string())
+                    .unwrap_or_default()
+            })
+            .collect();
+        let target_addresses = draft
+            .targets
+            .iter()
+            .map(|target| target.addresses.join(", "))
+            .collect();
+        let target_count = draft.targets.len();
+        let probe_id_auto = draft
+            .targets
+            .iter()
+            .map(|target| vec![is_new; target.probes.len()])
+            .collect();
+        let update_matcher = draft
+            .targets
+            .iter()
+            .enumerate()
+            .flat_map(|(target_index, target)| {
+                target
+                    .probes
+                    .iter()
+                    .enumerate()
+                    .flat_map(move |(probe_index, probe)| {
+                        probe
+                            .updates
+                            .iter()
+                            .enumerate()
+                            .map(move |(update_index, update)| {
+                                (
+                                    update_key(target_index, probe_index, update_index),
+                                    default_update_matcher(update),
+                                )
+                            })
+                    })
+            })
+            .collect();
+        Self {
+            initial: draft.clone(),
+            original: if is_new { None } else { Some(draft.clone()) },
+            draft,
+            is_new,
+            id_auto: is_new,
+            section: StateSection::General,
+            saving: false,
+            error: None,
+            confirm_delete: false,
+            history_enabled,
+            history_size,
+            target_intervals,
+            target_addresses,
+            target_id_auto: vec![is_new; target_count],
+            probe_id_auto,
+            params: BTreeMap::new(),
+            command_fields: BTreeMap::new(),
+            update_matcher,
+            scroll_target: None,
+            scroll_probe: None,
+            scroll_update: None,
+            copy_probes: None,
+        }
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        let original = self.original.as_ref().unwrap_or(&self.initial);
+        original != &self.draft
+    }
+
+    fn sync_text_fields(&mut self) {
+        while self.target_intervals.len() < self.draft.targets.len() {
+            let index = self.target_intervals.len();
+            let target = &self.draft.targets[index];
+            self.target_intervals.push(
+                target
+                    .interval
+                    .map(|value| value.to_string())
+                    .unwrap_or_default(),
+            );
+            self.target_addresses.push(target.addresses.join(", "));
+            self.target_id_auto.push(true);
+            self.probe_id_auto.push(vec![true; target.probes.len()]);
+        }
+        self.target_intervals.truncate(self.draft.targets.len());
+        self.target_addresses.truncate(self.draft.targets.len());
+        self.target_id_auto.truncate(self.draft.targets.len());
+        self.probe_id_auto.truncate(self.draft.targets.len());
+        for (target_index, target) in self.draft.targets.iter().enumerate() {
+            while self.probe_id_auto[target_index].len() < target.probes.len() {
+                self.probe_id_auto[target_index].push(true);
+            }
+            self.probe_id_auto[target_index].truncate(target.probes.len());
+            for (probe_index, probe) in target.probes.iter().enumerate() {
+                if let Some(request) = &probe.request {
+                    let key = request_key(target_index, probe_index);
+                    self.params
+                        .entry(key.clone())
+                        .or_insert_with(|| request_hex(request));
+                    let fields_key = format!("fields:{key}");
+                    if !self.command_fields.contains_key(&fields_key)
+                        && let Some(states) = decode_request_fields(request)
+                    {
+                        self.command_fields.insert(fields_key, states);
+                    }
+                }
+                for (response_index, response) in probe.responses.iter().enumerate() {
+                    self.params
+                        .entry(response_key(target_index, probe_index, response_index))
+                        .or_insert_with(|| response_hex(response));
+                }
+                for (update_index, update) in probe.updates.iter().enumerate() {
+                    let key = update_key(target_index, probe_index, update_index);
+                    self.params
+                        .entry(key.clone())
+                        .or_insert_with(|| request_hex(update));
+                    self.update_matcher
+                        .entry(key.clone())
+                        .or_insert_with(|| default_update_matcher(update));
+                    let fields_key = format!("fields:{key}");
+                    if !self.command_fields.contains_key(&fields_key)
+                        && let Some(states) = decode_request_fields(update)
+                    {
+                        self.command_fields.insert(fields_key, states);
+                    }
+                }
+            }
+        }
+    }
+
+    fn validate_text_fields(&self) -> Result<(), String> {
+        if self.history_enabled {
+            let size = Size::from_str(self.history_size.trim())
+                .map_err(|_| "History size must be a size such as 10 MiB.".to_string())?;
+            if size.as_bytes() < 1024 {
+                return Err("History size must be at least 1 KiB.".to_string());
+            }
+        }
+        for (index, text) in self.target_intervals.iter().enumerate() {
+            if index >= self.draft.targets.len() {
+                break;
+            }
+            if !text.trim().is_empty() && HumanDuration::from_str(text).is_err() {
+                return Err(format!(
+                    "Target {} has an invalid poll interval.",
+                    index + 1
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_history_text(&mut self) -> Result<(), String> {
+        self.validate_text_fields()?;
+        if self.history_enabled {
+            self.draft.history.max_size = Size::from_str(self.history_size.trim())
+                .map_err(|_| "History size must be a size such as 10 MiB.".to_string())?;
+            if self.draft.history.max_rows == 0 {
+                self.draft.history.max_rows = hodeco_contract::domain::DEFAULT_STATE_HISTORY_ROWS;
+            }
+        } else {
+            self.draft.history.max_rows = 0;
+        }
+        for (index, text) in self.target_intervals.iter().enumerate() {
+            let Some(target) = self.draft.targets.get_mut(index) else {
+                continue;
+            };
+            target.interval =
+                if text.trim().is_empty() {
+                    None
+                } else {
+                    Some(HumanDuration::from_str(text).map_err(|_| {
+                        format!("Target {} has an invalid poll interval.", index + 1)
+                    })?)
+                };
+        }
+        Ok(())
+    }
+}
+
+fn request_key(target: usize, probe: usize) -> String {
+    format!("request:{target}:{probe}")
+}
+
+fn response_key(target: usize, probe: usize, response: usize) -> String {
+    format!("response:{target}:{probe}:{response}")
+}
+
+fn update_key(target: usize, probe: usize, write: usize) -> String {
+    format!("update:{target}:{probe}:{write}")
+}
+
+fn request_hex(request: &StateRequest) -> String {
+    match request {
+        StateRequest::ZWave(command) => hodeco_codec::hex::spaced_hex(command.params.as_slice()),
+    }
+}
+
+fn default_update_matcher(update: &StateRequest) -> UpdateMatcher {
+    let StateRequest::ZWave(command) = update;
+    if command.params.is_empty() {
+        return UpdateMatcher::Fields(BTreeSet::new());
+    }
+    let definitions = definitions::current();
+    let Some(definition) = definitions.command(command.command_class, command.command) else {
+        return UpdateMatcher::Raw;
+    };
+    if definition.fields.is_empty() {
+        return UpdateMatcher::Raw;
+    }
+    if !command.mask.is_empty() {
+        return UpdateMatcher::Fields(builder::selected_match_fields(
+            &definition.fields,
+            command.mask.as_slice(),
+            command.params.len(),
+        ));
+    }
+    if let Some(states) = builder::decode_fields(&definition.fields, command.params.as_slice())
+        && builder::encode_fields(&definition.fields, &states)
+            .is_ok_and(|bytes| bytes.as_slice() == command.params.as_slice())
+    {
+        return UpdateMatcher::Fields(
+            builder::matchable_fields(&definition.fields, &[])
+                .into_iter()
+                .collect(),
+        );
+    }
+    UpdateMatcher::Raw
+}
+
+fn decode_request_fields(
+    request: &StateRequest,
+) -> Option<BTreeMap<String, builder::SerialFieldState>> {
+    let StateRequest::ZWave(command) = request;
+    decode_command_fields(
+        command.command_class,
+        command.command,
+        command.params.as_slice(),
+    )
+}
+
+fn decode_command_fields(
+    command_class: u8,
+    command: u8,
+    params: &[u8],
+) -> Option<BTreeMap<String, builder::SerialFieldState>> {
+    if params.is_empty() {
+        return None;
+    }
+    let definitions = definitions::current();
+    let definition = definitions.command(command_class, command)?;
+    if definition.fields.is_empty() {
+        return None;
+    }
+    builder::decode_fields(&definition.fields, params)
+}
+
+fn response_hex(response: &StateResponse) -> String {
+    match response {
+        StateResponse::ZWave(command) => command
+            .params
+            .as_ref()
+            .map(|params| hodeco_codec::hex::spaced_hex(params.as_slice()))
+            .unwrap_or_default(),
+    }
+}
+
+pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
+    if app.states.editor.is_some() {
+        editor_ui(app, ui);
+        return;
+    }
+
+    let theme = app.theme;
+    let palette = app.palette();
+    let total = app.states.states.len();
+    let errors: u32 = app.states.states.iter().map(|info| info.error_count).sum();
+    let points: u32 = app.states.states.iter().map(|info| info.point_count).sum();
+    let subtitle = if total == 0 {
+        "No collectors".to_string()
+    } else {
+        format!("{total} collectors · {points} points · {errors} errors")
+    };
+    widgets::page_header(ui, theme, "State collectors", Some(&subtitle), |ui| {
+        if ui.button("Add state").clicked() {
+            app.open_state_editor(None);
+        }
+        if ui.button("Refresh").clicked() {
+            app.refresh_states();
+        }
+    });
+
+    if let Some(error) = &app.states.error {
+        let message = error.clone();
+        widgets::banner(
+            ui,
+            theme,
+            Tone::Error,
+            "Could not load state collectors",
+            Some(&message),
+            |ui| {
+                if ui.button("Retry").clicked() {
+                    app.refresh_states();
+                }
+            },
+        );
+    }
+
+    let rows = &app.states.states;
+    let len = rows.len();
+    let (mut selected, nav) = list_selection(
+        ui,
+        theme,
+        "state-collectors-list",
+        app.states.collectors_selected,
+        len,
+        app.dialog.is_none(),
+    );
+    let mut clicked_selection = None;
+    let mut activate = None;
+    let mut open_edit = None;
+    let mut open_latest = None;
+    let mut open_log = None;
+    let mut poll_state = None;
+    let mut delete_state = None;
+
+    if len == 0 {
+        if app.states.loading {
+            widgets::loading_state(ui, theme, "Loading state collectors…");
+        } else {
+            widgets::empty_state(
+                ui,
+                theme,
+                "No state collectors",
+                "Create a collector to poll device state in the background.",
+            );
+        }
+    } else {
+        widgets::allow_text_selection(ui);
+        egui::ScrollArea::horizontal()
+            .id_salt("state-collectors-horizontal")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.set_min_width(1180.0);
+                let mut table = TableBuilder::new(ui)
+                    .id_salt("state-collectors-table")
+                    .striped(true)
+                    .resizable(true)
+                    .sense(egui::Sense::hover())
+                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                    .column(Column::initial(190.0).at_least(150.0))
+                    .column(Column::initial(80.0).at_least(70.0))
+                    .column(Column::initial(90.0).at_least(80.0))
+                    .column(Column::initial(90.0).at_least(80.0))
+                    .column(Column::initial(90.0).at_least(80.0))
+                    .column(Column::initial(170.0).at_least(140.0))
+                    .column(Column::initial(170.0).at_least(140.0))
+                    .column(Column::initial(90.0).at_least(80.0))
+                    .column(Column::remainder().at_least(300.0));
+                if nav.is_some()
+                    && let Some(index) = selected
+                {
+                    table = table.scroll_to_row(index, Some(egui::Align::Center));
+                }
+                table
+                    .header(28.0, |mut header| {
+                        for title in [
+                            "Name / ID",
+                            "Enabled",
+                            "Targets",
+                            "Points",
+                            "Errors",
+                            "Last observed",
+                            "Next poll",
+                            "Records",
+                            "Actions",
+                        ] {
+                            header.col(|ui| {
+                                let response = ui.label(RichText::new(title).strong());
+                                if title == "Points" {
+                                    response.on_hover_text(
+                                        "Runtime points: each target address × probe is one point.",
+                                    );
+                                }
+                            });
+                        }
+                    })
+                    .body(|body| {
+                        body.rows(44.0, len, |mut row| {
+                            let index = row.index();
+                            let info = &rows[index];
+                            let state = &info.state;
+                            row.set_selected(selected == Some(index));
+                            row.col(|ui| {
+                                ui.vertical(|ui| {
+                                    let name = if state.enabled {
+                                        RichText::new(&state.name).strong()
+                                    } else {
+                                        RichText::new(&state.name).strong().color(palette.muted)
+                                    };
+                                    ui.label(name);
+                                    ui.label(RichText::new(&state.id).small().color(palette.muted));
+                                });
+                            });
+                            row.col(|ui| {
+                                ui.label(if state.enabled { "Yes" } else { "No" });
+                            });
+                            row.col(|ui| {
+                                ui.label(state.targets.len().to_string());
+                            });
+                            row.col(|ui| {
+                                ui.label(info.point_count.to_string());
+                            });
+                            row.col(|ui| {
+                                if info.error_count == 0 {
+                                    ui.label("—");
+                                } else {
+                                    ui.colored_label(palette.red, info.error_count.to_string());
+                                }
+                            });
+                            row.col(|ui| {
+                                if let Some(observed) = info.last_observed {
+                                    ui.label(
+                                        RichText::new(model::format_datetime(observed)).small(),
+                                    );
+                                } else {
+                                    ui.label(RichText::new("—").color(palette.muted));
+                                }
+                            });
+                            row.col(|ui| {
+                                if let Some(next) = info.next_poll {
+                                    ui.label(RichText::new(model::format_datetime(next)).small());
+                                } else {
+                                    ui.label(RichText::new("—").color(palette.muted));
+                                }
+                            });
+                            row.col(|ui| {
+                                ui.label(info.rows.to_string());
+                            });
+                            row.col(|ui| {
+                                ui.horizontal(|ui| {
+                                    if ui.add(egui::Button::new("Edit").small()).clicked() {
+                                        open_edit = Some(state.clone());
+                                    }
+                                    if ui
+                                        .add(egui::Button::new("Latest").small())
+                                        .on_hover_text("Show current values")
+                                        .clicked()
+                                    {
+                                        open_latest = Some(state.id.clone());
+                                    }
+                                    if ui
+                                        .add(egui::Button::new("Log").small())
+                                        .on_hover_text("Browse saved records")
+                                        .clicked()
+                                    {
+                                        open_log = Some(state.id.clone());
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            state.enabled,
+                                            egui::Button::new("Poll").small(),
+                                        )
+                                        .on_hover_text("Queue an immediate refresh")
+                                        .clicked()
+                                    {
+                                        poll_state = Some(state.id.clone());
+                                    }
+                                    if ui.add(egui::Button::new("Delete").small()).clicked() {
+                                        delete_state = Some(state.id.clone());
+                                    }
+                                });
+                            });
+                            let response = row.response();
+                            if response.clicked() || widgets::row_clicked(&response) {
+                                clicked_selection = Some(index);
+                            }
+                            if response.double_clicked() || widgets::row_double_clicked(&response) {
+                                open_edit = Some(state.clone());
+                            }
+                        });
+                    });
+            });
+    }
+
+    if let Some(index) = clicked_selection {
+        selected = Some(index);
+        app.states.collectors_selected = Some(index);
+    }
+    if let Some(nav) = nav {
+        if nav == ListNav::Activate
+            && let Some(info) = selected.and_then(|index| rows.get(index))
+        {
+            activate = Some(info.state.clone());
+        }
+        app.states.collectors_selected = selected;
+    } else {
+        app.states.collectors_selected = selected;
+    }
+    if let Some(state) = activate {
+        app.open_state_editor(Some(state));
+    }
+    if let Some(state) = open_edit {
+        app.open_state_editor(Some(state));
+    }
+    if let Some(id) = open_latest {
+        app.states.latest_state_filter = Some(id);
+        app.states_tab = StatesTab::Latest;
+        app.refresh_states_latest();
+    }
+    if let Some(id) = open_log {
+        app.states.log_state_filter = Some(id);
+        app.states_tab = StatesTab::Log;
+        app.refresh_states_log();
+    }
+    if let Some(id) = poll_state {
+        app.poll_state(&id);
+    }
+    if let Some(id) = delete_state {
+        app.states.confirm_delete = Some(id);
+    }
+
+    if let Some(id) = app.states.confirm_delete.clone() {
+        let detail = format!("Delete state '{id}' and its saved record log?");
+        match widgets::confirm_modal(
+            ui.ctx(),
+            theme,
+            "delete-state",
+            "Delete state",
+            &detail,
+            "Delete state",
+        ) {
+            Some(true) => app.delete_state(&id),
+            Some(false) => app.states.confirm_delete = None,
+            None => {}
+        }
+    }
+}
+
+fn editor_ui(app: &mut App, ui: &mut Ui) {
+    let Some(mut editor) = app.states.editor.take() else {
+        return;
+    };
+    editor.sync_text_fields();
+    let theme = app.theme;
+    let palette = app.palette();
+    let ready = app.gateway.phase() == crate::client::Phase::Ready;
+    let mut keep = true;
+    let mut save = false;
+    let mut close = false;
+    let mut discard = false;
+    let validation_error = editor.validate_text_fields().err();
+    let header_error = validation_error.clone().or_else(|| editor.error.clone());
+    let close_blocked = validation_error.is_some() || (editor.error.is_some() && editor.is_dirty());
+
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(
+                !editor.saving && !close_blocked,
+                egui::Button::new("← States"),
+            )
+            .on_disabled_hover_text(
+                "Resolve the error before leaving; use Discard to close without saving",
+            )
+            .clicked()
+        {
+            close = true;
+        }
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(if editor.is_new {
+                "New state collector"
+            } else {
+                "Edit state collector"
+            })
+            .size(18.0)
+            .strong(),
+        );
+        if !editor.is_new {
+            ui.label(RichText::new(&editor.draft.id).small().color(palette.muted));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add_enabled(!editor.saving && !close_blocked, egui::Button::new("Close"))
+                .on_hover_text("Close the editor; unsaved changes are protected")
+                .on_disabled_hover_text(
+                    "Resolve the error before closing; use Discard to leave without saving",
+                )
+                .clicked()
+            {
+                close = true;
+            }
+            ui.add_space(18.0);
+            if ui
+                .add_enabled(
+                    ready && !editor.saving && validation_error.is_none(),
+                    egui::Button::new("Save"),
+                )
+                .on_disabled_hover_text("Fix the validation error before saving")
+                .clicked()
+            {
+                save = true;
+            }
+            ui.add_space(4.0);
+            if ui
+                .add_enabled(editor.is_dirty(), egui::Button::new("Discard"))
+                .clicked()
+            {
+                discard = true;
+            }
+            ui.add_space(8.0);
+            if !editor.is_new
+                && ui
+                    .add_enabled(
+                        ready,
+                        egui::Button::new(RichText::new("Delete state").color(palette.red)),
+                    )
+                    .clicked()
+            {
+                editor.confirm_delete = true;
+            }
+            if let Some(error) = &header_error {
+                ui.add_space(12.0);
+                ui.add(egui::Label::new(RichText::new(error).color(palette.red).size(13.5)).wrap())
+                    .on_hover_text(error);
+            }
+        });
+    });
+    ui.separator();
+
+    ui.horizontal_top(|ui| {
+        ui.set_min_width(ui.available_width());
+        ui.vertical(|ui| {
+            ui.set_width(210.0);
+            for section in StateSection::ALL {
+                if ui
+                    .add_sized(
+                        [ui.available_width(), 24.0],
+                        egui::Button::selectable(editor.section == section, section.label()),
+                    )
+                    .clicked()
+                {
+                    editor.section = section;
+                }
+            }
+        });
+        ui.separator();
+        if editor.section == StateSection::Targets {
+            ui.vertical(|ui| {
+                let width = ui.available_width();
+                ui.set_min_width(width);
+                ui.set_max_width(width);
+                targets_section(app, ui, &mut editor);
+            });
+        } else {
+            let content_width = ui.available_width();
+            egui::ScrollArea::vertical()
+                .id_salt("state-editor-scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_min_width(content_width);
+                    ui.set_max_width(content_width);
+                    match editor.section {
+                        StateSection::General => general_section(app, ui, &mut editor),
+                        StateSection::History => history_section(app, ui, &mut editor),
+                        StateSection::Targets => {}
+                    }
+                });
+        }
+    });
+
+    if editor.confirm_delete {
+        let detail = format!(
+            "Delete state '{}'? The saved record log is removed too.",
+            editor.draft.id
+        );
+        match widgets::confirm_modal(
+            ui.ctx(),
+            theme,
+            "delete-state-editor",
+            "Delete state",
+            &detail,
+            "Delete state",
+        ) {
+            Some(true) => {
+                editor.confirm_delete = false;
+                let id = editor.draft.id.clone();
+                app.delete_state(&id);
+            }
+            Some(false) => editor.confirm_delete = false,
+            None => {}
+        }
+    }
+    if close {
+        if editor.is_dirty() {
+            editor.error =
+                Some("Save or discard the changes before leaving the editor.".to_string());
+        } else {
+            keep = false;
+        }
+    }
+    if discard {
+        keep = false;
+    }
+    if save {
+        match editor.apply_history_text() {
+            Ok(()) => {
+                editor.error = None;
+                editor.saving = true;
+                let draft = editor.draft.clone();
+                let is_new = editor.is_new;
+                app.states.editor = Some(editor);
+                app.save_state(draft, is_new);
+                return;
+            }
+            Err(error) => editor.error = Some(error),
+        }
+    }
+    if keep {
+        app.states.editor = Some(editor);
+    }
+}
+
+fn general_section(app: &mut App, ui: &mut Ui, editor: &mut StateEditor) {
+    let theme = app.theme;
+    widgets::control_group_fill(ui, "Details", |ui| {
+        egui::Grid::new("state-general-grid")
+            .num_columns(2)
+            .spacing([18.0, 4.0])
+            .show(ui, |ui| {
+                widgets::field_label(ui, theme, "Name");
+                widgets::field_with_note(
+                    ui,
+                    theme,
+                    "Display name shown in the collector list.",
+                    |ui| {
+                        let response =
+                            full_width_text(ui, &mut editor.draft.name, "Dashboard states");
+                        if response.changed() && editor.is_new && editor.id_auto {
+                            editor.draft.id = hodeco_contract::utils::id_from_name(
+                                "state",
+                                editor.draft.name.trim(),
+                            );
+                        }
+                    },
+                );
+                ui.end_row();
+                widgets::field_label(ui, theme, "ID");
+                widgets::field_with_note(
+                    ui,
+                    theme,
+                    if editor.is_new {
+                        "ASCII slug; generated from the name when left empty."
+                    } else {
+                        "The ID cannot be changed after creation."
+                    },
+                    |ui| {
+                        if editor.is_new {
+                            let response = widgets::auto_width_text_edit(
+                                ui,
+                                &mut editor.draft.id,
+                                "generated from the name",
+                                180.0,
+                                360.0,
+                            );
+                            if response.changed() {
+                                editor.id_auto = editor.draft.id.trim().is_empty();
+                            }
+                        } else {
+                            ui.label(RichText::new(&editor.draft.id).monospace());
+                        }
+                    },
+                );
+                ui.end_row();
+                widgets::field_label(ui, theme, "Description");
+                widgets::field_with_note(ui, theme, "Optional notes for operators.", |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut editor.draft.description)
+                            .desired_rows(3)
+                            .desired_width(field_width(ui)),
+                    );
+                });
+                ui.end_row();
+                widgets::field_label(ui, theme, "Enabled");
+                widgets::field_with_note(
+                    ui,
+                    theme,
+                    "Disabled collectors keep their state and log but stop polling.",
+                    |ui| {
+                        ui.checkbox(&mut editor.draft.enabled, "Enabled");
+                    },
+                );
+                ui.end_row();
+            });
+    });
+}
+
+fn targets_section(app: &mut App, ui: &mut Ui, editor: &mut StateEditor) {
+    let theme = app.theme;
+    let palette = app.palette();
+    let StateEditor {
+        draft,
+        target_intervals,
+        target_addresses,
+        target_id_auto,
+        probe_id_auto,
+        params,
+        command_fields,
+        update_matcher,
+        scroll_target,
+        scroll_probe,
+        scroll_update,
+        copy_probes,
+        ..
+    } = editor;
+    if ui.button("+ Add target").clicked() {
+        let mut target = default_target(app);
+        target.name = unique_name(
+            "New target",
+            draft.targets.iter().map(|target| target.name.as_str()),
+        );
+        target.id = unique_target_id(&target.name, &draft.targets);
+        target_intervals.push(
+            target
+                .interval
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+        );
+        target_addresses.push(target.addresses.join(", "));
+        target_id_auto.push(true);
+        probe_id_auto.push(vec![true; target.probes.len()]);
+        *scroll_target = Some(draft.targets.len());
+        draft.targets.push(target);
+    }
+    let current_state_id = draft.id.clone();
+    let mut remove_target = None;
+    egui::ScrollArea::vertical()
+        .id_salt("state-targets-scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for (target_index, target) in draft.targets.iter_mut().enumerate() {
+                let target_title = if target.name.trim().is_empty() {
+                    format!("Target {}", target_index + 1)
+                } else {
+                    format!("Target {}: {}", target_index + 1, target.name)
+                };
+                let target_response = ui
+                    .scope(|ui| {
+                        widgets::control_group_fill(ui, &target_title, |ui| {
+                    let mut add_probe = false;
+                    ui.horizontal(|ui| {
+                        if ui.button("Remove target").clicked() {
+                            remove_target = Some(target_index);
+                        }
+                    });
+            egui::Grid::new(("state-target-grid", target_index))
+                .num_columns(2)
+                .spacing([18.0, 4.0])
+                .show(ui, |ui| {
+                    widgets::field_label(ui, theme, "Name");
+                    let name_response = full_width_text(ui, &mut target.name, "Binary switches");
+                    if name_response.changed() && target_id_auto[target_index] {
+                        target.id =
+                            hodeco_contract::utils::id_from_name("target", target.name.trim());
+                    }
+                    ui.end_row();
+                    widgets::field_label(ui, theme, "ID");
+                    let id_response = widgets::auto_width_text_edit(
+                        ui,
+                        &mut target.id,
+                        "generated from the name",
+                        160.0,
+                        360.0,
+                    );
+                    if id_response.changed() {
+                        target_id_auto[target_index] = target.id.trim().is_empty();
+                    }
+                    ui.end_row();
+                    widgets::field_label(ui, theme, "Service");
+                    service_picker(app, ui, target_index, &mut target.service);
+                    ui.end_row();
+                    widgets::field_label(ui, theme, "Nodes");
+                    ui.vertical(|ui| {
+                        let known = messages::zwave_known_nodes(
+                            app,
+                            std::slice::from_ref(&target.service),
+                        );
+                        ui.horizontal(|ui| {
+                            let width = (field_width(ui) - 170.0).max(180.0);
+                            ui.add(
+                                egui::TextEdit::singleline(&mut target_addresses[target_index])
+                                    .hint_text("5, 6, 7")
+                                    .desired_width(width),
+                            );
+                            builder::node_picker(
+                                ui,
+                                &format!("state-node-picker-{target_index}"),
+                                &known,
+                                &mut target_addresses[target_index],
+                                true,
+                            );
+                            target.addresses = target_addresses[target_index]
+                                .split([',', ' ', ';'])
+                                .filter(|part| !part.is_empty())
+                                .map(str::to_string)
+                                .collect();
+                        });
+                        if known.is_empty() {
+                            ui.label(
+                                RichText::new(
+                                    "No known nodes for this service. Enter decimal node IDs.",
+                                )
+                                .small()
+                                .color(palette.muted),
+                            );
+                        }
+                    });
+                    ui.end_row();
+                    widgets::field_label(ui, theme, "Poll interval");
+                    ui.vertical(|ui| {
+                        widgets::duration_editor(
+                            ui,
+                            &mut target_intervals[target_index],
+                            Duration::from_secs(1),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "Required when a probe has a request. Leave empty for listen-only targets.",
+                            )
+                            .small()
+                            .color(palette.muted),
+                        );
+                        target.interval = if target_intervals[target_index].trim().is_empty() {
+                            None
+                        } else {
+                            HumanDuration::from_str(&target_intervals[target_index]).ok()
+                        };
+                    });
+                    ui.end_row();
+                });
+
+            ui.add_space(6.0);
+            let known_nodes =
+                messages::zwave_known_nodes(app, std::slice::from_ref(&target.service));
+            let mut remove_probe = None;
+            for (probe_index, probe) in target.probes.iter_mut().enumerate() {
+                let probe_response = ui
+                    .scope(|ui| {
+                        probe_editor(
+                            app,
+                            ui,
+                            target_index,
+                            probe_index,
+                            probe,
+                            &mut probe_id_auto[target_index][probe_index],
+                            &known_nodes,
+                            params,
+                            command_fields,
+                            update_matcher,
+                            scroll_update,
+                            &mut remove_probe,
+                        );
+                    })
+                    .response;
+                if *scroll_probe == Some((target_index, probe_index)) {
+                    probe_response.scroll_to_me(Some(egui::Align::Center));
+                    *scroll_probe = None;
+                }
+            }
+            if let Some(index) = remove_probe {
+                target.probes.remove(index);
+                probe_id_auto[target_index].remove(index);
+                // Text and field caches are keyed by target/probe/update
+                // indices, so rebuild them from the draft after a structural
+                // removal instead of remapping every key format.
+                params.clear();
+                command_fields.clear();
+                update_matcher.clear();
+                *scroll_probe = None;
+                *scroll_update = None;
+            }
+            ui.horizontal(|ui| {
+                if ui.button("+ Add probe").clicked() {
+                    add_probe = true;
+                }
+                let can_copy =
+                    has_copyable_probe_source(app, &current_state_id, &target.id);
+                if ui
+                    .add_enabled(can_copy, egui::Button::new("Copy probes…"))
+                    .on_hover_text("Append all probes from another collector target")
+                    .clicked()
+                {
+                    *copy_probes = Some(CopyProbesDialog {
+                        target_index,
+                        filter: String::new(),
+                    });
+                }
+            });
+            if add_probe {
+                *scroll_probe = Some((target_index, target.probes.len()));
+                let mut probe = default_probe();
+                probe.name = unique_name(
+                    "New probe",
+                    target.probes.iter().map(|probe| probe.name.as_str()),
+                );
+                probe.id = unique_probe_id(&probe.name, &target.probes);
+                target.probes.push(probe);
+                probe_id_auto[target_index].push(true);
+            }
+                        });
+                    })
+                    .response;
+                if *scroll_target == Some(target_index) {
+                    target_response.scroll_to_me(Some(egui::Align::Center));
+                    *scroll_target = None;
+                }
+            }
+        });
+    copy_probes_dialog(app, ui, draft, probe_id_auto, scroll_probe, copy_probes);
+    if let Some(index) = remove_target {
+        draft.targets.remove(index);
+        if index < target_intervals.len() {
+            target_intervals.remove(index);
+        }
+        if index < target_addresses.len() {
+            target_addresses.remove(index);
+        }
+        if index < target_id_auto.len() {
+            target_id_auto.remove(index);
+        }
+        if index < probe_id_auto.len() {
+            probe_id_auto.remove(index);
+        }
+        // See the probe-removal path: index-keyed editor caches must be
+        // rebuilt after the target list shifts.
+        params.clear();
+        command_fields.clear();
+        update_matcher.clear();
+        *scroll_target = None;
+        *scroll_probe = None;
+        *scroll_update = None;
+    }
+}
+
+fn has_copyable_probe_source(app: &App, state_id: &str, target_id: &str) -> bool {
+    app.states.states.iter().any(|info| {
+        info.state.targets.iter().any(|target| {
+            !target.probes.is_empty() && !(info.state.id == state_id && target.id == target_id)
+        })
+    })
+}
+
+fn copy_probes_dialog(
+    app: &App,
+    ui: &mut Ui,
+    draft: &mut StateDefinition,
+    probe_id_auto: &mut [Vec<bool>],
+    scroll_probe: &mut Option<(usize, usize)>,
+    copy_probes: &mut Option<CopyProbesDialog>,
+) {
+    let Some(mut dialog) = copy_probes.take() else {
+        return;
+    };
+    let Some(destination) = draft.targets.get(dialog.target_index) else {
+        return;
+    };
+    let theme = app.theme;
+    let palette = app.palette();
+    let current_state_id = draft.id.clone();
+    let current_target_id = destination.id.clone();
+    let mut close = false;
+    let mut chosen = None;
+    let response = egui::Modal::new(egui::Id::unique("state-copy-probes"))
+        .frame(widgets::modal_frame(theme))
+        .show(ui.ctx(), |ui| {
+            widgets::dialog_width(ui, 680.0);
+            widgets::dialog_header(
+                ui,
+                theme,
+                "Copy probes",
+                Some("Append every probe from another collector target."),
+            );
+            widgets::dialog_body(ui, 620.0, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut dialog.filter)
+                        .hint_text("Filter collectors, targets, or probes")
+                        .desired_width(ui.available_width()),
+                );
+                ui.add_space(6.0);
+                let needle = dialog.filter.trim().to_lowercase();
+                let mut shown = false;
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for (state_index, info) in app.states.states.iter().enumerate() {
+                            for (target_index, target) in info.state.targets.iter().enumerate() {
+                                if target.probes.is_empty()
+                                    || (info.state.id == current_state_id
+                                        && target.id == current_target_id)
+                                {
+                                    continue;
+                                }
+                                let probe_names = target
+                                    .probes
+                                    .iter()
+                                    .map(|probe| {
+                                        if probe.name.trim().is_empty() {
+                                            probe.id.as_str()
+                                        } else {
+                                            probe.name.as_str()
+                                        }
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                let haystack =
+                                    format!("{} {} {}", info.state.name, target.name, probe_names)
+                                        .to_lowercase();
+                                if !needle.is_empty() && !haystack.contains(&needle) {
+                                    continue;
+                                }
+                                shown = true;
+                                let label = format!(
+                                    "{} / {}  ·  {} probe(s)",
+                                    info.state.name,
+                                    target.name,
+                                    target.probes.len()
+                                );
+                                let response = ui.selectable_label(false, label);
+                                let clicked = response.clicked();
+                                if !probe_names.is_empty() {
+                                    response.on_hover_text(&probe_names);
+                                }
+                                if clicked {
+                                    chosen = Some((state_index, target_index));
+                                }
+                            }
+                        }
+                        if !shown {
+                            ui.label(
+                                RichText::new("No matching target with probes.")
+                                    .small()
+                                    .color(palette.muted),
+                            );
+                        }
+                    });
+            });
+            widgets::dialog_footer(ui, theme, None, |ui| {
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+            });
+            false
+        });
+    if response.should_close() {
+        close = true;
+    }
+    if let Some((state_index, target_index)) = chosen {
+        if let Some(source) = app
+            .states
+            .states
+            .get(state_index)
+            .and_then(|info| info.state.targets.get(target_index))
+            .cloned()
+            && let Some(destination) = draft.targets.get_mut(dialog.target_index)
+        {
+            let first = destination.probes.len();
+            for probe in source.probes {
+                let name = unique_probe_name(&probe.name, &destination.probes);
+                let id = unique_probe_id(&name, &destination.probes);
+                destination.probes.push(StateProbe { id, name, ..probe });
+                if let Some(auto) = probe_id_auto.get_mut(dialog.target_index) {
+                    auto.push(true);
+                }
+            }
+            if destination.probes.len() > first {
+                *scroll_probe = Some((dialog.target_index, first));
+            }
+        }
+        close = true;
+    }
+    if !close {
+        *copy_probes = Some(dialog);
+    }
+}
+
+fn unique_name<'a>(base: &str, existing: impl Iterator<Item = &'a str>) -> String {
+    let existing: Vec<&str> = existing.collect();
+    if !existing.contains(&base) {
+        return base.to_string();
+    }
+    for number in 2.. {
+        let candidate = format!("{base} {number}");
+        if !existing.contains(&candidate.as_str()) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+fn unique_probe_name(base: &str, existing: &[StateProbe]) -> String {
+    let base = base.trim();
+    let base = if base.is_empty() {
+        "Copied probe"
+    } else {
+        base
+    };
+    let first = format!("{base} copy");
+    if !existing.iter().any(|probe| probe.name == first) {
+        return first;
+    }
+    for number in 2.. {
+        let candidate = format!("{base} copy {number}");
+        if !existing.iter().any(|probe| probe.name == candidate) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+fn unique_target_id(name: &str, existing: &[StateTarget]) -> String {
+    let base = hodeco_contract::utils::id_from_name("target", name);
+    if !existing.iter().any(|target| target.id == base) {
+        return base;
+    }
+    for number in 2.. {
+        let candidate = format!("{base}-{number}");
+        if !existing.iter().any(|target| target.id == candidate) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+fn unique_probe_id(name: &str, existing: &[StateProbe]) -> String {
+    let base = hodeco_contract::utils::id_from_name("probe", name);
+    if !existing.iter().any(|probe| probe.id == base) {
+        return base;
+    }
+    for number in 2.. {
+        let candidate = format!("{base}-{number}");
+        if !existing.iter().any(|probe| probe.id == candidate) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn probe_editor(
+    app: &App,
+    ui: &mut Ui,
+    target_index: usize,
+    probe_index: usize,
+    probe: &mut StateProbe,
+    id_auto: &mut bool,
+    known_nodes: &[(u8, String)],
+    params: &mut BTreeMap<String, String>,
+    command_fields: &mut BTreeMap<String, BTreeMap<String, builder::SerialFieldState>>,
+    update_matcher: &mut BTreeMap<String, UpdateMatcher>,
+    scroll_update: &mut Option<(usize, usize, usize)>,
+    remove_probe: &mut Option<usize>,
+) {
+    let theme = app.theme;
+    let title = if probe.name.trim().is_empty() {
+        format!("Probe {}", probe_index + 1)
+    } else {
+        format!("Probe {}: {}", probe_index + 1, probe.name)
+    };
+    widgets::control_group_fill(ui, &title, |ui| {
+        ui.horizontal(|ui| {
+            if ui.button("Remove probe").clicked() {
+                *remove_probe = Some(probe_index);
+            }
+        });
+        egui::Grid::new(("state-probe-grid", target_index, probe_index))
+            .num_columns(2)
+            .spacing([18.0, 4.0])
+            .show(ui, |ui| {
+                widgets::field_label(ui, theme, "Name");
+                let name_response = full_width_text(ui, &mut probe.name, "Switch state");
+                if name_response.changed() && *id_auto {
+                    probe.id = hodeco_contract::utils::id_from_name("probe", probe.name.trim());
+                }
+                ui.end_row();
+                widgets::field_label(ui, theme, "ID");
+                let id_response = widgets::auto_width_text_edit(
+                    ui,
+                    &mut probe.id,
+                    "generated from the name",
+                    140.0,
+                    320.0,
+                );
+                if id_response.changed() {
+                    *id_auto = probe.id.trim().is_empty();
+                }
+                ui.end_row();
+            });
+
+        let mut has_request = probe.request.is_some();
+        if ui
+            .checkbox(&mut has_request, "Poll with a request")
+            .on_hover_text("Leave unchecked for a listen-only probe.")
+            .changed()
+        {
+            probe.request = has_request.then(default_request);
+        }
+        if let Some(request) = &mut probe.request {
+            request_editor(
+                ui,
+                theme,
+                target_index,
+                probe_index,
+                None,
+                "Request",
+                request,
+                known_nodes,
+                params,
+                command_fields,
+                None,
+                None,
+            );
+        }
+
+        ui.add_space(4.0);
+        ui.label(RichText::new("Expected responses").strong());
+        let mut remove_response = None;
+        for (response_index, response) in probe.responses.iter_mut().enumerate() {
+            response_editor(
+                ui,
+                theme,
+                target_index,
+                probe_index,
+                response_index,
+                response,
+                params,
+                &mut remove_response,
+            );
+        }
+        if let Some(index) = remove_response {
+            probe.responses.remove(index);
+            shift_indexed_keys(
+                params,
+                &format!("response:{target_index}:{probe_index}:"),
+                index,
+            );
+        }
+        if ui.button("Add response").clicked() {
+            probe.responses.push(default_response());
+        }
+
+        ui.add_space(4.0);
+        ui.label(RichText::new("Optimistic updates").strong());
+        ui.label(
+            RichText::new(
+                "When a matching outgoing command succeeds, update this probe immediately. \
+                 Check the fields that must match; with none checked, any value matches.",
+            )
+            .small()
+            .color(palette(theme).muted),
+        );
+        let mut remove_update = None;
+        for (update_index, update) in probe.updates.iter_mut().enumerate() {
+            let key = update_key(target_index, probe_index, update_index);
+            let matcher = update_matcher
+                .entry(key)
+                .or_insert_with(|| default_update_matcher(update));
+            let update_scope = ui.scope(|ui| {
+                request_editor(
+                    ui,
+                    theme,
+                    target_index,
+                    probe_index,
+                    Some(update_index),
+                    &format!("Update {}", update_index + 1),
+                    update,
+                    known_nodes,
+                    params,
+                    command_fields,
+                    Some(matcher),
+                    Some(update_index),
+                )
+            });
+            if update_scope.inner {
+                remove_update = Some(update_index);
+            }
+            if *scroll_update == Some((target_index, probe_index, update_index)) {
+                update_scope
+                    .response
+                    .scroll_to_me(Some(egui::Align::Center));
+                *scroll_update = None;
+            }
+        }
+        if let Some(index) = remove_update {
+            probe.updates.remove(index);
+            shift_indexed_keys(
+                params,
+                &format!("update:{target_index}:{probe_index}:"),
+                index,
+            );
+            shift_indexed_keys(
+                command_fields,
+                &format!("fields:update:{target_index}:{probe_index}:"),
+                index,
+            );
+            shift_indexed_keys(
+                update_matcher,
+                &format!("update:{target_index}:{probe_index}:"),
+                index,
+            );
+        }
+        if ui.button("Add update").clicked() {
+            *scroll_update = Some((target_index, probe_index, probe.updates.len()));
+            probe.updates.push(default_update());
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn request_editor(
+    ui: &mut Ui,
+    theme: crate::theme::UiTheme,
+    target_index: usize,
+    probe_index: usize,
+    update_index: Option<usize>,
+    title: &str,
+    request: &mut StateRequest,
+    known_nodes: &[(u8, String)],
+    params: &mut BTreeMap<String, String>,
+    command_fields: &mut BTreeMap<String, BTreeMap<String, builder::SerialFieldState>>,
+    update_matcher: Option<&mut UpdateMatcher>,
+    remove_index: Option<usize>,
+) -> bool {
+    let initial = request_hex(request);
+    let key = match update_index {
+        Some(update) => update_key(target_index, probe_index, update),
+        None => request_key(target_index, probe_index),
+    };
+    let text = params.entry(key.clone()).or_insert(initial);
+    let StateRequest::ZWave(command) = request;
+    let mut remove = false;
+    widgets::control_group_fill(ui, title, |ui| {
+        if remove_index.is_some() {
+            ui.horizontal(|ui| {
+                if ui.button("Remove update").clicked() {
+                    remove = true;
+                }
+            });
+        }
+        egui::Grid::new((
+            "state-request-grid",
+            target_index,
+            probe_index,
+            update_index,
+        ))
+        .num_columns(2)
+        .spacing([18.0, 4.0])
+        .show(ui, |ui| {
+            widgets::field_label(ui, theme, "Endpoint");
+            option_endpoint(ui, &mut command.endpoint);
+            ui.end_row();
+            widgets::field_label(ui, theme, "Command class");
+            let previous_class = command.command_class;
+            command_class_picker(
+                ui,
+                &format!("state-request-class-{target_index}-{probe_index}-{update_index:?}"),
+                &mut command.command_class,
+            );
+            if command.command_class != previous_class {
+                command.params = Base64Bytes::default();
+                command.mask = Base64Bytes::default();
+                text.clear();
+                command_fields.remove(&format!("fields:{key}"));
+                if let Some((command_id, _)) = command_items_for(command.command_class).first() {
+                    command.command = *command_id;
+                }
+            }
+            ui.end_row();
+            widgets::field_label(ui, theme, "Command");
+            let previous_command = command.command;
+            command_picker(
+                ui,
+                &format!("state-request-command-{target_index}-{probe_index}-{update_index:?}"),
+                command.command_class,
+                &mut command.command,
+            );
+            if command.command != previous_command {
+                command.params = Base64Bytes::default();
+                command.mask = Base64Bytes::default();
+                text.clear();
+                command_fields.remove(&format!("fields:{key}"));
+            }
+            ui.end_row();
+        });
+        if let Some(matcher) = update_matcher {
+            update_match_editor(
+                ui,
+                theme,
+                command,
+                &key,
+                text,
+                command_fields,
+                known_nodes,
+                matcher,
+            );
+        } else {
+            poll_parameters_editor(ui, theme, command, &key, text, command_fields, known_nodes);
+        }
+    });
+    remove
+}
+
+fn poll_parameters_editor(
+    ui: &mut Ui,
+    theme: crate::theme::UiTheme,
+    command: &mut StateZWaveCommand,
+    key: &str,
+    text: &mut String,
+    command_fields: &mut BTreeMap<String, BTreeMap<String, builder::SerialFieldState>>,
+    known_nodes: &[(u8, String)],
+) {
+    command.mask = Base64Bytes::default();
+    ui.add_space(4.0);
+    widgets::field_label(ui, theme, "Parameters");
+    let definitions = definitions::current();
+    let definition = definitions
+        .command(command.command_class, command.command)
+        .filter(|definition| !definition.fields.is_empty());
+    if let Some(definition) = definition {
+        let fields_key = format!("fields:{key}");
+        let states = command_fields.entry(fields_key.clone()).or_default();
+        builder::show_fields_grid(
+            ui,
+            palette(theme).muted,
+            ("state-command-fields", fields_key.as_str()),
+            &definition.fields,
+            states,
+            &[],
+            known_nodes,
+        );
+        if let Ok(bytes) = builder::encode_fields(&definition.fields, states) {
+            command.params = Base64Bytes::from(bytes);
+        }
+    } else if widgets::hex_input(
+        ui,
+        text,
+        "optional bytes after the command",
+        false,
+        1,
+        field_width(ui),
+    ) && let Ok(bytes) = hodeco_codec::parse_hex(text)
+    {
+        command.params = Base64Bytes::from(bytes);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_match_editor(
+    ui: &mut Ui,
+    theme: crate::theme::UiTheme,
+    command: &mut StateZWaveCommand,
+    key: &str,
+    text: &mut String,
+    command_fields: &mut BTreeMap<String, BTreeMap<String, builder::SerialFieldState>>,
+    known_nodes: &[(u8, String)],
+    matcher: &mut UpdateMatcher,
+) {
+    let definitions = definitions::current();
+    let definition = definitions
+        .command(command.command_class, command.command)
+        .filter(|definition| !definition.fields.is_empty());
+
+    if let Some(definition) = definition {
+        let mut switch_to_raw = false;
+        let mut rendered_fields = false;
+        if let UpdateMatcher::Fields(selected) = matcher {
+            rendered_fields = true;
+            let available: BTreeSet<String> = builder::matchable_fields(&definition.fields, &[])
+                .into_iter()
+                .collect();
+            selected.retain(|name| available.contains(name));
+            ui.add_space(4.0);
+            widgets::field_label(ui, theme, "Fields to match");
+            ui.horizontal(|ui| {
+                if ui.small_button("Select all").clicked() {
+                    selected.extend(builder::matchable_fields(&definition.fields, &[]));
+                }
+                if ui.small_button("Clear").clicked() {
+                    selected.clear();
+                }
+                if ui.small_button("Use exact bytes").clicked() {
+                    switch_to_raw = true;
+                }
+            });
+            ui.label(
+                RichText::new(
+                    "Checked fields are matched. Unchecked fields are ignored; \
+                     with none checked, any value matches.",
+                )
+                .small()
+                .color(palette(theme).muted),
+            );
+            let fields_key = format!("fields:{key}");
+            let states = command_fields.entry(fields_key.clone()).or_default();
+            builder::show_match_fields_grid(
+                ui,
+                palette(theme).muted,
+                ("state-match-fields", fields_key.as_str()),
+                &definition.fields,
+                states,
+                &[],
+                known_nodes,
+                selected,
+            );
+            if selected.is_empty() {
+                command.params = Base64Bytes::default();
+                command.mask = Base64Bytes::default();
+            } else if let Ok(bytes) = builder::encode_fields(&definition.fields, states) {
+                let mask = hodeco_codec::filter::command_match_mask(
+                    &definition.fields,
+                    selected,
+                    bytes.len(),
+                );
+                command.params = Base64Bytes::from(bytes);
+                command.mask = Base64Bytes::from(mask);
+            } else {
+                ui.label(
+                    RichText::new("Fix the field values to build the match.")
+                        .size(13.5)
+                        .color(palette(theme).red),
+                );
+            }
+        }
+        if rendered_fields {
+            if switch_to_raw {
+                *matcher = UpdateMatcher::Raw;
+                *text = hodeco_codec::hex::spaced_hex(command.params.as_slice());
+                command.mask = Base64Bytes::default();
+            }
+            return;
+        }
+
+        if ui
+            .small_button("Match fields…")
+            .on_hover_text("Switch from exact bytes to the Z-Wave field checklist")
+            .clicked()
+        {
+            *matcher = UpdateMatcher::Fields(BTreeSet::new());
+            command.params = Base64Bytes::default();
+            command.mask = Base64Bytes::default();
+            text.clear();
+            command_fields.remove(&format!("fields:{key}"));
+            return;
+        }
+    }
+
+    ui.add_space(4.0);
+    widgets::field_label(ui, theme, "Exact bytes");
+    ui.label(
+        RichText::new(
+            "Compare from the first command payload byte. Enter fewer bytes for a prefix.",
+        )
+        .small()
+        .color(palette(theme).muted),
+    );
+    command.mask = Base64Bytes::default();
+    if widgets::hex_input(
+        ui,
+        text,
+        "bytes after the command, for example 01 21",
+        false,
+        1,
+        field_width(ui),
+    ) {
+        command.params = if text.trim().is_empty() {
+            Base64Bytes::default()
+        } else {
+            hodeco_codec::parse_hex(text)
+                .map(Base64Bytes::from)
+                .unwrap_or_default()
+        };
+    }
+}
+
+fn shift_indexed_keys<V>(map: &mut BTreeMap<String, V>, prefix: &str, removed: usize) {
+    let mut rebuilt = BTreeMap::new();
+    for (key, value) in std::mem::take(map) {
+        if let Some(rest) = key.strip_prefix(prefix)
+            && let Ok(index) = rest.parse::<usize>()
+        {
+            if index == removed {
+                continue;
+            }
+            let next = if index > removed { index - 1 } else { index };
+            rebuilt.insert(format!("{prefix}{next}"), value);
+        } else {
+            rebuilt.insert(key, value);
+        }
+    }
+    *map = rebuilt;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn response_editor(
+    ui: &mut Ui,
+    theme: crate::theme::UiTheme,
+    target_index: usize,
+    probe_index: usize,
+    response_index: usize,
+    response: &mut StateResponse,
+    params: &mut BTreeMap<String, String>,
+    remove: &mut Option<usize>,
+) {
+    let initial = response_hex(response);
+    let key = response_key(target_index, probe_index, response_index);
+    let text = params.entry(key.clone()).or_insert(initial);
+    let StateResponse::ZWave(command) = response;
+    widgets::control_group_fill(ui, &format!("Response {}", response_index + 1), |ui| {
+        ui.horizontal(|ui| {
+            if ui.button("Remove response").clicked() {
+                *remove = Some(response_index);
+            }
+        });
+        egui::Grid::new((
+            "state-response-grid",
+            target_index,
+            probe_index,
+            response_index,
+        ))
+        .num_columns(2)
+        .spacing([18.0, 4.0])
+        .show(ui, |ui| {
+            widgets::field_label(ui, theme, "Endpoint");
+            option_endpoint(ui, &mut command.endpoint);
+            ui.end_row();
+            widgets::field_label(ui, theme, "Command class");
+            let previous_class = command.command_class;
+            command_class_picker(
+                ui,
+                &format!("state-response-class-{target_index}-{probe_index}-{response_index}"),
+                &mut command.command_class,
+            );
+            if command.command_class != previous_class {
+                command.params = None;
+                text.clear();
+                if let Some((command_id, _)) = command_items_for(command.command_class).first() {
+                    command.command = *command_id;
+                }
+            }
+            ui.end_row();
+            widgets::field_label(ui, theme, "Command");
+            let previous_command = command.command;
+            command_picker(
+                ui,
+                &format!("state-response-command-{target_index}-{probe_index}-{response_index}"),
+                command.command_class,
+                &mut command.command,
+            );
+            if command.command != previous_command {
+                command.params = None;
+                text.clear();
+            }
+            ui.end_row();
+            widgets::field_label(ui, theme, "Parameters prefix");
+            if widgets::hex_input(
+                ui,
+                text,
+                "optional prefix after the command",
+                false,
+                1,
+                field_width(ui),
+            ) && text.trim().is_empty()
+            {
+                command.params = None;
+            } else if !text.trim().is_empty()
+                && let Ok(bytes) = hodeco_codec::parse_hex(text)
+            {
+                command.params = Some(Base64Bytes::from(bytes));
+            }
+            ui.end_row();
+        });
+    });
+}
+
+fn history_section(app: &mut App, ui: &mut Ui, editor: &mut StateEditor) {
+    let theme = app.theme;
+    let palette = app.palette();
+    let previous = editor
+        .original
+        .as_ref()
+        .map(|state| state.history.clone())
+        .unwrap_or_else(|| editor.initial.history.clone());
+    let previous_enabled = previous.max_rows > 0;
+    let mut keep_history = editor.history_enabled;
+    widgets::control_group_fill(ui, "History", |ui| {
+        ui.horizontal(|ui| {
+            if ui
+                .checkbox(&mut keep_history, "Enable history")
+                .on_hover_text("Save state records to this collector's segmented history log")
+                .changed()
+            {
+                editor.history_enabled = keep_history;
+                if keep_history {
+                    if editor.draft.history.max_rows == 0 {
+                        editor.draft.history.max_rows =
+                            hodeco_contract::domain::DEFAULT_STATE_HISTORY_ROWS;
+                    }
+                    if editor
+                        .history_size
+                        .trim()
+                        .parse::<Size>()
+                        .map_or(true, |size| size.as_bytes() == 0)
+                    {
+                        editor.history_size = "10 MiB".to_string();
+                    }
+                } else {
+                    editor.draft.history.max_rows = 0;
+                }
+            }
+            if configuration::previous_hint(
+                ui,
+                theme,
+                editor.history_enabled != previous_enabled,
+                if previous_enabled {
+                    "Enabled"
+                } else {
+                    "Disabled"
+                },
+            ) {
+                editor.history_enabled = previous_enabled;
+                keep_history = previous_enabled;
+                editor.draft.history = previous.clone();
+                editor.history_size = previous.max_size.to_string();
+            }
+        });
+        ui.indent("state-history-settings", |ui| {
+            ui.add_enabled_ui(keep_history, |ui| {
+                egui::Grid::new("state-history-grid")
+                    .num_columns(2)
+                    .spacing([18.0, 4.0])
+                    .show(ui, |ui| {
+                        widgets::field_label(ui, theme, "Max size");
+                        widgets::field_with_note(
+                            ui,
+                            theme,
+                            "History size threshold; oldest records are dropped once storage exceeds it.",
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    if super::tasks::size_editor(
+                                        ui,
+                                        &mut editor.history_size,
+                                        1024,
+                                    ) && let Ok(value) =
+                                        Size::from_str(editor.history_size.trim())
+                                    {
+                                        editor.draft.history.max_size = value;
+                                    }
+                                    if keep_history
+                                        && previous_enabled
+                                        && configuration::previous_hint(
+                                            ui,
+                                            theme,
+                                            editor.history_size.trim()
+                                                != previous.max_size.to_string(),
+                                            previous.max_size.to_string(),
+                                        )
+                                    {
+                                        editor.history_size = previous.max_size.to_string();
+                                        editor.draft.history.max_size = previous.max_size;
+                                    }
+                                });
+                            },
+                        );
+                        ui.end_row();
+                        widgets::field_label(ui, theme, "Max rows");
+                        widgets::field_with_note(
+                            ui,
+                            theme,
+                            "Maximum retained records for this collector.",
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::DragValue::new(
+                                            &mut editor.draft.history.max_rows,
+                                        )
+                                        .range(1..=100_000),
+                                    );
+                                    if keep_history
+                                        && previous_enabled
+                                        && configuration::previous_hint(
+                                            ui,
+                                            theme,
+                                            editor.draft.history.max_rows
+                                                != previous.max_rows,
+                                            previous.max_rows,
+                                        )
+                                    {
+                                        editor.draft.history.max_rows = previous.max_rows;
+                                    }
+                                });
+                            },
+                        );
+                        ui.end_row();
+                    });
+            });
+        });
+        if !keep_history {
+            ui.label(
+                RichText::new(
+                    "Records are not saved to disk; states.latest still keeps the current value in memory.",
+                )
+                .small()
+                .color(palette.muted),
+            );
+        } else {
+            ui.label(
+                RichText::new("Max size must be at least 1 KiB.")
+                    .small()
+                    .color(palette.muted),
+            );
+        }
+        if ui.button("Reset limits to defaults").clicked() {
+            editor.history_enabled = true;
+            keep_history = true;
+            editor.draft.history.max_rows = hodeco_contract::domain::DEFAULT_STATE_HISTORY_ROWS;
+            editor.history_size =
+                Size::from_bytes(hodeco_contract::domain::DEFAULT_STATE_HISTORY_SIZE).to_string();
+            editor.draft.history.max_size =
+                Size::from_bytes(hodeco_contract::domain::DEFAULT_STATE_HISTORY_SIZE);
+        }
+    });
+}
+
+fn full_width_text(ui: &mut Ui, value: &mut String, hint: &str) -> egui::Response {
+    ui.add(
+        egui::TextEdit::singleline(value)
+            .hint_text(hint)
+            .desired_width(field_width(ui)),
+    )
+}
+
+fn service_picker(app: &App, ui: &mut Ui, target_index: usize, service: &mut ServiceRef) {
+    let choices: Vec<(ServiceRef, String)> = app
+        .services
+        .iter()
+        .filter(|info| info.protocol == "zwave")
+        .map(|info| {
+            let label = match &info.alias {
+                Some(alias) => format!("{alias}  ({})", model::service_key_label(info)),
+                None => model::service_key_label(info),
+            };
+            (model::service_ref(info), label)
+        })
+        .collect();
+    let selected_text = choices
+        .iter()
+        .find(|(candidate, _)| model::refs_match(candidate, service))
+        .map(|(_, label)| label.clone())
+        .unwrap_or_else(|| "Select a Z-Wave service".to_string());
+    let mut choice = None;
+    egui::ComboBox::from_id_salt(("state-service-picker", target_index))
+        .selected_text(selected_text)
+        .width(field_width(ui))
+        .show_ui(ui, |ui| {
+            for (reference, label) in &choices {
+                if ui
+                    .selectable_label(model::refs_match(reference, service), label)
+                    .clicked()
+                {
+                    choice = Some(reference.clone());
+                }
+            }
+        });
+    if let Some(reference) = choice {
+        *service = reference;
+    }
+}
+
+fn option_endpoint(ui: &mut Ui, endpoint: &mut Option<u8>) {
+    let mut set = endpoint.is_some();
+    if ui
+        .checkbox(&mut set, "Use endpoint")
+        .on_hover_text("Wrap the command in Multi Channel Command Encapsulation.")
+        .changed()
+    {
+        *endpoint = set.then_some(0);
+    }
+    if let Some(value) = endpoint {
+        ui.add(egui::DragValue::new(value).range(0..=127));
+    }
+}
+
+fn command_class_picker(ui: &mut Ui, id: &str, class: &mut u8) {
+    let items = command_class_items();
+    let selected = items
+        .iter()
+        .find(|(id, _)| id == class)
+        .map(|(_, label)| label.clone())
+        .unwrap_or_else(|| format!("Unknown class (0x{class:02x})"));
+    let mut choice = Some(*class);
+    widgets::searchable_combo(
+        ui,
+        id,
+        selected,
+        field_width(ui),
+        &mut choice,
+        ComboOptions {
+            any_label: None,
+            emphasize: &[],
+        },
+        &items,
+    );
+    if let Some(selected_class) = choice {
+        *class = selected_class;
+    }
+}
+
+fn command_picker(ui: &mut Ui, id: &str, class: u8, command: &mut u8) {
+    let items = command_items_for(class);
+    if items.is_empty() {
+        ui.add(egui::DragValue::new(command).range(0..=255));
+        return;
+    }
+    let selected = items
+        .iter()
+        .find(|(id, _)| id == command)
+        .map(|(_, label)| label.clone())
+        .unwrap_or_else(|| format!("Unknown command (0x{command:02x})"));
+    let mut choice = *command;
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(selected)
+        .width(field_width(ui))
+        .show_ui(ui, |ui| {
+            for (id, label) in &items {
+                if ui.selectable_label(*command == *id, label).clicked() {
+                    choice = *id;
+                }
+            }
+        });
+    *command = choice;
+}
+
+fn command_class_items() -> Vec<(u8, String)> {
+    definitions::current()
+        .command_classes
+        .iter()
+        .map(|class| (class.id, format!("{} (0x{:02x})", class.name, class.id)))
+        .collect()
+}
+
+fn command_items_for(class: u8) -> Vec<(u8, String)> {
+    definitions::current()
+        .command_class(class)
+        .map(|class| {
+            class
+                .commands
+                .iter()
+                .map(|command| {
+                    (
+                        command.id,
+                        format!("{} (0x{:02x}/0x{:02x})", command.name, class.id, command.id),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
+    let theme = app.theme;
+    let palette = app.palette();
+    let total = app.states.latest.len();
+    let errors = app
+        .states
+        .latest
+        .iter()
+        .filter(|point| point.last_error.is_some())
+        .count();
+    let subtitle = if total == 0 {
+        "No values".to_string()
+    } else {
+        format!("{total} points · {errors} errors")
+    };
+    let poll_ids: Vec<String> = app
+        .states
+        .states
+        .iter()
+        .filter(|info| info.state.enabled)
+        .map(|info| info.state.id.clone())
+        .collect();
+    widgets::page_header(ui, theme, "Latest state", Some(&subtitle), |ui| {
+        if ui.button("Refresh").clicked() {
+            app.refresh_states_latest();
+        }
+        if ui.button("Poll now").clicked() {
+            for id in &poll_ids {
+                app.poll_state(id);
+            }
+        }
+    });
+
+    latest_toolbar(app, ui);
+    if let Some(error) = &app.states.latest_error {
+        let message = error.clone();
+        widgets::banner(
+            ui,
+            theme,
+            Tone::Error,
+            "Could not load latest state",
+            Some(&message),
+            |ui| {
+                if ui.button("Retry").clicked() {
+                    app.refresh_states_latest();
+                }
+            },
+        );
+    }
+    ui_context(app, ui);
+
+    if app.states.latest.is_empty() {
+        if app.states.latest_loading {
+            widgets::loading_state(ui, theme, "Loading state values…");
+        } else {
+            widgets::empty_state(
+                ui,
+                theme,
+                "No state values",
+                "Poll a collector or wait for the next scheduled response.",
+            );
+        }
+        return;
+    }
+
+    egui::CentralPanel::default().show(ui, |ui| {
+        let rows = &app.states.latest;
+        let len = rows.len();
+        let (mut selected, nav) = list_selection(
+            ui,
+            theme,
+            "state-latest-list",
+            app.states.latest_selected,
+            len,
+            app.dialog.is_none(),
+        );
+        widgets::allow_text_selection(ui);
+        let mut clicked_selection = None;
+        let mut poll_state = None;
+        let mut selected_record = None;
+        let mut table = TableBuilder::new(ui)
+            .id_salt("state-latest-table")
+            .striped(true)
+            .resizable(true)
+            .sense(egui::Sense::hover())
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .column(Column::initial(130.0).at_least(100.0))
+            .column(Column::initial(120.0).at_least(90.0))
+            .column(Column::initial(130.0).at_least(100.0))
+            .column(Column::initial(80.0).at_least(60.0))
+            .column(Column::initial(100.0).at_least(80.0))
+            .column(Column::initial(90.0).at_least(70.0))
+            .column(Column::initial(170.0).at_least(140.0))
+            .column(Column::remainder().at_least(240.0))
+            .column(Column::initial(90.0).at_least(80.0));
+        if nav.is_some()
+            && let Some(index) = selected
+        {
+            table = table.scroll_to_row(index, Some(egui::Align::Center));
+        }
+        table
+            .header(28.0, |mut header| {
+                for title in [
+                    "State",
+                    "Target",
+                    "Probe",
+                    "Device",
+                    "Source",
+                    "Age",
+                    "Next poll",
+                    "Value",
+                    "Action",
+                ] {
+                    header.col(|ui| {
+                        ui.label(RichText::new(title).strong());
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(42.0, len, |mut row| {
+                    let index = row.index();
+                    let point = &rows[index];
+                    row.set_selected(selected == Some(index));
+                    row.col(|ui| {
+                        ui.label(&point.state_id);
+                    });
+                    row.col(|ui| {
+                        ui.label(&point.target_id);
+                    });
+                    row.col(|ui| {
+                        ui.label(&point.probe_id);
+                    });
+                    row.col(|ui| {
+                        ui.label(&point.device);
+                    });
+                    row.col(|ui| {
+                        let source = point.record.as_ref().map(|record| record.source);
+                        ui.label(
+                            RichText::new(source_label(source))
+                                .color(source_color(source, &palette)),
+                        );
+                    });
+                    row.col(|ui| {
+                        if point.record.is_some() {
+                            ui.label(format!("{}s", point.age_seconds));
+                        } else {
+                            ui.label(RichText::new("—").color(palette.muted));
+                        }
+                    });
+                    row.col(|ui| {
+                        if let Some(next) = point.next_poll {
+                            ui.label(RichText::new(model::format_datetime(next)).small());
+                        } else {
+                            ui.label(RichText::new("—").color(palette.muted));
+                        }
+                    });
+                    row.col(|ui| {
+                        if let Some(record) = &point.record {
+                            let message = record_message(record);
+                            ui.label(RichText::new(model::message_summary(
+                                &app.services,
+                                &message,
+                            )));
+                        } else {
+                            ui.label(RichText::new("No value").color(palette.muted));
+                        }
+                    });
+                    row.col(|ui| {
+                        if ui
+                            .add(egui::Button::new("Poll").small())
+                            .on_hover_text("Queue an immediate refresh")
+                            .clicked()
+                        {
+                            poll_state = Some(point.state_id.clone());
+                        }
+                    });
+                    let response = row.response();
+                    if response.clicked() || widgets::row_clicked(&response) {
+                        clicked_selection = Some(index);
+                    }
+                });
+            });
+
+        if let Some(index) = clicked_selection {
+            if app.states.latest_selected == Some(index) {
+                app.states.latest_selected = None;
+                app.states.context = None;
+            } else {
+                selected = Some(index);
+                app.states.latest_selected = selected;
+            }
+        } else if nav.is_some() {
+            app.states.latest_selected = selected;
+        }
+        if let Some(nav) = nav
+            && nav == ListNav::Activate
+            && let Some(index) = selected
+            && let Some(point) = rows.get(index)
+        {
+            selected_record = point.record.clone();
+        }
+        if let Some(record) = selected_record {
+            app.states.context = Some(record);
+        } else if let Some(index) = app.states.latest_selected
+            && let Some(point) = rows.get(index)
+        {
+            app.states.context = point.record.clone();
+        }
+        if let Some(state_id) = poll_state {
+            app.poll_state(&state_id);
+        }
+    });
+}
+
+fn latest_toolbar(app: &mut App, ui: &mut Ui) {
+    let mut refresh = false;
+    ui.horizontal(|ui| {
+        ui.label("State");
+        let current = app.states.latest_state_filter.clone();
+        let choices: Vec<(String, String)> = app
+            .states
+            .states
+            .iter()
+            .map(|info| (info.state.id.clone(), info.state.name.clone()))
+            .collect();
+        let selected_text = current
+            .as_ref()
+            .and_then(|id| choices.iter().find(|(value, _)| value == id))
+            .map(|(_, label)| label.clone())
+            .unwrap_or_else(|| "All states".to_string());
+        let mut choice = current.clone();
+        widgets::searchable_combo(
+            ui,
+            "state-latest-filter",
+            selected_text,
+            240.0,
+            &mut choice,
+            ComboOptions {
+                any_label: Some("All states"),
+                emphasize: &[],
+            },
+            &choices,
+        );
+        if choice != current {
+            app.states.latest_state_filter = choice;
+            refresh = true;
+        }
+        if app.states.latest_loading {
+            ui.spinner();
+        }
+    });
+    if refresh {
+        app.refresh_states_latest();
+    }
+}
+
+pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
+    let theme = app.theme;
+    let palette = app.palette();
+    let total = app.states.log.len();
+    let subtitle = if total == 0 {
+        "No records".to_string()
+    } else {
+        format!("{total} loaded records")
+    };
+    widgets::page_header(ui, theme, "State log", Some(&subtitle), |ui| {
+        if ui.button("Refresh").clicked() {
+            app.refresh_states_log();
+        }
+    });
+
+    if let Some(error) = &app.states.log_error {
+        let message = error.clone();
+        widgets::banner(
+            ui,
+            theme,
+            Tone::Error,
+            "Could not load state records",
+            Some(&message),
+            |ui| {
+                if ui.button("Retry").clicked() {
+                    app.refresh_states_log();
+                }
+            },
+        );
+    }
+    log_toolbar(app, ui);
+    if let Some(state_id) = app.states.confirm_purge_log.clone() {
+        let detail = format!(
+            "Delete the saved record log for state '{state_id}'? The latest value is cleared too."
+        );
+        match widgets::confirm_modal(
+            ui.ctx(),
+            theme,
+            "purge-state-log",
+            "Purge state log",
+            &detail,
+            "Purge log",
+        ) {
+            Some(true) => app.purge_state_log(&state_id),
+            Some(false) => app.states.confirm_purge_log = None,
+            None => {}
+        }
+    }
+    ui_context(app, ui);
+
+    if app.states.log.is_empty() {
+        if app.states.log_loading {
+            widgets::loading_state(ui, theme, "Loading state records…");
+        } else {
+            widgets::empty_state(
+                ui,
+                theme,
+                "No state records",
+                "Collected responses appear here after a poll or report.",
+            );
+        }
+        return;
+    }
+
+    egui::CentralPanel::default().show(ui, |ui| {
+        if app.states.log_next.is_some()
+            && !app.states.log_loading
+            && ui.button("Load older").clicked()
+        {
+            app.refresh_states_log_older();
+        }
+
+        let rows = &app.states.log;
+        let len = rows.len();
+        let (mut selected, nav) = list_selection(
+            ui,
+            theme,
+            "state-log-list",
+            app.states.log_selected,
+            len,
+            app.dialog.is_none(),
+        );
+        widgets::allow_text_selection(ui);
+        let mut clicked_selection = None;
+        let mut selected_record = None;
+        let mut table = TableBuilder::new(ui)
+            .id_salt("state-log-table")
+            .striped(true)
+            .resizable(true)
+            .sense(egui::Sense::hover())
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .column(Column::initial(160.0).at_least(130.0))
+            .column(Column::initial(120.0).at_least(90.0))
+            .column(Column::initial(120.0).at_least(90.0))
+            .column(Column::initial(120.0).at_least(90.0))
+            .column(Column::initial(80.0).at_least(60.0))
+            .column(Column::initial(100.0).at_least(80.0))
+            .column(Column::initial(70.0).at_least(60.0))
+            .column(Column::remainder().at_least(260.0));
+        if nav.is_some()
+            && let Some(index) = selected
+        {
+            table = table.scroll_to_row(index, Some(egui::Align::Center));
+        }
+        table
+            .header(28.0, |mut header| {
+                for title in [
+                    "Time", "State", "Target", "Probe", "Device", "Source", "Bytes", "Summary",
+                ] {
+                    header.col(|ui| {
+                        ui.label(RichText::new(title).strong());
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(42.0, len, |mut row| {
+                    let index = row.index();
+                    let record = &rows[index];
+                    row.set_selected(selected == Some(index));
+                    row.col(|ui| {
+                        ui.label(RichText::new(model::format_datetime(record.time)).small());
+                    });
+                    row.col(|ui| {
+                        ui.label(&record.state_id);
+                    });
+                    row.col(|ui| {
+                        ui.label(&record.target_id);
+                    });
+                    row.col(|ui| {
+                        ui.label(&record.probe_id);
+                    });
+                    row.col(|ui| {
+                        ui.label(&record.device);
+                    });
+                    row.col(|ui| {
+                        ui.label(
+                            RichText::new(source_label(Some(record.source)))
+                                .color(source_color(Some(record.source), &palette)),
+                        );
+                    });
+                    row.col(|ui| {
+                        ui.label(record.payload.len().to_string());
+                    });
+                    row.col(|ui| {
+                        let message = record_message(record);
+                        ui.label(RichText::new(model::message_summary(
+                            &app.services,
+                            &message,
+                        )));
+                    });
+                    let response = row.response();
+                    if response.clicked() || widgets::row_clicked(&response) {
+                        clicked_selection = Some(index);
+                    }
+                });
+            });
+
+        if let Some(index) = clicked_selection {
+            if app.states.log_selected == Some(index) {
+                app.states.log_selected = None;
+                app.states.context = None;
+            } else {
+                selected = Some(index);
+                app.states.log_selected = selected;
+            }
+        } else if nav.is_some() {
+            app.states.log_selected = selected;
+        }
+        if let Some(nav) = nav
+            && nav == ListNav::Activate
+            && let Some(index) = selected
+            && let Some(record) = rows.get(index)
+        {
+            selected_record = Some(record.clone());
+        }
+        if let Some(record) = selected_record {
+            app.states.context = Some(record);
+        } else if let Some(index) = app.states.log_selected
+            && let Some(record) = rows.get(index)
+        {
+            app.states.context = Some(record.clone());
+        }
+    });
+}
+
+fn log_toolbar(app: &mut App, ui: &mut Ui) {
+    ui.horizontal(|ui| {
+        ui.label("State");
+        let current = app.states.log_state_filter.clone();
+        let choices: Vec<(String, String)> = app
+            .states
+            .states
+            .iter()
+            .map(|info| (info.state.id.clone(), info.state.name.clone()))
+            .collect();
+        let selected_text = current
+            .as_ref()
+            .and_then(|id| choices.iter().find(|(value, _)| value == id))
+            .map(|(_, label)| label.clone())
+            .unwrap_or_else(|| "All states".to_string());
+        let mut choice = current.clone();
+        widgets::searchable_combo(
+            ui,
+            "state-log-filter",
+            selected_text,
+            240.0,
+            &mut choice,
+            ComboOptions {
+                any_label: Some("All states"),
+                emphasize: &[],
+            },
+            &choices,
+        );
+        if choice != current {
+            app.states.log_state_filter = choice;
+            app.refresh_states_log();
+        }
+        ui.label("Source");
+        let current_source = app.states.log_source_filter;
+        let mut source = current_source;
+        egui::ComboBox::from_id_salt("state-log-source")
+            .selected_text(if current_source.is_some() {
+                source_label(current_source)
+            } else {
+                "Any"
+            })
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(source.is_none(), "Any").clicked() {
+                    source = None;
+                }
+                for candidate in StateSource::ALL {
+                    if ui
+                        .selectable_label(source == Some(candidate), candidate.label())
+                        .clicked()
+                    {
+                        source = Some(candidate);
+                    }
+                }
+            });
+        if source != current_source {
+            app.states.log_source_filter = source;
+            app.refresh_states_log();
+        }
+        if let Some(state_id) = app.states.log_state_filter.clone()
+            && ui
+                .button("Purge log")
+                .on_hover_text("Delete saved records for the selected state")
+                .clicked()
+        {
+            app.states.confirm_purge_log = Some(state_id);
+        }
+        if app.states.log_loading {
+            ui.spinner();
+        }
+    });
+}
+
+fn ui_context(app: &mut App, ui: &mut Ui) {
+    let Some(record) = app.states.context.clone() else {
+        return;
+    };
+    let theme = app.theme;
+    let services = app.services.clone();
+    let palette = app.palette();
+    let mut close = false;
+    let mut open_original = None;
+    egui::Panel::bottom("hodeco-state-context")
+        .resizable(true)
+        .default_size(280.0)
+        .min_size(140.0)
+        .show(ui, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{} · {} · {} · node {}",
+                        record.state_id, record.target_id, record.probe_id, record.device
+                    ))
+                    .strong(),
+                );
+                ui.separator();
+                ui.label(
+                    RichText::new(source_label(Some(record.source)))
+                        .color(source_color(Some(record.source), &palette)),
+                );
+                ui.label(RichText::new(model::format_datetime(record.time)).small());
+                ui.separator();
+                ui.label(RichText::new("View").size(13.5).color(palette.muted));
+                let message = record_message(&record);
+                let has_parser = model::message_has_parser(&services, &message);
+                for view in MessageView::ALL {
+                    if view == MessageView::Parsed && !has_parser {
+                        continue;
+                    }
+                    if ui
+                        .add(egui::Button::selectable(
+                            app.states.view == view,
+                            view.label(),
+                        ))
+                        .clicked()
+                    {
+                        app.states.view = view;
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                    if ui
+                        .add_enabled(
+                            record.message_id.is_some(),
+                            egui::Button::new("Open original"),
+                        )
+                        .clicked()
+                    {
+                        open_original = record.message_id;
+                    }
+                    if ui.button("Copy payload").clicked() {
+                        ui.ctx()
+                            .copy_text(hodeco_codec::hex::spaced_hex(record.payload.as_slice()));
+                    }
+                });
+            });
+            ui.separator();
+            let width = ui.available_width();
+            egui::ScrollArea::both()
+                .id_salt("state-context-scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_max_width(width);
+                    let message = record_message(&record);
+                    if let Some(encoding) = messages::render_message(
+                        ui,
+                        theme,
+                        &services,
+                        &message,
+                        app.states.view,
+                        app.states.text_encoding,
+                    ) {
+                        app.states.text_encoding = encoding;
+                    }
+                });
+        });
+    if close {
+        app.states.context = None;
+        app.states.latest_selected = None;
+        app.states.log_selected = None;
+    }
+    if let Some(id) = open_original {
+        app.open_message(id);
+    }
+}
+
+fn record_message(record: &StateRecord) -> Message {
+    Message {
+        id: record.message_id.unwrap_or(record.id),
+        time: record.time,
+        service: record.service.clone(),
+        state: match record.source {
+            StateSource::Optimistic => MessageState::Outgoing,
+            StateSource::Polled | StateSource::Unsolicited => MessageState::Incoming,
+        },
+        payload: record.payload.clone(),
+    }
+}
+
+fn list_selection(
+    ui: &mut Ui,
+    theme: crate::theme::UiTheme,
+    salt: &str,
+    selected: Option<usize>,
+    len: usize,
+    no_dialog: bool,
+) -> (Option<usize>, Option<ListNav>) {
+    let nav = if no_dialog && len > 0 {
+        widgets::list_nav_global(ui)
+    } else {
+        None
+    };
+    let focus = widgets::list_focus(ui, theme, salt, nav.is_some(), false);
+    let mut selected = selected.filter(|index| *index < len);
+    if let Some(nav) = nav {
+        selected = Some(nav.apply(selected, len));
+    }
+    if focus.focused
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+        && selected.is_none()
+    {
+        selected = Some(0);
+    }
+    (selected, nav)
+}
+
+fn source_label(source: Option<StateSource>) -> &'static str {
+    source.map(StateSource::label).unwrap_or("—")
+}
+
+fn source_color(source: Option<StateSource>, palette: &crate::theme::Palette) -> egui::Color32 {
+    match source {
+        Some(StateSource::Polled) => palette.green,
+        Some(StateSource::Unsolicited) => palette.blue,
+        Some(StateSource::Optimistic) => palette.amber,
+        None => palette.muted,
+    }
+}
+
+fn default_target(app: &App) -> StateTarget {
+    let service = app
+        .services
+        .iter()
+        .find(|info| info.protocol == "zwave")
+        .map(model::service_ref)
+        .unwrap_or_else(|| ServiceRef::Alias {
+            alias: String::new(),
+        });
+    StateTarget {
+        id: hodeco_contract::utils::id_from_name("target", "New target"),
+        name: "New target".to_string(),
+        service,
+        addresses: vec!["1".to_string()],
+        interval: Some(HumanDuration::from_std(Duration::from_secs(15))),
+        probes: Vec::new(),
+    }
+}
+
+fn default_probe() -> StateProbe {
+    StateProbe {
+        id: hodeco_contract::utils::id_from_name("probe", "New probe"),
+        name: "New probe".to_string(),
+        // Match the Send message builder default: Basic.
+        request: Some(StateRequest::ZWave(StateZWaveCommand {
+            endpoint: None,
+            command_class: 0x20,
+            command: 0x02,
+            params: Base64Bytes::default(),
+            mask: Base64Bytes::default(),
+        })),
+        responses: vec![StateResponse::ZWave(StateZWaveResponse {
+            endpoint: None,
+            command_class: 0x20,
+            command: 0x03,
+            params: None,
+        })],
+        updates: Vec::new(),
+    }
+}
+
+fn default_request() -> StateRequest {
+    StateRequest::ZWave(StateZWaveCommand {
+        endpoint: None,
+        command_class: 0x20,
+        command: 0x02,
+        params: Base64Bytes::default(),
+        mask: Base64Bytes::default(),
+    })
+}
+
+fn default_update() -> StateRequest {
+    StateRequest::ZWave(StateZWaveCommand {
+        endpoint: None,
+        command_class: 0x20,
+        command: 0x01,
+        params: Base64Bytes::default(),
+        mask: Base64Bytes::default(),
+    })
+}
+
+fn default_response() -> StateResponse {
+    StateResponse::ZWave(StateZWaveResponse {
+        endpoint: None,
+        command_class: 0x20,
+        command: 0x03,
+        params: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn definition() -> StateDefinition {
+        StateDefinition {
+            id: "dashboard".to_string(),
+            name: "Dashboard".to_string(),
+            targets: vec![StateTarget {
+                id: "switches".to_string(),
+                name: "Switches".to_string(),
+                service: ServiceRef::Alias {
+                    alias: "ZW".to_string(),
+                },
+                addresses: vec!["5".to_string(), "6".to_string()],
+                interval: Some(HumanDuration::from_std(Duration::from_secs(15))),
+                probes: vec![default_probe()],
+            }],
+            ..StateDefinition::default()
+        }
+    }
+
+    #[test]
+    fn new_editor_starts_clean_and_becomes_dirty() {
+        let mut editor = StateEditor::new(definition(), true);
+        assert!(!editor.is_dirty());
+        editor.draft.name.push_str(" updated");
+        assert!(editor.is_dirty());
+    }
+
+    #[test]
+    fn editor_syncs_typed_text_fields() {
+        let mut editor = StateEditor::new(definition(), false);
+        editor.sync_text_fields();
+        assert_eq!(editor.target_intervals, vec!["15 s".to_string()]);
+        assert_eq!(editor.target_addresses, vec!["5, 6".to_string()]);
+        assert!(editor.params.contains_key("request:0:0"));
+        assert!(editor.params.contains_key("response:0:0:0"));
+    }
+
+    #[test]
+    fn history_text_updates_the_draft() {
+        let mut editor = StateEditor::new(definition(), false);
+        editor.draft.history.max_rows = 250;
+        editor.history_size = "2 MiB".to_string();
+        editor.apply_history_text().unwrap();
+        assert_eq!(editor.draft.history.max_rows, 250);
+        assert_eq!(
+            editor.draft.history.max_size,
+            Size::from_bytes(2 * 1024 * 1024)
+        );
+    }
+
+    #[test]
+    fn history_disable_zeroes_rows() {
+        let mut editor = StateEditor::new(definition(), false);
+        editor.history_enabled = false;
+        editor.apply_history_text().unwrap();
+        assert_eq!(editor.draft.history.max_rows, 0);
+        editor.history_enabled = true;
+        editor.apply_history_text().unwrap();
+        assert_eq!(
+            editor.draft.history.max_rows,
+            hodeco_contract::domain::DEFAULT_STATE_HISTORY_ROWS
+        );
+    }
+
+    #[test]
+    fn optimistic_updates_pick_a_default_match_mode() {
+        let mut editor = StateEditor::new(definition(), false);
+        let probe = &mut editor.draft.targets[0].probes[0];
+        probe.updates.push(StateRequest::ZWave(StateZWaveCommand {
+            endpoint: None,
+            command_class: 0x20,
+            command: 0x01,
+            params: Base64Bytes::default(),
+            mask: Base64Bytes::default(),
+        }));
+        probe.updates.push(StateRequest::ZWave(StateZWaveCommand {
+            endpoint: None,
+            command_class: 0x20,
+            command: 0x01,
+            params: Base64Bytes::from(vec![0xff]),
+            mask: Base64Bytes::default(),
+        }));
+        probe.updates.push(StateRequest::ZWave(StateZWaveCommand {
+            endpoint: None,
+            command_class: 0x2a,
+            command: 0xfe,
+            params: Base64Bytes::from(vec![0x01, 0x02]),
+            mask: Base64Bytes::default(),
+        }));
+        editor.sync_text_fields();
+        assert!(matches!(
+            editor.update_matcher.get("update:0:0:0"),
+            Some(UpdateMatcher::Fields(fields)) if fields.is_empty()
+        ));
+        assert!(matches!(
+            editor.update_matcher.get("update:0:0:1"),
+            Some(UpdateMatcher::Fields(fields)) if !fields.is_empty()
+        ));
+        assert!(matches!(
+            editor.update_matcher.get("update:0:0:2"),
+            Some(UpdateMatcher::Raw)
+        ));
+    }
+
+    #[test]
+    fn new_item_names_are_unique() {
+        let existing = ["New target", "New target 2"];
+        assert_eq!(
+            unique_name("New target", existing.into_iter()),
+            "New target 3"
+        );
+        assert_eq!(unique_name("New target", std::iter::empty()), "New target");
+    }
+
+    #[test]
+    fn copied_probe_names_and_ids_are_unique() {
+        let existing = vec![StateProbe {
+            id: "switch".to_string(),
+            name: "Switch".to_string(),
+            ..default_probe()
+        }];
+        let name = unique_probe_name("Switch", &existing);
+        assert_eq!(name, "Switch copy");
+        let id = unique_probe_id(&name, &existing);
+        assert_ne!(id, "switch");
+
+        let second = StateProbe {
+            id: id.clone(),
+            name: name.clone(),
+            ..default_probe()
+        };
+        let mut existing = existing;
+        existing.push(second);
+        assert_eq!(unique_probe_name("Switch", &existing), "Switch copy 2");
+    }
+
+    #[test]
+    fn removing_an_update_shifts_keyed_state() {
+        let mut map = BTreeMap::from([
+            ("update:0:0:0".to_string(), "first".to_string()),
+            ("update:0:0:1".to_string(), "second".to_string()),
+            ("update:0:0:2".to_string(), "third".to_string()),
+            ("request:0:0".to_string(), "request".to_string()),
+        ]);
+        shift_indexed_keys(&mut map, "update:0:0:", 1);
+        assert_eq!(map.get("update:0:0:0"), Some(&"first".to_string()));
+        assert_eq!(map.get("update:0:0:1"), Some(&"third".to_string()));
+        assert!(!map.contains_key("update:0:0:2"));
+        assert_eq!(map.get("request:0:0"), Some(&"request".to_string()));
+    }
+}

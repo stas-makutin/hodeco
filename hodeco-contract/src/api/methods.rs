@@ -45,6 +45,24 @@ pub enum Method {
     MessagesGet,
     #[serde(rename = "messages.list")]
     MessagesList,
+    #[serde(rename = "states.list")]
+    StatesList,
+    #[serde(rename = "states.get")]
+    StatesGet,
+    #[serde(rename = "states.add")]
+    StatesAdd,
+    #[serde(rename = "states.update")]
+    StatesUpdate,
+    #[serde(rename = "states.remove")]
+    StatesRemove,
+    #[serde(rename = "states.latest")]
+    StatesLatest,
+    #[serde(rename = "states.log")]
+    StatesLog,
+    #[serde(rename = "states.poll")]
+    StatesPoll,
+    #[serde(rename = "states.purgeLog")]
+    StatesPurgeLog,
     #[serde(rename = "tasks.list")]
     TasksList,
     #[serde(rename = "tasks.get")]
@@ -100,7 +118,7 @@ pub enum Method {
 }
 
 impl Method {
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 55] = [
         Self::SystemRestart,
         Self::ServerInfo,
         Self::ConfigGet,
@@ -121,6 +139,15 @@ impl Method {
         Self::ServicesSend,
         Self::MessagesGet,
         Self::MessagesList,
+        Self::StatesList,
+        Self::StatesGet,
+        Self::StatesAdd,
+        Self::StatesUpdate,
+        Self::StatesRemove,
+        Self::StatesLatest,
+        Self::StatesLog,
+        Self::StatesPoll,
+        Self::StatesPurgeLog,
         Self::TasksList,
         Self::TasksGet,
         Self::TasksGetRun,
@@ -171,6 +198,15 @@ impl Method {
             Self::ServicesSend => "services.send",
             Self::MessagesGet => "messages.get",
             Self::MessagesList => "messages.list",
+            Self::StatesList => "states.list",
+            Self::StatesGet => "states.get",
+            Self::StatesAdd => "states.add",
+            Self::StatesUpdate => "states.update",
+            Self::StatesRemove => "states.remove",
+            Self::StatesLatest => "states.latest",
+            Self::StatesLog => "states.log",
+            Self::StatesPoll => "states.poll",
+            Self::StatesPurgeLog => "states.purgeLog",
             Self::TasksList => "tasks.list",
             Self::TasksGet => "tasks.get",
             Self::TasksGetRun => "tasks.getRun",

@@ -28,4 +28,3 @@ pub use builder::{
 
 pub use hex::{DumpRow, HexError, dump, parse_hex, spaced_hex};
 pub use parsed::{DecodeResult, DecodedField, DecodedFrame, FieldKind, FrameKind};
-pub use zwave::{build_frame, checksum};

@@ -1,7 +1,7 @@
 use crate::config::{
-    Archive, Config, CorruptPolicy, FileSetConfig, HistoryConfig, HistoryTasksConfig,
-    HttpServerConfig, LogConfig, MessageHistoryConfig, RunFeedConfig, StaticAssetsConfig,
-    TaskEngineConfig,
+    Archive, Config, CorruptPolicy, FileSetConfig, HistoryConfig, HistoryStatesConfig,
+    HistoryTasksConfig, HttpServerConfig, LogConfig, MessageHistoryConfig, RunFeedConfig,
+    StateEngineConfig, StaticAssetsConfig, TaskEngineConfig,
 };
 use crate::utils::{FileMode, HumanDuration, Size};
 use std::path::PathBuf;
@@ -40,6 +40,7 @@ impl Default for Config {
             history: HistoryConfig::default(),
             files: FileSetConfig::default(),
             task_engine: TaskEngineConfig::default(),
+            state_engine: StateEngineConfig::default(),
         }
     }
 }
@@ -51,6 +52,7 @@ impl Default for FileSetConfig {
             tasks: PathBuf::from("tasks.yaml"),
             schedules: PathBuf::from("schedules.yaml"),
             commands: PathBuf::from("commands.yaml"),
+            states: PathBuf::from("states.yaml"),
         }
     }
 }
@@ -63,6 +65,7 @@ impl Default for HistoryConfig {
             on_corrupt: CorruptPolicy::Ignore,
             messages: MessageHistoryConfig::default(),
             tasks: HistoryTasksConfig::default(),
+            states: HistoryStatesConfig::default(),
         }
     }
 }
@@ -88,6 +91,15 @@ impl Default for HistoryTasksConfig {
     }
 }
 
+impl Default for HistoryStatesConfig {
+    fn default() -> Self {
+        Self {
+            dir: PathBuf::from(default_state_history_dir()),
+            segment_size: Size::from_bytes(1024 * 1024),
+        }
+    }
+}
+
 impl Default for TaskEngineConfig {
     fn default() -> Self {
         Self {
@@ -96,6 +108,16 @@ impl Default for TaskEngineConfig {
             max_chain_depth: 16,
             max_fan_out: 16,
             run_feed: RunFeedConfig::default(),
+        }
+    }
+}
+
+impl Default for StateEngineConfig {
+    fn default() -> Self {
+        Self {
+            min_poll_interval: HumanDuration::from_std(Duration::from_secs(3)),
+            request_gap: HumanDuration::from_std(Duration::from_millis(250)),
+            response_timeout: HumanDuration::from_std(Duration::from_secs(5)),
         }
     }
 }
@@ -198,6 +220,21 @@ const fn default_task_history_dir() -> &'static str {
 }
 
 #[cfg(all(feature = "server-defaults", windows))]
+const fn default_state_history_dir() -> &'static str {
+    "./states"
+}
+
+#[cfg(all(feature = "server-defaults", not(windows)))]
+const fn default_state_history_dir() -> &'static str {
+    "/var/lib/hodeco/states"
+}
+
+#[cfg(not(feature = "server-defaults"))]
+const fn default_state_history_dir() -> &'static str {
+    "./states"
+}
+
+#[cfg(all(feature = "server-defaults", windows))]
 const fn default_static_dir() -> &'static str {
     "./site"
 }
@@ -227,6 +264,7 @@ mod tests {
             assert_eq!(config.log.dir, PathBuf::from("./log"));
             assert_eq!(config.history.messages.dir, PathBuf::from("./messages"));
             assert_eq!(config.history.tasks.dir, PathBuf::from("./tasks"));
+            assert_eq!(config.history.states.dir, PathBuf::from("./states"));
             assert_eq!(
                 config.http_server.static_assets.dir,
                 PathBuf::from("./site")
@@ -246,6 +284,10 @@ mod tests {
                 PathBuf::from("/var/lib/hodeco/tasks")
             );
             assert_eq!(
+                config.history.states.dir,
+                PathBuf::from("/var/lib/hodeco/states")
+            );
+            assert_eq!(
                 config.http_server.static_assets.dir,
                 PathBuf::from("/usr/share/hodeco/site")
             );
@@ -257,6 +299,7 @@ mod tests {
             assert_eq!(config.log.dir, PathBuf::from("./log"));
             assert_eq!(config.history.messages.dir, PathBuf::from("./messages"));
             assert_eq!(config.history.tasks.dir, PathBuf::from("./tasks"));
+            assert_eq!(config.history.states.dir, PathBuf::from("./states"));
             assert_eq!(
                 config.http_server.static_assets.dir,
                 PathBuf::from("./site")

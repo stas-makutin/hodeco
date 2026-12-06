@@ -103,9 +103,7 @@ pub fn service_main(logger: ServiceLogger, root_cancel: CancellationToken) -> Se
         info!("service started");
 
         if !signals_installed {
-            runtime.block_on(async {
-                install_signal_handlers(root_cancel.clone());
-            });
+            runtime.spawn(signal_task(root_cancel.clone()));
             signals_installed = true;
         }
 
@@ -135,37 +133,36 @@ pub fn service_main(logger: ServiceLogger, root_cancel: CancellationToken) -> Se
     }
 }
 
-/// Installs console and SIGTERM handling on the service runtime. This keeps
-/// signal delivery on Tokio instead of dedicating another OS thread to it.
-fn install_signal_handlers(cancel: CancellationToken) {
-    tokio::spawn(async move {
-        #[cfg(unix)]
-        {
-            let mut terminate =
-                match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-                    Ok(signal) => signal,
-                    Err(error) => {
-                        warn!(error = %error, "failed to install SIGTERM handler");
-                        return;
-                    }
-                };
+/// Waits for console and SIGTERM signals on the service runtime and cancels
+/// the root token. This keeps signal delivery on Tokio instead of dedicating
+/// another OS thread to it.
+async fn signal_task(cancel: CancellationToken) {
+    #[cfg(unix)]
+    {
+        let mut terminate =
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                Ok(signal) => signal,
+                Err(error) => {
+                    warn!(error = %error, "failed to install SIGTERM handler");
+                    return;
+                }
+            };
 
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = terminate.recv() => {}
-            }
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
         }
-        #[cfg(not(unix))]
-        {
-            if let Err(error) = tokio::signal::ctrl_c().await {
-                warn!(error = %error, "failed to install Ctrl+C handler");
-                return;
-            }
+    }
+    #[cfg(not(unix))]
+    {
+        if let Err(error) = tokio::signal::ctrl_c().await {
+            warn!(error = %error, "failed to install Ctrl+C handler");
+            return;
         }
+    }
 
-        info!("shutdown signal received");
-        cancel.cancel();
-    });
+    info!("shutdown signal received");
+    cancel.cancel();
 }
 
 struct LoadedConfig {
@@ -266,6 +263,7 @@ fn default_bundle(logger: ServiceLogger) -> Option<ConfigBundle> {
         tasks: hodeco_contract::config::TasksFile::default(),
         schedules: hodeco_contract::config::SchedulesFile::default(),
         commands: hodeco_contract::config::CommandsFile::default(),
+        states: hodeco_contract::config::StatesFile::default(),
     })
 }
 

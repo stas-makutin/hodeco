@@ -5,13 +5,14 @@ use crate::automation::scheduler;
 use crate::automation::store::{AutomationSnapshot, AutomationStore};
 use crate::config::{ConfigBundle, ConfigStore, ServicesStore, catalog_path};
 use crate::events::{self, Event};
-use crate::history::{MessageHistory, TaskHistory};
+use crate::history::{MessageHistory, StateHistory, TaskHistory};
 use crate::http;
 use crate::logging::{error, info, warn};
 use crate::messages::{MessageStore, StoreEvent};
 use crate::services::StatusEvent;
 use crate::services::discovery::DiscoveryRegistry;
 use crate::services::registry::ServiceRegistry;
+use crate::states::{CompiledStates, StateRuntime};
 use chrono::{DateTime, Utc};
 use hodeco_contract::config::Config;
 use hodeco_contract::domain::{ServiceKey, ServiceRef};
@@ -46,6 +47,8 @@ pub struct AppState {
     pub runtime: Arc<TaskRuntime>,
     pub history: Arc<TaskHistory>,
     pub message_history: Arc<MessageHistory>,
+    pub state_history: Arc<StateHistory>,
+    pub state_runtime: Arc<StateRuntime>,
     pub run_feed: Arc<RunFeed>,
     pub registry: Arc<ServiceRegistry>,
     pub discovery: Arc<DiscoveryRegistry>,
@@ -129,6 +132,12 @@ impl Gateway {
                         Ok(()) => {}
                         Err(error) => warn!(error = %error, "task history flush task failed"),
                     }
+                    let history = state.state_history.clone();
+                    match tokio::task::spawn_blocking(move || history.flush()).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => warn!(error = %error, "unable to flush state history"),
+                        Err(error) => warn!(error = %error, "state history flush task failed"),
+                    }
                     emit_message_trim(&state);
                 }
                 event = store_events.recv() => {
@@ -145,6 +154,7 @@ impl Gateway {
                                 emit_message_trim(&state);
                             }
                             engine::handle_store_event(&state, &event);
+                            crate::states::engine::handle_store_event(&state, &event).await;
                             if !matches!(&event, StoreEvent::Dropped { .. }) {
                                 let _ = state.events.send(Event::from(event));
                             }
@@ -220,6 +230,7 @@ pub async fn run(
         tasks,
         schedules,
         commands,
+        states,
     } = bundle;
     let paths = catalog_path(&config_path, &config);
     let config_store = Arc::new(ConfigStore::new(Some(config_path.clone()), config.clone()));
@@ -242,6 +253,11 @@ pub async fn run(
             .commands
             .into_iter()
             .map(|command| (command.id.clone(), command))
+            .collect::<BTreeMap<_, _>>(),
+        states: states
+            .states
+            .into_iter()
+            .map(|state| (state.id.clone(), state))
             .collect::<BTreeMap<_, _>>(),
         location: schedules.location,
         timezone: schedules.timezone,
@@ -308,6 +324,56 @@ pub async fn run(
     }
     let history = Arc::new(task_history);
 
+    let state_history_configs: BTreeMap<String, hodeco_contract::domain::StateHistoryConfig> =
+        automation
+            .snapshot()
+            .states
+            .values()
+            .map(|state| (state.id.clone(), state.history.clone()))
+            .collect();
+    let state_root = config.history.states.dir.clone();
+    let state_segment_size = config.history.states.segment_size.as_bytes();
+    let state_on_corrupt = config.history.on_corrupt;
+    let (state_history, state_report, state_orphans, state_latest) =
+        tokio::task::spawn_blocking(move || {
+            let (history, report) = StateHistory::open(
+                state_root,
+                state_segment_size,
+                file_mode,
+                state_on_corrupt,
+                &state_history_configs,
+            );
+            let orphans = if report.corrupt.is_empty()
+                || state_on_corrupt == hodeco_contract::config::CorruptPolicy::Ignore
+            {
+                history.cleanup_orphans(&state_history_configs)
+            } else {
+                Vec::new()
+            };
+            let latest = history.latest_records().unwrap_or_else(|error| {
+                warn!(error = %error, "unable to load state latest values");
+                Vec::new()
+            });
+            (history, report, orphans, latest)
+        })
+        .await
+        .map_err(|error| -> AppError { Box::new(error) })?;
+    if state_report.loaded > 0 {
+        info!(states = state_report.loaded, "state history loaded");
+    }
+    for path in state_orphans {
+        warn!(path = %path.display(), "removed orphan state history directory");
+    }
+    for (path, error) in &state_report.corrupt {
+        warn!(path = %path.display(), error = %error, "ignored corrupt state history segment");
+    }
+    if !state_report.corrupt.is_empty()
+        && config.history.on_corrupt == hodeco_contract::config::CorruptPolicy::Fail
+    {
+        return Err("state history is corrupt and history.onCorrupt is fail".into());
+    }
+    let state_history = Arc::new(state_history);
+
     let (events, _) = events::channel();
     let (resync, _) = broadcast::channel(1);
     let registry = Arc::new(ServiceRegistry::with_defaults(store.clone(), &cancel_token));
@@ -333,28 +399,6 @@ pub async fn run(
     if system_timezone.is_none() {
         warn!("unable to determine the system timezone; set schedules.timezone");
     }
-    let state = AppState {
-        config: config.clone(),
-        config_store,
-        services_store: services_store.clone(),
-        automation,
-        runtime,
-        history,
-        message_history,
-        run_feed,
-        registry: registry.clone(),
-        discovery: discovery.clone(),
-        store: store.clone(),
-        events,
-        resync,
-        cancel: cancel_token.clone(),
-        shutting_down: Arc::new(AtomicBool::new(false)),
-        restart_requested: Arc::new(AtomicBool::new(false)),
-        ws_limits,
-        started_at: Utc::now(),
-        system_timezone,
-    };
-
     for service in &services_store.snapshot() {
         let key = ServiceKey {
             protocol: service.protocol.clone(),
@@ -379,6 +423,36 @@ pub async fn run(
         }
     }
 
+    let compiled_states = Arc::new(CompiledStates::compile(&automation.snapshot(), &registry));
+    let state_runtime = Arc::new(StateRuntime::new(
+        config.state_engine.clone(),
+        compiled_states,
+        state_latest,
+    ));
+    let state = AppState {
+        config: config.clone(),
+        config_store,
+        services_store: services_store.clone(),
+        automation,
+        runtime,
+        history,
+        message_history,
+        state_history,
+        state_runtime,
+        run_feed,
+        registry: registry.clone(),
+        discovery: discovery.clone(),
+        store: store.clone(),
+        events,
+        resync,
+        cancel: cancel_token.clone(),
+        shutting_down: Arc::new(AtomicBool::new(false)),
+        restart_requested: Arc::new(AtomicBool::new(false)),
+        ws_limits,
+        started_at: Utc::now(),
+        system_timezone,
+    };
+
     let gateway_cancel = cancel_token.child_token();
     let mut gateway = tokio::spawn(
         Gateway {
@@ -391,12 +465,19 @@ pub async fn run(
     let scheduler_cancel = cancel_token.child_token();
     let mut scheduler = tokio::spawn(scheduler::run(state.clone(), scheduler_cancel.clone()));
 
+    let state_scheduler_cancel = cancel_token.child_token();
+    let mut state_scheduler = tokio::spawn(crate::states::scheduler::run(
+        state.clone(),
+        state_scheduler_cancel.clone(),
+    ));
+
     let http_cancel = cancel_token.child_token();
     let mut http = tokio::spawn(http::serve(state.clone(), http_cancel.clone()));
 
     let mut gateway_done = false;
     let mut http_done = false;
     let mut scheduler_done = false;
+    let mut state_scheduler_done = false;
     let mut early_error = None;
 
     tokio::select! {
@@ -416,6 +497,13 @@ pub async fn run(
                 Err(error) => Box::new(error),
             });
         }
+        result = &mut state_scheduler => {
+            state_scheduler_done = true;
+            early_error = Some(match result {
+                Ok(()) => "state scheduler stopped unexpectedly".to_string().into(),
+                Err(error) => Box::new(error),
+            });
+        }
     }
 
     state.shutting_down.store(true, Ordering::SeqCst);
@@ -423,6 +511,7 @@ pub async fn run(
     http_cancel.cancel();
     gateway_cancel.cancel();
     scheduler_cancel.cancel();
+    state_scheduler_cancel.cancel();
 
     if !http_done {
         shutdown_task("http server", &mut http).await;
@@ -441,11 +530,26 @@ pub async fn run(
             }
         }
     }
+    if !state_scheduler_done {
+        match tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut state_scheduler).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => warn!(error = %error, "state scheduler task failed during shutdown"),
+            Err(_) => {
+                warn!("state scheduler shutdown timed out");
+                state_scheduler.abort();
+                let _ = state_scheduler.await;
+            }
+        }
+    }
 
     state.runtime.wait_for_runs(SHUTDOWN_TIMEOUT).await;
     let history = state.history.clone();
     if let Err(error) = tokio::task::spawn_blocking(move || history.shutdown()).await {
         warn!(error = %error, "task history shutdown task failed");
+    }
+    let history = state.state_history.clone();
+    if let Err(error) = tokio::task::spawn_blocking(move || history.shutdown()).await {
+        warn!(error = %error, "state history shutdown task failed");
     }
 
     if cancel_token.is_cancelled() {

@@ -54,6 +54,8 @@ cargo run --bin hodeco-ui -- --gateway-url ws://127.0.0.1:8180/api/ws
 | Z-Wave or ZigBee decoding, frame building, or definitions | `hodeco-codec/` |
 | HTTP routes, RPC handling, WebSocket behavior | `src/http/` |
 | Serial services, discovery, message storage, logging | `src/services/`, `src/messages/`, `src/logging/` |
+| Message, task, and state history storage | `src/history/` |
+| Background state collectors | `src/states/` |
 | Tasks, schedules, commands, run history, hooks | `src/automation/` |
 | Calendar, solar, repeat, or jitter math | `hodeco-schedule/` |
 | A UI screen or widget | `hodeco-ui/src/app/views/`, `hodeco-ui/src/ui/` |

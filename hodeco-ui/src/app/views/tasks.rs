@@ -3,6 +3,7 @@
 use super::super::{
     App, ConditionEditor, FilterDraft, PayloadConditionDraft, RawConditionDraft, RawLeafDraft,
 };
+use super::configuration;
 use crate::model;
 use crate::ui::widgets;
 use egui::{PopupCloseBehavior, RichText, Ui};
@@ -3063,6 +3064,11 @@ fn raw_leaf_draft(leaf: &PayloadLeaf) -> RawLeafDraft {
 
 fn limits_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
     let palette = app.palette();
+    let previous = editor
+        .original
+        .clone()
+        .unwrap_or_else(|| editor.initial.clone());
+    let previous_history_enabled = previous.history.max_rows > 0;
     if !editor.history_enabled && editor.draft.history.max_rows == 0 {
         editor.draft.history.max_rows = DEFAULT_HISTORY_ROWS;
     }
@@ -3074,10 +3080,24 @@ fn limits_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
             .show(ui, |ui| {
             widgets::field_label(ui, app.theme, "Fail fast");
             ui.vertical(|ui| {
-                ui.checkbox(
-                    &mut editor.draft.fail_fast,
-                    "Stop after the first failed action",
-                );
+                ui.horizontal(|ui| {
+                    ui.checkbox(
+                        &mut editor.draft.fail_fast,
+                        "Stop after the first failed action",
+                    );
+                    if configuration::previous_hint(
+                        ui,
+                        app.theme,
+                        editor.draft.fail_fast != previous.fail_fast,
+                        if previous.fail_fast {
+                            "Enabled"
+                        } else {
+                            "Disabled"
+                        },
+                    ) {
+                        editor.draft.fail_fast = previous.fail_fast;
+                    }
+                });
                 ui.label(
                     RichText::new(
                         "Unchecked: every action runs even if an earlier one fails; the run still reports failed.",
@@ -3092,11 +3112,21 @@ fn limits_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
             widgets::field_with_note(ui, app.theme,
                 "Maximum total run time, including delay actions; child processes are cancelled.",
                 |ui| {
-                    widgets::duration_editor(
-                        ui,
-                        &mut editor.run_timeout,
-                        std::time::Duration::from_secs(1),
-                    );
+                    ui.horizontal(|ui| {
+                        widgets::duration_editor(
+                            ui,
+                            &mut editor.run_timeout,
+                            std::time::Duration::from_secs(1),
+                        );
+                        if configuration::previous_hint(
+                            ui,
+                            app.theme,
+                            editor.run_timeout.trim() != previous.run_timeout.to_string(),
+                            previous.run_timeout.to_string(),
+                        ) {
+                            editor.run_timeout = previous.run_timeout.to_string();
+                        }
+                    });
                 },
             );
             ui.end_row();
@@ -3105,10 +3135,20 @@ fn limits_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
             widgets::field_with_note(ui, app.theme,
                 "Rate limit for starts; extra triggers are suppressed, not queued.",
                 |ui| {
-                    ui.add(
-                        egui::DragValue::new(&mut editor.draft.max_runs_per_minute)
-                            .range(1..=10_000),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut editor.draft.max_runs_per_minute)
+                                .range(1..=10_000),
+                        );
+                        if configuration::previous_hint(
+                            ui,
+                            app.theme,
+                            editor.draft.max_runs_per_minute != previous.max_runs_per_minute,
+                            previous.max_runs_per_minute,
+                        ) {
+                            editor.draft.max_runs_per_minute = previous.max_runs_per_minute;
+                        }
+                    });
                 },
             );
             ui.end_row();
@@ -3117,28 +3157,45 @@ fn limits_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
 
     ui.add_space(4.0);
     widgets::control_group_fill(ui, "History", |ui| {
-        if ui
-            .checkbox(&mut keep_history, "Enable history")
-            .on_hover_text("Save completed runs to task history")
-            .changed()
-        {
-            editor.history_enabled = keep_history;
-            if keep_history {
-                if editor.draft.history.max_rows == 0 {
+        ui.horizontal(|ui| {
+            if ui
+                .checkbox(&mut keep_history, "Enable history")
+                .on_hover_text("Save completed runs to task history")
+                .changed()
+            {
+                editor.history_enabled = keep_history;
+                if keep_history {
+                    if editor.draft.history.max_rows == 0 {
+                        editor.draft.history.max_rows = DEFAULT_HISTORY_ROWS;
+                    }
+                    if editor
+                        .history_size
+                        .trim()
+                        .parse::<Size>()
+                        .map_or(true, |size| size.as_bytes() == 0)
+                    {
+                        editor.history_size = "100 KiB".to_string();
+                    }
+                } else {
                     editor.draft.history.max_rows = DEFAULT_HISTORY_ROWS;
                 }
-                if editor
-                    .history_size
-                    .trim()
-                    .parse::<Size>()
-                    .map_or(true, |size| size.as_bytes() == 0)
-                {
-                    editor.history_size = "100 KiB".to_string();
-                }
-            } else {
-                editor.draft.history.max_rows = DEFAULT_HISTORY_ROWS;
             }
-        }
+            if configuration::previous_hint(
+                ui,
+                app.theme,
+                editor.history_enabled != previous_history_enabled,
+                if previous_history_enabled {
+                    "Enabled"
+                } else {
+                    "Disabled"
+                },
+            ) {
+                editor.history_enabled = previous_history_enabled;
+                keep_history = previous_history_enabled;
+                editor.draft.history = previous.history.clone();
+                editor.history_size = previous.history.max_size.to_string();
+            }
+        });
         ui.indent("task-history-settings", |ui| {
             ui.add_enabled_ui(keep_history, |ui| {
                 egui::Grid::new("task-history-grid")
@@ -3151,7 +3208,22 @@ fn limits_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
                             app.theme,
                             "History size threshold; older runs are dropped once storage exceeds it.",
                             |ui| {
-                                size_editor(ui, &mut editor.history_size, 1024);
+                                ui.horizontal(|ui| {
+                                    size_editor(ui, &mut editor.history_size, 1024);
+                                    if keep_history
+                                        && previous_history_enabled
+                                        && configuration::previous_hint(
+                                            ui,
+                                            app.theme,
+                                            editor.history_size.trim()
+                                                != previous.history.max_size.to_string(),
+                                            previous.history.max_size.to_string(),
+                                        )
+                                    {
+                                        editor.history_size =
+                                            previous.history.max_size.to_string();
+                                    }
+                                });
                             },
                         );
                         ui.end_row();
@@ -3161,10 +3233,27 @@ fn limits_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
                             app.theme,
                             "Maximum retained runs for this task.",
                             |ui| {
-                                ui.add(
-                                    egui::DragValue::new(&mut editor.draft.history.max_rows)
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::DragValue::new(
+                                            &mut editor.draft.history.max_rows,
+                                        )
                                         .range(1..=100_000),
-                                );
+                                    );
+                                    if keep_history
+                                        && previous_history_enabled
+                                        && configuration::previous_hint(
+                                            ui,
+                                            app.theme,
+                                            editor.draft.history.max_rows
+                                                != previous.history.max_rows,
+                                            previous.history.max_rows,
+                                        )
+                                    {
+                                        editor.draft.history.max_rows =
+                                            previous.history.max_rows;
+                                    }
+                                });
                             },
                         );
                         ui.end_row();
@@ -3292,7 +3381,7 @@ fn parse_size_parts(value: &str) -> Option<(u64, SizeUnit)> {
     None
 }
 
-fn size_editor(ui: &mut Ui, value: &mut String, minimum_bytes: u64) -> bool {
+pub(crate) fn size_editor(ui: &mut Ui, value: &mut String, minimum_bytes: u64) -> bool {
     let Some((mut amount, original_unit)) = parse_size_parts(value) else {
         let response = ui.add(
             egui::TextEdit::singleline(value)

@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 // calls `id_from_name` directly from the browser build.
 use web_time::{SystemTime, UNIX_EPOCH};
 
-pub const MAX_ID_LEN: usize = 64;
+const MAX_ID_LEN: usize = 64;
 
 /// Returns true when `value` is a valid identifier.
 pub fn is_valid_id(value: &str) -> bool {
@@ -30,7 +30,7 @@ pub fn is_valid_id(value: &str) -> bool {
 ///
 /// Non-ASCII names have no useful ASCII form, so the caller should fall back to
 /// [`generated_id`] when the result is empty.
-pub fn slugify(name: &str) -> String {
+fn slugify(name: &str) -> String {
     let mut slug = String::new();
     let mut last_dash = false;
     for character in name.chars() {

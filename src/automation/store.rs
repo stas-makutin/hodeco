@@ -5,9 +5,10 @@
 //! before replacing a catalog.
 
 use crate::config::{CatalogPaths, ConfigError, save_yaml};
-use hodeco_contract::config::{CommandsFile, SchedulesFile, TasksFile};
+use hodeco_contract::config::{CommandsFile, SchedulesFile, StatesFile, TasksFile};
 use hodeco_contract::domain::{
-    CommandDefinition, CommandInfo, Location, ScheduleDefinition, ScheduleInfo, TaskDefinition,
+    CommandDefinition, CommandInfo, Location, ScheduleDefinition, ScheduleInfo, ServiceRef,
+    StateDefinition, TaskDefinition,
 };
 use parking_lot::RwLock;
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +20,7 @@ pub struct AutomationSnapshot {
     pub tasks: BTreeMap<String, TaskDefinition>,
     pub schedules: BTreeMap<String, ScheduleDefinition>,
     pub commands: BTreeMap<String, CommandDefinition>,
+    pub states: BTreeMap<String, StateDefinition>,
     pub location: Option<Location>,
     pub timezone: Option<String>,
 }
@@ -77,6 +79,45 @@ impl AutomationSnapshot {
             command: command.clone(),
             used_by: self.used_by_command(&command.id),
         }
+    }
+
+    pub fn states_using_service(
+        &self,
+        reference: &ServiceRef,
+        key: &hodeco_contract::domain::ServiceKey,
+    ) -> Vec<String> {
+        self.states
+            .values()
+            .filter(|state| {
+                state
+                    .targets
+                    .iter()
+                    .any(|target| service_ref_matches(&target.service, reference, key))
+            })
+            .map(|state| state.id.clone())
+            .collect()
+    }
+}
+
+pub(crate) fn service_ref_matches(
+    service: &ServiceRef,
+    reference: &ServiceRef,
+    key: &hodeco_contract::domain::ServiceKey,
+) -> bool {
+    match service {
+        ServiceRef::Alias { alias } => match reference {
+            ServiceRef::Alias { alias: reference } => alias == reference,
+            ServiceRef::Key {
+                protocol,
+                transport,
+                entry,
+            } => protocol == &key.protocol && transport == &key.transport && entry == &key.entry,
+        },
+        ServiceRef::Key {
+            protocol,
+            transport,
+            entry,
+        } => protocol == &key.protocol && transport == &key.transport && entry == &key.entry,
     }
 }
 
@@ -158,6 +199,12 @@ impl AutomationStore {
         }
     }
 
+    pub fn states_file(&self) -> StatesFile {
+        StatesFile {
+            states: self.data.read().states.values().cloned().collect(),
+        }
+    }
+
     pub async fn save_tasks(&self) -> Result<(), ConfigError> {
         let path = self.paths.tasks.clone();
         let file = self.tasks_file();
@@ -181,6 +228,14 @@ impl AutomationStore {
             .await
             .map_err(|error| ConfigError::Task(error.to_string()))?
     }
+
+    pub async fn save_states(&self) -> Result<(), ConfigError> {
+        let path = self.paths.states.clone();
+        let file = self.states_file();
+        tokio::task::spawn_blocking(move || save_yaml(&path, &file))
+            .await
+            .map_err(|error| ConfigError::Task(error.to_string()))?
+    }
 }
 
 #[cfg(test)]
@@ -195,6 +250,7 @@ mod tests {
             tasks: PathBuf::from("tasks.yaml"),
             schedules: PathBuf::from("schedules.yaml"),
             commands: PathBuf::from("commands.yaml"),
+            states: PathBuf::from("states.yaml"),
         }
     }
 
@@ -214,6 +270,7 @@ mod tests {
             tasks: BTreeMap::from([(task.id.clone(), task)]),
             schedules: BTreeMap::new(),
             commands: BTreeMap::new(),
+            states: BTreeMap::new(),
             location: None,
             timezone: None,
         };
@@ -229,6 +286,7 @@ mod tests {
             tasks: BTreeMap::new(),
             schedules: BTreeMap::new(),
             commands: BTreeMap::new(),
+            states: BTreeMap::new(),
             location: None,
             timezone: Some("Europe/Berlin".to_string()),
         };

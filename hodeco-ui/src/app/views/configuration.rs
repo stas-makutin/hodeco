@@ -119,6 +119,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             "HTTP server",
             "History",
             "Task engine",
+            "State engine",
         ] {
             if ui.link(title).clicked() {
                 jump_to = Some(title);
@@ -190,6 +191,15 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                             &mut changed,
                         );
                         note_row(ui, theme, "Path to commands.yaml.");
+                        text_row(
+                            ui,
+                            theme,
+                            "States",
+                            &mut draft.files.states,
+                            config.files.states.display(),
+                            &mut changed,
+                        );
+                        note_row(ui, theme, "Path to states.yaml.");
                     });
                 });
             });
@@ -576,6 +586,39 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                     .size(13.0)
                     .color(palette(theme).muted),
                 );
+                widgets::control_group(ui, "State history", |ui| {
+                    grid(ui, theme, |ui| {
+                        text_row(
+                            ui,
+                            theme,
+                            "Directory",
+                            &mut draft.history.states.dir,
+                            config.history.states.dir.display(),
+                            &mut changed,
+                        );
+                        note_row(ui, theme, "One segmented .hseg partition per state collector.");
+                        size_row(
+                            ui,
+                            theme,
+                            "Segment size",
+                            &mut draft.history.states.segment_size,
+                            config.history.states.segment_size,
+                            &mut changed,
+                        );
+                        note_row(
+                            ui,
+                            theme,
+                            "Target size before a state segment is rotated.",
+                        );
+                    });
+                });
+                ui.label(
+                    RichText::new(
+                        "Per-state history size and row limits are configured in the state editor.",
+                    )
+                    .size(13.0)
+                    .color(palette(theme).muted),
+                );
             });
 
             section(ui, theme, "Task engine", jump_to == Some("Task engine"), |ui| {
@@ -663,6 +706,52 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 });
             });
 
+            section(ui, theme, "State engine", jump_to == Some("State engine"), |ui| {
+                widgets::control_group(ui, "Pacing", |ui| {
+                    grid(ui, theme, |ui| {
+                        duration_row(
+                            ui,
+                            theme,
+                            "Min poll interval",
+                            &mut draft.state_engine.min_poll_interval,
+                            config.state_engine.min_poll_interval,
+                            &mut changed,
+                        );
+                        note_row(
+                            ui,
+                            theme,
+                            "Minimum spacing between state polls on one service.",
+                        );
+                        duration_row(
+                            ui,
+                            theme,
+                            "Request gap",
+                            &mut draft.state_engine.request_gap,
+                            config.state_engine.request_gap,
+                            &mut changed,
+                        );
+                        note_row(
+                            ui,
+                            theme,
+                            "Spacing between probes sent to one node in a slot.",
+                        );
+                        duration_row(
+                            ui,
+                            theme,
+                            "Response timeout",
+                            &mut draft.state_engine.response_timeout,
+                            config.state_engine.response_timeout,
+                            &mut changed,
+                        );
+                        note_row(
+                            ui,
+                            theme,
+                            "How long a probe waits for a matching response.",
+                        );
+                    });
+                });
+            });
+
         });
 
     if changed {
@@ -706,7 +795,7 @@ fn field_label(theme: UiTheme, label: &str) -> RichText {
 
 /// Shows the previous value while a field differs from the loaded config and
 /// always offers the same small Reset button used by service parameters.
-fn previous_hint(
+pub(crate) fn previous_hint(
     ui: &mut Ui,
     theme: UiTheme,
     changed: bool,

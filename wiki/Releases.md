@@ -166,9 +166,10 @@ running. `/etc/hodeco/config.yaml` is preserved, so local edits survive.
 **With a portable archive:** stop the old process or service, extract the new
 archive to a new directory, and copy over the files you want to keep:
 
-- `config.yaml` and the four catalogs;
+- `config.yaml` and the five catalogs;
 - the message history directory (`messages/` by default);
-- the task history directory (`tasks/` by default).
+- the task history directory (`tasks/` by default);
+- the state history directory (`states/` by default).
 
 Then start the new binary with the same `--config` path. If the config uses
 relative paths, keep the same directory layout, or switch to absolute paths
@@ -181,8 +182,8 @@ is tracked separately through `server.info.protocolVersion`, currently `1.0`.
 
 ## Portable archive notes
 
-The generated `log/` directory and message history directory live next to the binary when
-using the Linux portable config. The portable `config.yaml` uses relative paths
+The generated `log/` and history directories live next to the binary when using
+the Linux portable config. The portable `config.yaml` uses relative paths
 and is meant for foreground runs from the extracted directory.
 
 Use `linux-armv6` for Raspberry Pi 1/Zero and 32-bit Raspberry Pi OS, and

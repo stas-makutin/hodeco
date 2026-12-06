@@ -20,15 +20,14 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-pub const DISCOVERY_MAX_COUNT: usize = 10;
-pub const DISCOVERY_MAX_ACTIVE: usize = 3;
-pub const DISCOVERY_PROBE_TIMEOUT: Duration = Duration::from_millis(1_500);
+const DISCOVERY_MAX_COUNT: usize = 10;
+const DISCOVERY_MAX_ACTIVE: usize = 3;
+const DISCOVERY_PROBE_TIMEOUT: Duration = Duration::from_millis(1_500);
 /// EZSP reset and version negotiation are slower than a Z-Wave version probe.
 /// Keep this independent of the Z-Wave budget so discovery does not report a
 /// working ZigBee coordinator as unavailable.
-pub const ZIGBEE_DISCOVERY_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
+const ZIGBEE_DISCOVERY_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
 const EVENT_CHANNEL_CAPACITY: usize = 128;
-
 #[derive(Debug, Clone)]
 pub enum DiscoveryEvent {
     Started(DiscoveryInfo),

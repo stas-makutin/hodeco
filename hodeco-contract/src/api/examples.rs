@@ -13,13 +13,16 @@ use super::payloads::{
     SchedulesGetParams, SchedulesPreviewParams, SchedulesRemoveParams, SchedulesSetDefaultsParams,
     SchedulesSolarPreviewParams, SchedulesUpdateParams, ServicesAddParams, ServicesAliasParams,
     ServicesParamsParams, ServicesRemoveParams, ServicesSendParams, ServicesStatusParams,
-    TasksAddParams, TasksCancelRunParams, TasksFireParams, TasksGetParams, TasksGetRunParams,
-    TasksHistoryParams, TasksPurgeHistoryParams, TasksRemoveParams, TasksRunFeedParams,
-    TasksUpdateParams,
+    StatesAddParams, StatesGetParams, StatesLatestParams, StatesLogParams, StatesPollParams,
+    StatesPurgeLogParams, StatesRemoveParams, StatesUpdateParams, TasksAddParams,
+    TasksCancelRunParams, TasksFireParams, TasksGetParams, TasksGetRunParams, TasksHistoryParams,
+    TasksPurgeHistoryParams, TasksRemoveParams, TasksRunFeedParams, TasksUpdateParams,
 };
 use crate::config::Config;
 use crate::domain::{
-    AtSpec, CommandDefinition, Location, OneOrMany, ScheduleDefinition, ServiceRef, TaskDefinition,
+    AtSpec, CommandDefinition, Location, OneOrMany, ScheduleDefinition, ServiceRef,
+    StateDefinition, StateProbe, StateRequest, StateResponse, StateTarget, StateZWaveCommand,
+    StateZWaveResponse, TaskDefinition,
 };
 use crate::utils::{Base64Bytes, HumanDuration};
 use chrono::NaiveDate;
@@ -90,6 +93,36 @@ pub fn example_params(method: Method) -> Value {
             ttl: Some(HumanDuration::from_std(Duration::from_secs(10))),
         }),
         Method::MessagesGet => encode(MessagesGetParams { id: Uuid::nil() }),
+        Method::StatesList => json!({}),
+        Method::StatesGet => encode(StatesGetParams {
+            state_id: "dashboards".to_string(),
+        }),
+        Method::StatesAdd => encode(StatesAddParams {
+            state: state_example(),
+        }),
+        Method::StatesUpdate => encode(StatesUpdateParams {
+            state_id: "dashboards".to_string(),
+            state: state_example(),
+        }),
+        Method::StatesRemove => encode(StatesRemoveParams {
+            state_id: "dashboards".to_string(),
+        }),
+        Method::StatesLatest => encode(StatesLatestParams {
+            state_ids: vec!["dashboards".to_string()],
+            ..StatesLatestParams::default()
+        }),
+        Method::StatesLog => encode(StatesLogParams {
+            state_ids: vec!["dashboards".to_string()],
+            limit: Some(50),
+            ..StatesLogParams::default()
+        }),
+        Method::StatesPoll => encode(StatesPollParams {
+            state_id: "dashboards".to_string(),
+            ..StatesPollParams::default()
+        }),
+        Method::StatesPurgeLog => encode(StatesPurgeLogParams {
+            state_id: "dashboards".to_string(),
+        }),
         Method::TasksList => json!({}),
         Method::TasksGet => encode(TasksGetParams {
             task_id: "evening-lights".to_string(),
@@ -213,6 +246,46 @@ pub fn example_params(method: Method) -> Value {
         Method::EventsUnsubscribe => encode(EventsUnsubscribeParams {
             topics: vec![EventTopic::Messages],
         }),
+    }
+}
+
+fn state_example() -> StateDefinition {
+    StateDefinition {
+        id: "dashboards".to_string(),
+        name: "Dashboard states".to_string(),
+        description: "State cache for wall panels".to_string(),
+        targets: vec![StateTarget {
+            id: "switches".to_string(),
+            name: "Binary switches".to_string(),
+            service: service_ref(),
+            addresses: vec!["5".to_string()],
+            interval: Some(HumanDuration::from_std(Duration::from_secs(15))),
+            probes: vec![StateProbe {
+                id: "switch".to_string(),
+                name: "Switch state".to_string(),
+                request: Some(StateRequest::ZWave(StateZWaveCommand {
+                    endpoint: None,
+                    command_class: 0x25,
+                    command: 0x02,
+                    params: Base64Bytes::default(),
+                    mask: Base64Bytes::default(),
+                })),
+                responses: vec![StateResponse::ZWave(StateZWaveResponse {
+                    endpoint: None,
+                    command_class: 0x25,
+                    command: 0x03,
+                    params: None,
+                })],
+                updates: vec![StateRequest::ZWave(StateZWaveCommand {
+                    endpoint: None,
+                    command_class: 0x25,
+                    command: 0x01,
+                    params: Base64Bytes::default(),
+                    mask: Base64Bytes::default(),
+                })],
+            }],
+        }],
+        ..StateDefinition::default()
     }
 }
 

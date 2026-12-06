@@ -1,4 +1,4 @@
-//! Shared timestamp paging for messages and task runs.
+//! Shared timestamp paging for messages, task runs, and state logs.
 //!
 //! `from` is inclusive and `until` is exclusive. The returned `next` value is a
 //! complete bound pair that the client sends back unchanged.
@@ -7,8 +7,8 @@ use chrono::{DateTime, TimeDelta, Utc};
 use hodeco_contract::api::payloads::MessageTimeRange;
 use hodeco_contract::domain::MessageOrder;
 
-pub const DEFAULT_PAGE_LIMIT: u32 = 100;
-pub const MAX_PAGE_LIMIT: u32 = 10_000;
+const DEFAULT_PAGE_LIMIT: u32 = 100;
+const MAX_PAGE_LIMIT: u32 = 10_000;
 
 pub fn page_limit(limit: Option<u32>) -> usize {
     limit.unwrap_or(DEFAULT_PAGE_LIMIT).clamp(1, MAX_PAGE_LIMIT) as usize

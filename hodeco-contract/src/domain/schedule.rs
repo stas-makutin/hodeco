@@ -532,7 +532,7 @@ fn parse_time_text(text: &str) -> Result<ParsedAt, String> {
 }
 
 /// Parses `+15m`, `-1h 30m`, or `15m` into seconds.
-pub fn parse_signed_duration(input: &str) -> Result<i64, String> {
+fn parse_signed_duration(input: &str) -> Result<i64, String> {
     let input = input.trim();
     if input.is_empty() {
         return Ok(0);

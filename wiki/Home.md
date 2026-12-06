@@ -82,7 +82,7 @@ The detailed version, including serial-port discovery and troubleshooting, is in
 
 | Piece | What it is |
 | --- | --- |
-| `hodeco` | The gateway: HTTP/WebSocket API, service lifecycle, logging, message and task history, Z-Wave and ZigBee EZSP serial services. |
+| `hodeco` | The gateway: HTTP/WebSocket API, service lifecycle, logging, message/task/state history, background state collection, Z-Wave and ZigBee EZSP serial services. |
 | `hodeco-contract` | The shared contract: wire types, method names, errors, configuration schema, parameter metadata, and the static protocol catalog. No Tokio or transport dependencies, so it also builds for WASM. |
 | `hodeco-schedule` | Shared calendar, solar, repeat, and jitter computation used by the gateway scheduler and the UI preview/demo paths. |
 | `hodeco-ui` | The egui admin and diagnostics frontend. Native and browser/WASM builds from the same code. |
@@ -98,13 +98,17 @@ The detailed version, including serial-port discovery and troubleshooting, is in
 - **Keeps the history.** Every frame is stored in a bounded, segmented message
   history you can page through, filter by time or metadata, and search with
   masked payload expressions.
-- **Streams events.** Subscribe to `messages`, `discovery`, `services`, and
-  `tasks` over a WebSocket. Slow consumers get a clear `1013` close instead of
-  silently falling behind.
+- **Collects device state.** Background collectors poll Z-Wave targets at a
+  controlled pace, expose a fast latest-value cache, and can keep per-state
+  record logs.
+- **Streams events.** Subscribe to `messages`, `discovery`, `services`, `tasks`,
+  and `states` over a WebSocket. Slow consumers get a clear `1013` close instead
+  of silently falling behind.
 - **Ships its own UI.** The egui admin and diagnostics app is compiled to WASM
   and served by the same process. It includes services, discovery, message
-  history, tasks/schedules/commands/runs, configuration, a console, a
-  JSON-driven protocol builder, and a demo mode that works without hardware.
+  history, state collectors, tasks/schedules/commands/runs, configuration, a
+  console, a JSON-driven protocol builder, and a demo mode that works without
+  hardware.
 - **Runs as a service.** Windows service and systemd integration are built in,
   including log and state directory handling.
 
@@ -128,12 +132,13 @@ was written.
 
 - [How hodeco works](Concepts) — the vocabulary and the mental model.
 - [Getting Started](Getting-Started) — install, run, connect a controller.
-- [Configuration](Configuration) — the five YAML files and what each field does.
+- [Configuration](Configuration) — the six YAML files and what each field does.
 
 **Use it day to day**
 
 - [Tasks](Tasks) — triggers, actions, next rules, and run history.
 - [Schedules](Schedules) — fixed times, solar events, repeats, and previews.
+- [States](States) — background polling, latest values, and state logs.
 - [Persistence](Persistence) — what is stored, what survives a restart, and what
   to back up.
 - [Logging](Logging) — the operational log versus the message history.
@@ -151,7 +156,7 @@ was written.
 
 ## Project status
 
-The project is pre-1.0 (`0.4.0`). The protocol version is independent of the
+The project is pre-1.0 (`0.5.0`). The protocol version is independent of the
 crate version and is currently `1.0`. Z-Wave and ZigBee EZSP over serial are
 supported today. New protocols are added behind the same shared contract, so the
 API shape stays consistent as support grows.

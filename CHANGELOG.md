@@ -4,6 +4,64 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The JSON-RPC protocol version is listed
 separately because it can stay compatible across releases.
 
+## 0.5.0 - 2026-12-05
+
+Release focused on background device state collection. The JSON-RPC protocol
+stays `1.0`; the new API is additive.
+
+### Added
+
+- **State collectors.** A new `states.yaml` catalog defines named collectors
+  with target groups, addresses, polling intervals, probes, expected responses,
+  and optional optimistic update rules.
+- **Background polling.** A shared scheduler polls one node slot per service at
+  a time, respecting `stateEngine.minPollInterval`, `requestGap`, and
+  `responseTimeout`. Due, unsolicited, and optimistic updates postpone the next
+  poll.
+- **State API.** `states.list`, `states.get`, `states.add`, `states.update`,
+  `states.remove`, `states.latest`, `states.log`, `states.poll`, and
+  `states.purgeLog`.
+- **Fast latest values.** `states.latest` reads current raw values from memory
+  with age, interval, next-poll, source, and error metadata.
+- **Persistent state logs.** Each state has its own segmented `.hseg` log with
+  per-state row/size retention. Raw records survive message-log retention and
+  link back to the message log by ID.
+- **Optimistic state.** Successful outgoing `SendData` and `SendDataMulti` Set
+  commands can update state as `source: optimistic`; a later report replaces
+  it. Probe rules live in `probes[].updates` and use per-field checkboxes from
+  the Z-Wave JSON layout. The resulting `mask` supports bit-level matching for
+  packed fields such as Meter type/scale.
+- **Previous-value hints.** Collector history settings and task limits/history
+  show `was: …` beside changed values, matching the Configuration tab.
+- **Multi Channel support.** Z-Wave probes can target an endpoint through Multi
+  Channel Command Encapsulation.
+- **States UI.** New top-level States tab with Collectors, Latest, and Log
+  views. Top-level shortcuts are now `Ctrl+1..7`. Targets can copy all probes
+  from another collector target, with unique generated names and IDs, and the
+  Log view can purge the selected state's saved records.
+- **State events.** `events.stateRecordNew` and `events.stateTrimmed` on the
+  `states` topic.
+- **Configuration.** `files.states`, `history.states`, and `stateEngine` are
+  editable in the Configuration view and validated by the gateway.
+- **Schedule default location.** The location dialog can save coordinates as
+  the shared default and switch the current schedule to use it.
+- **Message builder node carry-over.** Switching between single- and
+  multi-node sends keeps the entered node ID; multi-node sends reduce to the
+  first node when switching back to a single target.
+
+### Limitations
+
+- State collectors support Z-Wave only in this release.
+- Z-Wave S0/S2 secure devices, including garage openers and locks, are not
+  supported by the state collector yet.
+- CRC16 and Security/S2 encapsulation matching, Z-Wave Long Range, and
+  broadcast optimistic updates are deferred.
+- State values are returned as raw bytes; parsing remains a client concern.
+
+### Protocol
+
+- Protocol version stays `1.0`. Existing requests and responses are unchanged.
+
 ## 0.4.3 - 2026-12-04
 
 Patch release focused on accurate Z-Wave scale and precision reporting. There

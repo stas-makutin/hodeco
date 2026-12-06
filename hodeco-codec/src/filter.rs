@@ -21,7 +21,7 @@ use crate::zwave::{
     SERIAL_APPLICATION_COMMAND_HANDLER, SERIAL_GET_VERSION, SERIAL_SEND_DATA,
     SERIAL_SEND_DATA_MULTI,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 /// A Serial API frame layout the filter can target.
@@ -261,6 +261,120 @@ pub struct CommandFieldSpan {
     pub field: FieldDef,
     pub offset: usize,
     pub width: usize,
+}
+
+/// Builds a per-byte bit mask for the named command-class fields.
+///
+/// The mask has the same length as the encoded command parameters. Ordinary
+/// fields include all bits of their bytes; packed group fields include only
+/// the bits named by their field mask; combined fields recurse into their
+/// source fields. A selected variable-length field includes all remaining
+/// bytes. Missing names are ignored. Trailing zero bytes are removed.
+pub fn command_match_mask(
+    layout: &[LayoutField],
+    fields: &BTreeSet<String>,
+    params_len: usize,
+) -> Vec<u8> {
+    let field_map: BTreeMap<&str, &FieldDef> = layout
+        .iter()
+        .flat_map(LayoutField::fields)
+        .map(|field| (field.name.as_str(), field))
+        .collect();
+
+    let mut wanted = BTreeSet::new();
+    let mut stack: Vec<String> = fields.iter().cloned().collect();
+    while let Some(name) = stack.pop() {
+        if !wanted.insert(name.clone()) {
+            continue;
+        }
+        if let Some(field) = field_map.get(name.as_str()) {
+            for source in &field.combine {
+                stack.push(source.field.clone());
+            }
+        }
+    }
+    let wanted_leaves: BTreeSet<&str> = wanted
+        .iter()
+        .filter_map(|name| {
+            field_map
+                .get(name.as_str())
+                .filter(|field| field.combine.is_empty())
+                .map(|field| field.name.as_str())
+        })
+        .collect();
+    if wanted_leaves.is_empty() || params_len == 0 {
+        return Vec::new();
+    }
+
+    let mut mask = vec![0u8; params_len];
+    let mut processed = BTreeSet::new();
+    let mut cursor = 0usize;
+    let mut variable_at = None;
+    for item in layout {
+        match item {
+            LayoutField::Group(group) => {
+                if cursor + group.length > params_len {
+                    break;
+                }
+                for field in &group.fields {
+                    processed.insert(field.name.as_str());
+                    if wanted.contains(&field.name) {
+                        set_field_bits(&mut mask, cursor, group.length, field.mask);
+                    }
+                }
+                cursor += group.length;
+            }
+            LayoutField::Field(field) => {
+                if !field.combine.is_empty() {
+                    continue;
+                }
+                let variable =
+                    field.length_from.is_some() || field.count_from.is_some() || field.remaining;
+                let width = field.length.or_else(|| field.kind.fixed_width());
+                let Some(width) = width.filter(|_| !variable) else {
+                    variable_at = Some(cursor);
+                    break;
+                };
+                if cursor + width > params_len {
+                    break;
+                }
+                processed.insert(field.name.as_str());
+                if wanted.contains(&field.name) {
+                    set_field_bits(&mut mask, cursor, width, field.mask);
+                }
+                cursor += width;
+            }
+        }
+    }
+    if let Some(start) = variable_at
+        && wanted_leaves.iter().any(|name| !processed.contains(name))
+    {
+        mask[start..].fill(0xFF);
+    }
+    while mask.last() == Some(&0) {
+        mask.pop();
+    }
+    mask
+}
+
+fn set_field_bits(mask: &mut [u8], offset: usize, width: usize, bits: Option<u64>) {
+    let Some(bits) = bits else {
+        let start = offset.min(mask.len());
+        let end = (offset + width).min(mask.len());
+        mask[start..end].fill(0xFF);
+        return;
+    };
+    let total_bits = (width * 8).min(64);
+    for bit in 0..total_bits {
+        if bits & (1u64 << bit) == 0 {
+            continue;
+        }
+        let byte = width - 1 - bit / 8;
+        let bit_in_byte = bit % 8;
+        if let Some(slot) = mask.get_mut(offset + byte) {
+            *slot |= 1u8 << bit_in_byte;
+        }
+    }
 }
 
 /// The complete builder-style filter condition. Text inputs are parsed by the
@@ -1050,6 +1164,18 @@ mod tests {
     #[test]
     fn filter_defaults_callback_id_to_zero() {
         assert_eq!(FilterSpec::default().callback_id, 0);
+    }
+
+    #[test]
+    fn command_match_mask_selects_packed_bits_and_combined_sources() {
+        let definitions = definitions::current();
+        let report = definitions.command(0x32, 0x02).unwrap();
+        let mask = command_match_mask(
+            &report.fields,
+            &BTreeSet::from(["meterType".to_string(), "meterScale".to_string()]),
+            4,
+        );
+        assert_eq!(mask, vec![0x9F, 0x18]);
     }
 
     #[test]

@@ -12,7 +12,9 @@ use hodeco_contract::domain::{
     Message, MessageState, PayloadExpr, PayloadOffset, ProtocolInfo, ServiceInfo, ServiceRef,
     TransportInfo,
 };
-pub const EXPECTED_PROTOCOL_VERSION: &str = "1.0";
+/// Protocol version this UI was built against; the gateway reports the same
+/// value through `server.info`.
+pub const EXPECTED_PROTOCOL_VERSION: &str = hodeco_contract::api::PROTOCOL_VERSION;
 /// Normal page size for the bounded local message list.
 pub const MESSAGE_PAGE_LIMIT: u32 = 50;
 /// Maximum number of messages kept in the local list.

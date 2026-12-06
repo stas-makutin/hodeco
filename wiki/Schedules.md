@@ -265,14 +265,17 @@ Clearing the location is rejected while any schedule needs it for solar events.
 
 Timezone uses **Default / Custom**; Custom shows a searchable IANA picker inline
 with the radios. Location uses **None / Custom** in the Defaults dialog and
-**Default / Custom** in the schedule editor. **Set location…** is disabled while
-the default/none choice is selected. The Defaults dialog Save button stays
-disabled until a setting changes.
+**Default / Custom** in the schedule editor. The Defaults dialog Save button
+stays disabled until a setting changes.
 
 **Set location…** opens one shared two-pane dialog with coordinates on the left
 and a solar-event preview for a selectable date on the right. The two panes fill
 the dialog width. The same dialog is used from the Defaults editor and the
-schedule editor.
+schedule editor. When the schedule's location is **Default**, the button changes
+to **Set default location…** (or **Edit default location…**) and the dialog
+offers **Save default**. The normal schedule dialog also offers **Use as
+default**, which saves the coordinates as the shared schedule default and
+switches the current schedule to **Default**.
 
 The schedule editor uses a `YYYY-MM-DD` date field plus an optional **Time**
 checkbox with hour/minute/second controls for `from` and `until`. Date-only

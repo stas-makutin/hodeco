@@ -363,7 +363,9 @@ SendData and SendDataMulti read TX options from the selected serial command's
 `txOptions` field. The bundled definitions expose `ACK`, `LOW_POWER`,
 `AUTO_ROUTE`, `NO_ROUTE`, and `EXPLORE`; the default is ACK and `AUTO_ROUTE` on
 (`default: "5"`). Broadcast keeps the fixed recommended options (ACK off,
-`NO_ROUTE` on).
+`NO_ROUTE` on). Switching between SendData and SendDataMulti carries the entered
+node ID across; switching to single-node send uses the first node from a
+multi-node list while keeping the full list for switching back.
 
 The Z-Wave payload filter derives frame labels and offsets from the serial
 command layouts in `zwave.json`. It uses field roles and kinds rather than fixed

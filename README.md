@@ -36,6 +36,7 @@ database, no cloud account.
 | Connect my Z-Wave or ZigBee controller | [Quick start](#quick-start), then [Connect a controller](#connect-a-controller) |
 | Understand the terms first | [How hodeco works](wiki/Concepts.md) |
 | Automate something | [Tasks](wiki/Tasks.md) and [Schedules](wiki/Schedules.md) |
+| Display current device state | [States](wiki/States.md) |
 | Call hodeco from a script | [HTTP API](wiki/HTTP-API.md) and [WebSocket](wiki/WebSocket.md) |
 | Build it from source or contribute | [Build and test](#build-and-test) and [Development](wiki/Development.md) |
 
@@ -57,10 +58,15 @@ IDs, or masked payload expressions, and inspect parsed Z-Wave frames and ZigBee
 EZSP/ZCL frames. The message builder can also compose outgoing frames with typed
 fields, packed bit groups, integer widths, TX options, and a per-send TTL.
 
+**It collects device state in the background.** Named collectors poll Z-Wave
+targets at a controlled pace, keep a fast in-memory latest value, and optionally
+persist the raw records. Successful outgoing Set commands can update the value
+as `optimistic` until a report replaces it.
+
 **It streams events.** The UI and your own clients can subscribe over a
-WebSocket to messages, discovery, service state, and task runs. A slow consumer
-is disconnected with code `1013` rather than silently losing events, so clients
-know when to resynchronize.
+WebSocket to messages, discovery, service state, task runs, and state records. A
+slow consumer is disconnected with code `1013` rather than silently losing
+events, so clients know when to resynchronize.
 
 **It includes automation.** Tasks run commands and send messages on schedules,
 incoming messages, HTTP hooks, or manual triggers. Next rules chain tasks, a
@@ -69,9 +75,10 @@ runs on disk. Free-form task labels drive the task-list filter, and commands and
 schedules are reusable catalogs.
 
 **It is easy to operate.** Rotating logs with ZIP archives by default, file-backed
-message and task persistence, a Windows service host, and a systemd installer are
-included. Releases cover Windows x64/ARM64 with a static CRT, glibc Linux
-x64/ARM64/ARMv7, and fully static musl builds for Linux x64/ARM64/ARMv6.
+message, task, and state persistence, a Windows service host, and a systemd
+installer are included. Releases cover Windows x64/ARM64 with a static CRT,
+glibc Linux x64/ARM64/ARMv7, and fully static musl builds for Linux
+x64/ARM64/ARMv6.
 
 ## Supported controllers
 
@@ -226,7 +233,7 @@ including timeouts, flow control, reconnect interval, and `outgoingMaxTTL`.
 
 | Crate | What it does |
 | --- | --- |
-| `hodeco` | Backend server: HTTP/WebSocket API, service lifecycle, logging, message store, and the serial services (Z-Wave and ZigBee EZSP). |
+| `hodeco` | Backend server: HTTP/WebSocket API, service lifecycle, logging, message store, background state collectors, and the serial services (Z-Wave and ZigBee EZSP). |
 | `hodeco-contract` | Shared wire types, method names, errors, configuration schema, parameter metadata, and the static protocol catalog. No Tokio or transport dependencies; builds for WASM. |
 | `hodeco-schedule` | Pure calendar, solar, repeat, and jitter computation shared by the gateway scheduler and the UI preview/demo paths. |
 | `hodeco-ui` | egui admin and diagnostics frontend. Native and browser/WASM builds from the same code. |
@@ -265,6 +272,7 @@ The method surface is grouped by job:
 | Discovery | `discovery.start`, `discovery.get`, `discovery.cancel` |
 | Services | `services.list`, `services.add`, `services.remove`, `services.alias`, `services.status`, `services.params`, `services.send` |
 | Messages | `messages.list`, `messages.get` |
+| States | `states.list`, `states.get`, `states.latest`, `states.log`, `states.poll`, `states.add`, `states.update`, `states.remove`, `states.purgeLog` |
 | Automation | `tasks.*`, `schedules.*`, `commands.*` |
 | Events | `events.subscribe`, `events.unsubscribe` |
 
@@ -282,15 +290,15 @@ On the WebSocket, no events are delivered until the client subscribes:
 {"id":"1","method":"events.subscribe","params":{"topics":["messages","services"]}}
 ```
 
-Topics are `messages`, `discovery`, `services`, and `tasks`. Each connection has
-a bounded outgoing queue; a slow consumer, or a lagging server-side event stream,
-closes the connection with `1013`. Reconnect, resubscribe, and resynchronize with
-the list methods.
+Topics are `messages`, `discovery`, `services`, `tasks`, and `states`. Each
+connection has a bounded outgoing queue; a slow consumer, or a lagging
+server-side event stream, closes the connection with `1013`. Reconnect,
+resubscribe, and resynchronize with the list methods.
 
 The included UI is an egui app compiled to WASM. It covers services, discovery,
-message history, tasks/schedules/commands/runs, configuration, server details,
-and a console, plus a protocol builder and a demo/fixture mode that works without
-a gateway. The browser connects to
+message history, state collectors and latest values, tasks, schedules, commands,
+runs, configuration, server details, and a console, plus a protocol builder and
+a demo/fixture mode that works without a gateway. The browser connects to
 `ws(s)://<page-host><page-directory>/api/ws` by default; use `?gateway_url=`
 for a remote gateway or a different reverse-proxy prefix.
 
@@ -323,6 +331,38 @@ The **Messages** view shows the history and a decoded view for each frame. The
 If you need to extend the builder or label devices, see
 [Codec Data Files](wiki/Data-Files.md) for the JSON schema.
 
+## Collect device state in the background
+
+The **States** view keeps a small cache of current device values without polling
+the network synchronously. Define one or more collectors in `states.yaml`:
+
+```yaml
+states:
+  - id: dashboard
+    name: Dashboard states
+    targets:
+      - id: switches
+        name: Binary switches
+        service: { alias: ZW }
+        addresses: ["5", "6"]
+        interval: 15 s
+        probes:
+          - id: switch
+            request: { type: zwave, commandClass: 0x25, command: 0x02 }
+            responses:
+              - { type: zwave, commandClass: 0x25, command: 0x03 }
+```
+
+The gateway polls one node slot per service at a time, stores raw responses in a
+per-state log, and exposes the newest value through `states.latest`. Applications with a
+short response deadline read `states.latest` once and parse the raw payload
+locally. Successful outgoing Set commands can also update the cache as
+`optimistic` values.
+
+State collectors are Z-Wave-only in 0.5.0. Secure Z-Wave devices such as locks
+and garage openers are not supported yet. See [States](wiki/States.md) for the
+full definition format, API, and limitations.
+
 ## Configuration
 
 Configuration is optional. With no files at all, hodeco starts with platform
@@ -332,21 +372,23 @@ defaults. These are the paths to know:
 | --- | --- | --- |
 | Config | `<exe_dir>\config.yaml` | `/etc/hodeco/config.yaml` |
 | Working directory | `<exe_dir>` | `/var/lib/hodeco` |
-| Log file | `<exe_dir>\log\hodeco.log` | `/var/log/hodeco/hodeco.log` |
-| Message history | `<exe_dir>\messages` | `/var/lib/hodeco/messages` |
-| Task history | `<exe_dir>\tasks` | `/var/lib/hodeco/tasks` |
-| Static assets | `<exe_dir>\site` | `/usr/share/hodeco/site` |
+| Log file | `<working_dir>\log\hodeco.log` | `/var/log/hodeco/hodeco.log` |
+| Message history | `<working_dir>\messages` | `/var/lib/hodeco/messages` |
+| Task history | `<working_dir>\tasks` | `/var/lib/hodeco/tasks` |
+| State history | `<working_dir>\states` | `/var/lib/hodeco/states` |
+| Static assets | `<working_dir>\site` | `/usr/share/hodeco/site` |
 
-The configuration is split into five sibling files. `config.yaml` holds the core
+The configuration is split into six sibling files. `config.yaml` holds the core
 settings and points at the catalogs.
 
 | File | Purpose |
 | --- | --- |
-| `config.yaml` | Server, logging, message/task history, file paths, task-engine limits. |
+| `config.yaml` | Server, logging, message/task/state history, file paths, task-engine and state-engine limits. |
 | `services.yaml` | One entry per controller. |
 | `commands.yaml` | External programs that tasks can run. |
 | `schedules.yaml` | Shared timezone/location and reusable schedules. |
 | `tasks.yaml` | Triggers, actions, next rules, and history settings. |
+| `states.yaml` | Background state collectors, target groups, probes, and per-state history. |
 
 A minimal `services.yaml` is enough to get started:
 
@@ -376,9 +418,9 @@ The `.deb` and `.rpm` packages install the systemd unit and manage the account
 and permissions:
 
 ```sh
-sudo apt install ./hodeco_0.4.0_amd64.deb
+sudo apt install ./hodeco_0.5.0_amd64.deb
 # or
-sudo dnf install ./hodeco-0.4.0-1.x86_64.rpm
+sudo dnf install ./hodeco-0.5.0-1.x86_64.rpm
 ```
 
 Installation creates the `hodeco` system user and group, adds the account to
@@ -492,7 +534,8 @@ in [`wiki/`](wiki/) and is published by a workflow.
 
 - [Tasks](wiki/Tasks.md) — triggers, actions, next rules, hooks, and run history.
 - [Schedules](wiki/Schedules.md) — recurrence, solar events, repeats, and previews.
-- [Persistence](wiki/Persistence.md) — message and task-history storage.
+- [States](wiki/States.md) — background polling, latest device values, and state logs.
+- [Persistence](wiki/Persistence.md) — message, task, and state-history storage.
 - [Logging](wiki/Logging.md) — operational logs and message persistence.
 
 **Integrate**

@@ -27,9 +27,12 @@ use hodeco_contract::api::payloads::{
     ServicesAddParams, ServicesAddResult, ServicesAliasParams, ServicesAliasResult,
     ServicesListResult, ServicesParamsParams, ServicesParamsResult, ServicesRemoveParams,
     ServicesSendParams, ServicesSendResult, ServicesStatusParams, ServicesStatusResult,
-    SolarPreviewEvent, TaskStoreTotal, TasksAddParams, TasksAddResult, TasksCancelRunParams,
-    TasksFireParams, TasksFireResult, TasksGetParams, TasksGetResult, TasksGetRunParams,
-    TasksGetRunResult, TasksHistoryParams, TasksHistoryResult, TasksListResult,
+    SolarPreviewEvent, StateStoreTotal, StatesAddParams, StatesAddResult, StatesGetParams,
+    StatesGetResult, StatesLatestParams, StatesLatestResult, StatesListResult, StatesLogParams,
+    StatesLogResult, StatesPollParams, StatesPollResult, StatesPurgeLogParams, StatesRemoveParams,
+    StatesUpdateParams, StatesUpdateResult, TaskStoreTotal, TasksAddParams, TasksAddResult,
+    TasksCancelRunParams, TasksFireParams, TasksFireResult, TasksGetParams, TasksGetResult,
+    TasksGetRunParams, TasksGetRunResult, TasksHistoryParams, TasksHistoryResult, TasksListResult,
     TasksPurgeHistoryParams, TasksRemoveParams, TasksRunFeedParams, TasksRunFeedResult,
     TasksUpdateParams, TasksUpdateResult, TransportsListResult,
 };
@@ -42,8 +45,10 @@ use hodeco_contract::domain::{
     MessageAction, MessageActionPayload, MessageOrder, MessageState, OneOrMany, OutputMode,
     ParamDef, ParamType, ProtocolInfo, RunAction, RunChain, RunCommandAction, RunMessageAction,
     RunOutcome, RunSummary, RunTrigger, ScheduleDefinition, ScheduleInfo, ScheduleTrigger,
-    ServiceInfo, ServiceRef, ServiceState, ServiceStatus, SolarEvent, TaskAction, TaskDefinition,
-    TaskInfo, TaskRun, TaskTrigger, TransportInfo, TriggerRef, TriggerType,
+    ServiceInfo, ServiceRef, ServiceState, ServiceStatus, SolarEvent, StateDefinition, StateDetail,
+    StateInfo, StateLatestPoint, StateProbe, StateRecord, StateSource, StateTarget,
+    StateZWaveCommand, StateZWaveResponse, TaskAction, TaskDefinition, TaskInfo, TaskRun,
+    TaskTrigger, TransportInfo, TriggerRef, TriggerType,
 };
 use hodeco_contract::utils::{Base64Bytes, HumanDuration, id_from_name};
 use hodeco_schedule::ScheduleContext;
@@ -75,6 +80,8 @@ pub struct DemoServer {
     schedule_timezone: Option<String>,
     commands: Vec<CommandInfo>,
     runs: Vec<TaskRun>,
+    states: Vec<StateInfo>,
+    state_records: Vec<StateRecord>,
 }
 
 impl Default for DemoServer {
@@ -706,6 +713,83 @@ impl DemoServer {
             },
         ];
 
+        let state_definition = StateDefinition {
+            id: "dashboard".to_string(),
+            name: "Dashboard states".to_string(),
+            description: "Demo state cache for wall panels".to_string(),
+            targets: vec![StateTarget {
+                id: "switches".to_string(),
+                name: "Binary switches".to_string(),
+                service: ServiceRef::Alias {
+                    alias: "ZW".to_string(),
+                },
+                addresses: vec!["5".to_string(), "6".to_string()],
+                interval: Some(HumanDuration::from_std(std::time::Duration::from_secs(15))),
+                probes: vec![StateProbe {
+                    id: "switch".to_string(),
+                    name: "Switch".to_string(),
+                    request: Some(hodeco_contract::domain::StateRequest::ZWave(
+                        StateZWaveCommand {
+                            endpoint: None,
+                            command_class: 0x25,
+                            command: 0x02,
+                            params: Base64Bytes::default(),
+                            mask: Base64Bytes::default(),
+                        },
+                    )),
+                    responses: vec![hodeco_contract::domain::StateResponse::ZWave(
+                        StateZWaveResponse {
+                            endpoint: None,
+                            command_class: 0x25,
+                            command: 0x03,
+                            params: None,
+                        },
+                    )],
+                    updates: Vec::new(),
+                }],
+            }],
+            ..StateDefinition::default()
+        };
+        let state_record =
+            |device: &str, payload: &[u8], source: StateSource, offset: i64| StateRecord {
+                id: Uuid::new_v4(),
+                time: now - TimeDelta::seconds(offset),
+                state_id: "dashboard".to_string(),
+                target_id: "switches".to_string(),
+                probe_id: "switch".to_string(),
+                device: device.to_string(),
+                service: ServiceRef::Alias {
+                    alias: "ZW".to_string(),
+                },
+                source,
+                message_id: None,
+                payload: Base64Bytes::from(payload.to_vec()),
+            };
+        let report = |node: u8, value: u8| {
+            let mut frame = vec![0x01, 0x09, 0x00, 0x04, 0x00, node, 0x03, 0x25, 0x03, value];
+            frame.push(hodeco_codec::zwave::checksum(&frame[1..]));
+            frame
+        };
+        let state_records = vec![
+            state_record("5", &report(5, 0xff), StateSource::Polled, 8),
+            state_record("6", &report(6, 0x00), StateSource::Unsolicited, 42),
+            state_record(
+                "5",
+                &[0x01, 0x09, 0x00, 0x13, 5, 3, 0x25, 0x01, 0xff, 0x01, 0x01],
+                StateSource::Optimistic,
+                3,
+            ),
+        ];
+        let states = vec![StateInfo {
+            state: state_definition,
+            point_count: 2,
+            error_count: 0,
+            last_observed: Some(now - TimeDelta::seconds(3)),
+            next_poll: Some(now + TimeDelta::seconds(12)),
+            rows: state_records.len() as u64,
+            bytes: 512,
+        }];
+
         Self {
             runtime_config: config.clone(),
             config,
@@ -725,6 +809,8 @@ impl DemoServer {
             schedule_timezone,
             commands,
             runs,
+            states,
+            state_records,
         }
     }
 
@@ -1101,6 +1187,227 @@ impl DemoServer {
                     next,
                     store_total: self.messages.len() as u64,
                 })
+            }
+            Method::StatesList => to_value(StatesListResult {
+                states: self.states.clone(),
+            }),
+            Method::StatesGet => {
+                let params: StatesGetParams = parse(&request.params)?;
+                let Some(info) = self
+                    .states
+                    .iter()
+                    .find(|info| info.state.id == params.state_id)
+                    .cloned()
+                else {
+                    return Err(ApiError::new(ErrorCode::StateNotFound, "state not found"));
+                };
+                let points = info
+                    .state
+                    .targets
+                    .iter()
+                    .flat_map(|target| {
+                        target.addresses.iter().flat_map(move |device| {
+                            target.probes.iter().map(move |probe| {
+                                hodeco_contract::domain::StatePointInfo {
+                                    target_id: target.id.clone(),
+                                    probe_id: probe.id.clone(),
+                                    device: device.clone(),
+                                    last_observed: info.last_observed,
+                                    last_polled: info.last_observed,
+                                    next_poll: info.next_poll,
+                                    in_flight: false,
+                                    timeout_count: 0,
+                                    last_error: None,
+                                    last_poll_reason: None,
+                                }
+                            })
+                        })
+                    })
+                    .collect();
+                to_value(StatesGetResult {
+                    state: StateDetail {
+                        state: info,
+                        points,
+                    },
+                })
+            }
+            Method::StatesAdd => {
+                let params: StatesAddParams = parse(&request.params)?;
+                let mut state = params.state;
+                if state.id.is_empty() {
+                    state.id = id_from_name("state", &state.name);
+                }
+                if self.states.iter().any(|info| info.state.id == state.id) {
+                    return Err(ApiError::new(
+                        ErrorCode::InvalidParams,
+                        "state already exists",
+                    ));
+                }
+                let point_count = state
+                    .targets
+                    .iter()
+                    .map(|target| (target.addresses.len() * target.probes.len()) as u32)
+                    .sum();
+                let info = StateInfo {
+                    state,
+                    point_count,
+                    error_count: 0,
+                    last_observed: None,
+                    next_poll: None,
+                    rows: 0,
+                    bytes: 0,
+                };
+                self.states.push(info.clone());
+                to_value(StatesAddResult { state: info })
+            }
+            Method::StatesUpdate => {
+                let params: StatesUpdateParams = parse(&request.params)?;
+                let Some(info) = self
+                    .states
+                    .iter_mut()
+                    .find(|info| info.state.id == params.state_id)
+                else {
+                    return Err(ApiError::new(ErrorCode::StateNotFound, "state not found"));
+                };
+                let mut state = params.state;
+                state.id = params.state_id;
+                info.point_count = state
+                    .targets
+                    .iter()
+                    .map(|target| (target.addresses.len() * target.probes.len()) as u32)
+                    .sum();
+                info.state = state;
+                to_value(StatesUpdateResult {
+                    state: info.clone(),
+                })
+            }
+            Method::StatesRemove => {
+                let params: StatesRemoveParams = parse(&request.params)?;
+                if !self
+                    .states
+                    .iter()
+                    .any(|info| info.state.id == params.state_id)
+                {
+                    return Err(ApiError::new(ErrorCode::StateNotFound, "state not found"));
+                }
+                self.states.retain(|info| info.state.id != params.state_id);
+                self.state_records
+                    .retain(|record| record.state_id != params.state_id);
+                to_value(Empty::default())
+            }
+            Method::StatesLatest => {
+                let params: StatesLatestParams = parse(&request.params)?;
+                let now = Utc::now();
+                let mut latest: BTreeMap<(String, String, String), StateRecord> = BTreeMap::new();
+                for record in &self.state_records {
+                    if (!params.state_ids.is_empty()
+                        && !params.state_ids.contains(&record.state_id))
+                        || (!params.target_ids.is_empty()
+                            && !params.target_ids.contains(&record.target_id))
+                        || (!params.probe_ids.is_empty()
+                            && !params.probe_ids.contains(&record.probe_id))
+                        || (!params.devices.is_empty() && !params.devices.contains(&record.device))
+                        || (!params.sources.is_empty() && !params.sources.contains(&record.source))
+                    {
+                        continue;
+                    }
+                    let key = (
+                        record.state_id.clone(),
+                        format!("{}:{}", record.target_id, record.device),
+                        record.probe_id.clone(),
+                    );
+                    if latest
+                        .get(&key)
+                        .is_none_or(|current| record.time >= current.time)
+                    {
+                        latest.insert(key, record.clone());
+                    }
+                }
+                let points = latest
+                    .into_values()
+                    .map(|record| StateLatestPoint {
+                        state_id: record.state_id.clone(),
+                        target_id: record.target_id.clone(),
+                        probe_id: record.probe_id.clone(),
+                        device: record.device.clone(),
+                        service: record.service.clone(),
+                        age_seconds: (now - record.time).num_seconds().max(0) as u64,
+                        interval_seconds: 15,
+                        next_poll: Some(now + TimeDelta::seconds(12)),
+                        last_error: None,
+                        record: Some(record),
+                    })
+                    .collect();
+                to_value(StatesLatestResult { now, points })
+            }
+            Method::StatesLog => {
+                let params: StatesLogParams = parse(&request.params)?;
+                let limit = params.limit.unwrap_or(100).clamp(1, 10_000) as usize;
+                let mut records: Vec<StateRecord> = self
+                    .state_records
+                    .iter()
+                    .filter(|record| {
+                        (params.state_ids.is_empty() || params.state_ids.contains(&record.state_id))
+                            && (params.target_ids.is_empty()
+                                || params.target_ids.contains(&record.target_id))
+                            && (params.probe_ids.is_empty()
+                                || params.probe_ids.contains(&record.probe_id))
+                            && (params.devices.is_empty()
+                                || params.devices.contains(&record.device))
+                            && (params.sources.is_empty()
+                                || params.sources.contains(&record.source))
+                            && params.from.is_none_or(|from| record.time >= from)
+                            && params.until.is_none_or(|until| record.time < until)
+                    })
+                    .cloned()
+                    .collect();
+                records.sort_by_key(|record| record.time);
+                if params.order == MessageOrder::NewestFirst {
+                    records.reverse();
+                }
+                records.truncate(limit);
+                let store_totals = self
+                    .states
+                    .iter()
+                    .map(|info| StateStoreTotal {
+                        state_id: info.state.id.clone(),
+                        rows: self
+                            .state_records
+                            .iter()
+                            .filter(|record| record.state_id == info.state.id)
+                            .count() as u64,
+                        bytes: 0,
+                    })
+                    .collect();
+                to_value(StatesLogResult {
+                    records,
+                    next: None,
+                    store_totals,
+                })
+            }
+            Method::StatesPoll => {
+                let params: StatesPollParams = parse(&request.params)?;
+                if !self
+                    .states
+                    .iter()
+                    .any(|info| info.state.id == params.state_id)
+                {
+                    return Err(ApiError::new(ErrorCode::StateNotFound, "state not found"));
+                }
+                to_value(StatesPollResult { queued: 1 })
+            }
+            Method::StatesPurgeLog => {
+                let params: StatesPurgeLogParams = parse(&request.params)?;
+                if !self
+                    .states
+                    .iter()
+                    .any(|info| info.state.id == params.state_id)
+                {
+                    return Err(ApiError::new(ErrorCode::StateNotFound, "state not found"));
+                }
+                self.state_records
+                    .retain(|record| record.state_id != params.state_id);
+                to_value(Empty::default())
             }
             Method::TasksList => to_value(TasksListResult {
                 tasks: self.tasks.clone(),
@@ -2082,6 +2389,18 @@ fn validate_demo_config(config: &Config) -> Result<(), ApiError> {
     }
     if config.history.tasks.dir.as_os_str().is_empty() {
         errors.push("history.tasks.dir must not be empty".to_string());
+    }
+    if config.history.states.dir.as_os_str().is_empty() {
+        errors.push("history.states.dir must not be empty".to_string());
+    }
+    if config.state_engine.min_poll_interval.as_std().is_zero() {
+        errors.push("stateEngine.minPollInterval must be greater than 0".to_string());
+    }
+    if config.state_engine.response_timeout.as_std().is_zero() {
+        errors.push("stateEngine.responseTimeout must be greater than 0".to_string());
+    }
+    if config.files.states.as_os_str().is_empty() {
+        errors.push("files.states must not be empty".to_string());
     }
     if errors.is_empty() {
         Ok(())

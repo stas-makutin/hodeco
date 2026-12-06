@@ -30,8 +30,10 @@ use hodeco_contract::api::payloads::{
     SchedulesListResult, SchedulesPreviewResult, SchedulesSetDefaultsResult,
     SchedulesSolarPreviewResult, SchedulesUpdateResult, ServerInfoResult, ServicesAddResult,
     ServicesAliasResult, ServicesListResult, ServicesParamsResult, ServicesSendResult,
-    ServicesStatusResult, TasksAddResult, TasksFireResult, TasksGetRunResult, TasksHistoryResult,
-    TasksListResult, TasksRunFeedResult, TasksUpdateResult, TransportsListResult,
+    ServicesStatusResult, StatesAddResult, StatesLatestResult, StatesListResult, StatesLogResult,
+    StatesPollResult, StatesUpdateResult, TasksAddResult, TasksFireResult, TasksGetRunResult,
+    TasksHistoryResult, TasksListResult, TasksRunFeedResult, TasksUpdateResult,
+    TransportsListResult,
 };
 use hodeco_contract::api::{ApiError, ErrorCode, Method};
 use hodeco_contract::config::Config;
@@ -39,7 +41,7 @@ use hodeco_contract::domain::{
     ActionKind, CommandDefinition, DiscoveryInfo, DiscoveryState, Location, Message,
     MessageDirection, MessageOrder, MessageState, ParamDef, ParamValues, PayloadExpr,
     PayloadOffset, PayloadOp, ProtocolInfo, ScheduleDefinition, ServiceInfo, ServiceRef,
-    ServiceState, TaskDefinition, TransportInfo,
+    ServiceState, StateDefinition, TaskDefinition, TransportInfo,
 };
 use hodeco_contract::utils::{Base64Bytes, HumanDuration};
 use serde::de::DeserializeOwned;
@@ -61,16 +63,18 @@ pub enum Tab {
     Services,
     Messages,
     Tasks,
+    States,
     Configuration,
     Server,
     Console,
 }
 
 impl Tab {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Services,
         Self::Messages,
         Self::Tasks,
+        Self::States,
         Self::Configuration,
         Self::Server,
         Self::Console,
@@ -81,6 +85,7 @@ impl Tab {
             Self::Services => "Services",
             Self::Messages => "Messages",
             Self::Tasks => "Tasks",
+            Self::States => "States",
             Self::Configuration => "Configuration",
             Self::Server => "Server",
             Self::Console => "Console",
@@ -92,9 +97,10 @@ impl Tab {
             Self::Services => egui::Key::Num1,
             Self::Messages => egui::Key::Num2,
             Self::Tasks => egui::Key::Num3,
-            Self::Configuration => egui::Key::Num4,
-            Self::Server => egui::Key::Num5,
-            Self::Console => egui::Key::Num6,
+            Self::States => egui::Key::Num4,
+            Self::Configuration => egui::Key::Num5,
+            Self::Server => egui::Key::Num6,
+            Self::Console => egui::Key::Num7,
         }
     }
 }
@@ -137,8 +143,28 @@ impl TasksTab {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StatesTab {
+    Collectors,
+    Latest,
+    Log,
+}
+
+impl StatesTab {
+    pub const ALL: [Self; 3] = [Self::Collectors, Self::Latest, Self::Log];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Collectors => "Collectors",
+            Self::Latest => "Latest",
+            Self::Log => "Log",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MessageView {
+    #[default]
     Summary,
     Hex,
     Parsed,
@@ -1779,6 +1805,7 @@ pub struct App {
     pub(crate) tab: Tab,
     pub(crate) services_tab: ServicesTab,
     pub(crate) tasks_tab: TasksTab,
+    pub(crate) states_tab: StatesTab,
 
     pub(crate) server: Option<ServerInfoResult>,
     pub(crate) protocols: Vec<ProtocolInfo>,
@@ -1792,6 +1819,7 @@ pub struct App {
     pub(crate) schedules: views::schedules::SchedulesUi,
     pub(crate) commands: views::commands::CommandsUi,
     pub(crate) runs: views::runs::RunsUi,
+    pub(crate) states: views::states::StatesUi,
     pub(crate) console: ConsoleUi,
     pub(crate) config_ui: views::config_ui::ConfigUi,
     pub(crate) protocol_params: HashMap<(String, String), Vec<ParamDef>>,
@@ -1833,6 +1861,7 @@ impl App {
             tab: Tab::Services,
             services_tab: ServicesTab::Services,
             tasks_tab: TasksTab::Tasks,
+            states_tab: StatesTab::Collectors,
             server: None,
             protocols: Vec::new(),
             transports: Vec::new(),
@@ -1844,6 +1873,7 @@ impl App {
             schedules: views::schedules::SchedulesUi::default(),
             commands: views::commands::CommandsUi::default(),
             runs: views::runs::RunsUi::default(),
+            states: views::states::StatesUi::default(),
             console: ConsoleUi::default(),
             config_ui: views::config_ui::ConfigUi::default(),
             protocol_params: HashMap::new(),
@@ -2237,6 +2267,172 @@ impl App {
         }
     }
 
+    pub(crate) fn open_state_editor(&mut self, state: Option<StateDefinition>) {
+        let (state, is_new) = match state {
+            Some(state) => (state, false),
+            None => {
+                let mut state = StateDefinition {
+                    name: "New state".to_string(),
+                    ..StateDefinition::default()
+                };
+                state.id = hodeco_contract::utils::id_from_name("state", &state.name);
+                (state, true)
+            }
+        };
+        self.states.editor = Some(views::states::StateEditor::new(state, is_new));
+    }
+
+    pub(crate) fn request_states_tab(&mut self, tab: StatesTab) {
+        if tab == self.states_tab {
+            return;
+        }
+        if self.states_tab == StatesTab::Collectors
+            && self
+                .states
+                .editor
+                .as_ref()
+                .is_some_and(views::states::StateEditor::is_dirty)
+        {
+            if let Some(editor) = self.states.editor.as_mut() {
+                editor.error = Some(
+                    "Save or discard the state changes before leaving the editor.".to_string(),
+                );
+            }
+            return;
+        }
+        self.states.editor = None;
+        self.states_tab = tab;
+        if tab == StatesTab::Latest {
+            self.refresh_states_latest();
+        }
+        if tab == StatesTab::Log {
+            self.refresh_states_log();
+        }
+    }
+
+    pub(crate) fn refresh_states(&mut self) {
+        if self.rpc(RequestTag::StatesList, Method::StatesList, json!({})) {
+            self.states.loading = true;
+            self.states.error = None;
+        }
+    }
+
+    pub(crate) fn save_state(&mut self, state: StateDefinition, is_new: bool) -> bool {
+        let params = if is_new {
+            json!({ "state": state })
+        } else {
+            json!({ "stateId": state.id, "state": state })
+        };
+        let method = if is_new {
+            Method::StatesAdd
+        } else {
+            Method::StatesUpdate
+        };
+        let tag = if is_new {
+            RequestTag::StateAdd
+        } else {
+            RequestTag::StateUpdate
+        };
+        let sent = self.rpc(tag, method, params);
+        if !sent && let Some(editor) = self.states.editor.as_mut() {
+            editor.saving = false;
+            editor.error = Some("the gateway is not connected".to_string());
+        }
+        sent
+    }
+
+    pub(crate) fn delete_state(&mut self, state_id: &str) {
+        if self.rpc(
+            RequestTag::StateRemove {
+                state_id: state_id.to_string(),
+            },
+            Method::StatesRemove,
+            json!({ "stateId": state_id }),
+        ) {
+            self.states.confirm_delete = None;
+        }
+    }
+
+    pub(crate) fn poll_state(&mut self, state_id: &str) {
+        self.rpc(
+            RequestTag::StatePoll,
+            Method::StatesPoll,
+            json!({ "stateId": state_id }),
+        );
+    }
+
+    pub(crate) fn purge_state_log(&mut self, state_id: &str) {
+        if self.rpc(
+            RequestTag::StatePurgeLog {
+                state_id: state_id.to_string(),
+            },
+            Method::StatesPurgeLog,
+            json!({ "stateId": state_id }),
+        ) {
+            self.states.confirm_purge_log = None;
+        }
+    }
+
+    pub(crate) fn refresh_states_latest(&mut self) {
+        self.states.latest_generation = self.states.latest_generation.wrapping_add(1);
+        let generation = self.states.latest_generation;
+        let mut params = json!({});
+        if let Some(state_id) = &self.states.latest_state_filter {
+            params["stateIds"] = json!([state_id]);
+        }
+        if self.rpc(
+            RequestTag::StateLatest { generation },
+            Method::StatesLatest,
+            params,
+        ) {
+            self.states.clear_latest();
+        }
+    }
+
+    pub(crate) fn refresh_states_log(&mut self) {
+        self.states.log_generation = self.states.log_generation.wrapping_add(1);
+        let generation = self.states.log_generation;
+        let mut params = json!({ "limit": 100 });
+        if let Some(state_id) = &self.states.log_state_filter {
+            params["stateIds"] = json!([state_id]);
+        }
+        if let Some(source) = self.states.log_source_filter {
+            params["sources"] = json!([source]);
+        }
+        if self.rpc(
+            RequestTag::StateLog { generation },
+            Method::StatesLog,
+            params,
+        ) {
+            self.states.clear_log();
+        }
+    }
+
+    pub(crate) fn refresh_states_log_older(&mut self) {
+        let Some(next) = self.states.log_next.clone() else {
+            return;
+        };
+        let generation = self.states.log_generation;
+        let mut params = json!({
+            "limit": 100,
+            "from": next.from,
+            "until": next.until
+        });
+        if let Some(state_id) = &self.states.log_state_filter {
+            params["stateIds"] = json!([state_id]);
+        }
+        if let Some(source) = self.states.log_source_filter {
+            params["sources"] = json!([source]);
+        }
+        if self.rpc(
+            RequestTag::StateLogOlder { generation },
+            Method::StatesLog,
+            params,
+        ) {
+            self.states.log_loading = true;
+        }
+    }
+
     pub(crate) fn refresh_tasks(&mut self) {
         if self.rpc(RequestTag::TasksList, Method::TasksList, json!({})) {
             self.tasks.loading = true;
@@ -2443,7 +2639,8 @@ impl App {
                     .unwrap_or_default();
                 (location, timezone)
             }
-            views::schedules::LocationTarget::Schedule => {
+            views::schedules::LocationTarget::Schedule
+            | views::schedules::LocationTarget::ScheduleDefault => {
                 let editor = self.schedules.editor.as_ref();
                 let location = editor
                     .and_then(|editor| {
@@ -2797,6 +2994,21 @@ impl App {
                 }
                 return;
             }
+        }
+        if self.tab == Tab::States
+            && tab != Tab::States
+            && self
+                .states
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.is_dirty())
+        {
+            if let Some(editor) = self.states.editor.as_mut() {
+                editor.error = Some(
+                    "Save or discard the state changes before leaving the editor.".to_string(),
+                );
+            }
+            return;
         }
         if self.tab == Tab::Messages && tab != Tab::Messages {
             self.messages.list_keyboard = false;
@@ -3893,6 +4105,166 @@ impl App {
                 Ok(list) => self.services = list.services,
                 Err(error) => self.toast(Tone::Error, error),
             },
+            RequestTag::StatesList => match parse_result::<StatesListResult>(result) {
+                Ok(list) => {
+                    self.states.loading = false;
+                    self.states.error = None;
+                    self.states.states = list.states;
+                    self.states
+                        .states
+                        .sort_by(|left, right| left.state.name.cmp(&right.state.name));
+                }
+                Err(error) => {
+                    self.states.loading = false;
+                    self.states.error = Some(error);
+                }
+            },
+            RequestTag::StateAdd => match parse_result::<StatesAddResult>(result) {
+                Ok(added) => {
+                    self.states
+                        .states
+                        .retain(|info| info.state.id != added.state.state.id);
+                    self.states.states.push(added.state);
+                    self.states
+                        .states
+                        .sort_by(|left, right| left.state.name.cmp(&right.state.name));
+                    self.states.editor = None;
+                    self.toast(Tone::Success, "State collector created.");
+                }
+                Err(error) => {
+                    if let Some(editor) = self.states.editor.as_mut() {
+                        editor.saving = false;
+                        editor.error = Some(error.clone());
+                    }
+                    self.toast(Tone::Error, error);
+                }
+            },
+            RequestTag::StateUpdate => match parse_result::<StatesUpdateResult>(result) {
+                Ok(updated) => {
+                    self.states
+                        .states
+                        .retain(|info| info.state.id != updated.state.state.id);
+                    self.states.states.push(updated.state);
+                    self.states
+                        .states
+                        .sort_by(|left, right| left.state.name.cmp(&right.state.name));
+                    self.states.editor = None;
+                    self.toast(Tone::Success, "State collector saved.");
+                }
+                Err(error) => {
+                    if let Some(editor) = self.states.editor.as_mut() {
+                        editor.saving = false;
+                        editor.error = Some(error.clone());
+                    }
+                    self.toast(Tone::Error, error);
+                }
+            },
+            RequestTag::StateRemove { state_id } => {
+                self.states.states.retain(|info| info.state.id != state_id);
+                self.states
+                    .latest
+                    .retain(|point| point.state_id != state_id);
+                self.states.log.retain(|record| record.state_id != state_id);
+                if self
+                    .states
+                    .context
+                    .as_ref()
+                    .is_some_and(|record| record.state_id == state_id)
+                {
+                    self.states.context = None;
+                }
+                self.states.editor = None;
+                self.states.collectors_selected = None;
+                self.states.latest_selected = None;
+                self.states.log_selected = None;
+                if self.states.latest_state_filter.as_deref() == Some(state_id.as_str()) {
+                    self.states.latest_state_filter = None;
+                }
+                if self.states.log_state_filter.as_deref() == Some(state_id.as_str()) {
+                    self.states.log_state_filter = None;
+                }
+                if self.states.confirm_purge_log.as_deref() == Some(state_id.as_str()) {
+                    self.states.confirm_purge_log = None;
+                }
+                self.toast(Tone::Success, "State collector deleted.");
+            }
+            RequestTag::StateLatest { generation } => {
+                if generation == self.states.latest_generation {
+                    match parse_result::<StatesLatestResult>(result) {
+                        Ok(latest) => {
+                            self.states.latest_loading = false;
+                            self.states.latest_error = None;
+                            self.states.latest = latest.points;
+                            self.states.latest_selected = None;
+                        }
+                        Err(error) => {
+                            self.states.latest_loading = false;
+                            self.states.latest_error = Some(error);
+                        }
+                    }
+                }
+            }
+            RequestTag::StateLog { generation } => {
+                if generation == self.states.log_generation {
+                    match parse_result::<StatesLogResult>(result) {
+                        Ok(log) => {
+                            self.states.log_loading = false;
+                            self.states.log_error = None;
+                            self.states.log = log.records;
+                            self.states.log_next = log.next;
+                        }
+                        Err(error) => {
+                            self.states.log_loading = false;
+                            self.states.log_error = Some(error);
+                        }
+                    }
+                }
+            }
+            RequestTag::StateLogOlder { generation } => {
+                if generation == self.states.log_generation {
+                    match parse_result::<StatesLogResult>(result) {
+                        Ok(log) => {
+                            self.states.log_loading = false;
+                            self.states.log_error = None;
+                            self.states.log.extend(log.records);
+                            self.states.log_next = log.next;
+                        }
+                        Err(error) => {
+                            self.states.log_loading = false;
+                            self.states.log_error = Some(error);
+                        }
+                    }
+                }
+            }
+            RequestTag::StatePoll => match parse_result::<StatesPollResult>(result) {
+                Ok(result) => {
+                    self.toast(
+                        Tone::Info,
+                        format!("{} state probe(s) queued.", result.queued),
+                    );
+                }
+                Err(error) => self.toast(Tone::Error, error),
+            },
+            RequestTag::StatePurgeLog { state_id } => {
+                self.states
+                    .latest
+                    .retain(|point| point.state_id != state_id);
+                self.states.latest_selected = None;
+                self.states.log.retain(|record| record.state_id != state_id);
+                self.states.log_next = None;
+                self.states.context = None;
+                self.states.log_selected = None;
+                if let Some(info) = self
+                    .states
+                    .states
+                    .iter_mut()
+                    .find(|info| info.state.id == state_id)
+                {
+                    info.rows = 0;
+                    info.bytes = 0;
+                }
+                self.toast(Tone::Success, "State log purged.");
+            }
             RequestTag::TasksList => match parse_result::<TasksListResult>(result) {
                 Ok(list) => {
                     self.tasks.loading = false;
@@ -4618,6 +4990,35 @@ impl App {
                 self.finish_console(ConsoleOutcome::Error(error));
             }
             RequestTag::ServiceSend => self.toast(Tone::Error, error.message),
+            RequestTag::StatesList => {
+                self.states.loading = false;
+                self.states.error = Some(error.message.clone());
+            }
+            RequestTag::StateAdd | RequestTag::StateUpdate => {
+                if let Some(editor) = self.states.editor.as_mut() {
+                    editor.saving = false;
+                    editor.error = Some(error.message.clone());
+                }
+                self.toast(Tone::Error, error.message);
+            }
+            RequestTag::StateLatest { generation }
+                if *generation == self.states.latest_generation =>
+            {
+                self.states.latest_loading = false;
+                self.states.latest_error = Some(error.message.clone());
+            }
+            RequestTag::StateLog { generation } | RequestTag::StateLogOlder { generation }
+                if *generation == self.states.log_generation =>
+            {
+                self.states.log_loading = false;
+                self.states.log_error = Some(error.message.clone());
+            }
+            RequestTag::StateRemove { .. }
+            | RequestTag::StatePoll
+            | RequestTag::StatePurgeLog { .. } => self.toast(Tone::Error, error.message),
+            RequestTag::StateLatest { .. }
+            | RequestTag::StateLog { .. }
+            | RequestTag::StateLogOlder { .. } => {}
             RequestTag::TasksList => {
                 self.tasks.loading = false;
                 self.tasks.error = Some(error.message.clone());
@@ -4830,6 +5231,36 @@ impl App {
                 self.discovery.error = Some(format!("{label} timed out"));
                 self.discovery_poll_at = None;
             }
+            RequestTag::StatesList => {
+                self.states.loading = false;
+                self.states.error = Some(format!("{label} timed out"));
+            }
+            RequestTag::StateAdd | RequestTag::StateUpdate => {
+                if let Some(editor) = self.states.editor.as_mut() {
+                    editor.saving = false;
+                    editor.error = Some(format!("{label} timed out"));
+                }
+            }
+            RequestTag::StateLatest { generation }
+                if *generation == self.states.latest_generation =>
+            {
+                self.states.latest_loading = false;
+                self.states.latest_error = Some(format!("{label} timed out"));
+            }
+            RequestTag::StateLog { generation } | RequestTag::StateLogOlder { generation }
+                if *generation == self.states.log_generation =>
+            {
+                self.states.log_loading = false;
+                self.states.log_error = Some(format!("{label} timed out"));
+            }
+            RequestTag::StateRemove { .. }
+            | RequestTag::StatePoll
+            | RequestTag::StatePurgeLog { .. } => {
+                self.toast(Tone::Warning, format!("{label} timed out"));
+            }
+            RequestTag::StateLatest { .. }
+            | RequestTag::StateLog { .. }
+            | RequestTag::StateLogOlder { .. } => {}
             RequestTag::TasksList => {
                 self.tasks.loading = false;
                 self.tasks.error = Some(format!("{label} timed out"));
@@ -4979,6 +5410,55 @@ impl App {
                     PendingNotification::StateChanged,
                     Instant::now(),
                 );
+            }
+            Notification::StateRecordNew(update) => {
+                let record = update.record;
+                if let Some(point) = self.states.latest.iter_mut().find(|point| {
+                    point.state_id == record.state_id
+                        && point.target_id == record.target_id
+                        && point.probe_id == record.probe_id
+                        && point.device == record.device
+                }) {
+                    point.record = Some(record.clone());
+                    point.age_seconds = 0;
+                    point.next_poll = None;
+                    point.last_error = None;
+                }
+                let history_enabled = self
+                    .states
+                    .states
+                    .iter()
+                    .find(|info| info.state.id == record.state_id)
+                    .is_some_and(|info| info.state.history.max_rows > 0);
+                let log_matches = history_enabled
+                    && self
+                        .states
+                        .log_state_filter
+                        .as_deref()
+                        .is_none_or(|state_id| state_id == record.state_id)
+                    && self
+                        .states
+                        .log_source_filter
+                        .is_none_or(|source| source == record.source);
+                if log_matches {
+                    self.states.log.insert(0, record);
+                    self.states.log_selected = None;
+                    if self.states.log.len() > 1_000 {
+                        self.states.log.truncate(1_000);
+                    }
+                }
+            }
+            Notification::StateTrimmed(update) => {
+                self.states.log.retain(|record| {
+                    record.state_id != update.state_id || record.time >= update.before
+                });
+                if self.states.context.as_ref().is_some_and(|record| {
+                    record.state_id == update.state_id && record.time < update.before
+                }) {
+                    self.states.context = None;
+                    self.states.log_selected = None;
+                    self.states.latest_selected = None;
+                }
             }
             Notification::ServiceStateChanged(update) => {
                 if let Some(service) = model::find_service_mut(&mut self.services, &update.service)
@@ -5462,6 +5942,7 @@ impl eframe::App for App {
                 Tab::Services => self.ui_services_area(ui),
                 Tab::Messages => self.ui_messages(ui),
                 Tab::Tasks => self.ui_tasks_area(ui),
+                Tab::States => self.ui_states_area(ui),
                 Tab::Configuration => self.ui_configuration(ui),
                 Tab::Server => self.ui_server(ui),
                 Tab::Console => self.ui_console(ui),

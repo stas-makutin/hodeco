@@ -31,6 +31,9 @@ the gateway over one WebSocket and covers:
 - Tasks, schedules, commands, and runs, including command, message, delay, and
   task-toggle actions, labels, filtering, collapsible run details, skipped-next
   reasons, the run feed, and per-task history.
+- State collectors with target/probe editors, optimistic-update matching driven
+  by per-field checkboxes from the Z-Wave layout, a fast latest-values view, and
+  a paged raw record log.
 - Message links from run actions and message triggers back into the Messages
   list.
 - Configuration, server details, and a console.

@@ -38,7 +38,7 @@ A successful response looks like:
 {
   "id": "1",
   "result": {
-    "version": "0.4.0",
+    "version": "0.5.0",
     "protocolVersion": "1.0",
     "startedAt": "2026-01-01T12:00:00Z"
   }
@@ -84,6 +84,7 @@ UI and the documentation are organized.
 | Discovery | `discovery.start`, `discovery.get`, `discovery.cancel` | [Getting Started](Getting-Started) |
 | Services | `services.list`, `services.add`, `services.remove`, `services.alias`, `services.status`, `services.params`, `services.send` | [Configuration](Configuration) |
 | Messages | `messages.get`, `messages.list` | [Logging](Logging), [Data-Files](Data-Files) |
+| States | `states.list`, `states.get`, `states.add`, `states.update`, `states.remove`, `states.latest`, `states.log`, `states.poll`, `states.purgeLog` | [States](States) |
 | Tasks | `tasks.list`, `tasks.get`, `tasks.getRun`, `tasks.add`, `tasks.update`, `tasks.remove`, `tasks.fire`, `tasks.cancelRun`, `tasks.runFeed`, `tasks.history`, `tasks.purgeHistory` | [Tasks](Tasks) |
 | Schedules | `schedules.list`, `schedules.get`, `schedules.add`, `schedules.update`, `schedules.remove`, `schedules.preview`, `schedules.setDefaults`, `schedules.solarPreview` | [Schedules](Schedules) |
 | Commands | `commands.list`, `commands.get`, `commands.add`, `commands.update`, `commands.remove` | [Tasks](Tasks) |
@@ -140,6 +141,28 @@ message time and the new store total. `events.messageDropped` remains defined
 for protocol compatibility but is no longer sent when the in-memory hot store
 evicts a message; use `messages.get` or a list refresh to resolve a trimmed or
 evicted ID.
+
+### Read the current device state
+
+```json
+{
+  "id": "1",
+  "method": "states.latest",
+  "params": {
+    "stateIds": ["dashboard"],
+    "devices": ["5"]
+  }
+}
+```
+
+The result contains one entry per runtime point with the latest raw `record`,
+`ageSeconds`, `intervalSeconds`, `nextPoll`, `lastError`, and `source`.
+`source` is `polled`, `unsolicited`, or `optimistic`. Applications parse
+`record.payload` locally. This is a memory read and is the intended path for
+short response deadlines.
+
+Use `states.log` for paged history and `states.poll` to queue an immediate
+refresh.
 
 ### Send a message
 
@@ -220,7 +243,7 @@ oversized payload is `413`, and a rate or concurrency limit is `429`.
 
 ## Paging
 
-`messages.list`, `tasks.runFeed`, and `tasks.history` share the same paging
+`messages.list`, `states.log`, `tasks.runFeed`, and `tasks.history` share the same paging
 shape:
 
 - `from` is inclusive;

@@ -1,8 +1,9 @@
 use crate::app::AppState;
 use crate::automation::engine::{self, FireError};
+use crate::automation::store::service_ref_matches;
 use crate::config::{
-    ConfigError, restart_required, validate, validate_command, validate_schedule, validate_task,
-    validate_task_id,
+    ConfigError, restart_required, validate, validate_command, validate_schedule, validate_state,
+    validate_task, validate_task_id,
 };
 use crate::events::Topic;
 use crate::logging::warn;
@@ -25,6 +26,9 @@ use hodeco_contract::api::payloads::{
     ServicesAddResult, ServicesAliasParams, ServicesAliasResult, ServicesListResult,
     ServicesParamsParams, ServicesParamsResult, ServicesRemoveParams, ServicesSendParams,
     ServicesSendResult, ServicesStatusParams, ServicesStatusResult, SolarPreviewEvent,
+    StatesAddParams, StatesAddResult, StatesGetParams, StatesGetResult, StatesLatestParams,
+    StatesLatestResult, StatesListResult, StatesLogParams, StatesPollParams, StatesPollResult,
+    StatesPurgeLogParams, StatesRemoveParams, StatesUpdateParams, StatesUpdateResult,
     TasksAddParams, TasksAddResult, TasksCancelRunParams, TasksFireParams, TasksFireResult,
     TasksGetParams, TasksGetResult, TasksGetRunParams, TasksGetRunResult, TasksHistoryParams,
     TasksListResult, TasksPurgeHistoryParams, TasksRemoveParams, TasksRunFeedParams,
@@ -34,16 +38,15 @@ use hodeco_contract::api::{ApiError, ErrorCode, Method, Response};
 use hodeco_contract::config::{SchedulesFile, ServiceConfig};
 use hodeco_contract::domain::{
     MessageDirection, MessageState, ParamValues, PayloadExpr, ServiceKey, ServiceRef, SolarEvent,
-    TaskDefinition,
+    StateDefinition, StateDetail, StateInfo, TaskDefinition,
 };
 use hodeco_contract::utils::{generated_id, id_from_name};
 use hodeco_schedule::{self as schedule, ScheduleContext};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashSet};
-
-pub const PROTOCOL_VERSION: &str = "1.0";
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Arc;
 
 const MAX_MESSAGE_IDS: usize = 10_000;
 
@@ -87,9 +90,9 @@ impl Session {
     }
 }
 
-pub struct DispatchOutcome {
-    pub result: Value,
-    pub restart: bool,
+struct DispatchOutcome {
+    result: Value,
+    restart: bool,
 }
 
 pub async fn execute(
@@ -132,7 +135,7 @@ async fn dispatch(
         }
         Method::ServerInfo => ok(ServerInfoResult {
             version: env!("CARGO_PKG_VERSION").to_string(),
-            protocol_version: PROTOCOL_VERSION.to_string(),
+            protocol_version: hodeco_contract::api::PROTOCOL_VERSION.to_string(),
             started_at: state.started_at,
         }),
         Method::ConfigGet => ok(state.config_store.snapshot()),
@@ -239,6 +242,7 @@ async fn dispatch(
                 }
                 return Err(config_write_error(error));
             }
+            reconfigure_states(state);
             ok(ServicesAddResult { service })
         }
         Method::ServicesRemove => {
@@ -248,11 +252,19 @@ async fn dispatch(
                 .registry
                 .resolve(&params.service)
                 .map_err(|error| service_ref_error(error, &params.service))?;
-            let used_by = tasks_using_service(state, &params.service, &key);
+            let mut used_by = tasks_using_service(state, &params.service, &key);
+            used_by.extend(
+                state
+                    .automation
+                    .snapshot()
+                    .states_using_service(&params.service, &key),
+            );
+            used_by.sort();
+            used_by.dedup();
             if !used_by.is_empty() {
                 return Err(ApiError::new(
                     ErrorCode::InvalidParams,
-                    "the service is referenced by tasks",
+                    "the service is referenced by tasks or states",
                 )
                 .with_details(json!({"usedBy": used_by})));
             }
@@ -275,6 +287,7 @@ async fn dispatch(
                 }
                 return Err(config_write_error(error));
             }
+            reconfigure_states(state);
             ok(Empty::default())
         }
         Method::ServicesAlias => {
@@ -290,13 +303,19 @@ async fn dispatch(
                 .ok()
                 .and_then(|info| info.alias);
             let used_by_old_alias = old_alias.as_ref().map(|old_alias| {
-                tasks_using_service(
-                    state,
-                    &ServiceRef::Alias {
-                        alias: old_alias.clone(),
-                    },
-                    &key,
-                )
+                let reference = ServiceRef::Alias {
+                    alias: old_alias.clone(),
+                };
+                let mut used_by = tasks_using_service(state, &reference, &key);
+                used_by.extend(
+                    state
+                        .automation
+                        .snapshot()
+                        .states_using_service(&reference, &key),
+                );
+                used_by.sort();
+                used_by.dedup();
+                used_by
             });
             if let Some(old_alias) = &old_alias
                 && params.alias.as_deref() != Some(old_alias.as_str())
@@ -306,7 +325,7 @@ async fn dispatch(
             {
                 return Err(ApiError::new(
                     ErrorCode::InvalidParams,
-                    "the service alias is referenced by tasks",
+                    "the service alias is referenced by tasks or states",
                 )
                 .with_details(json!({"usedBy": used_by_old_alias.unwrap_or_default()})));
             }
@@ -331,6 +350,7 @@ async fn dispatch(
                 }
                 return Err(config_write_error(error));
             }
+            reconfigure_states(state);
             ok(ServicesAliasResult { service })
         }
         Method::ServicesStatus => {
@@ -376,6 +396,7 @@ async fn dispatch(
                 }
                 return Err(config_write_error(error));
             }
+            reconfigure_states(state);
             ok(ServicesParamsResult { service })
         }
         Method::ServicesSend => {
@@ -462,6 +483,178 @@ async fn dispatch(
                 next: page.next,
                 store_total: page.store_total,
             })
+        }
+        Method::StatesList => {
+            let snapshot = state.automation.snapshot();
+            let states = snapshot
+                .states
+                .values()
+                .map(|definition| state_info(state, definition))
+                .collect();
+            ok(StatesListResult { states })
+        }
+        Method::StatesGet => {
+            let params: StatesGetParams = parse_params(method, params)?;
+            let snapshot = state.automation.snapshot();
+            let Some(definition) = snapshot.states.get(&params.state_id) else {
+                return Err(state_not_found(&params.state_id));
+            };
+            ok(StatesGetResult {
+                state: state_detail(state, definition),
+            })
+        }
+        Method::StatesAdd => {
+            let params: StatesAddParams = parse_params(method, params)?;
+            let mut definition = params.state;
+            normalize_state(&mut definition);
+            validate_state_definition(state, &definition)?;
+            let _guard = state.automation.lock().await;
+            let previous = state.automation.snapshot();
+            if previous.states.contains_key(&definition.id) {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidParams,
+                    format!("state '{}' already exists", definition.id),
+                ));
+            }
+            let mut snapshot = (*previous).clone();
+            snapshot
+                .states
+                .insert(definition.id.clone(), definition.clone());
+            state.automation.replace_snapshot(Arc::new(snapshot));
+            if let Err(error) = state.automation.save_states().await {
+                state.automation.replace_snapshot(previous);
+                return Err(config_write_error(error));
+            }
+            reconfigure_states(state);
+            ok(StatesAddResult {
+                state: state_info(state, &definition),
+            })
+        }
+        Method::StatesUpdate => {
+            let params: StatesUpdateParams = parse_params(method, params)?;
+            let mut definition = params.state;
+            definition.id = params.state_id.clone();
+            normalize_state(&mut definition);
+            validate_state_definition(state, &definition)?;
+            let _guard = state.automation.lock().await;
+            let previous = state.automation.snapshot();
+            if !previous.states.contains_key(&params.state_id) {
+                return Err(state_not_found(&params.state_id));
+            }
+            let mut snapshot = (*previous).clone();
+            snapshot
+                .states
+                .insert(params.state_id.clone(), definition.clone());
+            state.automation.replace_snapshot(Arc::new(snapshot));
+            if let Err(error) = state.automation.save_states().await {
+                state.automation.replace_snapshot(previous);
+                return Err(config_write_error(error));
+            }
+            reconfigure_states(state);
+            ok(StatesUpdateResult {
+                state: state_info(state, &definition),
+            })
+        }
+        Method::StatesRemove => {
+            let params: StatesRemoveParams = parse_params(method, params)?;
+            let _guard = state.automation.lock().await;
+            let previous = state.automation.snapshot();
+            if !previous.states.contains_key(&params.state_id) {
+                return Err(state_not_found(&params.state_id));
+            }
+            let mut snapshot = (*previous).clone();
+            snapshot.states.remove(&params.state_id);
+            state.automation.replace_snapshot(Arc::new(snapshot));
+            if let Err(error) = state.automation.save_states().await {
+                state.automation.replace_snapshot(previous);
+                return Err(config_write_error(error));
+            }
+            drop(_guard);
+            let history = state.state_history.clone();
+            let state_id = params.state_id.clone();
+            match tokio::task::spawn_blocking(move || history.remove(&state_id)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    warn!(error = %error, state = %params.state_id, "unable to remove state history");
+                }
+                Err(error) => {
+                    warn!(error = %error, state = %params.state_id, "state history removal task failed");
+                }
+            }
+            state.state_runtime.purge(&params.state_id);
+            reconfigure_states(state);
+            ok(Empty::default())
+        }
+        Method::StatesLatest => {
+            let params: StatesLatestParams = parse_params(method, params)?;
+            let points = state.state_runtime.latest(&params);
+            ok(StatesLatestResult {
+                now: chrono::Utc::now(),
+                points,
+            })
+        }
+        Method::StatesLog => {
+            let params: StatesLogParams = parse_params(method, params)?;
+            let filter = crate::history::StateRecordFilter {
+                state_ids: params.state_ids.clone(),
+                target_ids: params.target_ids.clone(),
+                probe_ids: params.probe_ids.clone(),
+                devices: params.devices.clone(),
+                sources: params.sources.clone(),
+                payload: params.payload.clone(),
+            };
+            let history = state.state_history.clone();
+            let result = tokio::task::spawn_blocking(move || history.list(&params, &filter))
+                .await
+                .map_err(|error| {
+                    ApiError::new(
+                        ErrorCode::InternalError,
+                        format!("state log task failed: {error}"),
+                    )
+                })?
+                .map_err(state_history_error)?;
+            ok(result)
+        }
+        Method::StatesPoll => {
+            let params: StatesPollParams = parse_params(method, params)?;
+            let snapshot = state.automation.snapshot();
+            let Some(definition) = snapshot.states.get(&params.state_id) else {
+                return Err(state_not_found(&params.state_id));
+            };
+            if !definition.enabled {
+                return Err(ApiError::new(
+                    ErrorCode::StateDisabled,
+                    format!("state '{}' is disabled", params.state_id),
+                ));
+            }
+            validate_state_filters(definition, &params)?;
+            let queued = state.state_runtime.poll(
+                &params.state_id,
+                &params.target_ids,
+                &params.probe_ids,
+                &params.devices,
+            );
+            ok(StatesPollResult { queued })
+        }
+        Method::StatesPurgeLog => {
+            let params: StatesPurgeLogParams = parse_params(method, params)?;
+            let snapshot = state.automation.snapshot();
+            if !snapshot.states.contains_key(&params.state_id) {
+                return Err(state_not_found(&params.state_id));
+            }
+            let history = state.state_history.clone();
+            let state_id = params.state_id.clone();
+            tokio::task::spawn_blocking(move || history.purge(&state_id))
+                .await
+                .map_err(|error| {
+                    ApiError::new(
+                        ErrorCode::InternalError,
+                        format!("state purge task failed: {error}"),
+                    )
+                })?
+                .map_err(state_history_error)?;
+            state.state_runtime.purge(&params.state_id);
+            ok(Empty::default())
         }
         Method::TasksList => {
             let snapshot = state.automation.snapshot();
@@ -1157,6 +1350,7 @@ fn topic_from_api(topic: EventTopic) -> Topic {
         EventTopic::Discovery => Topic::Discovery,
         EventTopic::Services => Topic::Services,
         EventTopic::Tasks => Topic::Tasks,
+        EventTopic::States => Topic::States,
     }
 }
 
@@ -1170,11 +1364,11 @@ fn tasks_using_service(state: &AppState, reference: &ServiceRef, key: &ServiceKe
                 hodeco_contract::domain::TaskTrigger::Message(trigger) => trigger
                     .services
                     .iter()
-                    .any(|service| service_reference_matches(service, reference, key)),
+                    .any(|service| service_ref_matches(service, reference, key)),
                 _ => false,
             }) || task.actions.iter().any(|action| match &action.kind {
                 hodeco_contract::domain::ActionKind::Message(action) => {
-                    service_reference_matches(&action.message.service, reference, key)
+                    service_ref_matches(&action.message.service, reference, key)
                 }
                 hodeco_contract::domain::ActionKind::Command(_) => false,
                 hodeco_contract::domain::ActionKind::Delay(_)
@@ -1183,28 +1377,6 @@ fn tasks_using_service(state: &AppState, reference: &ServiceRef, key: &ServiceKe
         })
         .map(|task| task.id.clone())
         .collect()
-}
-
-fn service_reference_matches(
-    service: &ServiceRef,
-    reference: &ServiceRef,
-    key: &ServiceKey,
-) -> bool {
-    match service {
-        ServiceRef::Alias { alias } => match reference {
-            ServiceRef::Alias { alias: reference } => alias == reference,
-            ServiceRef::Key {
-                protocol,
-                transport,
-                entry,
-            } => protocol == &key.protocol && transport == &key.transport && entry == &key.entry,
-        },
-        ServiceRef::Key {
-            protocol,
-            transport,
-            entry,
-        } => protocol == &key.protocol && transport == &key.transport && entry == &key.entry,
-    }
 }
 
 fn service_refs(state: &AppState) -> BTreeSet<ServiceRef> {
@@ -1266,6 +1438,149 @@ fn unique_id<'a>(prefix: &str, name: &str, existing: impl Iterator<Item = &'a St
 fn validation_error(message: String) -> ApiError {
     let errors: Vec<String> = message.split("; ").map(str::to_string).collect();
     ApiError::new(ErrorCode::ConfigInvalid, message.clone()).with_details(json!({"errors": errors}))
+}
+
+fn state_not_found(state_id: &str) -> ApiError {
+    ApiError::new(
+        ErrorCode::StateNotFound,
+        format!("state '{state_id}' not found"),
+    )
+    .with_details(json!({"stateId": state_id}))
+}
+
+fn state_history_error(error: crate::history::HistoryError) -> ApiError {
+    warn!(error = %error, "state history operation failed");
+    ApiError::new(ErrorCode::InternalError, "state history operation failed")
+}
+
+fn state_info(state: &AppState, definition: &StateDefinition) -> StateInfo {
+    let mut info = state.state_runtime.state_info(definition);
+    let (rows, bytes) = state.state_history.stats_for(&definition.id);
+    info.rows = rows;
+    info.bytes = bytes;
+    info
+}
+
+fn state_detail(state: &AppState, definition: &StateDefinition) -> StateDetail {
+    let mut detail = state.state_runtime.state_detail(definition);
+    let (rows, bytes) = state.state_history.stats_for(&definition.id);
+    detail.state.rows = rows;
+    detail.state.bytes = bytes;
+    detail
+}
+
+fn normalize_state(state: &mut StateDefinition) {
+    if state.id.trim().is_empty() {
+        state.id = id_from_name("state", &state.name);
+    }
+    for index in 0..state.targets.len() {
+        if !state.targets[index].id.trim().is_empty() {
+            continue;
+        }
+        let existing: Vec<String> = state
+            .targets
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+            .map(|(_, target)| target.id.clone())
+            .collect();
+        state.targets[index].id = unique_id("target", &state.targets[index].name, existing.iter());
+    }
+    for target_index in 0..state.targets.len() {
+        for probe_index in 0..state.targets[target_index].probes.len() {
+            if !state.targets[target_index].probes[probe_index]
+                .id
+                .trim()
+                .is_empty()
+            {
+                continue;
+            }
+            let existing: Vec<String> = state.targets[target_index]
+                .probes
+                .iter()
+                .enumerate()
+                .filter(|(other, _)| *other != probe_index)
+                .map(|(_, probe)| probe.id.clone())
+                .collect();
+            let name = state.targets[target_index].probes[probe_index].name.clone();
+            state.targets[target_index].probes[probe_index].id =
+                unique_id("probe", &name, existing.iter());
+        }
+    }
+}
+
+fn validate_state_definition(
+    state: &AppState,
+    definition: &StateDefinition,
+) -> Result<(), ApiError> {
+    let services = state.services_store.snapshot();
+    let mut refs = BTreeSet::new();
+    let mut protocols = BTreeMap::new();
+    for service in services {
+        let key_ref = ServiceRef::Key {
+            protocol: service.protocol.clone(),
+            transport: service.transport.clone(),
+            entry: service.entry.clone(),
+        };
+        refs.insert(key_ref.clone());
+        protocols.insert(key_ref, service.protocol.clone());
+        if let Some(alias) = service.alias {
+            let alias_ref = ServiceRef::Alias { alias };
+            refs.insert(alias_ref.clone());
+            protocols.insert(alias_ref, service.protocol);
+        }
+    }
+    validate_state(definition, &refs, &protocols).map_err(validation_error)
+}
+
+fn reconfigure_states(state: &AppState) {
+    let snapshot = state.automation.snapshot();
+    let compiled = Arc::new(crate::states::CompiledStates::compile(
+        &snapshot,
+        &state.registry,
+    ));
+    state.state_runtime.reconfigure(compiled);
+    let limits = snapshot
+        .states
+        .values()
+        .map(|definition| (definition.id.clone(), definition.history.clone()))
+        .collect();
+    state.state_history.set_limits(limits);
+}
+
+fn validate_state_filters(
+    definition: &StateDefinition,
+    params: &StatesPollParams,
+) -> Result<(), ApiError> {
+    let target_ids: BTreeSet<&str> = definition
+        .targets
+        .iter()
+        .map(|target| target.id.as_str())
+        .collect();
+    for target_id in &params.target_ids {
+        if !target_ids.contains(target_id.as_str()) {
+            return Err(ApiError::new(
+                ErrorCode::StateTargetNotFound,
+                format!("state target '{target_id}' not found"),
+            )
+            .with_details(json!({"stateId": definition.id, "targetId": target_id})));
+        }
+    }
+    let probe_ids: BTreeSet<&str> = definition
+        .targets
+        .iter()
+        .flat_map(|target| target.probes.iter().map(|probe| probe.id.as_str()))
+        .collect();
+    for probe_id in &params.probe_ids {
+        if !probe_ids.contains(probe_id.as_str()) {
+            return Err(ApiError::new(
+                ErrorCode::StateProbeNotFound,
+                format!("state probe '{probe_id}' not found"),
+            )
+            .with_details(json!({"stateId": definition.id, "probeId": probe_id})));
+        }
+    }
+    Ok(())
 }
 
 fn task_not_found(task_id: &str) -> ApiError {

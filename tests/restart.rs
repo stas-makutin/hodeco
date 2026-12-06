@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use hodeco::app::{self, ShutdownReason};
 use hodeco::config::ConfigBundle;
-use hodeco_contract::config::{CommandsFile, Config, SchedulesFile, ServicesFile, TasksFile};
+use hodeco_contract::config::{
+    CommandsFile, Config, SchedulesFile, ServicesFile, StatesFile, TasksFile,
+};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -27,14 +29,17 @@ fn bundle(dir: &Path, port: u16) -> ConfigBundle {
     config.http_server.port = port;
     config.history.messages.dir = dir.join("messages");
     config.history.tasks.dir = dir.join("tasks");
+    config.history.states.dir = dir.join("states");
     config.http_server.static_assets.dir = dir.join("site");
     std::fs::create_dir_all(&config.history.tasks.dir).unwrap();
+    std::fs::create_dir_all(&config.history.states.dir).unwrap();
     ConfigBundle {
         config,
         services: ServicesFile::default(),
         tasks: TasksFile::default(),
         schedules: SchedulesFile::default(),
         commands: CommandsFile::default(),
+        states: StatesFile::default(),
     }
 }
 

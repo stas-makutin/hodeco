@@ -1,14 +1,14 @@
-use super::ServiceManager as ServiceManagerTrait;
+use super::poll_for_state;
+use super::{SERVICE_WAIT_TIMEOUT, ServiceManager as ServiceManagerTrait};
 use crate::command_line::ServiceOptions;
 use crate::config;
 use crate::logging::ServiceLogLevel;
 use crate::service_main::{self, ServiceOutcome};
-use crate::utils::timestamp;
 use std::env;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 const SERVICE_NAME: &str = "hodeco";
@@ -21,8 +21,6 @@ const SYSTEMD_SERVICE_FILE: &str = "/etc/systemd/system/hodeco.service";
 const PACKAGED_SERVICE_FILE: &str = "/usr/lib/systemd/system/hodeco.service";
 const SYSTEMD_RUNNING_STATE: &str = "active";
 const SYSTEMD_STOPPED_STATE: &str = "inactive";
-const SERVICE_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
-const SERVICE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy)]
 enum InitSystem {
@@ -56,19 +54,10 @@ pub fn run_as_service() -> bool {
 /// Writes initialization and fatal errors to stdout/stderr, which systemd
 /// forwards to the journal. Operational events go to the application log file.
 fn service_log(level: ServiceLogLevel, message: &str) {
-    let (level, use_stderr) = match level {
-        ServiceLogLevel::Debug => return,
-        ServiceLogLevel::Error => ('E', true),
-        ServiceLogLevel::Warn => ('W', true),
-        ServiceLogLevel::Info => ('I', false),
-    };
-    let line = format!("{} {} {}", timestamp(), level, message);
-
-    if use_stderr {
-        eprintln!("{}", line);
-    } else {
-        println!("{}", line);
+    if matches!(level, ServiceLogLevel::Debug) {
+        return;
     }
+    crate::logging::console_logger(level, message);
 }
 
 pub fn get_service_manager(logger: fn(&str)) -> impl ServiceManagerTrait {
@@ -442,29 +431,24 @@ impl SystemdServiceManager {
     }
 
     fn wait_for_state(&self, target: &str) -> bool {
-        let deadline = Instant::now() + SERVICE_WAIT_TIMEOUT;
-        loop {
-            match query_service_state() {
-                Ok(state) if state == target => return true,
+        poll_for_state(
+            Instant::now() + SERVICE_WAIT_TIMEOUT,
+            || match query_service_state() {
+                Ok(state) if state == target => Some(true),
                 Ok(state) => {
                     let pending =
                         state == "activating" || state == "deactivating" || state == "reloading";
-
-                    if !pending || Instant::now() >= deadline {
-                        return false;
-                    }
+                    (!pending).then_some(false)
                 }
                 Err(e) => {
                     (self.logger)(&format!(
                         "Failed to query service '{}' status: {}",
                         DISPLAY_NAME, e
                     ));
-                    return false;
+                    Some(false)
                 }
-            }
-
-            std::thread::sleep(SERVICE_POLL_INTERVAL);
-        }
+            },
+        )
     }
 }
 

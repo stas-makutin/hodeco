@@ -1,9 +1,9 @@
 //! Editable configuration draft and save state.
 
 use hodeco_contract::config::{
-    Archive, Config, CorruptPolicy, FileSetConfig, HistoryConfig, HistoryTasksConfig,
-    HttpServerConfig, LogConfig, MessageHistoryConfig, RunFeedConfig, StaticAssetsConfig,
-    TaskEngineConfig,
+    Archive, Config, CorruptPolicy, FileSetConfig, HistoryConfig, HistoryStatesConfig,
+    HistoryTasksConfig, HttpServerConfig, LogConfig, MessageHistoryConfig, RunFeedConfig,
+    StateEngineConfig, StaticAssetsConfig, TaskEngineConfig,
 };
 use hodeco_contract::utils::{FileMode, HumanDuration, Size};
 use std::path::PathBuf;
@@ -48,6 +48,7 @@ pub struct ConfigDraft {
     pub history: HistoryDraft,
     pub files: FilesDraft,
     pub task_engine: TaskEngineDraft,
+    pub state_engine: StateEngineDraft,
 }
 
 #[derive(Debug, Clone)]
@@ -91,6 +92,7 @@ pub struct HistoryDraft {
     pub on_corrupt: CorruptPolicy,
     pub messages: MessageHistoryDraft,
     pub tasks: HistoryTasksDraft,
+    pub states: HistoryStatesDraft,
 }
 
 #[derive(Debug, Clone)]
@@ -109,11 +111,25 @@ pub struct HistoryTasksDraft {
 }
 
 #[derive(Debug, Clone)]
+pub struct HistoryStatesDraft {
+    pub dir: String,
+    pub segment_size: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct FilesDraft {
     pub services: String,
     pub tasks: String,
     pub schedules: String,
     pub commands: String,
+    pub states: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct StateEngineDraft {
+    pub min_poll_interval: String,
+    pub request_gap: String,
+    pub response_timeout: String,
 }
 
 #[derive(Debug, Clone)]
@@ -177,12 +193,17 @@ impl ConfigDraft {
                     dir: config.history.tasks.dir.display().to_string(),
                     segment_size: config.history.tasks.segment_size.to_string(),
                 },
+                states: HistoryStatesDraft {
+                    dir: config.history.states.dir.display().to_string(),
+                    segment_size: config.history.states.segment_size.to_string(),
+                },
             },
             files: FilesDraft {
                 services: config.files.services.display().to_string(),
                 tasks: config.files.tasks.display().to_string(),
                 schedules: config.files.schedules.display().to_string(),
                 commands: config.files.commands.display().to_string(),
+                states: config.files.states.display().to_string(),
             },
             task_engine: TaskEngineDraft {
                 max_trigger_payload_size: config.task_engine.max_trigger_payload_size.to_string(),
@@ -193,6 +214,11 @@ impl ConfigDraft {
                     max_rows: config.task_engine.run_feed.max_rows.to_string(),
                     max_size: config.task_engine.run_feed.max_size.to_string(),
                 },
+            },
+            state_engine: StateEngineDraft {
+                min_poll_interval: config.state_engine.min_poll_interval.to_string(),
+                request_gap: config.state_engine.request_gap.to_string(),
+                response_timeout: config.state_engine.response_timeout.to_string(),
             },
         }
     }
@@ -288,12 +314,20 @@ impl ConfigDraft {
                         "history.tasks.segmentSize",
                     )?,
                 },
+                states: HistoryStatesConfig {
+                    dir: PathBuf::from(&self.history.states.dir),
+                    segment_size: parse_size(
+                        &self.history.states.segment_size,
+                        "history.states.segmentSize",
+                    )?,
+                },
             },
             files: FileSetConfig {
                 services: PathBuf::from(&self.files.services),
                 tasks: PathBuf::from(&self.files.tasks),
                 schedules: PathBuf::from(&self.files.schedules),
                 commands: PathBuf::from(&self.files.commands),
+                states: PathBuf::from(&self.files.states),
             },
             task_engine: TaskEngineConfig {
                 max_trigger_payload_size: parse_size(
@@ -319,6 +353,20 @@ impl ConfigDraft {
                         "taskEngine.runFeed.maxSize",
                     )?,
                 },
+            },
+            state_engine: StateEngineConfig {
+                min_poll_interval: parse_duration(
+                    &self.state_engine.min_poll_interval,
+                    "stateEngine.minPollInterval",
+                )?,
+                request_gap: parse_duration(
+                    &self.state_engine.request_gap,
+                    "stateEngine.requestGap",
+                )?,
+                response_timeout: parse_duration(
+                    &self.state_engine.response_timeout,
+                    "stateEngine.responseTimeout",
+                )?,
             },
         })
     }

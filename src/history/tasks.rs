@@ -1,10 +1,9 @@
 //! File-backed per-task run history.
 
-use crate::automation::run_list::page_runs;
 use crate::history::HistoryError;
 use crate::history::format::SegmentKind;
 use crate::history::partition::Partition;
-use crate::paging::page_limit;
+use crate::paging::{page_by_time, page_limit};
 use hodeco_contract::api::payloads::{TaskStoreTotal, TasksHistoryParams, TasksHistoryResult};
 use hodeco_contract::domain::{RunSummary, TaskHistoryConfig, TaskRun};
 use hodeco_contract::utils::FileMode;
@@ -283,12 +282,13 @@ impl TaskHistory {
                 runs.entry(run.id).or_insert(run);
             }
         }
-        let (runs, next) = page_runs(
+        let (runs, next) = page_by_time(
             runs.into_values().collect(),
             from,
             until,
             params.order,
             page_limit(params.limit),
+            |run| run.time,
         );
         Ok(TasksHistoryResult {
             runs,

@@ -6,6 +6,7 @@ pub mod payload;
 pub mod protocol;
 pub mod schedule;
 pub mod service;
+pub mod state;
 pub mod task;
 pub mod transport;
 
@@ -23,5 +24,6 @@ pub use payload::{
 pub use protocol::ProtocolInfo;
 pub use schedule::*;
 pub use service::{ServiceInfo, ServiceKey, ServiceRef, ServiceState, ServiceStatus};
+pub use state::*;
 pub use task::*;
 pub use transport::TransportInfo;

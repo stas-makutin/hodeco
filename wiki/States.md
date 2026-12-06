@@ -1,0 +1,170 @@
+# States
+
+State collectors poll devices in the background and keep a small cache of their
+current raw values. They are intended for applications that need to read state
+within a short deadline and cannot poll every device themselves.
+
+Each collector has its own record log and latest-value cache. A collector can
+target one service, one or more addresses, and a set of probes. A probe defines
+an optional Get request, expected responses, and optional optimistic updates
+from successful outgoing commands.
+
+## Configuration
+
+```yaml
+# states.yaml
+states:
+  - id: dashboard
+    name: Dashboard states
+    description: State cache for wall panels
+    enabled: true
+    history:
+      maxRows: 10000
+      maxSize: 10 MiB
+    targets:
+      - id: switches
+        name: Binary switches
+        service: { alias: ZW }
+        addresses: ["5", "6", "7"]
+        interval: 15 s
+        probes:
+          - id: switch
+            name: Switch state
+            request:
+              type: zwave
+              commandClass: 0x25   # Switch Binary
+              command: 0x02        # Get
+            responses:
+              - type: zwave
+                commandClass: 0x25
+                command: 0x03      # Report
+              - type: zwave
+                commandClass: 0x20
+                command: 0x03      # Basic Report fallback
+            updates:
+              - type: zwave
+                commandClass: 0x25
+                command: 0x01      # Set
+              - type: zwave
+                commandClass: 0x20
+                command: 0x01      # Basic Set
+```
+
+Fields:
+
+- `targets[].addresses`: protocol-native addresses. Z-Wave uses decimal node IDs
+  `1..232`.
+- `targets[].interval`: polling interval. Required when a probe has a request.
+- `probes[].request`: optional Get. Omit it for a listen-only probe.
+- `probes[].responses`: reports to collect.
+- `probes[].updates`: outgoing commands that update the state as `optimistic`
+  once they reach the successful `Outgoing` message state.
+- `endpoint`: optional Z-Wave Multi Channel destination/source endpoint.
+- `params`: optional encoded command parameters. API/YAML uses Base64; the UI
+  edits hex. Empty parameters match any value; without a `mask`, the bytes are
+  matched as a prefix.
+- `mask`: optional update-only byte and bit mask for `params`. Bits set in the
+  mask are compared; zero bits are ignored. The UI builds it from per-field
+  checkboxes, so a Meter update can match meter type/scale while ignoring the
+  reading. Omit it to match the whole `params` prefix; a non-empty mask must
+  select at least one bit.
+
+### Matching outgoing updates
+
+`params` is the Z-Wave command data after the command-class and command bytes.
+It is not the full serial frame; full raw message bytes use `payload` elsewhere
+in the API. `mask` applies to those command-data bytes.
+
+- **SendData** — the frame's target node must equal the runtime point address;
+  command class and command must match; `params` is compared with `mask`.
+- **SendDataMulti** — the runtime point node must be in the frame's node list;
+  the encapsulated command class, command, and masked command data must match.
+- **Multi Channel** — the endpoint must match; the command class and command are
+  read from inside the encapsulation, and `mask` applies to the command data
+  after them.
+
+The mask only affects matching. The recorded optimistic value is still the full
+outgoing message payload.
+
+The scheduler polls one node slot per service at a time. `stateEngine` in
+`config.yaml` controls pacing:
+
+```yaml
+stateEngine:
+  minPollInterval: 3 s
+  requestGap: 250 ms
+  responseTimeout: 5 s
+```
+
+## UI
+
+The **States** tab has three sub-tabs:
+
+- **Collectors** — a table with keyboard selection, collector status, and
+  Edit/Latest/Log/Poll/Delete actions. The full-page editor uses typed command
+  class/command pickers, known-node dropdowns, duration and size controls, and
+  grouped target/probe cards. **Copy probes…** appends every probe from another
+  saved collector target, generating unique names and IDs; existing probes are
+  kept. Unsaved edits in another open editor are not visible as copy sources.
+  Probes can add **Optimistic updates**: choose the command to observe, then
+  tick individual fields from the Z-Wave JSON layout.
+  No ticks means any value; selected packed fields and combined fields such as
+  Meter scale are matched at bit level. Commands without a field layout fall
+  back to an exact byte prefix.
+- **Latest** — one row per runtime point. A searchable state filter narrows the
+  table. Selecting a row opens a resizable context pane with the same Summary,
+  Hex, Parsed, and JSON views as Messages.
+- **Log** — a keyboard-selectable table of saved records with searchable
+  state/source filters, older-page loading, the same context pane, and a
+  confirmed **Purge log** action for the selected state.
+
+## API
+
+```text
+states.list       definitions and runtime summary
+states.get        definition plus per-point status
+states.add
+states.update
+states.remove
+states.latest     fast current values from memory
+states.log        paged record history
+states.poll       queue an immediate refresh
+states.purgeLog
+```
+
+`states.latest` is the fast read path. It returns one entry per point and never
+reads the log files. It accepts the same `stateIds`, `targetIds`, `probeIds`,
+`devices`, and `sources` filters. Each entry has the latest raw record,
+`ageSeconds`, `intervalSeconds`, `nextPoll`, `lastError`, and `source`.
+
+`source` is one of:
+
+- `polled` — a response to a scheduled or manual Get;
+- `unsolicited` — a report received without an outstanding Get;
+- `optimistic` — a successful outgoing command matched by `probes[].updates`.
+
+Optimistic values are assumptions. A later report replaces them.
+
+`states.log` supports `stateIds`, `targetIds`, `probeIds`, `devices`, `sources`,
+`from`, `until`, `order`, `limit`, and a raw `payload` expression. It uses the
+same paging bounds as `messages.list`.
+
+State records are raw frames. Applications parse the payload locally. The UI
+can render a decoded summary for display without changing the stored bytes.
+
+## Events
+
+Topic: `states`.
+
+- `events.stateRecordNew` — a new raw record.
+- `events.stateTrimmed` — old records for a state were removed by retention.
+
+## Limitations
+
+- Z-Wave only in 0.5.0. ZigBee state targets are rejected.
+- No Z-Wave S0/S2 security, secure inclusion, or decryption.
+- No CRC16 or Security/S2 encapsulation matching.
+- No Z-Wave Long Range.
+- No broadcast optimistic updates.
+- Multiple collectors may poll the same node; requests are not deduplicated yet.
+- State values remain raw bytes; parsing is a client concern.

@@ -208,14 +208,7 @@ impl ZWaveHandle {
         ));
 
         if let Some(status_events) = status_events {
-            let mut status = status.clone();
-            let key = key.clone();
-            tokio::spawn(async move {
-                let _ = status_events.send((key.clone(), status.borrow().clone()));
-                while status.changed().await.is_ok() {
-                    let _ = status_events.send((key.clone(), status.borrow().clone()));
-                }
-            });
+            super::forward_status(key.clone(), status.clone(), status_events);
         }
 
         Ok(Self {

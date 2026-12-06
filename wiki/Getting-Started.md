@@ -101,10 +101,10 @@ cd hodeco-<version>-linux-x86_64
 machine on the network use the host's address instead, for example
 <http://192.168.1.5:8180/>.
 
-On Windows the default static directory is `<exe_dir>\site`, so the bundled UI
-is used automatically. Linux portable archives include a `config.yaml` that
-keeps the working directory, logs, message history, and `site/` directory next to
-the binary. System packages install the UI at `/usr/share/hodeco/site`, which
+On Windows the default static directory is `<working_dir>\site`, so the bundled
+UI is used automatically. Linux portable archives include a `config.yaml` that
+keeps the working directory, logs, history directories, and `site/` directory
+next to the binary. System packages install the UI at `/usr/share/hodeco/site`, which
 matches the Linux default.
 
 If you only want the API, you can point `httpServer.static.dir` somewhere else
@@ -316,7 +316,7 @@ address the server bound, and why a configuration file was rejected.
 
 Now that the gateway is running, pick the page that matches what you want to do:
 
-- [Configuration](Configuration) — the five files, the full reference, and the
+- [Configuration](Configuration) — the six files, the full reference, and the
   service parameters.
 - [HTTP API](HTTP-API) — make your first request and find the method you need.
 - [WebSocket](WebSocket) — subscribe to live events.

@@ -19,7 +19,7 @@ different rates. If you are troubleshooting, start with the table below.
 | A controller will not connect | `hodeco.log` for the serial open error, then check the port and permissions. |
 | Frames are missing or decode oddly | The Messages view first, then the message history directory for persistence issues. |
 | A task did not run or failed | The Runs view or `tasks.getRun`; `hodeco.log` may show spawn or configuration errors. |
-| History disappeared after a restart | [Persistence](Persistence) — message history and task history have different rules. |
+| History disappeared after a restart | [Persistence](Persistence) — message, task, and state history have different rules. |
 
 ## Operational log
 
@@ -47,8 +47,8 @@ log:
 Log records are queued to a dedicated writer thread, so file I/O, rotation, and
 archiving never block Tokio request or serial tasks. The queue is bounded: if
 the writer cannot keep up, new records are dropped rather than stalling the
-gateway. Message-history appends, flushes, task-history reads/writes, and
-configuration write-back run on the blocking pool too.
+gateway. Message-history appends, flushes, task/state-history reads and writes,
+and configuration write-back run on the blocking pool too.
 
 File log lines use a single-letter level and one space before the message:
 
@@ -57,7 +57,8 @@ File log lines use a single-letter level and one space before the message:
 2026-01-01 12:00:01.000 W service retry scheduled
 ```
 
-Levels are `E` (error), `W` (warning), `I` (info), `D` (debug), and `T` (trace).
+Levels are `E` (error), `W` (warning), `I` (info), `D` (debug), and `T`
+(trace; accepted by the filter, but nothing emits trace records yet).
 
 The `RUST_LOG` environment variable selects how much is logged. It accepts a
 comma-separated list of bare levels and `target=level` directives, where a
@@ -67,7 +68,7 @@ target is a crate or module path prefix such as `hodeco` or
 ```text
 RUST_LOG=debug                # everything at debug or above
 RUST_LOG=warn,hodeco=debug    # warn globally, more detail from hodeco
-RUST_LOG=off,hodeco::ws=trace # trace only the WebSocket module
+RUST_LOG=off,hodeco::ws=debug # debug only the WebSocket module
 ```
 
 When several directives match a module, the last one wins; `off` disables a
@@ -81,7 +82,7 @@ the application log.
 
 ## History storage
 
-Message and task history are covered by the `history` section:
+Message, task, and state history are covered by the `history` section:
 
 ```yaml
 history:
@@ -97,6 +98,9 @@ history:
   tasks:
     dir: /var/lib/hodeco/tasks
     segmentSize: 1 MiB
+  states:
+    dir: /var/lib/hodeco/states
+    segmentSize: 1 MiB
 ```
 
 - `messages.memorySize` bounds the live in-memory store.
@@ -106,8 +110,8 @@ history:
 - `onCorrupt` decides whether corrupt segments are skipped/truncated or treated
   as a startup failure.
 
-The message and task history directories are the ones to keep if you want
-history after an upgrade or a move. See [Persistence](Persistence) for the
+The message, task, and state history directories are the ones to keep if you
+want history after an upgrade or a move. See [Persistence](Persistence) for the
 segment layout, retention, and crash behavior. The old `messageLog` and
 `taskLog` sections and their `messages.log` / `*.tlog` files are not read.
 
@@ -132,5 +136,5 @@ ownership when the service starts.
 ## Related pages
 
 - [Configuration](Configuration) — the full `log` and `history` sections.
-- [Persistence](Persistence) — message and task history on disk.
+- [Persistence](Persistence) — message, task, and state history on disk.
 - [Releases](Releases) — package layout and service management.

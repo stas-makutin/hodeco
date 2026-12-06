@@ -1,16 +1,20 @@
-//! Unified message and task history storage.
+//! Unified message, task, and state history storage.
 //!
-//! Message history and each task history use the same segmented `.hseg` frame
-//! format. Message payloads and full run bodies are never loaded at startup.
+//! Every history kind uses the same segmented `.hseg` frame format. Message
+//! payloads and full run bodies are never loaded at startup; state records are
+//! decoded only when a log query or latest-value load needs them.
 
 pub mod codec;
 pub mod format;
 pub mod messages;
 pub mod partition;
 pub mod segment;
+pub mod states;
 pub mod tasks;
+mod wire;
 
 pub use messages::MessageHistory;
+pub use states::{StateHistory, StateRecordFilter};
 pub use tasks::{HistoryLoadReport, TaskHistory};
 
 use hodeco_contract::utils::FileMode;

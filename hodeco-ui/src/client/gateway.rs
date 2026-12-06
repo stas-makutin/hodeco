@@ -13,12 +13,13 @@ use std::time::Duration;
 use web_time::Instant;
 
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-const BOOTSTRAP_REQUESTS: usize = 8;
-const SUBSCRIBED_TOPICS: [hodeco_contract::api::payloads::EventTopic; 4] = [
+const BOOTSTRAP_REQUESTS: usize = 9;
+const SUBSCRIBED_TOPICS: [hodeco_contract::api::payloads::EventTopic; 5] = [
     hodeco_contract::api::payloads::EventTopic::Messages,
     hodeco_contract::api::payloads::EventTopic::Discovery,
     hodeco_contract::api::payloads::EventTopic::Services,
     hodeco_contract::api::payloads::EventTopic::Tasks,
+    hodeco_contract::api::payloads::EventTopic::States,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +90,25 @@ pub enum RequestTag {
     },
     MessageLocate {
         id: uuid::Uuid,
+    },
+    StatesList,
+    StateAdd,
+    StateUpdate,
+    StateRemove {
+        state_id: String,
+    },
+    StateLatest {
+        generation: u64,
+    },
+    StateLog {
+        generation: u64,
+    },
+    StateLogOlder {
+        generation: u64,
+    },
+    StatePoll,
+    StatePurgeLog {
+        state_id: String,
     },
     ServiceAdd,
     ServiceRemove,
@@ -194,6 +214,14 @@ impl RequestTag {
             | Self::MessageBatch { .. }
             | Self::MessageAnchor { .. } => Method::MessagesList,
             Self::MessageGet { .. } | Self::MessageLocate { .. } => Method::MessagesGet,
+            Self::StatesList => Method::StatesList,
+            Self::StateAdd => Method::StatesAdd,
+            Self::StateUpdate => Method::StatesUpdate,
+            Self::StateRemove { .. } => Method::StatesRemove,
+            Self::StateLatest { .. } => Method::StatesLatest,
+            Self::StateLog { .. } | Self::StateLogOlder { .. } => Method::StatesLog,
+            Self::StatePoll => Method::StatesPoll,
+            Self::StatePurgeLog { .. } => Method::StatesPurgeLog,
             Self::ServiceAdd => Method::ServicesAdd,
             Self::ServiceRemove => Method::ServicesRemove,
             Self::ServiceAlias => Method::ServicesAlias,
@@ -240,6 +268,7 @@ impl RequestTag {
                 | Self::TasksList
                 | Self::SchedulesList
                 | Self::CommandsList
+                | Self::StatesList
         )
     }
 
@@ -261,6 +290,11 @@ impl RequestTag {
                 | Self::TaskFire
                 | Self::TaskCancel { .. }
                 | Self::TaskPurgeHistory { .. }
+                | Self::StateAdd
+                | Self::StateUpdate
+                | Self::StateRemove { .. }
+                | Self::StatePoll
+                | Self::StatePurgeLog { .. }
                 | Self::ScheduleAdd
                 | Self::ScheduleUpdate
                 | Self::ScheduleRemove { .. }
@@ -516,6 +550,7 @@ impl Gateway {
             json!({}),
             now,
         )?;
+        self.send_tagged(RequestTag::StatesList, Method::StatesList, json!({}), now)?;
         Ok(())
     }
 

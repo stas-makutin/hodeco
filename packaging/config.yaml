@@ -22,3 +22,5 @@ history:
     dir: /var/lib/hodeco/messages
   tasks:
     dir: /var/lib/hodeco/tasks
+  states:
+    dir: /var/lib/hodeco/states

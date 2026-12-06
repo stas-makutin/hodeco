@@ -15,9 +15,10 @@ pub struct Config {
     pub history: HistoryConfig,
     pub files: FileSetConfig,
     pub task_engine: TaskEngineConfig,
+    pub state_engine: StateEngineConfig,
 }
 
-/// Paths to the four sibling catalogs. Relative paths are resolved against the
+/// Paths to the five sibling catalogs. Relative paths are resolved against the
 /// directory containing `config.yaml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
@@ -26,6 +27,7 @@ pub struct FileSetConfig {
     pub tasks: PathBuf,
     pub schedules: PathBuf,
     pub commands: PathBuf,
+    pub states: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -36,6 +38,7 @@ pub struct HistoryConfig {
     pub on_corrupt: CorruptPolicy,
     pub messages: MessageHistoryConfig,
     pub tasks: HistoryTasksConfig,
+    pub states: HistoryStatesConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -57,6 +60,13 @@ pub struct HistoryTasksConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct HistoryStatesConfig {
+    pub dir: PathBuf,
+    pub segment_size: Size,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct TaskEngineConfig {
     pub max_trigger_payload_size: Size,
     pub max_concurrent_runs: u32,
@@ -71,6 +81,15 @@ pub struct TaskEngineConfig {
 pub struct RunFeedConfig {
     pub max_rows: u32,
     pub max_size: Size,
+}
+
+/// Background state collector pacing and response timeout.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct StateEngineConfig {
+    pub min_poll_interval: HumanDuration,
+    pub request_gap: HumanDuration,
+    pub response_timeout: HumanDuration,
 }
 
 /// Services file shape (`services.yaml`).
@@ -103,6 +122,13 @@ pub struct SchedulesFile {
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct CommandsFile {
     pub commands: Vec<CommandDefinition>,
+}
+
+/// States file shape (`states.yaml`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct StatesFile {
+    pub states: Vec<crate::domain::StateDefinition>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

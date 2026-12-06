@@ -10,7 +10,7 @@ use futures_util::stream::SplitSink;
 use futures_util::stream::SplitStream;
 use hodeco_contract::api::notifications::{
     DiscoveryNotification, MessageDroppedNotification, MessageNotification,
-    ServiceStateChangedNotification,
+    ServiceStateChangedNotification, StateRecordNotification, StateTrimmedNotification,
 };
 use hodeco_contract::api::{ApiError, ErrorCode, Notification, Response};
 use std::sync::Arc;
@@ -21,9 +21,9 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant as TokioInstant, MissedTickBehavior, interval_at};
 use tokio_util::sync::CancellationToken;
 
-pub const OUTGOING_QUEUE_CAPACITY: usize = 256;
-pub const PING_INTERVAL: Duration = Duration::from_secs(30);
-pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const OUTGOING_QUEUE_CAPACITY: usize = 256;
+const PING_INTERVAL: Duration = Duration::from_secs(30);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 const WRITER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -321,6 +321,18 @@ fn notification(event: Event) -> Notification {
         Event::MessageStateChanged(message) => {
             Notification::MessageStateChanged(MessageNotification { message })
         }
+        Event::StateRecordNew(record) => {
+            Notification::StateRecordNew(StateRecordNotification { record })
+        }
+        Event::StateTrimmed {
+            state_id,
+            before,
+            store_total,
+        } => Notification::StateTrimmed(StateTrimmedNotification {
+            state_id,
+            before,
+            store_total,
+        }),
         Event::ServiceStateChanged { service, status } => {
             Notification::ServiceStateChanged(ServiceStateChangedNotification { service, status })
         }

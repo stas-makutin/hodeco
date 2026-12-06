@@ -4,14 +4,15 @@ use crate::services::catalog;
 use hodeco_contract::config::{Config, ServicesFile};
 use hodeco_contract::domain::{
     ActionKind, CommandDefinition, DaySpec, MAX_ACTION_DELAY, NextCondition, ScheduleDefinition,
-    ServiceRef, TaskDefinition, TaskTrigger, validate_task_labels,
+    ServiceRef, StateDefinition, TaskDefinition, TaskTrigger, validate_task_labels,
 };
 use hodeco_contract::utils::{Size, is_valid_id};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 const MIN_MESSAGE_HISTORY_SIZE: Size = Size::from_bytes(8 * 1024);
 const MIN_TASK_HISTORY_SIZE: Size = Size::from_bytes(1024);
+const MIN_STATE_HISTORY_SIZE: Size = Size::from_bytes(1024);
 const MIN_RUN_FEED_SIZE: Size = Size::from_bytes(1024 * 1024);
 const MIN_PAYLOAD_SIZE: Size = Size::from_bytes(1);
 
@@ -39,6 +40,9 @@ pub fn restart_required(previous: &Config, next: &Config) -> Vec<&'static str> {
     }
     if previous.task_engine != next.task_engine {
         fields.push("taskEngine");
+    }
+    if previous.state_engine != next.state_engine {
+        fields.push("stateEngine");
     }
     fields
 }
@@ -122,11 +126,18 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
     if config.history.tasks.segment_size.as_bytes() == 0 {
         errors.push("history.tasks.segmentSize must be greater than 0".to_string());
     }
+    if config.history.states.dir.as_os_str().is_empty() {
+        errors.push("history.states.dir must not be empty".to_string());
+    }
+    if config.history.states.segment_size.as_bytes() == 0 {
+        errors.push("history.states.segmentSize must be greater than 0".to_string());
+    }
 
     validate_file_path(&config.files.services, "files.services", &mut errors);
     validate_file_path(&config.files.tasks, "files.tasks", &mut errors);
     validate_file_path(&config.files.schedules, "files.schedules", &mut errors);
     validate_file_path(&config.files.commands, "files.commands", &mut errors);
+    validate_file_path(&config.files.states, "files.states", &mut errors);
 
     if config.task_engine.max_trigger_payload_size < MIN_PAYLOAD_SIZE {
         errors.push("taskEngine.maxTriggerPayloadSize must be greater than 0".to_string());
@@ -150,6 +161,13 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         errors.push(format!(
             "taskEngine.runFeed.maxSize must be at least {MIN_RUN_FEED_SIZE}"
         ));
+    }
+
+    if config.state_engine.min_poll_interval.as_std().is_zero() {
+        errors.push("stateEngine.minPollInterval must be greater than 0".to_string());
+    }
+    if config.state_engine.response_timeout.as_std().is_zero() {
+        errors.push("stateEngine.responseTimeout must be greater than 0".to_string());
     }
 
     finish(errors)
@@ -181,9 +199,15 @@ pub fn validate_bundle(bundle: &ConfigBundle) -> Result<(), ConfigError> {
         .map(|command| command.id.clone())
         .collect();
     let service_keys = service_keys(&bundle.services);
+    let service_protocols = service_protocols(&bundle.services);
     check_unique(
         bundle.tasks.tasks.iter().map(|task| task.id.as_str()),
         "task",
+        &mut errors,
+    );
+    check_unique(
+        bundle.states.states.iter().map(|state| state.id.as_str()),
+        "state",
         &mut errors,
     );
     check_unique(
@@ -222,6 +246,9 @@ pub fn validate_bundle(bundle: &ConfigBundle) -> Result<(), ConfigError> {
             index,
             &mut errors,
         );
+    }
+    for (index, state) in bundle.states.states.iter().enumerate() {
+        validate_state_at(state, &service_keys, &service_protocols, index, &mut errors);
     }
 
     if let Some(timezone) = &bundle.schedules.timezone
@@ -276,6 +303,213 @@ fn validate_services(file: &ServicesFile, errors: &mut Vec<String>) {
             catalog::validate_service(&service.protocol, &service.transport, &service.params)
         {
             errors.push(format!("services[{index}]: {error}"));
+        }
+    }
+}
+
+fn service_protocols(file: &ServicesFile) -> BTreeMap<ServiceRef, String> {
+    let mut protocols = BTreeMap::new();
+    for service in &file.services {
+        let key_ref = ServiceRef::Key {
+            protocol: service.protocol.clone(),
+            transport: service.transport.clone(),
+            entry: service.entry.clone(),
+        };
+        protocols.insert(key_ref, service.protocol.clone());
+        if let Some(alias) = &service.alias {
+            protocols.insert(
+                ServiceRef::Alias {
+                    alias: alias.clone(),
+                },
+                service.protocol.clone(),
+            );
+        }
+    }
+    protocols
+}
+
+pub fn validate_state(
+    state: &StateDefinition,
+    services: &BTreeSet<ServiceRef>,
+    service_protocols: &BTreeMap<ServiceRef, String>,
+) -> Result<(), String> {
+    let mut errors = Vec::new();
+    validate_state_at(state, services, service_protocols, 0, &mut errors);
+    finish_inline(errors)
+}
+
+fn validate_state_at(
+    state: &StateDefinition,
+    service_keys: &BTreeSet<ServiceRef>,
+    service_protocols: &BTreeMap<ServiceRef, String>,
+    index: usize,
+    errors: &mut Vec<String>,
+) {
+    let prefix = format!("states[{index}]");
+    if !is_valid_id(&state.id) {
+        errors.push(format!(
+            "{prefix}.id '{}' must match [a-z][a-z0-9_-]{{0,63}}",
+            state.id
+        ));
+    }
+    if state.name.trim().is_empty() {
+        errors.push(format!("{prefix}.name must not be empty"));
+    }
+    if state.history.max_rows > 0 && state.history.max_size < MIN_STATE_HISTORY_SIZE {
+        errors.push(format!(
+            "{prefix}.history.maxSize must be at least {MIN_STATE_HISTORY_SIZE}"
+        ));
+    }
+
+    let mut target_ids = BTreeSet::new();
+    for (target_index, target) in state.targets.iter().enumerate() {
+        let target_prefix = format!("{prefix}.targets[{target_index}]");
+        if !is_valid_id(&target.id) {
+            errors.push(format!(
+                "{target_prefix}.id '{}' must be an ASCII slug",
+                target.id
+            ));
+        }
+        if !target_ids.insert(target.id.clone()) {
+            errors.push(format!(
+                "{target_prefix}: duplicate target id '{}'",
+                target.id
+            ));
+        }
+        if target.name.trim().is_empty() {
+            errors.push(format!("{target_prefix}.name must not be empty"));
+        }
+        validate_service_ref(&target.service, service_keys, &target_prefix, errors);
+        match service_protocols.get(&target.service) {
+            Some(protocol) if protocol != crate::services::catalog::PROTOCOL_ZWAVE => {
+                errors.push(format!(
+                    "{target_prefix}.service uses protocol '{protocol}'; state collector supports Z-Wave only"
+                ));
+            }
+            Some(_) => {}
+            None => {}
+        }
+
+        if target.addresses.is_empty() {
+            errors.push(format!("{target_prefix}.addresses must not be empty"));
+        }
+        let mut addresses = BTreeSet::new();
+        for address in &target.addresses {
+            match address.parse::<u8>() {
+                Ok(node) if (1..=232).contains(&node) => {
+                    if !addresses.insert(node) {
+                        errors.push(format!(
+                            "{target_prefix}: duplicate Z-Wave node ID {node}"
+                        ));
+                    }
+                }
+                _ => errors.push(format!(
+                    "{target_prefix}.addresses contains '{address}', expected a Z-Wave node ID 1..232"
+                )),
+            }
+        }
+
+        if let Some(interval) = target.interval
+            && interval.as_std().is_zero()
+        {
+            errors.push(format!("{target_prefix}.interval must be greater than 0"));
+        }
+
+        let has_request = target.probes.iter().any(|probe| probe.request.is_some());
+        if has_request && target.interval.is_none() {
+            errors.push(format!(
+                "{target_prefix}.interval is required when a probe has a request"
+            ));
+        }
+
+        let mut probe_ids = BTreeSet::new();
+        for (probe_index, probe) in target.probes.iter().enumerate() {
+            let probe_prefix = format!("{target_prefix}.probes[{probe_index}]");
+            if !is_valid_id(&probe.id) {
+                errors.push(format!(
+                    "{probe_prefix}.id '{}' must be an ASCII slug",
+                    probe.id
+                ));
+            }
+            if !probe_ids.insert(probe.id.clone()) {
+                errors.push(format!("{probe_prefix}: duplicate probe id '{}'", probe.id));
+            }
+            if probe.name.trim().is_empty() {
+                errors.push(format!("{probe_prefix}.name must not be empty"));
+            }
+            if probe.request.is_none() && probe.responses.is_empty() && probe.updates.is_empty() {
+                errors.push(format!(
+                    "{probe_prefix} must have a request, at least one response, or at least one update"
+                ));
+            }
+            if let Some(request) = &probe.request {
+                validate_state_request(request, &probe_prefix, false, errors);
+            }
+            for (response_index, response) in probe.responses.iter().enumerate() {
+                let response_prefix = format!("{probe_prefix}.responses[{response_index}]");
+                validate_state_response(response, &response_prefix, errors);
+            }
+            for (update_index, update) in probe.updates.iter().enumerate() {
+                let update_prefix = format!("{probe_prefix}.updates[{update_index}]");
+                validate_state_request(update, &update_prefix, true, errors);
+            }
+        }
+    }
+}
+
+fn validate_state_request(
+    request: &hodeco_contract::domain::StateRequest,
+    prefix: &str,
+    is_update: bool,
+    errors: &mut Vec<String>,
+) {
+    match request {
+        hodeco_contract::domain::StateRequest::ZWave(command) => {
+            if command.endpoint.is_some_and(|endpoint| endpoint > 127) {
+                errors.push(format!("{prefix}.endpoint must be between 0 and 127"));
+            }
+            if command.params.len() > 240 {
+                errors.push(format!(
+                    "{prefix}.params is too large for a Z-Wave SendData frame"
+                ));
+            }
+            if !is_update && !command.mask.is_empty() {
+                errors.push(format!("{prefix}.mask is only allowed for probe updates"));
+            }
+            if is_update && !command.mask.is_empty() && command.mask.len() > command.params.len() {
+                errors.push(format!("{prefix}.mask must not be longer than params"));
+            }
+            if is_update
+                && !command.mask.is_empty()
+                && command.mask.as_slice().iter().all(|byte| *byte == 0)
+            {
+                errors.push(format!(
+                    "{prefix}.mask must select at least one bit; omit it to match exact bytes"
+                ));
+            }
+        }
+    }
+}
+
+fn validate_state_response(
+    response: &hodeco_contract::domain::StateResponse,
+    prefix: &str,
+    errors: &mut Vec<String>,
+) {
+    match response {
+        hodeco_contract::domain::StateResponse::ZWave(command) => {
+            if command.endpoint.is_some_and(|endpoint| endpoint > 127) {
+                errors.push(format!("{prefix}.endpoint must be between 0 and 127"));
+            }
+            if command
+                .params
+                .as_ref()
+                .is_some_and(|params| params.len() > 240)
+            {
+                errors.push(format!(
+                    "{prefix}.params is too large for a Z-Wave response match"
+                ));
+            }
         }
     }
 }
@@ -773,13 +1007,16 @@ fn finish_inline(errors: Vec<String>) -> Result<(), String> {
 #[cfg(test)]
 mod automation_tests {
     use super::*;
-    use hodeco_contract::config::{CommandsFile, Config, SchedulesFile, ServicesFile, TasksFile};
+    use hodeco_contract::config::{
+        CommandsFile, Config, SchedulesFile, ServiceConfig, ServicesFile, StatesFile, TasksFile,
+    };
     use hodeco_contract::domain::{
         ActionKind, AtSpec, CommandAction, CommandDefinition, DelayAction, HttpMethod, HttpTrigger,
         NextCondition, NextRule, OneOrMany, ScheduleDefinition, ScheduleEvery, ScheduleTrigger,
-        TaskAction, TaskDefinition, TaskEnabledAction, TaskTrigger,
+        StateDefinition, StateProbe, StateRequest, StateResponse, StateTarget, StateZWaveCommand,
+        StateZWaveResponse, TaskAction, TaskDefinition, TaskEnabledAction, TaskTrigger,
     };
-    use hodeco_contract::utils::HumanDuration;
+    use hodeco_contract::utils::{Base64Bytes, HumanDuration};
     use std::time::Duration;
 
     fn bundle() -> ConfigBundle {
@@ -799,6 +1036,7 @@ mod automation_tests {
                     ..CommandDefinition::default()
                 }],
             },
+            states: StatesFile::default(),
         }
     }
 
@@ -1201,5 +1439,94 @@ mod automation_tests {
         invalid_size.config.task_engine.run_feed.max_size = Size::from_bytes(1024);
         let error = validate_bundle(&invalid_size).unwrap_err().to_string();
         assert!(error.contains("runFeed.maxSize"), "{error}");
+    }
+
+    fn state_definition() -> StateDefinition {
+        StateDefinition {
+            id: "dashboard".to_string(),
+            name: "Dashboard".to_string(),
+            targets: vec![StateTarget {
+                id: "switches".to_string(),
+                name: "Switches".to_string(),
+                service: ServiceRef::Alias {
+                    alias: "ZW".to_string(),
+                },
+                addresses: vec!["5".to_string()],
+                interval: Some(HumanDuration::from_std(Duration::from_secs(15))),
+                probes: vec![StateProbe {
+                    id: "switch".to_string(),
+                    name: "Switch".to_string(),
+                    request: Some(StateRequest::ZWave(StateZWaveCommand {
+                        endpoint: None,
+                        command_class: 0x25,
+                        command: 0x02,
+                        params: Base64Bytes::default(),
+                        mask: Base64Bytes::default(),
+                    })),
+                    responses: vec![StateResponse::ZWave(StateZWaveResponse {
+                        endpoint: None,
+                        command_class: 0x25,
+                        command: 0x03,
+                        params: None,
+                    })],
+                    updates: Vec::new(),
+                }],
+            }],
+            ..StateDefinition::default()
+        }
+    }
+
+    fn state_bundle(protocol: &str) -> ConfigBundle {
+        let mut bundle = bundle();
+        bundle.services.services.push(ServiceConfig {
+            alias: Some("ZW".to_string()),
+            protocol: protocol.to_string(),
+            transport: "serial".to_string(),
+            entry: "COM3".to_string(),
+            params: Default::default(),
+        });
+        bundle.states.states.push(state_definition());
+        bundle
+    }
+
+    #[test]
+    fn validates_state_targets_and_rejects_non_zwave_services() {
+        validate_bundle(&state_bundle("zwave")).unwrap();
+
+        let error = validate_bundle(&state_bundle("zigbee"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("supports Z-Wave only"), "{error}");
+
+        let mut invalid = state_bundle("zwave");
+        invalid.states.states[0].targets[0].addresses = vec!["0".to_string()];
+        let error = validate_bundle(&invalid).unwrap_err().to_string();
+        assert!(error.contains("expected a Z-Wave node ID"), "{error}");
+    }
+
+    #[test]
+    fn validates_update_masks() {
+        let mut bundle = state_bundle("zwave");
+        bundle.states.states[0].targets[0].probes[0]
+            .updates
+            .push(StateRequest::ZWave(StateZWaveCommand {
+                endpoint: None,
+                command_class: 0x25,
+                command: 0x01,
+                params: Base64Bytes::from(vec![0xff]),
+                mask: Base64Bytes::from(vec![0x00]),
+            }));
+        let error = validate_bundle(&bundle).unwrap_err().to_string();
+        assert!(error.contains("must select at least one bit"), "{error}");
+
+        bundle.states.states[0].targets[0].probes[0].updates[0] =
+            StateRequest::ZWave(StateZWaveCommand {
+                endpoint: None,
+                command_class: 0x25,
+                command: 0x01,
+                params: Base64Bytes::from(vec![0xff]),
+                mask: Base64Bytes::from(vec![0xf0]),
+            });
+        validate_bundle(&bundle).unwrap();
     }
 }

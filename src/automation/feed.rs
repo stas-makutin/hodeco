@@ -1,7 +1,6 @@
 //! Bounded in-memory run feed used by the live Runs view.
 
-use super::run_list::page_runs;
-use crate::paging::page_limit;
+use crate::paging::{page_by_time, page_limit};
 use hodeco_contract::api::payloads::{RunFeedTotals, TasksRunFeedParams, TasksRunFeedResult};
 use hodeco_contract::config::RunFeedConfig;
 use hodeco_contract::domain::{RunOutcome, RunSummary, TaskRun, TriggerType};
@@ -107,12 +106,13 @@ impl RunFeed {
         };
         drop(inner);
 
-        let (runs, next) = page_runs(
+        let (runs, next) = page_by_time(
             selected,
             params.from,
             params.until,
             params.order,
             page_limit(params.limit),
+            |run| run.time,
         );
         TasksRunFeedResult {
             runs,

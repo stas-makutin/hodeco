@@ -356,7 +356,12 @@ pub fn segment_time(kind: SegmentKind, body: &[u8]) -> Option<i64> {
     match kind {
         SegmentKind::Messages => message_time(body),
         SegmentKind::Runs => run_time(body),
+        SegmentKind::States => state_time(body),
     }
+}
+
+fn state_time(body: &[u8]) -> Option<i64> {
+    Some(i64::from_le_bytes(body.get(..8)?.try_into().ok()?))
 }
 
 fn message_time(body: &[u8]) -> Option<i64> {
