@@ -265,6 +265,9 @@ From an extracted release archive:
 sudo hodeco install [--config /path/to/config.yaml] [--user hodeco]
 sudo hodeco start
 sudo hodeco status
+sudo hodeco restart
+sudo hodeco stop
+sudo hodeco uninstall
 ```
 
 ### Windows
@@ -275,6 +278,7 @@ From an elevated prompt:
 hodeco install
 hodeco start
 hodeco status
+hodeco restart
 hodeco stop
 hodeco uninstall
 ```
@@ -284,9 +288,10 @@ converted to an absolute path during installation.
 
 ### Service details
 
-For a manually installed unit, `--user` defaults to `SUDO_USER`, then `USER`.
-The account must exist. A warning is printed when it is not a member of
-`dialout`, `uucp`, or `plugdev`. If the unit was installed by a package,
+For a manually installed unit, `--user` defaults to `SUDO_USER`, then `USER`,
+then `root`. The account must exist. A warning is printed when it is not a
+member of `dialout`, `uucp`, or `plugdev`. If the unit was installed by a
+package,
 `hodeco install` and `hodeco uninstall` leave it alone; manage the package
 instead.
 

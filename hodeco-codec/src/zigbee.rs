@@ -37,26 +37,14 @@ pub const EZSP_FRAME_FORMAT_1: u8 = 0x01;
 pub const EZSP_HEADER_LEN: usize = 5;
 
 pub const EZSP_VERSION: u16 = 0x0000;
-pub const EZSP_NETWORK_INIT: u16 = 0x0017;
 pub const EZSP_NETWORK_STATE: u16 = 0x0018;
-pub const EZSP_FORM_NETWORK: u16 = 0x001e;
-pub const EZSP_LEAVE_NETWORK: u16 = 0x0020;
 pub const EZSP_PERMIT_JOINING: u16 = 0x0022;
 pub const EZSP_GET_EUI64: u16 = 0x0026;
-pub const EZSP_GET_NODE_ID: u16 = 0x0027;
-pub const EZSP_GET_NETWORK_PARAMETERS: u16 = 0x0028;
 pub const EZSP_SEND_UNICAST: u16 = 0x0034;
 pub const EZSP_SEND_BROADCAST: u16 = 0x0036;
 pub const EZSP_SEND_MULTICAST: u16 = 0x0038;
 pub const EZSP_MESSAGE_SENT_HANDLER: u16 = 0x003f;
 pub const EZSP_INCOMING_MESSAGE_HANDLER: u16 = 0x0045;
-pub const EZSP_GET_CHILD_DATA: u16 = 0x004a;
-pub const EZSP_GET_CONFIGURATION_VALUE: u16 = 0x0052;
-pub const EZSP_SET_CONFIGURATION_VALUE: u16 = 0x0053;
-pub const EZSP_GET_CURRENT_SECURITY_STATE: u16 = 0x0069;
-pub const EZSP_GET_VALUE: u16 = 0x00aa;
-pub const EZSP_SET_VALUE: u16 = 0x00ab;
-pub const EZSP_CLEAR_KEY_TABLE: u16 = 0x00b1;
 
 /// CRC-16/CCITT (XMODEM): polynomial 0x1021, initial value 0xffff.
 pub fn crc16(bytes: &[u8]) -> u16 {
@@ -136,10 +124,6 @@ pub fn build_request(seq: u8, command: u16, params: &[u8]) -> Vec<u8> {
     frame.extend_from_slice(&command.to_le_bytes());
     frame.extend_from_slice(params);
     frame
-}
-
-pub fn command_name(id: u16) -> Option<String> {
-    current().command(id).map(|command| command.name.clone())
 }
 
 /// Name of a general ZCL command, for example `Report attributes`.

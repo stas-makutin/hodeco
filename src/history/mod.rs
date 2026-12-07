@@ -38,15 +38,7 @@ pub enum HistoryError {
 }
 
 pub(crate) fn apply_file_mode(path: &Path, mode: FileMode) -> Result<(), HistoryError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode.as_u32()))?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (path, mode);
-    }
+    crate::utils::set_file_mode(path, mode)?;
     Ok(())
 }
 

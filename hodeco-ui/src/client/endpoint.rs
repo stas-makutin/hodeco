@@ -97,9 +97,9 @@ fn page_directory(path: &str) -> &str {
     }
 }
 
-/// Resolves the `?gateway_url=` web override (the legacy `?server=` key is
-/// handled by the caller). A leading slash is treated as a path on the current
-/// origin; everything else is normalized as a full endpoint.
+/// Resolves the `?gateway_url=` web override. A leading slash is treated as a
+/// path on the current origin; everything else is normalized as a full
+/// endpoint.
 pub fn web_override(location: &Url, value: &str) -> Result<String, EndpointError> {
     let value = value.trim();
     if value.starts_with('/') {

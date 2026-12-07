@@ -132,11 +132,11 @@ states.poll       queue an immediate refresh
 states.purgeLog
 ```
 
-`states.latest` is the fast read path. It returns one entry per point and never
-reads the log files. It accepts the same `stateIds`, `targetIds`, `probeIds`,
-`devices`, and `sources` filters. Each entry has the latest raw `record`,
-`ageSeconds`, `intervalSeconds`, `nextPoll`, and `lastError`; the record carries
-its own `source`.
+`states.latest` is the fast read path. It returns `now` and a `points` array with
+one entry per runtime point, and never reads the log files. It accepts the same
+`stateIds`, `targetIds`, `probeIds`, `devices`, and `sources` filters. Each entry
+has the latest raw `record`, `ageSeconds`, `intervalSeconds`, `nextPoll`, and
+`lastError`; the record carries its own `source`.
 
 `source` is one of:
 
@@ -148,7 +148,8 @@ Optimistic values are assumptions. A later report replaces them.
 
 `states.log` supports `stateIds`, `targetIds`, `probeIds`, `devices`, `sources`,
 `from`, `until`, `order`, `limit`, and a raw `payload` expression. It uses the
-same paging bounds as `messages.list`.
+same paging bounds as `messages.list` and returns `storeTotals` with the retained
+rows and bytes per state.
 
 State records are raw frames. Applications parse the payload locally. The UI
 can render a decoded summary for display without changing the stored bytes.
@@ -162,7 +163,7 @@ Topic: `states`.
 
 ## Limitations
 
-- Z-Wave only in 0.5.1. ZigBee state targets are rejected.
+- Z-Wave only in 0.5.2. ZigBee state targets are rejected.
 - No Z-Wave S0/S2 security, secure inclusion, or decryption.
 - No CRC16 or Security/S2 encapsulation matching.
 - No Z-Wave Long Range.

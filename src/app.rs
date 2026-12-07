@@ -115,28 +115,29 @@ impl Gateway {
             tokio::select! {
                 _ = cancel.cancelled() => break,
                 _ = flush.tick() => {
-                    let history = state.message_history.clone();
-                    match tokio::task::spawn_blocking(move || history.expire_pending(Utc::now())).await {
-                        Ok(Ok(())) => {}
-                        Ok(Err(error)) => warn!(error = %error, "unable to expire pending messages"),
-                        Err(error) => warn!(error = %error, "message history task failed"),
-                    }
-                    let history = state.message_history.clone();
-                    match tokio::task::spawn_blocking(move || history.flush()).await {
-                        Ok(Ok(())) => {}
-                        Ok(Err(error)) => warn!(error = %error, "unable to flush message history"),
-                        Err(error) => warn!(error = %error, "message history task failed"),
-                    }
-                    let history = state.history.clone();
-                    match tokio::task::spawn_blocking(move || history.flush()).await {
-                        Ok(()) => {}
-                        Err(error) => warn!(error = %error, "task history flush task failed"),
-                    }
-                    let history = state.state_history.clone();
-                    match tokio::task::spawn_blocking(move || history.flush()).await {
-                        Ok(Ok(())) => {}
-                        Ok(Err(error)) => warn!(error = %error, "unable to flush state history"),
-                        Err(error) => warn!(error = %error, "state history flush task failed"),
+                    // Sync all three stores in one blocking-pool hop so a slow
+                    // disk does not occupy several Tokio tasks at once.
+                    let message_history = state.message_history.clone();
+                    let task_history = state.history.clone();
+                    let state_history = state.state_history.clone();
+                    if let Err(error) = tokio::task::spawn_blocking(move || {
+                        match message_history.expire_pending(Utc::now()) {
+                            Ok(()) => {}
+                            Err(error) => warn!(error = %error, "unable to expire pending messages"),
+                        }
+                        match message_history.flush() {
+                            Ok(()) => {}
+                            Err(error) => warn!(error = %error, "unable to flush message history"),
+                        }
+                        task_history.flush();
+                        match state_history.flush() {
+                            Ok(()) => {}
+                            Err(error) => warn!(error = %error, "unable to flush state history"),
+                        }
+                    })
+                    .await
+                    {
+                        warn!(error = %error, "history flush task failed");
                     }
                     emit_message_trim(&state);
                 }

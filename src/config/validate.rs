@@ -517,12 +517,14 @@ fn validate_state_response(
     }
 }
 
-pub fn validate_task_id(id: &str) -> Result<(), String> {
+pub fn validate_catalog_id(id: &str) -> Result<(), String> {
     if id.is_empty() {
-        return Err("task id must not be empty".to_string());
+        return Err("catalog id must not be empty".to_string());
     }
     if !is_valid_id(id) {
-        return Err(format!("task id '{id}' must match [a-z][a-z0-9_-]{{0,63}}"));
+        return Err(format!(
+            "catalog id '{id}' must match [a-z][a-z0-9_-]{{0,63}}"
+        ));
     }
     Ok(())
 }

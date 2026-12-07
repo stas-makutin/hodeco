@@ -82,8 +82,11 @@ impl AutomationSnapshot {
         }
     }
 
-    /// Resolves the shared schedule location and timezone, falling back to the
-    /// host timezone when `schedules.yaml` does not set one.
+    /// Resolves the shared schedule location and timezone. The configured
+    /// default wins, then the cached host timezone. Fall back to UTC instead of
+    /// detecting the host timezone again: schedule calculations run in async
+    /// request handlers and the scheduler loop, and platform timezone lookup can
+    /// read files or scan every IANA zone.
     pub fn schedule_context(&self, system_timezone: Option<&str>) -> ScheduleContext {
         ScheduleContext {
             default_location: self.location,
@@ -91,7 +94,8 @@ impl AutomationSnapshot {
                 .timezone
                 .as_deref()
                 .and_then(|timezone| timezone.parse().ok())
-                .or_else(|| system_timezone.and_then(|timezone| timezone.parse().ok())),
+                .or_else(|| system_timezone.and_then(|timezone| timezone.parse().ok()))
+                .or(Some(chrono_tz::UTC)),
         }
     }
 
@@ -301,5 +305,22 @@ mod tests {
         };
         let store = AutomationStore::new(snapshot, paths());
         assert_eq!(store.snapshot().timezone.as_deref(), Some("Europe/Berlin"));
+    }
+
+    #[test]
+    fn schedule_context_uses_utc_when_no_timezone_is_available() {
+        let store = AutomationStore::new(
+            AutomationSnapshot {
+                tasks: BTreeMap::new(),
+                schedules: BTreeMap::new(),
+                commands: BTreeMap::new(),
+                states: BTreeMap::new(),
+                location: None,
+                timezone: None,
+            },
+            paths(),
+        );
+        let context = store.snapshot().schedule_context(None);
+        assert_eq!(context.default_timezone, Some(chrono_tz::UTC));
     }
 }

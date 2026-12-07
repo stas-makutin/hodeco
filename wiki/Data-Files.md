@@ -286,7 +286,7 @@ within one class.
 | `name` | string | Display name. |
 | `description` | string, optional | Longer explanation. |
 | `priority` | integer, optional | Operation-picker sort priority. Lower values appear first; defaults to `1000`. |
-| `builder` | string, optional | Editor used in the Send message dialog: `generic` (default), `sendData`, or `sendDataMulti`. |
+| `builder` | string, optional | Editor used in the Send message builder: `generic` (default), `sendData`, or `sendDataMulti`. |
 | `incomingOnly` | boolean | Incoming notification; decoded but not offered as an outgoing operation. |
 | `defaultOperation` | boolean | Selected when the dialog opens for the matching protocol. |
 | `emphasize` | boolean | Highlight the operation in the Operation picker. |
@@ -323,7 +323,7 @@ splits supported and controlled classes at `0xEF` when the marker is present.
 
 ### Operation picker
 
-The **Send message** dialog assembles its Operation list from three sources:
+The **Send message** builder assembles its Operation list from three sources:
 
 1. `Raw message` — a universal UI base operation. It is always available for
    every protocol, sends bytes exactly as entered without framing, and is first.
@@ -752,9 +752,6 @@ Each device mapping has:
 | `endpoint` | number, optional | ZigBee application endpoint on the mapped node. Used by the builder device picker. |
 | `profile` | number, optional | ZigBee application profile for an endpoint-specific mapping. |
 | other keys | any | Preserved. |
-
-The legacy `device_id` and `service_id` spellings are still accepted as aliases, but
-new files should use `deviceId` and `serviceId`.
 
 ### Resolution order
 

@@ -211,7 +211,11 @@ impl PointRuntime {
             (None, Some(polled)) => Some(polled),
             (None, None) => None,
         };
-        self.next_due = base.map(|base| base + duration_delta(interval));
+        // A newly configured point has no observation or poll timestamp yet.
+        // Keep the caller's initial due time instead of clearing it.
+        if let Some(base) = base {
+            self.next_due = Some(base + duration_delta(interval));
+        }
     }
 }
 
@@ -872,6 +876,20 @@ mod tests {
         let mut frame = vec![0x01, 0x09, 0x00, 0x04, 0x00, node, 0x03, 0x25, 0x03, value];
         frame.push(crate::services::zwave::checksum(&frame[1..]));
         frame
+    }
+
+    #[test]
+    fn reconfigure_keeps_new_polling_points_due() {
+        let runtime = StateRuntime::new(
+            StateEngineConfig::default(),
+            Arc::new(CompiledStates::default()),
+            Vec::new(),
+        );
+        runtime.reconfigure(Arc::new(compiled()));
+        let selection = runtime
+            .select_node(Utc::now(), &service())
+            .expect("new polling point should be due immediately");
+        assert_eq!(selection.node.device, "5");
     }
 
     #[test]

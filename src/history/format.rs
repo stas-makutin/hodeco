@@ -3,7 +3,7 @@
 use crate::history::HistoryError;
 
 pub const SEGMENT_MAGIC: [u8; 4] = *b"HSEG";
-pub const SEGMENT_VERSION: u8 = 1;
+pub const SEGMENT_VERSION: u8 = 2;
 pub const HEADER_LEN: usize = 14;
 pub const FOOTER_MAGIC: [u8; 4] = *b"HSFT";
 pub const FOOTER_LEN: usize = 4 + 8 + 8 + 8 + 8 + 4;

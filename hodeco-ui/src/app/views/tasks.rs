@@ -5,6 +5,7 @@ use super::super::{
 };
 use super::configuration;
 use crate::model;
+use crate::ui::size::{self, SizeUnit};
 use crate::ui::widgets;
 use egui::{PopupCloseBehavior, RichText, Ui};
 use egui_extras::{Column, TableBuilder};
@@ -3312,77 +3313,8 @@ fn parse_optional_duration(value: &str, label: &str) -> Result<Option<HumanDurat
         .map_err(|error| format!("{label}: {error}"))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SizeUnit {
-    Bytes,
-    Kibibytes,
-    Mebibytes,
-    Gibibytes,
-    Tebibytes,
-}
-
-impl SizeUnit {
-    const ALL: [Self; 5] = [
-        Self::Bytes,
-        Self::Kibibytes,
-        Self::Mebibytes,
-        Self::Gibibytes,
-        Self::Tebibytes,
-    ];
-
-    const fn suffix(self) -> &'static str {
-        match self {
-            Self::Bytes => "B",
-            Self::Kibibytes => "KiB",
-            Self::Mebibytes => "MiB",
-            Self::Gibibytes => "GiB",
-            Self::Tebibytes => "TiB",
-        }
-    }
-
-    const fn bytes(self) -> u64 {
-        match self {
-            Self::Bytes => 1,
-            Self::Kibibytes => 1024,
-            Self::Mebibytes => 1024 * 1024,
-            Self::Gibibytes => 1024 * 1024 * 1024,
-            Self::Tebibytes => 1024 * 1024 * 1024 * 1024,
-        }
-    }
-}
-
-fn parse_size_parts(value: &str) -> Option<(u64, SizeUnit)> {
-    let value = value.trim();
-    for unit in [
-        SizeUnit::Tebibytes,
-        SizeUnit::Gibibytes,
-        SizeUnit::Mebibytes,
-        SizeUnit::Kibibytes,
-        SizeUnit::Bytes,
-    ] {
-        if let Some(amount) = value.strip_suffix(unit.suffix())
-            && let Ok(amount) = amount.trim().parse::<u64>()
-        {
-            return Some((amount, unit));
-        }
-    }
-    let bytes = value.parse::<Size>().ok()?.as_bytes();
-    for unit in [
-        SizeUnit::Tebibytes,
-        SizeUnit::Gibibytes,
-        SizeUnit::Mebibytes,
-        SizeUnit::Kibibytes,
-        SizeUnit::Bytes,
-    ] {
-        if bytes.is_multiple_of(unit.bytes()) {
-            return Some((bytes / unit.bytes(), unit));
-        }
-    }
-    None
-}
-
 pub(crate) fn size_editor(ui: &mut Ui, value: &mut String, minimum_bytes: u64) -> bool {
-    let Some((mut amount, original_unit)) = parse_size_parts(value) else {
+    let Some(mut parts) = size::parse_parts(value) else {
         let response = ui.add(
             egui::TextEdit::singleline(value)
                 .hint_text("100 KiB")
@@ -3393,11 +3325,12 @@ pub(crate) fn size_editor(ui: &mut Ui, value: &mut String, minimum_bytes: u64) -
     let mut changed = false;
     ui.horizontal(|ui| {
         let response = ui.add(
-            egui::DragValue::new(&mut amount)
+            egui::DragValue::new(&mut parts.amount)
                 .range(1..=u64::MAX)
                 .speed(1.0),
         );
-        let mut unit = original_unit;
+        let original_unit = parts.unit;
+        let mut unit = parts.unit;
         egui::ComboBox::from_id_salt(ui.next_auto_id())
             .selected_text(unit.suffix())
             .width(64.0)
@@ -3407,12 +3340,15 @@ pub(crate) fn size_editor(ui: &mut Ui, value: &mut String, minimum_bytes: u64) -
                 }
             });
         let mut clamped = false;
-        if amount.saturating_mul(unit.bytes()) < minimum_bytes {
-            amount = minimum_bytes.div_ceil(unit.bytes()).max(1);
+        if parts.amount.saturating_mul(unit.bytes()) < minimum_bytes {
+            parts.amount = minimum_bytes.div_ceil(unit.bytes()).max(1);
             clamped = true;
         }
         if response.changed() || unit != original_unit || clamped {
-            *value = format!("{amount} {}", unit.suffix());
+            *value = size::format(size::SizeParts {
+                amount: parts.amount,
+                unit,
+            });
             changed = true;
         }
     });

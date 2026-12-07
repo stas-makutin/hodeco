@@ -2864,7 +2864,7 @@ pub(crate) fn render_message(
                 ui.add_space(4.0);
                 return hex_view(ui, theme, message.payload.as_slice(), text_encoding);
             };
-            let decoded = parser(message.payload.as_slice());
+            let decoded = parser(message.payload.as_slice(), model::message_origin(message));
             let entity_keys = model::entity_service_keys(services, &message.service);
             let entities = entities::current();
             ui.add_space(4.0);

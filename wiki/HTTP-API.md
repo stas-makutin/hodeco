@@ -24,7 +24,8 @@ timeout, idle timeout, and request/response body timeouts are enforced from the
 ## A first request
 
 The envelope is JSON-RPC-flavored but minimal: `id` is a string, `method` is a
-known name, and `params` is an object. The `jsonrpc` field is not used.
+known name, and `params` is an object. Omit the standard `jsonrpc` field;
+unknown request fields are rejected.
 
 ```sh
 curl -s http://127.0.0.1:8180/api/rpc \
@@ -38,7 +39,7 @@ A successful response looks like:
 {
   "id": "1",
   "result": {
-    "version": "0.5.1",
+    "version": "0.5.2",
     "protocolVersion": "1.0",
     "startedAt": "2026-01-01T12:00:00Z"
   }
@@ -137,9 +138,8 @@ the page and deduplicated by ID.
 
 Message history is bounded on disk. After retention deletes old segments,
 subscribed clients receive `events.messageTrimmed` with the oldest retained
-message time and the new store total. `events.messageDropped` remains defined
-for protocol compatibility but is not emitted; use `messages.get` or a list
-refresh to resolve a trimmed or evicted ID.
+message time and the new store total. Use `messages.get` or a list refresh to
+resolve a trimmed or evicted ID.
 
 ### Read the current device state
 
@@ -154,8 +154,9 @@ refresh to resolve a trimmed or evicted ID.
 }
 ```
 
-The result contains one entry per runtime point with the latest raw `record`,
-`ageSeconds`, `intervalSeconds`, `nextPoll`, and `lastError`.
+The result contains `now` and a `points` array with one entry per runtime point,
+each with the latest raw `record`, `ageSeconds`, `intervalSeconds`, `nextPoll`,
+and `lastError`.
 `record.source` is `polled`, `unsolicited`, or `optimistic`. Applications parse
 `record.payload` locally. This is a memory read and is the intended path for
 short response deadlines.
@@ -240,6 +241,10 @@ curl -i -X POST http://127.0.0.1:8180/api/hooks/evening-lights \
 with a `runId`. A bad secret is `401`, a disabled or busy task is `409`, an
 oversized payload is `413`, and a rate or concurrency limit is `429`.
 
+The run trigger records the request `path`, query, remote address, and the
+`user-agent`, `content-type`, `x-forwarded-for`, and `x-real-ip` headers when
+present. The body is stored as trigger payload bytes.
+
 ## Paging
 
 `messages.list`, `states.log`, `tasks.runFeed`, and `tasks.history` share the same paging
@@ -254,13 +259,15 @@ shape:
 Requests do not take a `next` field. Use the returned `next.from` and
 `next.until` values for the following request.
 
-`tasks.runFeed` reads the volatile in-memory recent-run buffer;
-`tasks.history` reads persistent per-task history files. Both accept `taskIds`,
-`triggerIds`, `types`, and `outcomes` filters; the service applies them before
-paging. Set `includeFeed: true` on `tasks.history` to merge matching feed rows
-and remove duplicate run IDs before paging; the UI uses this so recent runs
-remain visible for tasks without persistent history. `tasks.getRun` checks the
-feed first and falls back to the task's history file.
+`tasks.runFeed` reads the volatile in-memory recent-run buffer and returns a
+`feed` object with `rows`, `bytes`, `maxRows`, and `maxSize`.
+`tasks.history` reads persistent per-task history files and returns `storeTotals`
+per task. Both accept `taskIds`, `triggerIds`, `types`, and `outcomes` filters;
+the service applies them before paging. Set `includeFeed: true` on
+`tasks.history` to merge matching feed rows and remove duplicate run IDs before
+paging; the UI uses this so recent runs remain visible for tasks without
+persistent history. `tasks.getRun` checks the feed first and falls back to the
+task's history file.
 
 ## Static assets
 

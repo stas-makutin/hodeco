@@ -3,8 +3,8 @@ mod rotation;
 
 use hodeco_contract::config::LogConfig;
 use std::fmt;
+use std::sync::RwLock;
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::sync::{Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 
 const LOG_CHANNEL_CAPACITY: usize = 8192;
@@ -47,8 +47,8 @@ pub fn console_logger(level: ServiceLogLevel, message: &str) {
 
 /// Operational log level used by the `info!` / `warn!` / `error!` / `debug!`
 /// macros. Ordered so `level <= limit` means the level is enabled. `Trace` is
-/// accepted by the `RUST_LOG` filter for compatibility, although nothing
-/// currently emits trace records.
+/// accepted by the `RUST_LOG` filter even though nothing currently emits trace
+/// records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum Level {
@@ -101,7 +101,7 @@ struct LoggingHandle {
     join: JoinHandle<()>,
 }
 
-static LOGGING: Mutex<Option<LoggingHandle>> = Mutex::new(None);
+static LOGGING: RwLock<Option<LoggingHandle>> = RwLock::new(None);
 
 /// Level selection read from the `RUST_LOG` environment variable: a
 /// comma-separated list of bare levels and `target=level` directives, where a
@@ -203,7 +203,7 @@ pub fn init(config: &LogConfig, logger: ServiceLogger) -> Result<(), LoggingErro
         .map_err(LoggingError::Thread)?;
 
     *LOGGING
-        .lock()
+        .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(LoggingHandle { sender, join });
     *FILTER
         .write()
@@ -216,7 +216,7 @@ pub fn init(config: &LogConfig, logger: ServiceLogger) -> Result<(), LoggingErro
 /// Waits until every record queued before this call has been written.
 pub fn flush() {
     let sender = LOGGING
-        .lock()
+        .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()
         .map(|handle| handle.sender.clone());
@@ -238,7 +238,7 @@ pub fn shutdown() {
 
 fn stop_writer() {
     let handle = LOGGING
-        .lock()
+        .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .take();
     if let Some(handle) = handle {
@@ -263,7 +263,7 @@ pub fn emit(
     fields: &[(&'static str, String)],
 ) {
     let sender = LOGGING
-        .lock()
+        .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()
         .map(|handle| handle.sender.clone());

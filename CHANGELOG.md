@@ -4,6 +4,60 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The JSON-RPC protocol version is listed
 separately because it can stay compatible across releases.
 
+## 0.5.2 - 2026-12-06
+
+Patch release focused on Z-Wave controller command coverage, direction-aware
+decoding, state/UI fixes, and removal of unused compatibility paths.
+
+### Added
+
+- **More Z-Wave controller commands in the builder.** Return-route, SUC/SIS,
+  learn-mode, network-update, and send-SUC-ID commands now expose their
+  documented fields, response values, and callbacks. Association reports show
+  the group counts separately from the node list, and Multi Channel Association
+  and IP Association include the endpoint byte.
+- **Direction-aware frame decoding.** Messages carry their incoming or outgoing
+  direction into the decoder, so a serial request and a callback with the same
+  length no longer share the wrong field layout.
+
+### Fixed
+
+- **New state points poll promptly.** Reconfiguring the collector runtime keeps a
+  newly added point's initial due time instead of clearing it.
+- **Device labels in state tables.** The Latest and Log views resolve known
+  Z-Wave node IDs to the names from `entities.json`, and the record detail shows
+  the same label.
+- **Developer gallery build.** The `gallery` example no longer references a
+  widget that was removed in 0.5.1, so `cargo run --example gallery` works
+  again.
+- **Zero-byte size fields.** Task and configuration size editors share one
+  parser and show an unset limit as `0 B` instead of `0 TiB`.
+- **Catalog ID errors.** Schedule and command validation now reports a catalog
+  ID error instead of calling every ID a task ID.
+
+### Changed
+
+- **Compatibility aliases removed.** The unused `events.messageDropped`
+  notification, the `?server=`/`--server` UI aliases, and the snake_case
+  `device_id`/`service_id` entity keys are gone. Use `events.messageTrimmed`,
+  `?gateway_url=`/`--gateway-url`, and the camelCase keys.
+- **History format cleanup.** The unused stderr slot was removed from task-run
+  command records, so the `.hseg` segment version is now `2`. Older history
+  segments are not migrated; with `history.onCorrupt: ignore` they are skipped
+  with a warning.
+- **Lighter message and history queries.** Message listing clones only the live
+  rows newer than the persisted history, ID filters use a hash set, and periodic
+  history flushes share one blocking task instead of four. These are internal
+  performance changes with no API impact.
+- **Deterministic schedule fallback.** If the host timezone cannot be detected,
+  schedule calculations use UTC instead of repeating the platform lookup on
+  every request.
+
+### Protocol
+
+- The unused `events.messageDropped` notification was removed. No emitted
+  request or response shape changed, so the protocol version stays `1.0`.
+
 ## 0.5.1 - 2026-12-06
 
 Patch release focused on startup and history performance, shutdown safety, and
@@ -391,7 +445,7 @@ message-log format breaks.
 - Protocol version stays `1.0`. There are no JSON-RPC request or response
   changes in this release.
 
-## 0.3.1 — 2026-11-26
+## 0.3.1 - 2026-11-26
 
 Patch release with run-history, Z-Wave builder, restart, and first-run access
 fixes. There are no configuration or message-log format breaks.
@@ -443,7 +497,7 @@ fixes. There are no configuration or message-log format breaks.
   request field; it defaults to `false`, so existing clients keep file-only
   behavior.
 
-## 0.3.0 — 2026-11-25
+## 0.3.0 - 2026-11-25
 
 Phase 3 adds ZigBee support over Ember EZSP serial coordinators, with the same
 raw-relay model as Z-Wave, and improves the Z-Wave builder and filter. There are
@@ -552,7 +606,7 @@ no configuration or message-log format breaks in this release.
   the core configuration shape is unchanged. `tasks.yaml` gains an optional
   `labels` field; older binaries reject it because unknown fields are rejected.
 
-## 0.2.0 — 2026-11-21
+## 0.2.0 - 2026-11-21
 
 Phase 2 adds a protocol-agnostic automation engine, reusable schedules and
 commands, per-task run history, and the Tasks area of the UI.
@@ -834,6 +888,6 @@ commands, per-task run history, and the Tasks area of the UI.
 - Protocol version stays `1.0`. The new methods are additive at the transport
   level; the configuration shape change is an application/configuration break.
 
-## 0.1.0 — 2026-11-15
+## 0.1.0 - 2026-11-15
 
 Initial public release.

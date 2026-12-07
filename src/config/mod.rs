@@ -24,6 +24,6 @@ pub use loader::{
 };
 pub use store::{ConfigStore, ServicesStore};
 pub use validate::{
-    restart_required, validate, validate_bundle, validate_command, validate_schedule,
-    validate_state, validate_task, validate_task_id,
+    restart_required, validate, validate_bundle, validate_catalog_id, validate_command,
+    validate_schedule, validate_state, validate_task,
 };

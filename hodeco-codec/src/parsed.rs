@@ -2,6 +2,15 @@
 
 use std::ops::Range;
 
+/// Which side sent the frame. Serial API requests and callbacks share the same
+/// wire frame type, so callers that know the message direction can pass it to
+/// disambiguate layouts of equal length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameOrigin {
+    Incoming,
+    Outgoing,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldKind {
     Header,

@@ -14,7 +14,9 @@ use crate::definitions::{
     SerialCommandDef, ZWaveDefinitions,
 };
 use crate::hex::spaced_hex;
-use crate::parsed::{DecodeResult, DecodedField, DecodedFrame, FieldKind, FrameAddress, FrameKind};
+use crate::parsed::{
+    DecodeResult, DecodedField, DecodedFrame, FieldKind, FrameAddress, FrameKind, FrameOrigin,
+};
 use std::collections::BTreeMap;
 
 pub const FRAME_SOF: u8 = 0x01;
@@ -87,6 +89,17 @@ pub fn command_class_name(class: u8) -> Option<String> {
 /// Decodes a Z-Wave payload. The result is intended for display and never
 /// fails; malformed sections are reported through `issues`.
 pub fn decode(payload: &[u8]) -> DecodeResult {
+    decode_internal(payload, None)
+}
+
+/// Decodes a Z-Wave payload with the message direction available. Outgoing
+/// frames always use their request layout, even when their length also matches
+/// a callback layout.
+pub fn decode_with_origin(payload: &[u8], origin: FrameOrigin) -> DecodeResult {
+    decode_internal(payload, Some(origin))
+}
+
+fn decode_internal(payload: &[u8], origin: Option<FrameOrigin>) -> DecodeResult {
     let definitions = definitions::current();
     let mut result = DecodeResult::default();
     let mut offset = 0;
@@ -140,6 +153,7 @@ pub fn decode(payload: &[u8]) -> DecodeResult {
                 offset,
                 frame_bytes,
                 checksum_ok,
+                origin,
                 &mut result.issues,
             ));
             offset += total;
@@ -231,6 +245,7 @@ fn decode_data_frame(
     offset: usize,
     frame: &[u8],
     checksum_ok: bool,
+    origin: Option<FrameOrigin>,
     issues: &mut Vec<String>,
 ) -> DecodedFrame {
     let frame_length = frame[1] as usize;
@@ -279,6 +294,7 @@ fn decode_data_frame(
         frame_type,
         data,
         offset + 4,
+        origin,
         &mut meta,
         issues,
     );
@@ -332,6 +348,7 @@ fn decode_serial_command(
     frame_type: u8,
     data: &[u8],
     data_offset: usize,
+    origin: Option<FrameOrigin>,
     meta: &mut DecodeMeta,
     issues: &mut Vec<String>,
 ) -> String {
@@ -349,7 +366,8 @@ fn decode_serial_command(
 
     let (layout, summary, kind) = match direction {
         Some(FrameDirection::Request) => {
-            if let Some(callback) = &command_definition.callback
+            if origin != Some(FrameOrigin::Outgoing)
+                && let Some(callback) = &command_definition.callback
                 && data.len() == callback.data_length
             {
                 (
@@ -2037,6 +2055,224 @@ mod tests {
                 .any(|field| field.label == "Command classes"
                     && field.value == "SWITCH_BINARY, CONFIGURATION")
         );
+    }
+
+    #[test]
+    fn decodes_association_report_counts_separately_from_nodes() {
+        let frame = [
+            0x01, 0x0c, 0x00, 0x04, 0x00, 0x74, 0x06, 0x85, 0x03, 0x01, 0x09, 0x00, 0x01, 0x0a,
+        ];
+        let decoded = decode(&frame);
+        assert!(decoded.issues.is_empty());
+        assert_eq!(decoded.summary, "ASSOCIATION Report");
+        let fields = &decoded.frames[0].fields;
+        for (label, value) in [
+            ("Group", "1"),
+            ("Max nodes", "9"),
+            ("Reports to follow", "0"),
+            ("Nodes", "1"),
+        ] {
+            assert!(
+                fields
+                    .iter()
+                    .any(|field| field.label == label && field.value == value),
+                "missing {label}: {value}; fields={fields:?}"
+            );
+        }
+        assert!(!fields.iter().any(|field| field.label == "CC data"));
+    }
+
+    #[test]
+    fn decodes_neighbor_update_callback_and_request_by_origin() {
+        let callback = [0x01, 0x05, 0x00, 0x48, 0x20, 0x21, 0xb3];
+        let decoded = decode_with_origin(&callback, FrameOrigin::Incoming);
+        assert!(decoded.issues.is_empty());
+        assert_eq!(
+            decoded.summary,
+            "ZW_REQUEST_NODE_NEIGHBOR_UPDATE callback · Started (0x21)"
+        );
+        let fields = &decoded.frames[0].fields;
+        for (label, value) in [("Callback ID", "0x20"), ("Status", "Started (0x21)")] {
+            assert!(
+                fields
+                    .iter()
+                    .any(|field| field.label == label && field.value == value),
+                "missing {label}: {value}; fields={fields:?}"
+            );
+        }
+        assert!(!fields.iter().any(|field| field.label == "Node"));
+
+        let outgoing = [0x01, 0x05, 0x00, 0x48, 0x05, 0x21, 0x96];
+        let decoded = decode_with_origin(&outgoing, FrameOrigin::Outgoing);
+        assert!(decoded.issues.is_empty());
+        let fields = &decoded.frames[0].fields;
+        for (label, value) in [("Node", "5"), ("Callback ID", "0x21")] {
+            assert!(
+                fields
+                    .iter()
+                    .any(|field| field.label == label && field.value == value),
+                "missing {label}: {value}; fields={fields:?}"
+            );
+        }
+        assert!(!fields.iter().any(|field| field.label == "Status"));
+
+        let response = decode(&response(&[0x48, 0x01]));
+        assert!(response.issues.is_empty());
+        assert_eq!(
+            response.summary,
+            "ZW_REQUEST_NODE_NEIGHBOR_UPDATE · Started (0x01)"
+        );
+    }
+
+    #[test]
+    fn decodes_multi_channel_association_get_and_report() {
+        let get = request(&[
+            SERIAL_APPLICATION_COMMAND_HANDLER,
+            0,
+            0x74,
+            3,
+            0x8e,
+            0x02,
+            0x01,
+        ]);
+        let decoded = decode(&get);
+        assert!(decoded.issues.is_empty());
+        assert_eq!(decoded.summary, "MULTI_CHANNEL_ASSOCIATION Get");
+        assert!(
+            decoded.frames[0]
+                .fields
+                .iter()
+                .any(|field| field.label == "Group" && field.value == "1")
+        );
+        assert!(
+            !decoded.frames[0]
+                .fields
+                .iter()
+                .any(|field| field.label == "CC data")
+        );
+
+        let report = request(&[
+            SERIAL_APPLICATION_COMMAND_HANDLER,
+            0,
+            0x74,
+            9,
+            0x8e,
+            0x03,
+            0x01,
+            0x05,
+            0x00,
+            0x02,
+            0x00,
+            0x03,
+            0x01,
+        ]);
+        let decoded = decode(&report);
+        assert!(decoded.issues.is_empty());
+        let fields = &decoded.frames[0].fields;
+        for (label, value) in [
+            ("Group", "1"),
+            ("Max nodes", "5"),
+            ("Reports to follow", "0"),
+        ] {
+            assert!(
+                fields
+                    .iter()
+                    .any(|field| field.label == label && field.value == value),
+                "missing {label}: {value}; fields={fields:?}"
+            );
+        }
+        assert!(!fields.iter().any(|field| field.label == "CC data"));
+    }
+
+    #[test]
+    fn decodes_empty_association_remove_without_issues() {
+        for (class, name) in [(0x85, "ASSOCIATION"), (0x8e, "MULTI_CHANNEL_ASSOCIATION")] {
+            let frame = request(&[
+                SERIAL_APPLICATION_COMMAND_HANDLER,
+                0,
+                0x74,
+                3,
+                class,
+                0x04,
+                0x01,
+            ]);
+            let decoded = decode(&frame);
+            assert!(decoded.issues.is_empty(), "{name}: {:?}", decoded.issues);
+            let fields = &decoded.frames[0].fields;
+            assert!(
+                fields
+                    .iter()
+                    .any(|field| field.label == "Group" && field.value == "1")
+            );
+            assert!(!fields.iter().any(|field| field.label == "CC data"));
+        }
+    }
+
+    #[test]
+    fn decodes_ip_association_with_endpoint() {
+        let address = [
+            0x20, 0x01, 0x0d, 0xb8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x01,
+        ];
+        let decode_command = |command: u8, fields: &[u8]| {
+            let mut body = vec![
+                SERIAL_APPLICATION_COMMAND_HANDLER,
+                0,
+                0x74,
+                2 + fields.len() as u8,
+                0x5c,
+                command,
+            ];
+            body.extend_from_slice(fields);
+            decode(&request(&body))
+        };
+
+        let mut destination = vec![0x01];
+        destination.extend_from_slice(&address);
+        destination.push(0x02);
+
+        let set = decode_command(0x01, &destination);
+        assert!(set.issues.is_empty());
+        assert!(
+            set.frames[0]
+                .fields
+                .iter()
+                .any(|field| field.label == "Endpoint" && field.value == "2")
+        );
+        assert!(
+            !set.frames[0]
+                .fields
+                .iter()
+                .any(|field| field.label == "CC data")
+        );
+
+        let remove = decode_command(0x04, &destination);
+        assert!(remove.issues.is_empty());
+        assert!(
+            remove.frames[0]
+                .fields
+                .iter()
+                .any(|field| field.label == "Endpoint" && field.value == "2")
+        );
+        assert!(
+            !remove.frames[0]
+                .fields
+                .iter()
+                .any(|field| field.label == "CC data")
+        );
+
+        let mut report = vec![0x01, 0x01, 0x03];
+        report.extend_from_slice(&address);
+        report.push(0x02);
+        let decoded = decode_command(0x03, &report);
+        assert!(decoded.issues.is_empty());
+        let fields = &decoded.frames[0].fields;
+        assert!(
+            fields
+                .iter()
+                .any(|field| field.label == "Endpoint" && field.value == "2")
+        );
+        assert!(!fields.iter().any(|field| field.label == "CC data"));
     }
 
     #[test]

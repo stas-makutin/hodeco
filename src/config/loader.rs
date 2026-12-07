@@ -385,21 +385,11 @@ fn ensure_directory(path: &Path, mode: Option<FileMode>) -> Result<(), ConfigErr
     }
 }
 
-#[cfg(unix)]
 fn set_directory_mode(path: &Path, mode: FileMode) -> Result<(), ConfigError> {
-    use std::os::unix::fs::PermissionsExt;
-
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode.as_u32())).map_err(
-        |source| ConfigError::SetDirectoryMode {
-            path: path.to_path_buf(),
-            source,
-        },
-    )
-}
-
-#[cfg(not(unix))]
-fn set_directory_mode(_path: &Path, _mode: FileMode) -> Result<(), ConfigError> {
-    Ok(())
+    crate::utils::set_file_mode(path, mode).map_err(|source| ConfigError::SetDirectoryMode {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 #[cfg(test)]

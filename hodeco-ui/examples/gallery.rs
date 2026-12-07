@@ -215,7 +215,6 @@ impl eframe::App for Gallery {
                             "{\n  \"service\": {\"alias\": \"ZW\"},\n  \"payload\": \"AQMAFel\"\n}",
                             true,
                         );
-                        widgets::labeled_value(ui, theme, "Label", "Value");
                     });
 
                     section(ui, "Services table", |ui| {

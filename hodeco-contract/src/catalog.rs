@@ -125,6 +125,31 @@ pub fn zigbee_params() -> Vec<ParamDef> {
     definitions
 }
 
+/// Serial-line and protocol parameters for a serial protocol.
+///
+/// ZigBee coordinators commonly run at 57600 baud with flow control disabled,
+/// so those defaults replace the Z-Wave-oriented serial defaults. `None` means
+/// the protocol is unknown.
+pub fn serial_protocol_params(protocol: &str) -> Option<Vec<ParamDef>> {
+    let mut definitions = serial_params();
+    match protocol {
+        PROTOCOL_ZWAVE => definitions.extend(zwave_params()),
+        PROTOCOL_ZIGBEE => {
+            for definition in &mut definitions {
+                if definition.name == SERIAL_PARAM_BAUD_RATE {
+                    definition.default = Some(json!(57_600));
+                }
+                if definition.name == SERIAL_PARAM_FLOW_CONTROL {
+                    definition.default = Some(json!("none"));
+                }
+            }
+            definitions.extend(zigbee_params());
+        }
+        _ => return None,
+    }
+    Some(definitions)
+}
+
 pub fn serial_transport_info() -> TransportInfo {
     TransportInfo {
         id: TRANSPORT_SERIAL.to_string(),
@@ -181,5 +206,33 @@ mod tests {
         );
         assert_eq!(protocol.transports, vec![TRANSPORT_SERIAL]);
         assert_eq!(zigbee_params().len(), 4);
+    }
+
+    #[test]
+    fn serial_protocol_params_share_zigbee_serial_defaults() {
+        let zwave = serial_protocol_params(PROTOCOL_ZWAVE).expect("zwave params");
+        let zigbee = serial_protocol_params(PROTOCOL_ZIGBEE).expect("zigbee params");
+        assert_eq!(zwave.len(), serial_params().len() + zwave_params().len());
+        assert_eq!(zigbee.len(), serial_params().len() + zigbee_params().len());
+
+        let default = |params: &[ParamDef], name: &str| {
+            params
+                .iter()
+                .find(|definition| definition.name == name)
+                .and_then(|definition| definition.default.clone())
+        };
+        assert_eq!(
+            default(&zwave, SERIAL_PARAM_BAUD_RATE),
+            Some(json!(115_200))
+        );
+        assert_eq!(
+            default(&zigbee, SERIAL_PARAM_BAUD_RATE),
+            Some(json!(57_600))
+        );
+        assert_eq!(
+            default(&zigbee, SERIAL_PARAM_FLOW_CONTROL),
+            Some(json!("none"))
+        );
+        assert!(serial_protocol_params("unknown").is_none());
     }
 }

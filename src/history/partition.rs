@@ -73,7 +73,7 @@ impl Partition {
             }
         }
 
-        let next_number = files_max_number(dir).unwrap_or(0) + 1;
+        let next_number = max_number.map_or(0, |number| number.saturating_add(1));
         let (active, next_number) = match active {
             Some((number, path)) => (
                 SegmentWriter::open(&path, kind, file_mode, on_corrupt)?,
@@ -562,14 +562,6 @@ fn rewrite_segment_suffix(
         last_record_offset,
         sealed: true,
     }))
-}
-
-fn files_max_number(dir: &Path) -> Option<u64> {
-    fs::read_dir(dir)
-        .ok()?
-        .filter_map(Result::ok)
-        .filter_map(|entry| segment_number(&entry.path()))
-        .max()
 }
 
 pub fn segment_path(dir: &Path, number: u64) -> PathBuf {

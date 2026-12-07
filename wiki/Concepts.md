@@ -72,7 +72,7 @@ At runtime hodeco also writes:
 
 | Path | What it is |
 | --- | --- |
-| `hodeco.log` | The operational log: startup, configuration, HTTP, serial, and errors. |
+| `log/hodeco.log` | The operational log: startup, configuration, HTTP, serial, and errors. Platform defaults can place `log/` elsewhere; see [Configuration](Configuration). |
 | `messages/` | Segmented message history (`.hseg` files). |
 | `tasks/` | Per-task run history partitions, only for tasks that enable it. |
 | `states/` | Per-state collector record partitions. |

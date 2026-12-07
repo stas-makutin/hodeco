@@ -664,6 +664,54 @@ mod tests {
     }
 
     #[test]
+    fn suc_and_return_route_commands_expose_documented_fields() {
+        let definitions = bundled();
+        let field_names = |id: u8| {
+            definitions
+                .serial_command(id)
+                .unwrap_or_else(|| panic!("missing serial command 0x{id:02x}"))
+                .fields
+                .iter()
+                .flat_map(LayoutField::fields)
+                .map(|field| field.name.as_str())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(field_names(0x46), ["srcNode", "dstNode", "callbackId"]);
+        assert_eq!(field_names(0x47), ["nodeId", "callbackId"]);
+        assert_eq!(
+            field_names(0x4f),
+            [
+                "srcNode",
+                "dstNode",
+                "repeaters",
+                "routeSpeed",
+                "callbackId"
+            ]
+        );
+        assert_eq!(field_names(0x50), ["mode", "learnPlus", "callbackId"]);
+        assert_eq!(field_names(0x51), ["srcNode", "callbackId"]);
+        assert_eq!(field_names(0x52), ["enable", "capabilities"]);
+        assert_eq!(field_names(0x53), ["callbackId"]);
+        assert_eq!(
+            field_names(0x54),
+            [
+                "sucNodeId",
+                "enable",
+                "txOption",
+                "capabilities",
+                "callbackId"
+            ]
+        );
+        assert_eq!(field_names(0x55), ["nodeId", "callbackId"]);
+        assert_eq!(field_names(0x57), ["nodeId", "txOptions", "callbackId"]);
+        assert_eq!(
+            field_names(0x58),
+            ["srcNode", "repeaters", "routeSpeed", "callbackId"]
+        );
+    }
+
+    #[test]
     fn meter_commands_expose_rate_type_and_scale_fields() {
         let definitions = bundled();
 

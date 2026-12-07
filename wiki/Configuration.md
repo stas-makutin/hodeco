@@ -211,7 +211,8 @@ History uses one `.hseg` format for messages, tasks, and states. Message history
 keeps finalized messages only; outgoing messages are held in memory until they
 reach a terminal state, time out, or the runtime shuts down. Per-task `maxRows`
 and `maxSize` limits live in `tasks.yaml`; per-state limits live in
-`states.yaml`. Both are trimmed exactly.
+`states.yaml`. Task history is trimmed exactly; state history prunes down to a
+90% low-water mark after exceeding its limits. See [Persistence](Persistence).
 
 `history` replaces the old `messageLog` and `taskLog` sections. There is no data
 migration: old `messages.log` and `*.tlog` files are left untouched and are never
@@ -298,6 +299,8 @@ The parameters that usually matter:
 
 - `baudRate` — the controller's serial speed. The examples above are common
   defaults, not universal; check the controller's manual.
+- `dataBits`, `parity`, `stopBits` — the serial framing, normally `8`, `none`,
+  and `1`. Change these only when the controller's manual requires it.
 - `openAttemptsInterval` — how often hodeco retries opening the port. Default
   `3 s`.
 - `outgoingMaxTTL` — how long an outgoing message may wait in the service queue
@@ -364,8 +367,9 @@ schedules:
 ```
 
 The `location` and `timezone` keys are shared defaults. A schedule can override
-either. See [Schedules](Schedules) for fixed times, solar events, recurrence,
-repeats, filters, and previews.
+either. Without a configured timezone, hodeco uses the host timezone; if that
+cannot be detected, it uses UTC. See [Schedules](Schedules) for fixed times,
+solar events, recurrence, repeats, filters, and previews.
 
 ## Task catalog (`tasks.yaml`)
 

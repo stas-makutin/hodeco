@@ -12,8 +12,6 @@ pub enum NotificationMethod {
     DiscoveryFinished,
     #[serde(rename = "events.messageNew")]
     MessageNew,
-    #[serde(rename = "events.messageDropped")]
-    MessageDropped,
     #[serde(rename = "events.messageTrimmed")]
     MessageTrimmed,
     #[serde(rename = "events.messageStateChanged")]
@@ -33,11 +31,10 @@ pub enum NotificationMethod {
 }
 
 impl NotificationMethod {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 11] = [
         Self::DiscoveryStarted,
         Self::DiscoveryFinished,
         Self::MessageNew,
-        Self::MessageDropped,
         Self::MessageTrimmed,
         Self::MessageStateChanged,
         Self::StateRecordNew,
@@ -53,7 +50,6 @@ impl NotificationMethod {
             Self::DiscoveryStarted => "events.discoveryStarted",
             Self::DiscoveryFinished => "events.discoveryFinished",
             Self::MessageNew => "events.messageNew",
-            Self::MessageDropped => "events.messageDropped",
             Self::MessageTrimmed => "events.messageTrimmed",
             Self::MessageStateChanged => "events.messageStateChanged",
             Self::StateRecordNew => "events.stateRecordNew",
@@ -75,8 +71,6 @@ pub enum Notification {
     DiscoveryFinished(DiscoveryNotification),
     #[serde(rename = "events.messageNew")]
     MessageNew(MessageNotification),
-    #[serde(rename = "events.messageDropped")]
-    MessageDropped(MessageDroppedNotification),
     #[serde(rename = "events.messageTrimmed")]
     MessageTrimmed(MessageTrimmedNotification),
     #[serde(rename = "events.messageStateChanged")]
@@ -101,7 +95,6 @@ impl Notification {
             Self::DiscoveryStarted(_) => NotificationMethod::DiscoveryStarted,
             Self::DiscoveryFinished(_) => NotificationMethod::DiscoveryFinished,
             Self::MessageNew(_) => NotificationMethod::MessageNew,
-            Self::MessageDropped(_) => NotificationMethod::MessageDropped,
             Self::MessageTrimmed(_) => NotificationMethod::MessageTrimmed,
             Self::MessageStateChanged(_) => NotificationMethod::MessageStateChanged,
             Self::StateRecordNew(_) => NotificationMethod::StateRecordNew,
@@ -124,12 +117,6 @@ pub struct DiscoveryNotification {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct MessageNotification {
     pub message: Message,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct MessageDroppedNotification {
-    pub message_ids: Vec<Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,19 +187,6 @@ mod tests {
         assert_eq!(value["method"], "events.messageNew");
         assert_eq!(value["params"]["message"]["payload"], "AQID");
         assert_eq!(notification.method(), NotificationMethod::MessageNew);
-    }
-
-    #[test]
-    fn serializes_dropped_notifications() {
-        let notification = Notification::MessageDropped(MessageDroppedNotification {
-            message_ids: vec![Uuid::parse_str("3f1d2c9a-8f7e-4a5b-9c0d-1e2f3a4b5c6d").unwrap()],
-        });
-        let value = serde_json::to_value(&notification).unwrap();
-        assert_eq!(value["method"], "events.messageDropped");
-        assert_eq!(
-            value["params"]["messageIds"],
-            serde_json::json!(["3f1d2c9a-8f7e-4a5b-9c0d-1e2f3a4b5c6d"])
-        );
     }
 
     #[test]

@@ -2,8 +2,8 @@ use crate::app::AppState;
 use crate::automation::engine::{self, FireError};
 use crate::automation::store::service_ref_matches;
 use crate::config::{
-    ConfigError, restart_required, validate, validate_command, validate_schedule, validate_state,
-    validate_task, validate_task_id,
+    ConfigError, restart_required, validate, validate_catalog_id, validate_command,
+    validate_schedule, validate_state, validate_task,
 };
 use crate::events::Topic;
 use crate::logging::warn;
@@ -459,8 +459,9 @@ async fn dispatch(
             let limit = page_limit(params.limit);
             let history = state.message_history.clone();
             let store = state.store.clone();
+            let latest = history.latest_time();
             let page = tokio::task::spawn_blocking(move || {
-                let hot = store.snapshot();
+                let hot = store.snapshot_after(latest);
                 history.list_with_hot(
                     params.from,
                     params.until,
@@ -702,7 +703,7 @@ async fn dispatch(
             if task.id.is_empty() {
                 task.id = unique_id("task", &task.name, snapshot.tasks.keys());
             }
-            validate_task_id(&task.id).map_err(validation_error)?;
+            validate_catalog_id(&task.id).map_err(validation_error)?;
             if snapshot.tasks.contains_key(&task.id) {
                 return Err(ApiError::new(
                     ErrorCode::InvalidParams,
@@ -923,21 +924,28 @@ async fn dispatch(
         Method::SchedulesList => {
             let snapshot = state.automation.snapshot();
             let context = schedule_context(state, &snapshot);
-            let schedules = snapshot
-                .schedules
-                .values()
-                .map(|schedule| {
-                    let next =
-                        schedule::next_occurrence(schedule, context, chrono::Utc::now(), true)
+            // A large or far-future schedule can search for a while. Keep that
+            // CPU work off the request worker.
+            let (schedules, location, timezone) = tokio::task::spawn_blocking(move || {
+                let now = chrono::Utc::now();
+                let schedules = snapshot
+                    .schedules
+                    .values()
+                    .map(|schedule| {
+                        let next = schedule::next_occurrence(schedule, context, now, true)
                             .ok()
                             .flatten();
-                    snapshot.schedule_info(schedule, next)
-                })
-                .collect();
+                        snapshot.schedule_info(schedule, next)
+                    })
+                    .collect();
+                (schedules, snapshot.location, snapshot.timezone.clone())
+            })
+            .await
+            .map_err(|error| background_error("schedule calculation", error))?;
             ok(SchedulesListResult {
                 schedules,
-                location: snapshot.location,
-                timezone: snapshot.timezone.clone(),
+                location,
+                timezone,
                 system_timezone: state.system_timezone.clone(),
             })
         }
@@ -963,7 +971,7 @@ async fn dispatch(
             if schedule.id.is_empty() {
                 schedule.id = unique_id("schedule", &schedule.name, snapshot.schedules.keys());
             }
-            validate_task_id(&schedule.id).map_err(validation_error)?;
+            validate_catalog_id(&schedule.id).map_err(validation_error)?;
             if snapshot.schedules.contains_key(&schedule.id) {
                 return Err(ApiError::new(
                     ErrorCode::InvalidParams,
@@ -1065,13 +1073,13 @@ async fn dispatch(
             let defaults = schedule_defaults(&snapshot);
             validate_schedule(&params.schedule, &defaults).map_err(validation_error)?;
             let limit = params.limit.unwrap_or(20).clamp(1, 100) as usize;
-            let occurrences = schedule::preview(
-                &params.schedule,
-                schedule_context(state, &snapshot),
-                chrono::Utc::now(),
-                limit,
-                true,
-            )
+            let schedule = params.schedule;
+            let context = schedule_context(state, &snapshot);
+            let occurrences = tokio::task::spawn_blocking(move || {
+                schedule::preview(&schedule, context, chrono::Utc::now(), limit, true)
+            })
+            .await
+            .map_err(|error| background_error("schedule preview", error))?
             .map_err(validation_error)?;
             ok(SchedulesPreviewResult { occurrences })
         }
@@ -1201,7 +1209,7 @@ async fn dispatch(
             if command.id.is_empty() {
                 command.id = unique_id("command", &command.name, snapshot.commands.keys());
             }
-            validate_task_id(&command.id).map_err(validation_error)?;
+            validate_catalog_id(&command.id).map_err(validation_error)?;
             if snapshot.commands.contains_key(&command.id) {
                 return Err(ApiError::new(
                     ErrorCode::InvalidParams,
@@ -1327,7 +1335,7 @@ fn build_message_filter(
         protocols,
         transports,
         services: resolved_services,
-        ids,
+        ids: ids.into_iter().collect(),
         payload,
     })
 }
@@ -1679,6 +1687,14 @@ fn config_validation_error(error: ConfigError) -> ApiError {
         api = api.with_details(json!({ "errors": errors }));
     }
     api
+}
+
+fn background_error(operation: &str, error: tokio::task::JoinError) -> ApiError {
+    warn!(error = %error, operation, "background request task failed");
+    ApiError::new(
+        ErrorCode::InternalError,
+        format!("{operation} task failed: {error}"),
+    )
 }
 
 fn config_write_error(error: ConfigError) -> ApiError {

@@ -36,7 +36,7 @@ gap.
 
 | Topic | Notifications |
 | --- | --- |
-| `messages` | `events.messageNew`, `events.messageTrimmed`, `events.messageStateChanged`; `events.messageDropped` is reserved for compatibility |
+| `messages` | `events.messageNew`, `events.messageTrimmed`, `events.messageStateChanged` |
 | `discovery` | `events.discoveryStarted`, `events.discoveryFinished` |
 | `services` | `events.serviceStateChanged` |
 | `states` | `events.stateRecordNew`, `events.stateTrimmed` |
@@ -48,9 +48,7 @@ only EZSP and other protocol data messages can start a task.
 
 `events.messageTrimmed` carries `{ before, storeTotal }` after history retention
 deletes old segments. `before` is the oldest retained message time; drop local
-rows older than it and replace the local total with `storeTotal`. The gateway
-does not emit `events.messageDropped`; the method stays defined so older clients
-do not break.
+rows older than it and replace the local total with `storeTotal`.
 
 `events.stateRecordNew` carries a full state record with raw payload, source,
 target, probe, device, and message ID. `events.stateTrimmed` carries

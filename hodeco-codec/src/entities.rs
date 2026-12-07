@@ -62,9 +62,7 @@ pub struct ServiceEntities {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceDevice {
-    #[serde(alias = "device_id")]
     pub device_id: String,
-    #[serde(alias = "service_id")]
     pub service_id: ServiceId,
     /// Stable ZigBee EUI-64 identity. Optional for Z-Wave.
     #[serde(default)]
@@ -303,26 +301,6 @@ mod tests {
             })
             .expect("mapped NWK entry");
         assert_eq!(entry.endpoint, Some(1));
-    }
-
-    #[test]
-    fn accepts_legacy_snake_case_service_fields() {
-        let catalog: EntityCatalog = serde_json::from_str(
-            r#"{
-                "version": 1,
-                "devices": [{ "id": "a", "label": "A" }],
-                "services": {
-                    "alias:X": {
-                        "devices": [{ "device_id": "a", "service_id": 7 }]
-                    }
-                }
-            }"#,
-        )
-        .unwrap();
-        let device = catalog
-            .service_device(&[alias_service_key("X")], &ServiceId::Number(7))
-            .expect("legacy mapping");
-        assert_eq!(device.label, "A");
     }
 
     #[test]

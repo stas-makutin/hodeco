@@ -8,12 +8,12 @@ use crate::theme::palette;
 use crate::ui::widgets::{self, ComboOptions, ListNav, Tone};
 use egui::{RichText, Ui};
 use egui_extras::{Column, TableBuilder};
-use hodeco_codec::definitions;
+use hodeco_codec::{definitions, entities};
 use hodeco_contract::api::payloads::MessageTimeRange;
 use hodeco_contract::domain::{
-    Message, MessageState, ServiceRef, StateDefinition, StateInfo, StateLatestPoint, StateProbe,
-    StateRecord, StateRequest, StateResponse, StateSource, StateTarget, StateZWaveCommand,
-    StateZWaveResponse,
+    Message, MessageState, ServiceInfo, ServiceRef, StateDefinition, StateInfo, StateLatestPoint,
+    StateProbe, StateRecord, StateRequest, StateResponse, StateSource, StateTarget,
+    StateZWaveCommand, StateZWaveResponse,
 };
 use hodeco_contract::utils::{Base64Bytes, HumanDuration, Size};
 use std::collections::{BTreeMap, BTreeSet};
@@ -2303,7 +2303,7 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
             .column(Column::initial(130.0).at_least(100.0))
             .column(Column::initial(120.0).at_least(90.0))
             .column(Column::initial(130.0).at_least(100.0))
-            .column(Column::initial(80.0).at_least(60.0))
+            .column(Column::initial(150.0).at_least(100.0))
             .column(Column::initial(100.0).at_least(80.0))
             .column(Column::initial(90.0).at_least(70.0))
             .column(Column::initial(170.0).at_least(140.0))
@@ -2347,7 +2347,13 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
                         ui.label(&point.probe_id);
                     });
                     row.col(|ui| {
-                        ui.label(&point.device);
+                        state_device_cell(
+                            ui,
+                            &palette,
+                            &app.services,
+                            &point.service,
+                            &point.device,
+                        );
                     });
                     row.col(|ui| {
                         let source = point.record.as_ref().map(|record| record.source);
@@ -2565,7 +2571,7 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
             .column(Column::initial(120.0).at_least(90.0))
             .column(Column::initial(120.0).at_least(90.0))
             .column(Column::initial(120.0).at_least(90.0))
-            .column(Column::initial(80.0).at_least(60.0))
+            .column(Column::initial(150.0).at_least(100.0))
             .column(Column::initial(100.0).at_least(80.0))
             .column(Column::initial(70.0).at_least(60.0))
             .column(Column::remainder().at_least(260.0));
@@ -2602,7 +2608,13 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
                         ui.label(&record.probe_id);
                     });
                     row.col(|ui| {
-                        ui.label(&record.device);
+                        state_device_cell(
+                            ui,
+                            &palette,
+                            &app.services,
+                            &record.service,
+                            &record.device,
+                        );
                     });
                     row.col(|ui| {
                         ui.label(
@@ -2743,10 +2755,14 @@ fn ui_context(app: &mut App, ui: &mut Ui) {
         .show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
+                let device = match state_device_label(&services, &record.service, &record.device) {
+                    Some(name) => format!("node {} · {name}", record.device),
+                    None => format!("node {}", record.device),
+                };
                 ui.label(
                     RichText::new(format!(
-                        "{} · {} · {} · node {}",
-                        record.state_id, record.target_id, record.probe_id, record.device
+                        "{} · {} · {} · {device}",
+                        record.state_id, record.target_id, record.probe_id
                     ))
                     .strong(),
                 );
@@ -2863,6 +2879,38 @@ fn list_selection(
     (selected, nav)
 }
 
+fn state_device_label(
+    services: &[ServiceInfo],
+    service: &ServiceRef,
+    device: &str,
+) -> Option<String> {
+    let node = device.trim().parse::<u8>().ok()?;
+    let keys = model::entity_service_keys(services, service);
+    entities::current()
+        .node_label(&keys, node)
+        .map(entities::Device::display)
+}
+
+fn state_device_cell(
+    ui: &mut Ui,
+    palette: &crate::theme::Palette,
+    services: &[ServiceInfo],
+    service: &ServiceRef,
+    device: &str,
+) {
+    let Some(name) = state_device_label(services, service, device) else {
+        ui.label(device);
+        return;
+    };
+    ui.vertical(|ui| {
+        ui.label(device);
+        ui.add(
+            egui::Label::new(RichText::new(name.clone()).small().color(palette.muted)).truncate(),
+        )
+        .on_hover_text(name);
+    });
+}
+
 fn source_label(source: Option<StateSource>) -> &'static str {
     source.map(StateSource::label).unwrap_or("—")
 }
@@ -2966,6 +3014,19 @@ mod tests {
             }],
             ..StateDefinition::default()
         }
+    }
+
+    #[test]
+    fn device_label_resolves_known_zwave_node() {
+        let service = ServiceRef::Alias {
+            alias: "ZW".to_string(),
+        };
+        assert_eq!(
+            state_device_label(&[], &service, "2").as_deref(),
+            Some("Office lamp (Office)")
+        );
+        assert_eq!(state_device_label(&[], &service, "200"), None);
+        assert_eq!(state_device_label(&[], &service, "not-a-node"), None);
     }
 
     #[test]

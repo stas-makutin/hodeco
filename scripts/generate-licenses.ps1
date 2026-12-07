@@ -14,7 +14,11 @@ Push-Location $root
 try {
     Write-Host "Generating THIRD-PARTY-LICENSES.md (backend)..."
     cargo about generate about.hbs -o THIRD-PARTY-LICENSES.md --workspace --locked --fail `
-        --target x86_64-pc-windows-msvc --target x86_64-unknown-linux-gnu
+        --target x86_64-pc-windows-msvc --target aarch64-pc-windows-msvc `
+        --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu `
+        --target armv7-unknown-linux-gnueabihf `
+        --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl `
+        --target arm-unknown-linux-musleabihf
     if ($LASTEXITCODE -ne 0) {
         throw "cargo about failed with exit code $LASTEXITCODE"
     }
@@ -22,7 +26,8 @@ try {
     Write-Host "Generating hodeco-ui/THIRD-PARTY-LICENSES.md (frontend)..."
     cargo about generate about.hbs -c about.toml -m hodeco-ui/Cargo.toml `
         -o hodeco-ui/THIRD-PARTY-LICENSES.md --workspace --locked --fail `
-        --target x86_64-pc-windows-msvc --target x86_64-unknown-linux-gnu `
+        --target x86_64-pc-windows-msvc --target aarch64-pc-windows-msvc `
+        --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu `
         --target aarch64-apple-darwin --target wasm32-unknown-unknown
     if ($LASTEXITCODE -ne 0) {
         throw "cargo about failed with exit code $LASTEXITCODE"

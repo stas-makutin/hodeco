@@ -2412,25 +2412,13 @@ fn validate_demo_config(config: &Config) -> Result<(), ApiError> {
 
 fn protocol_transport_params(protocol: &str, transport: &str) -> Result<Vec<ParamDef>, ApiError> {
     match (protocol, transport) {
-        ("zwave", "serial") => {
-            let mut definitions = catalog::serial_params();
-            definitions.extend(catalog::zwave_params());
-            Ok(definitions)
-        }
-        ("zigbee", "serial") => {
-            let mut definitions = catalog::serial_params();
-            for definition in &mut definitions {
-                if definition.name == catalog::SERIAL_PARAM_BAUD_RATE {
-                    definition.default = Some(json!(57_600));
-                }
-                if definition.name == catalog::SERIAL_PARAM_FLOW_CONTROL {
-                    definition.default = Some(json!("none"));
-                }
-            }
-            definitions.extend(catalog::zigbee_params());
-            Ok(definitions)
-        }
         ("http", "tcp") => Ok(tcp_transport_info().params),
+        (protocol, "serial") => catalog::serial_protocol_params(protocol).ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::UnknownProtocol,
+                format!("unknown protocol '{protocol}'"),
+            )
+        }),
         (protocol, _) if !matches!(protocol, "zwave" | "zigbee" | "http") => Err(ApiError::new(
             ErrorCode::UnknownProtocol,
             format!("unknown protocol '{protocol}'"),

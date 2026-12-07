@@ -7,7 +7,7 @@ attribution notices of the third-party crates included in the build.
 
 ## Overview
 
-- MIT License (278)
+- MIT License (279)
 - Unicode License v3 (20)
 - Apache License 2.0 (13)
 - ISC License (3)
@@ -4596,10 +4596,10 @@ SOFTWARE.
 
 Used by:
 
-- hodeco-codec 0.5.1
-- hodeco-contract 0.5.1
-- hodeco-schedule 0.5.1
-- hodeco-ui 0.5.1
+- hodeco-codec 0.5.2
+- hodeco-contract 0.5.2
+- hodeco-schedule 0.5.2
+- hodeco-ui 0.5.2
 - accesskit 0.25.2 ([source](https://github.com/AccessKit/accesskit))
 - block2 0.5.1 ([source](https://github.com/madsmtm/objc2))
 - block2 0.6.2 ([source](https://github.com/madsmtm/objc2))
@@ -4638,6 +4638,7 @@ Used by:
 - windows-sys 0.59.0 ([source](https://github.com/microsoft/windows-rs))
 - windows-sys 0.61.2 ([source](https://github.com/microsoft/windows-rs))
 - windows-targets 0.52.6 ([source](https://github.com/microsoft/windows-rs))
+- windows_aarch64_msvc 0.52.6 ([source](https://github.com/microsoft/windows-rs))
 - windows_x86_64_gnu 0.52.6 ([source](https://github.com/microsoft/windows-rs))
 - windows_x86_64_msvc 0.52.6 ([source](https://github.com/microsoft/windows-rs))
 

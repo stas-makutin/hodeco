@@ -90,6 +90,14 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
+The UI is a separate workspace, so run its checks separately:
+
+```sh
+cargo fmt --manifest-path hodeco-ui/Cargo.toml --all --check
+cargo clippy --manifest-path hodeco-ui/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path hodeco-ui/Cargo.toml --all-targets
+```
+
 Cross-check the backend for Linux:
 
 ```sh
@@ -171,9 +179,9 @@ cargo deny --manifest-path hodeco-ui/Cargo.toml check licenses
 ## CI and releases
 
 Ordinary branch and pull-request pushes do not run CI. The release workflow runs
-formatting, clippy, tests, the WASM contract check, and cross-platform builds
-when a `v*` tag is pushed. It can also be run manually from the Actions tab
-without publishing.
+formatting for both workspaces, backend clippy and tests, the WASM contract
+check, the web build, and cross-platform builds when a `v*` tag is pushed. It can
+also be run manually from the Actions tab without publishing.
 
 See [`RELEASING.md`](../blob/HEAD/RELEASING.md) for the target list, artifact
 layout, and the wiki token setup.

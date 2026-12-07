@@ -6,6 +6,7 @@
 use chrono::{DateTime, Local, Utc};
 use hodeco_codec::entities;
 use hodeco_codec::hex::spaced_hex;
+use hodeco_codec::parsed::FrameOrigin;
 use hodeco_codec::zigbee;
 use hodeco_codec::zwave;
 use hodeco_contract::domain::{
@@ -534,14 +535,29 @@ pub fn message_protocol<'a>(services: &'a [ServiceInfo], message: &'a Message) -
     service_protocol(services, &message.service)
 }
 
-pub type MessageParser = fn(&[u8]) -> hodeco_codec::parsed::DecodeResult;
+pub type MessageParser = fn(&[u8], FrameOrigin) -> hodeco_codec::parsed::DecodeResult;
+
+fn decode_zwave(payload: &[u8], origin: FrameOrigin) -> hodeco_codec::parsed::DecodeResult {
+    zwave::decode_with_origin(payload, origin)
+}
+
+fn decode_zigbee(payload: &[u8], _origin: FrameOrigin) -> hodeco_codec::parsed::DecodeResult {
+    zigbee::decode(payload)
+}
 
 /// Finds the protocol-specific decoder for a protocol name.
 pub fn parser_for_protocol(protocol: &str) -> Option<MessageParser> {
     match protocol {
-        "zwave" => Some(zwave::decode),
-        "zigbee" => Some(zigbee::decode),
+        "zwave" => Some(decode_zwave),
+        "zigbee" => Some(decode_zigbee),
         _ => None,
+    }
+}
+
+pub fn message_origin(message: &Message) -> FrameOrigin {
+    match message.state.direction() {
+        hodeco_contract::domain::MessageDirection::Incoming => FrameOrigin::Incoming,
+        hodeco_contract::domain::MessageDirection::Outgoing => FrameOrigin::Outgoing,
     }
 }
 
@@ -599,7 +615,7 @@ pub fn message_summary(services: &[ServiceInfo], message: &Message) -> String {
     };
 
     let sample_len = payload.len().min(SUMMARY_DECODE_LIMIT);
-    let decoded = parser(&payload[..sample_len]);
+    let decoded = parser(&payload[..sample_len], message_origin(message));
     let mut summary = if decoded.frames.is_empty() {
         "Raw payload".to_string()
     } else {

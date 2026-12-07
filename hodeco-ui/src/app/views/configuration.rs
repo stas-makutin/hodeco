@@ -2,10 +2,11 @@
 
 use super::super::{App, Dialog};
 use crate::theme::{UiTheme, palette};
+use crate::ui::size::{self, SizeUnit};
 use crate::ui::widgets::{self, Tone};
 use egui::{ComboBox, DragValue, RichText, TextEdit, TextStyle, Ui};
 use hodeco_contract::config::{Archive, CorruptPolicy};
-use hodeco_contract::utils::{HumanDuration, Size};
+use hodeco_contract::utils::HumanDuration;
 
 pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     let theme = app.theme;
@@ -996,94 +997,6 @@ fn format_time(parts: TimeParts) -> String {
     format!("{} {}", parts.amount, parts.unit.suffix())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SizeUnit {
-    Bytes,
-    Kibibytes,
-    Mebibytes,
-    Gibibytes,
-    Tebibytes,
-}
-
-impl SizeUnit {
-    const ALL: [Self; 5] = [
-        Self::Bytes,
-        Self::Kibibytes,
-        Self::Mebibytes,
-        Self::Gibibytes,
-        Self::Tebibytes,
-    ];
-
-    fn suffix(self) -> &'static str {
-        match self {
-            Self::Bytes => "B",
-            Self::Kibibytes => "KiB",
-            Self::Mebibytes => "MiB",
-            Self::Gibibytes => "GiB",
-            Self::Tebibytes => "TiB",
-        }
-    }
-
-    fn bytes(self) -> u64 {
-        match self {
-            Self::Bytes => 1,
-            Self::Kibibytes => 1_024,
-            Self::Mebibytes => 1_048_576,
-            Self::Gibibytes => 1_073_741_824,
-            Self::Tebibytes => 1_099_511_627_776,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct SizeParts {
-    amount: u64,
-    unit: SizeUnit,
-}
-
-fn parse_size_parts(value: &str) -> Option<SizeParts> {
-    let value = value.trim();
-    for unit in [
-        SizeUnit::Tebibytes,
-        SizeUnit::Gibibytes,
-        SizeUnit::Mebibytes,
-        SizeUnit::Kibibytes,
-        SizeUnit::Bytes,
-    ] {
-        if let Some(amount) = value.strip_suffix(unit.suffix())
-            && let Ok(amount) = amount.trim().parse::<u64>()
-        {
-            return Some(SizeParts { amount, unit });
-        }
-    }
-    let bytes = value.parse::<Size>().ok()?.as_bytes();
-    if bytes == 0 {
-        return Some(SizeParts {
-            amount: 0,
-            unit: SizeUnit::Bytes,
-        });
-    }
-    for unit in [
-        SizeUnit::Tebibytes,
-        SizeUnit::Gibibytes,
-        SizeUnit::Mebibytes,
-        SizeUnit::Kibibytes,
-        SizeUnit::Bytes,
-    ] {
-        if bytes.is_multiple_of(unit.bytes()) {
-            return Some(SizeParts {
-                amount: bytes / unit.bytes(),
-                unit,
-            });
-        }
-    }
-    None
-}
-
-fn format_size(parts: SizeParts) -> String {
-    format!("{} {}", parts.amount, parts.unit.suffix())
-}
-
 fn duration_row(
     ui: &mut Ui,
     theme: UiTheme,
@@ -1147,7 +1060,7 @@ fn size_row(
 ) {
     let previous = previous.to_string();
     ui.label(field_label(theme, label));
-    if let Some(mut parts) = parse_size_parts(value) {
+    if let Some(mut parts) = size::parse_parts(value) {
         ui.horizontal(|ui| {
             let response = ui.add(
                 DragValue::new(&mut parts.amount)
@@ -1166,7 +1079,7 @@ fn size_row(
                 });
             parts.unit = unit;
             if response.changed() || unit != original_unit {
-                *value = format_size(parts);
+                *value = size::format(parts);
                 *changed = true;
             }
             if previous_hint(ui, theme, value.trim() != previous.trim(), &previous) {

@@ -261,7 +261,8 @@ curl -s http://127.0.0.1:8180/api/rpc \
 ```
 
 The envelope is JSON-RPC-flavored but minimal: `id` is a string, `method` is a
-known method name, and `params` is an object. The `jsonrpc` field is not used.
+known method name, and `params` is an object. Omit the standard `jsonrpc` field;
+unknown request fields are rejected.
 
 The method surface is grouped by job:
 
@@ -308,7 +309,7 @@ for the event stream and reconnect sequence.
 ## Send and inspect messages
 
 The **Messages** view shows the history and a decoded view for each frame. The
-**Send message** dialog is driven by
+**Send message** builder is driven by
 [`hodeco-codec/data/zwave.json`](hodeco-codec/data/zwave.json) and
 [`hodeco-codec/data/zigbee.json`](hodeco-codec/data/zigbee.json).
 
@@ -359,7 +360,7 @@ short response deadline read `states.latest` once and parse the raw payload
 locally. Successful outgoing Set commands can also update the cache as
 `optimistic` values.
 
-State collectors are Z-Wave-only in 0.5.1. Secure Z-Wave devices such as locks
+State collectors are Z-Wave-only in 0.5.2. Secure Z-Wave devices such as locks
 and garage openers are not supported yet. See [States](wiki/States.md) for the
 full definition format, API, and limitations.
 
@@ -405,9 +406,9 @@ services:
 Relative core paths are resolved after the configured `workingDir` is created
 and entered. Catalog paths in `files` are resolved against the directory that
 contains `config.yaml`. Unknown fields are rejected, and service aliases and
-keys, task/schedule/command IDs, and trigger/action IDs must be unique. Changes
-made by editing the files directly require a manual restart; there is no file
-watcher.
+keys, task/schedule/command IDs, state IDs, state target/probe IDs, and
+trigger/action IDs must be unique. Changes made by editing the files directly
+require a manual restart; there is no file watcher.
 
 [Configuration](wiki/Configuration.md) has the full reference, platform
 defaults, service parameters, and the notes on write-back and permissions.
@@ -418,9 +419,9 @@ The `.deb` and `.rpm` packages install the systemd unit and manage the account
 and permissions:
 
 ```sh
-sudo apt install ./hodeco_0.5.1_amd64.deb
+sudo apt install ./hodeco_0.5.2_amd64.deb
 # or
-sudo dnf install ./hodeco-0.5.1-1.x86_64.rpm
+sudo dnf install ./hodeco-0.5.2-1.x86_64.rpm
 ```
 
 Installation creates the `hodeco` system user and group, adds the account to
@@ -448,6 +449,7 @@ Windows, from an elevated prompt:
 hodeco install
 hodeco start
 hodeco status
+hodeco restart
 hodeco stop
 hodeco uninstall
 ```
@@ -461,10 +463,14 @@ Linux, with systemd:
 sudo hodeco install [--config /path/to/config.yaml] [--user hodeco]
 sudo hodeco start
 sudo hodeco status
+sudo hodeco restart
+sudo hodeco stop
+sudo hodeco uninstall
 ```
 
-`--user` defaults to `SUDO_USER`, then `USER`. The account must exist. A warning
-is printed when it is not a member of `dialout`, `uucp`, or `plugdev`. The unit
+`--user` defaults to `SUDO_USER`, then `USER`, then `root`. The account must
+exist. A warning is printed when it is not a member of `dialout`, `uucp`, or
+`plugdev`. The unit
 uses `LogsDirectory=hodeco` and `StateDirectory=hodeco`, which create
 `/var/log/hodeco` and `/var/lib/hodeco` for the service user.
 
@@ -480,6 +486,14 @@ cargo build --workspace
 cargo test --workspace
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
+```
+
+The UI is a separate workspace, so check it separately as well:
+
+```sh
+cargo fmt --manifest-path hodeco-ui/Cargo.toml --all --check
+cargo clippy --manifest-path hodeco-ui/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path hodeco-ui/Cargo.toml --all-targets
 ```
 
 A real-controller test is available as an ignored test. Without

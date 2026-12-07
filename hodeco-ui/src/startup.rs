@@ -55,7 +55,7 @@ where
 
     while let Some(argument) = args.next() {
         match argument.as_str() {
-            "--gateway-url" | "--server" => {
+            "--gateway-url" => {
                 endpoint = args
                     .next()
                     .ok_or_else(|| "--gateway-url expects a URL".to_string())?;
@@ -64,9 +64,6 @@ where
             "-h" | "--help" => return Ok(StartupAction::Help),
             other if other.starts_with("--gateway-url=") => {
                 endpoint = other["--gateway-url=".len()..].to_string();
-            }
-            other if other.starts_with("--server=") => {
-                endpoint = other["--server=".len()..].to_string();
             }
             other => return Err(format!("unknown argument '{other}' (try --help)")),
         }
@@ -89,16 +86,12 @@ pub fn from_web_location(href: &str) -> Result<Startup, String> {
     let mut endpoint = endpoint::web_default(location.scheme(), &host, location.path())
         .map_err(|error| format!("cannot derive a WebSocket endpoint: {error}"))?;
     let mut gateway_override = None;
-    let mut legacy_override = None;
     let mut demo = false;
 
     for (key, value) in location.query_pairs() {
         match key.as_ref() {
             "gateway_url" if !value.trim().is_empty() => {
                 gateway_override = Some(value.into_owned());
-            }
-            "server" if !value.trim().is_empty() => {
-                legacy_override = Some(value.into_owned());
             }
             "demo" => {
                 demo = value.is_empty()
@@ -111,7 +104,7 @@ pub fn from_web_location(href: &str) -> Result<Startup, String> {
         }
     }
 
-    if let Some(value) = gateway_override.or(legacy_override) {
+    if let Some(value) = gateway_override {
         endpoint = endpoint::web_override(&location, &value)
             .map_err(|error| format!("invalid ?gateway_url= endpoint: {error}"))?;
     }
@@ -153,27 +146,6 @@ mod tests {
         );
 
         let action = from_native_args(["--gateway-url=wss://example.com/api/ws"]).unwrap();
-        assert_eq!(
-            action,
-            StartupAction::Run(Startup {
-                endpoint: "wss://example.com/api/ws".to_string(),
-                demo: false,
-            })
-        );
-    }
-
-    #[test]
-    fn accepts_legacy_server_flag() {
-        let action = from_native_args(["--server", "http://127.0.0.1:9000"]).unwrap();
-        assert_eq!(
-            action,
-            StartupAction::Run(Startup {
-                endpoint: "ws://127.0.0.1:9000/api/ws".to_string(),
-                demo: false,
-            })
-        );
-
-        let action = from_native_args(["--server=wss://example.com/api/ws"]).unwrap();
         assert_eq!(
             action,
             StartupAction::Run(Startup {
@@ -229,20 +201,5 @@ mod tests {
     fn query_override_replaces_the_page_directory() {
         let startup = from_web_location("http://host/hodeco/?gateway_url=%2Fother%2F").unwrap();
         assert_eq!(startup.endpoint, "ws://host/other/api/ws");
-    }
-
-    #[test]
-    fn accepts_legacy_server_query_key() {
-        let startup = from_web_location("https://gateway.example/?server=%2Fprefix%2F").unwrap();
-        assert_eq!(startup.endpoint, "wss://gateway.example/prefix/api/ws");
-    }
-
-    #[test]
-    fn canonical_gateway_url_wins_over_legacy_alias() {
-        let startup = from_web_location(
-            "https://gateway.example/?server=%2Flegacy%2F&gateway_url=%2Fcanonical%2F",
-        )
-        .unwrap();
-        assert_eq!(startup.endpoint, "wss://gateway.example/canonical/api/ws");
     }
 }

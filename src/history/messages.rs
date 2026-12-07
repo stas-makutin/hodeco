@@ -171,6 +171,11 @@ impl MessageHistory {
         self.trim.lock().take()
     }
 
+    /// Newest timestamp currently retained on disk.
+    pub fn latest_time(&self) -> Option<DateTime<Utc>> {
+        self.partition.latest_time().and_then(timestamp)
+    }
+
     fn store_total(&self) -> u64 {
         self.partition.rows() + self.pending.lock().len() as u64
     }

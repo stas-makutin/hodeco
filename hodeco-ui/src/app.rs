@@ -5395,10 +5395,6 @@ impl App {
                     Instant::now(),
                 );
             }
-            Notification::MessageDropped(_update) => {
-                // Hot-store eviction no longer removes retained history. The
-                // notification stays defined for protocol compatibility.
-            }
             Notification::MessageTrimmed(update) => {
                 self.messages.retain_from(update.before);
                 self.messages.store_total = update.store_total;

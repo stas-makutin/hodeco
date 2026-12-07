@@ -379,7 +379,7 @@ impl DiscoveryRegistry {
 
     pub async fn shutdown(&self) {
         self.cancel.cancel();
-        let joins: Vec<_> = {
+        let mut joins: Vec<_> = {
             let mut inner = self.inner.lock();
             inner
                 .entries
@@ -387,13 +387,20 @@ impl DiscoveryRegistry {
                 .filter_map(|record| record.join.take())
                 .collect()
         };
-        for mut join in joins {
-            if tokio::time::timeout(DISCOVERY_STOP_TIMEOUT, &mut join)
-                .await
-                .is_err()
-            {
-                crate::logging::warn!("discovery task did not stop in time; aborting it");
+        // Cancellation was sent above, so give all discoveries one shared
+        // shutdown budget instead of waiting for each task in turn.
+        if tokio::time::timeout(
+            DISCOVERY_STOP_TIMEOUT,
+            futures_util::future::join_all(joins.iter_mut()),
+        )
+        .await
+        .is_err()
+        {
+            crate::logging::warn!("discovery tasks did not stop in time; aborting them");
+            for join in &joins {
                 join.abort();
+            }
+            for join in &mut joins {
                 let _ = join.await;
             }
         }

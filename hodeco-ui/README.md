@@ -144,10 +144,9 @@ httpServer:
 
 With `precompressed: true`, `ServeDir`/`ServeFile` inspect `Accept-Encoding`
 and serve the matching sidecar with `Content-Encoding: br` or `gzip`. If no
-sidecar matches, the normal raw file is served. Dynamic gzip remains as a
-fallback for clients that send no supported encoding header. There is no
-separate UI server; `httpServer.static.dir` points directly at the built `dist/`
-directory.
+sidecar matches, the normal raw file is served. Dynamic gzip is used when the
+client accepts gzip but no sidecar was selected. There is no separate UI server;
+`httpServer.static.dir` points directly at the built `dist/` directory.
 
 For local testing:
 
@@ -181,11 +180,9 @@ The page directory follows normal relative-URL resolution, so
 `/hodeco/tasks` also uses `/hodeco/api/ws` while a URL without a trailing slash
 uses its parent directory.
 
-`?server=` and the native `--server` flag remain accepted as legacy aliases;
-new links and scripts should use `--gateway-url` or `?gateway_url=`.
-
-`startup.rs` remains the single place that parses native CLI arguments and web
-query parameters. It does not introduce a UI web server.
+Use `--gateway-url` or `?gateway_url=` for overrides. `startup.rs` remains the
+single place that parses native CLI arguments and web query parameters. It does
+not introduce a UI web server.
 
 ## Layout
 
@@ -195,6 +192,7 @@ query parameters. It does not introduce a UI web server.
 | `src/app/views/` | tab views and modal dialogs |
 | `src/client/` | WebSocket transport, endpoint parsing, connection state machine |
 | `src/demo.rs` | in-process fixture gateway |
+| `src/runtime.rs` | loads external `zwave.json`, `zigbee.json`, and `entities.json` overrides |
 | `src/startup.rs` | native CLI and browser-query startup |
 | `src/model.rs` | pure display helpers and message-buffer logic |
 | `src/theme.rs`, `src/ui/` | theme, widgets, structured parameter editors |
@@ -342,7 +340,7 @@ Deferred:
 cd ..
 cargo test -p hodeco-codec
 cd hodeco-ui
-cargo test --lib
+cargo test --all-targets
 cargo run --example gallery
 ```
 

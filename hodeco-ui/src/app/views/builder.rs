@@ -14,6 +14,7 @@ use hodeco_codec::definitions::{
 };
 use hodeco_codec::entities;
 use hodeco_codec::hex::spaced_hex;
+use hodeco_codec::parsed::FrameOrigin;
 use hodeco_codec::zigbee as zigbee_codec;
 use hodeco_contract::catalog::SERVICE_PARAM_OUTGOING_MAX_TTL;
 use hodeco_contract::domain::{ProtocolInfo, ServiceInfo, ServiceRef};
@@ -445,7 +446,7 @@ fn restore_zwave_frame(dialog: &mut BuilderDialog, payload: &[u8]) -> bool {
     {
         return false;
     }
-    let decoded = hodeco_codec::zwave::decode(payload);
+    let decoded = hodeco_codec::zwave::decode_with_origin(payload, FrameOrigin::Outgoing);
     if decoded.frames.len() != 1
         || decoded.frames[0].checksum_ok != Some(true)
         || decoded.frames[0].range.start != 0
@@ -3727,7 +3728,10 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                 match dialog.build() {
                     Ok(frame) => {
                         let decoded = match dialog.protocol.as_str() {
-                            "zwave" => Some(hodeco_codec::zwave::decode(&frame)),
+                            "zwave" => Some(hodeco_codec::zwave::decode_with_origin(
+                                &frame,
+                                FrameOrigin::Outgoing,
+                            )),
                             "zigbee" => Some(hodeco_codec::zigbee::decode(&frame)),
                             _ => None,
                         };

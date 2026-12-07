@@ -7,7 +7,7 @@ attribution notices of the third-party crates included in the build.
 
 ## Overview
 
-- MIT License (164)
+- MIT License (165)
 - Apache License 2.0 (4)
 - BSD 3-Clause "New" or "Revised" License (1)
 - Mozilla Public License 2.0 (1)
@@ -2758,7 +2758,7 @@ SOFTWARE.
 
 Used by:
 
-- hodeco 0.5.1
+- hodeco 0.5.2
 
 ```
 MIT License
@@ -2789,9 +2789,9 @@ SOFTWARE.
 
 Used by:
 
-- hodeco-codec 0.5.1
-- hodeco-contract 0.5.1
-- hodeco-schedule 0.5.1
+- hodeco-codec 0.5.2
+- hodeco-contract 0.5.2
+- hodeco-schedule 0.5.2
 - chrono-tz 0.10.4 ([source](https://github.com/chronotope/chrono-tz))
 - chrono 0.4.45 ([source](https://github.com/chronotope/chrono))
 - windows-core 0.58.0 ([source](https://github.com/microsoft/windows-rs))
@@ -2804,6 +2804,7 @@ Used by:
 - windows-sys 0.61.2 ([source](https://github.com/microsoft/windows-rs))
 - windows-targets 0.52.6 ([source](https://github.com/microsoft/windows-rs))
 - windows 0.58.0 ([source](https://github.com/microsoft/windows-rs))
+- windows_aarch64_msvc 0.52.6 ([source](https://github.com/microsoft/windows-rs))
 - windows_x86_64_gnu 0.52.6 ([source](https://github.com/microsoft/windows-rs))
 - windows_x86_64_msvc 0.52.6 ([source](https://github.com/microsoft/windows-rs))
 

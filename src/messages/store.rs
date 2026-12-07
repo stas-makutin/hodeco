@@ -7,9 +7,7 @@ use hodeco_contract::api::payloads::MessageTimeRange;
 use hodeco_contract::domain::MessageOrder;
 use hodeco_contract::domain::{Message, MessageDirection, MessageState, PayloadExpr, ServiceKey};
 use parking_lot::RwLock;
-#[cfg(test)]
-use std::collections::HashSet;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 const MESSAGE_ENTRY_OVERHEAD: u64 = 29;
@@ -38,7 +36,7 @@ pub struct MessageFilter {
     pub transports: Vec<String>,
     pub services: Vec<ServiceKey>,
     /// Candidate IDs. Empty means no ID restriction.
-    pub ids: Vec<Uuid>,
+    pub ids: HashSet<Uuid>,
     pub payload: Option<PayloadExpr>,
 }
 
@@ -336,12 +334,20 @@ impl MessageStore {
         }
     }
 
-    /// Returns a consistent snapshot of the live entries.
-    pub fn snapshot(&self) -> Vec<(ServiceKey, Message)> {
-        self.inner
-            .read()
+    /// Returns live entries newer than `after`, preserving order. Listing uses
+    /// this with the newest history timestamp so a query does not clone the
+    /// whole hot store while only the unwritten tail can contribute rows.
+    pub fn snapshot_after(&self, after: Option<DateTime<Utc>>) -> Vec<(ServiceKey, Message)> {
+        let inner = self.inner.read();
+        let start = after.map_or(0, |after| {
+            inner
+                .entries
+                .partition_point(|entry| entry.message.time <= after)
+        });
+        inner
             .entries
             .iter()
+            .skip(start)
             .map(|entry| (entry.key.clone(), entry.message.clone()))
             .collect()
     }
@@ -465,7 +471,7 @@ mod tests {
         let third = store.register(&key, &[3], MessageState::Incoming);
 
         let filter = MessageFilter {
-            ids: vec![third.id, first.id, third.id, Uuid::new_v4()],
+            ids: HashSet::from([third.id, first.id, Uuid::new_v4()]),
             ..Default::default()
         };
         let newest = store.list(None, None, MessageOrder::NewestFirst, 10, &filter);
@@ -546,6 +552,26 @@ mod tests {
         );
         assert_eq!(third.messages[0].id, messages[0].id);
         assert!(third.next.is_none());
+    }
+
+    #[test]
+    fn snapshot_after_keeps_only_the_unwritten_tail() {
+        let store = MessageStore::new(1024 * 1024);
+        let key = key("COM3");
+        let messages: Vec<Message> = (0..4)
+            .map(|value| store.register(&key, &[value], MessageState::Incoming))
+            .collect();
+
+        let all = store.snapshot_after(None);
+        assert_eq!(all.len(), messages.len());
+        let tail = store.snapshot_after(Some(messages[1].time));
+        assert_eq!(
+            tail.iter()
+                .map(|(_, message)| message.id)
+                .collect::<Vec<_>>(),
+            vec![messages[2].id, messages[3].id]
+        );
+        assert!(store.snapshot_after(Some(messages[3].time)).is_empty());
     }
 
     #[test]
@@ -630,7 +656,7 @@ mod tests {
         // overhead again for the incoming message.
         store.register(&first, &payload, MessageState::Incoming);
 
-        let entries = store.snapshot();
+        let entries = store.snapshot_after(None);
         let bytes = store.bytes();
         let mut expected = 0;
         let mut services = HashSet::new();

@@ -41,26 +41,8 @@ pub fn protocol_transport_params(
         });
     }
 
-    let mut definitions = shared::serial_params();
-    match protocol {
-        PROTOCOL_ZWAVE => {
-            definitions.extend(shared::zwave_params());
-        }
-        PROTOCOL_ZIGBEE => {
-            // The HUSBZB-1 ZigBee side runs at 57600 8N1 by default.
-            for definition in &mut definitions {
-                if definition.name == SERIAL_PARAM_BAUD_RATE {
-                    definition.default = Some(serde_json::json!(57_600));
-                }
-                if definition.name == SERIAL_PARAM_FLOW_CONTROL {
-                    definition.default = Some(serde_json::json!("none"));
-                }
-            }
-            definitions.extend(shared::zigbee_params());
-        }
-        _ => unreachable!("supported_transports rejects unknown protocols"),
-    }
-    Ok(definitions)
+    shared::serial_protocol_params(protocol)
+        .ok_or_else(|| ServiceError::UnknownProtocol(protocol.to_string()))
 }
 
 pub fn validate_service(

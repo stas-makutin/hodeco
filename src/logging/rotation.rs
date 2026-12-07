@@ -1,4 +1,5 @@
 use crate::logging::{ServiceLogLevel, ServiceLogger};
+use crate::utils::set_file_mode;
 use chrono::{Local, NaiveDate};
 use hodeco_contract::config::{Archive, LogConfig};
 use hodeco_contract::utils::FileMode;
@@ -469,34 +470,10 @@ fn ensure_directory(path: &Path, mode: FileMode) -> io::Result<()> {
         )),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             std::fs::create_dir_all(path)?;
-            set_directory_mode(path, mode)
+            crate::utils::set_file_mode(path, mode)
         }
         Err(error) => Err(error),
     }
-}
-
-#[cfg(unix)]
-fn set_directory_mode(path: &Path, mode: FileMode) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode.as_u32()))
-}
-
-#[cfg(not(unix))]
-fn set_directory_mode(_path: &Path, _mode: FileMode) -> io::Result<()> {
-    Ok(())
-}
-
-#[cfg(unix)]
-fn set_file_mode(path: &Path, mode: FileMode) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode.as_u32()))
-}
-
-#[cfg(not(unix))]
-fn set_file_mode(_path: &Path, _mode: FileMode) -> io::Result<()> {
-    Ok(())
 }
 
 #[cfg(test)]

@@ -127,9 +127,6 @@ pub(crate) fn encode_run(run: &TaskRun) -> Result<Vec<u8>, HistoryError> {
                 block.strings(&command.args);
                 block.opt_i32(command.exit_code);
                 block.opt_bytes(command.stdout.as_ref().map(Base64Bytes::as_slice));
-                // Retained as an empty legacy field so existing records
-                // keep the same block layout. New runs never capture stderr.
-                block.opt_bytes(None);
                 block.u8(u8::from(command.output_truncated));
                 block.opt_string(action.error.as_deref());
                 blocks.push((ACTION_COMMAND, block.finish()));
@@ -475,7 +472,6 @@ fn decode_action(kind: u16, body: &[u8]) -> Result<RunAction, HistoryError> {
             let args = reader.strings()?;
             let exit_code = reader.opt_i32()?;
             let stdout = reader.opt_bytes()?.map(Base64Bytes::from);
-            let _legacy_stderr = reader.opt_bytes()?;
             let output_truncated = reader.u8()? != 0;
             Ok(RunAction {
                 id,

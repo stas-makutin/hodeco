@@ -97,7 +97,7 @@ schedules:
 | --- | --- |
 | `id` | Immutable ASCII slug, unique in the catalog. |
 | `name` | Display name. |
-| `timezone` | Optional IANA timezone. Falls back to the shared default, then the host timezone. |
+| `timezone` | Optional IANA timezone. Falls back to the shared default, then the host timezone; if the host timezone cannot be detected, UTC is used. |
 | `location` | Optional `[lat, lon]` or `[lat, lon, elevation_m]` for solar events. |
 | `from`, `until` | Start and end of the schedule. `from` is required when you use `every`. `until` is exclusive. |
 | `at` | Fixed times, hourly minute marks, or solar events. |

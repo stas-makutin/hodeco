@@ -2397,7 +2397,7 @@
     {
       "id": 70,
       "name": "ZW_ASSIGN_RETURN_ROUTE",
-      "description": "Assign a return route.",
+      "description": "Assign up to four return routes between two nodes.",
       "fields": [
         {
           "name": "srcNode",
@@ -2414,16 +2414,43 @@
         {
           "name": "callbackId",
           "label": "Callback ID",
-          "kind": "uint8",
-          "format": "hex",
+          "kind": "callbackId",
           "required": true
         }
-      ]
+      ],
+      "responseFields": [
+        {
+          "name": "retVal",
+          "label": "Return value",
+          "kind": "bool",
+          "description": "True when the route assignment was started.",
+          "required": true
+        }
+      ],
+      "callback": {
+        "dataLength": 2,
+        "summary": "ZW_ASSIGN_RETURN_ROUTE callback · status {status}",
+        "fields": [
+          {
+            "name": "callbackId",
+            "label": "Callback ID",
+            "kind": "callbackId",
+            "required": true
+          },
+          {
+            "name": "status",
+            "label": "Status",
+            "kind": "uint8",
+            "format": "hex",
+            "required": true
+          }
+        ]
+      }
     },
     {
       "id": 71,
       "name": "ZW_DELETE_RETURN_ROUTE",
-      "description": "Delete a return route.",
+      "description": "Delete the return routes assigned to a node.",
       "fields": [
         {
           "name": "nodeId",
@@ -2434,11 +2461,38 @@
         {
           "name": "callbackId",
           "label": "Callback ID",
-          "kind": "uint8",
-          "format": "hex",
+          "kind": "callbackId",
           "required": true
         }
-      ]
+      ],
+      "responseFields": [
+        {
+          "name": "retVal",
+          "label": "Return value",
+          "kind": "bool",
+          "description": "True when the delete operation was started.",
+          "required": true
+        }
+      ],
+      "callback": {
+        "dataLength": 2,
+        "summary": "ZW_DELETE_RETURN_ROUTE callback · status {status}",
+        "fields": [
+          {
+            "name": "callbackId",
+            "label": "Callback ID",
+            "kind": "callbackId",
+            "required": true
+          },
+          {
+            "name": "status",
+            "label": "Status",
+            "kind": "uint8",
+            "format": "hex",
+            "required": true
+          }
+        ]
+      }
     },
     {
       "id": 72,
@@ -2458,7 +2512,63 @@
           "format": "hex",
           "required": true
         }
-      ]
+      ],
+      "responseFields": [
+        {
+          "name": "retVal",
+          "label": "Return value",
+          "kind": "enum",
+          "description": "1 means the update was started and a callback will follow.",
+          "required": true,
+          "values": [
+            {
+              "value": 0,
+              "name": "Not started"
+            },
+            {
+              "value": 1,
+              "name": "Started"
+            }
+          ],
+          "rawSuffix": true
+        }
+      ],
+      "responseSummary": "ZW_REQUEST_NODE_NEIGHBOR_UPDATE · {retVal}",
+      "callback": {
+        "dataLength": 2,
+        "summary": "ZW_REQUEST_NODE_NEIGHBOR_UPDATE callback · {status}",
+        "fields": [
+          {
+            "name": "callbackId",
+            "label": "Callback ID",
+            "kind": "callbackId",
+            "description": "Identifier of the original request.",
+            "required": true
+          },
+          {
+            "name": "status",
+            "label": "Status",
+            "kind": "enum",
+            "rawSuffix": true,
+            "description": "Neighbor update progress.",
+            "required": true,
+            "values": [
+              {
+                "value": 33,
+                "name": "Started"
+              },
+              {
+                "value": 34,
+                "name": "Done"
+              },
+              {
+                "value": 35,
+                "name": "Failed"
+              }
+            ]
+          }
+        ]
+      }
     },
     {
       "id": 73,
@@ -2773,7 +2883,7 @@
     {
       "id": 79,
       "name": "ZW_ASSIGN_PRIORITY_RETURN_ROUTE",
-      "description": "Assign a priority return route.",
+      "description": "Assign a priority return route between two nodes.",
       "fields": [
         {
           "name": "srcNode",
@@ -2791,15 +2901,30 @@
           "name": "repeaters",
           "label": "Repeaters",
           "kind": "hex",
-          "required": false,
+          "description": "Four repeater node IDs; use 00 for unused hops.",
+          "required": true,
           "length": 4
         },
         {
           "name": "routeSpeed",
           "label": "Route speed",
-          "kind": "uint8",
-          "required": false,
-          "format": "hex"
+          "kind": "enum",
+          "required": true,
+          "values": [
+            {
+              "value": 1,
+              "name": "9.6 kbps"
+            },
+            {
+              "value": 2,
+              "name": "40 kbps"
+            },
+            {
+              "value": 3,
+              "name": "100 kbps"
+            }
+          ],
+          "rawSuffix": true
         },
         {
           "name": "callbackId",
@@ -2807,7 +2932,35 @@
           "kind": "callbackId",
           "required": true
         }
-      ]
+      ],
+      "responseFields": [
+        {
+          "name": "retVal",
+          "label": "Return value",
+          "kind": "bool",
+          "description": "True when the route assignment was started.",
+          "required": true
+        }
+      ],
+      "callback": {
+        "dataLength": 2,
+        "summary": "ZW_ASSIGN_PRIORITY_RETURN_ROUTE callback · status {status}",
+        "fields": [
+          {
+            "name": "callbackId",
+            "label": "Callback ID",
+            "kind": "callbackId",
+            "required": true
+          },
+          {
+            "name": "status",
+            "label": "Status",
+            "kind": "uint8",
+            "format": "hex",
+            "required": true
+          }
+        ]
+      }
     },
     {
       "id": 80,
@@ -2839,7 +2992,11 @@
                 },
                 {
                   "value": 3,
-                  "name": "Return route"
+                  "name": "NW exclusion"
+                },
+                {
+                  "value": 4,
+                  "name": "Smart Start"
                 }
               ],
               "rawSuffix": true,
@@ -2854,13 +3011,29 @@
               "required": true
             }
           ]
+        },
+        {
+          "name": "callbackId",
+          "label": "Callback ID",
+          "kind": "callbackId",
+          "description": "Identifier returned in the learn-mode callback.",
+          "required": true
+        }
+      ],
+      "responseFields": [
+        {
+          "name": "retVal",
+          "label": "Return value",
+          "kind": "bool",
+          "description": "True when learn mode was started.",
+          "required": true
         }
       ]
     },
     {
       "id": 81,
       "name": "ZW_ASSIGN_SUC_RETURN_ROUTE",
-      "description": "Assign the SUC return route.",
+      "description": "Assign up to four return routes from a node to the current SUC/SIS. The SUC is the implicit destination; use ZW_ASSIGN_RETURN_ROUTE to specify another destination node.",
       "fields": [
         {
           "name": "srcNode",
@@ -2869,24 +3042,45 @@
           "required": true
         },
         {
-          "name": "dstNode",
-          "label": "Destination node",
-          "kind": "node",
-          "required": true
-        },
-        {
           "name": "callbackId",
           "label": "Callback ID",
-          "kind": "uint8",
-          "format": "hex",
+          "kind": "callbackId",
           "required": true
         }
-      ]
+      ],
+      "responseFields": [
+        {
+          "name": "retVal",
+          "label": "Return value",
+          "kind": "bool",
+          "description": "True when the route assignment was started.",
+          "required": true
+        }
+      ],
+      "callback": {
+        "dataLength": 2,
+        "summary": "ZW_ASSIGN_SUC_RETURN_ROUTE callback · status {status}",
+        "fields": [
+          {
+            "name": "callbackId",
+            "label": "Callback ID",
+            "kind": "callbackId",
+            "required": true
+          },
+          {
+            "name": "status",
+            "label": "Status",
+            "kind": "uint8",
+            "format": "hex",
+            "required": true
+          }
+        ]
+      }
     },
     {
       "id": 82,
       "name": "ZW_ENABLE_SUC",
-      "description": "Enable or disable the SUC.",
+      "description": "Enable or disable SUC/SIS assignment on this controller.",
       "fields": [
         {
           "name": "enable",
@@ -2895,11 +3089,30 @@
           "required": true
         },
         {
-          "name": "callbackId",
-          "label": "Callback ID",
-          "kind": "uint8",
-          "format": "hex",
-          "required": false
+          "name": "capabilities",
+          "label": "Capabilities",
+          "kind": "enum",
+          "required": true,
+          "values": [
+            {
+              "value": 0,
+              "name": "Basic SUC"
+            },
+            {
+              "value": 1,
+              "name": "Node ID server (SIS)"
+            }
+          ],
+          "rawSuffix": true
+        }
+      ],
+      "responseFields": [
+        {
+          "name": "retVal",
+          "label": "Return value",
+          "kind": "bool",
+          "description": "True when the SUC state was applied.",
+          "required": true
         }
       ]
     },
@@ -2911,16 +3124,65 @@
         {
           "name": "callbackId",
           "label": "Callback ID",
-          "kind": "uint8",
-          "format": "hex",
+          "kind": "callbackId",
           "required": true
         }
-      ]
+      ],
+      "responseFields": [
+        {
+          "name": "retVal",
+          "label": "Return value",
+          "kind": "bool",
+          "description": "True when the network update request was started.",
+          "required": true
+        }
+      ],
+      "callback": {
+        "dataLength": 2,
+        "summary": "ZW_REQUEST_NETWORK_UPDATE callback · {status}",
+        "fields": [
+          {
+            "name": "callbackId",
+            "label": "Callback ID",
+            "kind": "callbackId",
+            "required": true
+          },
+          {
+            "name": "status",
+            "label": "Status",
+            "kind": "enum",
+            "rawSuffix": true,
+            "required": true,
+            "values": [
+              {
+                "value": 0,
+                "name": "Done"
+              },
+              {
+                "value": 1,
+                "name": "Aborted"
+              },
+              {
+                "value": 2,
+                "name": "Waiting"
+              },
+              {
+                "value": 3,
+                "name": "Disabled"
+              },
+              {
+                "value": 4,
+                "name": "Overflow"
+              }
+            ]
+          }
+        ]
+      }
     },
     {
       "id": 84,
       "name": "ZW_SET_SUC_NODE_ID",
-      "description": "Set the SUC node ID.",
+      "description": "Configure a static controller as the SUC/SIS node.",
       "fields": [
         {
           "name": "sucNodeId",
@@ -2935,26 +3197,111 @@
           "required": true
         },
         {
+          "name": "txOption",
+          "label": "Low power",
+          "kind": "bool",
+          "description": "Use low transmission power for the SUC configuration.",
+          "required": true
+        },
+        {
+          "name": "capabilities",
+          "label": "Capabilities",
+          "kind": "enum",
+          "required": true,
+          "values": [
+            {
+              "value": 0,
+              "name": "Basic SUC"
+            },
+            {
+              "value": 1,
+              "name": "Node ID server (SIS)"
+            }
+          ],
+          "rawSuffix": true
+        },
+        {
           "name": "callbackId",
           "label": "Callback ID",
-          "kind": "uint8",
-          "format": "hex",
+          "kind": "callbackId",
           "required": true
         }
-      ]
+      ],
+      "responseFields": [
+        {
+          "name": "retVal",
+          "label": "Return value",
+          "kind": "bool",
+          "description": "True when the SUC configuration was started.",
+          "required": true
+        }
+      ],
+      "callback": {
+        "dataLength": 2,
+        "summary": "ZW_SET_SUC_NODE_ID callback · status {status}",
+        "fields": [
+          {
+            "name": "callbackId",
+            "label": "Callback ID",
+            "kind": "callbackId",
+            "required": true
+          },
+          {
+            "name": "status",
+            "label": "Status",
+            "kind": "uint8",
+            "format": "hex",
+            "required": true
+          }
+        ]
+      }
     },
     {
       "id": 85,
       "name": "ZW_DELETE_SUC_RETURN_ROUTE",
-      "description": "Delete the SUC return route.",
+      "description": "Delete the return routes from a node to the current SUC/SIS.",
       "fields": [
         {
           "name": "nodeId",
           "label": "Node",
           "kind": "node",
           "required": true
+        },
+        {
+          "name": "callbackId",
+          "label": "Callback ID",
+          "kind": "callbackId",
+          "required": true
         }
-      ]
+      ],
+      "responseFields": [
+        {
+          "name": "retVal",
+          "label": "Return value",
+          "kind": "bool",
+          "description": "True when the delete operation was started.",
+          "required": true
+        }
+      ],
+      "callback": {
+        "dataLength": 2,
+        "summary": "ZW_DELETE_SUC_RETURN_ROUTE callback · status {status}",
+        "fields": [
+          {
+            "name": "callbackId",
+            "label": "Callback ID",
+            "kind": "callbackId",
+            "required": true
+          },
+          {
+            "name": "status",
+            "label": "Status",
+            "kind": "uint8",
+            "format": "hex",
+            "required": true
+          }
+        ]
+      }
     },
     {
       "id": 86,
@@ -2974,7 +3321,7 @@
     {
       "id": 87,
       "name": "ZW_SEND_SUC_ID",
-      "description": "Send data to the SUC.",
+      "description": "Send the current SUC node ID to a node.",
       "fields": [
         {
           "name": "nodeId",
@@ -2983,18 +3330,76 @@
           "required": true
         },
         {
+          "name": "txOptions",
+          "label": "TX options",
+          "kind": "txOptions",
+          "format": "txOptions",
+          "default": "1",
+          "description": "Transmit option bits.",
+          "required": true,
+          "values": [
+            {
+              "value": 1,
+              "name": "ACK"
+            },
+            {
+              "value": 2,
+              "name": "LOW_POWER"
+            },
+            {
+              "value": 4,
+              "name": "AUTO_ROUTE"
+            },
+            {
+              "value": 16,
+              "name": "NO_ROUTE"
+            },
+            {
+              "value": 32,
+              "name": "EXPLORE"
+            }
+          ]
+        },
+        {
           "name": "callbackId",
           "label": "Callback ID",
-          "kind": "uint8",
-          "format": "hex",
+          "kind": "callbackId",
           "required": true
         }
-      ]
+      ],
+      "responseFields": [
+        {
+          "name": "retVal",
+          "label": "Return value",
+          "kind": "bool",
+          "description": "True when the send operation was started.",
+          "required": true
+        }
+      ],
+      "callback": {
+        "dataLength": 2,
+        "summary": "ZW_SEND_SUC_ID callback · status {status}",
+        "fields": [
+          {
+            "name": "callbackId",
+            "label": "Callback ID",
+            "kind": "callbackId",
+            "required": true
+          },
+          {
+            "name": "status",
+            "label": "Status",
+            "kind": "uint8",
+            "format": "hex",
+            "required": true
+          }
+        ]
+      }
     },
     {
       "id": 88,
       "name": "ZW_ASSIGN_PRIORITY_SUC_RETURN_ROUTE",
-      "description": "Assign a priority SUC return route.",
+      "description": "Assign a priority return route from a node to the current SUC/SIS.",
       "fields": [
         {
           "name": "srcNode",
@@ -3003,10 +3408,33 @@
           "required": true
         },
         {
-          "name": "dstNode",
-          "label": "Destination node",
-          "kind": "node",
-          "required": true
+          "name": "repeaters",
+          "label": "Repeaters",
+          "kind": "hex",
+          "description": "Four repeater node IDs; use 00 for unused hops.",
+          "required": true,
+          "length": 4
+        },
+        {
+          "name": "routeSpeed",
+          "label": "Route speed",
+          "kind": "enum",
+          "required": true,
+          "values": [
+            {
+              "value": 1,
+              "name": "9.6 kbps"
+            },
+            {
+              "value": 2,
+              "name": "40 kbps"
+            },
+            {
+              "value": 3,
+              "name": "100 kbps"
+            }
+          ],
+          "rawSuffix": true
         },
         {
           "name": "callbackId",
@@ -3014,7 +3442,35 @@
           "kind": "callbackId",
           "required": true
         }
-      ]
+      ],
+      "responseFields": [
+        {
+          "name": "retVal",
+          "label": "Return value",
+          "kind": "bool",
+          "description": "True when the route assignment was started.",
+          "required": true
+        }
+      ],
+      "callback": {
+        "dataLength": 2,
+        "summary": "ZW_ASSIGN_PRIORITY_SUC_RETURN_ROUTE callback · status {status}",
+        "fields": [
+          {
+            "name": "callbackId",
+            "label": "Callback ID",
+            "kind": "callbackId",
+            "required": true
+          },
+          {
+            "name": "status",
+            "label": "Status",
+            "kind": "uint8",
+            "format": "hex",
+            "required": true
+          }
+        ]
+      }
     },
     {
       "id": 89,
@@ -12092,6 +12548,13 @@
               "kind": "hex",
               "length": 16,
               "required": true
+            },
+            {
+              "name": "endpoint",
+              "label": "Endpoint",
+              "kind": "uint8",
+              "required": true,
+              "description": "Z/IP bit address flag (bit 7) and endpoint identifier (bits 6..0)."
             }
           ]
         },
@@ -12141,6 +12604,13 @@
               "kind": "hex",
               "length": 16,
               "required": true
+            },
+            {
+              "name": "endpoint",
+              "label": "Endpoint",
+              "kind": "uint8",
+              "required": true,
+              "description": "Z/IP bit address flag (bit 7) and endpoint identifier (bits 6..0)."
             }
           ]
         },
@@ -12160,6 +12630,13 @@
               "kind": "hex",
               "length": 16,
               "required": true
+            },
+            {
+              "name": "endpoint",
+              "label": "Endpoint",
+              "kind": "uint8",
+              "required": true,
+              "description": "Z/IP bit address flag (bit 7) and endpoint identifier (bits 6..0)."
             }
           ]
         }
@@ -17903,11 +18380,25 @@
               "required": true
             },
             {
+              "name": "maxNodes",
+              "label": "Max nodes",
+              "kind": "uint8",
+              "required": true,
+              "description": "Maximum number of destinations supported by this association group."
+            },
+            {
+              "name": "reportsToFollow",
+              "label": "Reports to follow",
+              "kind": "uint8",
+              "required": true
+            },
+            {
               "name": "nodeIds",
               "label": "Nodes",
               "kind": "nodeList",
               "remaining": true,
-              "required": true
+              "required": false,
+              "description": "Node IDs currently associated with the group. May be empty."
             }
           ]
         },
@@ -17926,7 +18417,8 @@
               "label": "Nodes",
               "kind": "nodeList",
               "remaining": true,
-              "required": true
+              "required": false,
+              "description": "Node IDs to remove. An empty list removes all node IDs from the group, or from all groups when Group is 0."
             }
           ]
         },
@@ -18811,7 +19303,7 @@
               "name": "members",
               "label": "Members",
               "kind": "hex",
-              "description": "Repeated node IDs and endpoint/node-ID pairs followed by the 0x00 mark; entered as raw bytes because the count is variable.",
+              "description": "Node IDs followed by the 0x00 marker and endpoint/node-ID pairs when present; entered as raw bytes because the list is variable.",
               "remaining": true,
               "required": true
             }
@@ -18819,7 +19311,17 @@
         },
         {
           "id": 2,
-          "name": "Get"
+          "name": "Get",
+          "fields": [
+            {
+              "name": "groupId",
+              "label": "Group",
+              "kind": "uint8",
+              "min": 1,
+              "max": 255,
+              "required": true
+            }
+          ]
         },
         {
           "id": 3,
@@ -18834,12 +19336,25 @@
               "required": true
             },
             {
+              "name": "maxNodes",
+              "label": "Max nodes",
+              "kind": "uint8",
+              "required": true,
+              "description": "Maximum number of destinations supported by this association group."
+            },
+            {
+              "name": "reportsToFollow",
+              "label": "Reports to follow",
+              "kind": "uint8",
+              "required": true
+            },
+            {
               "name": "members",
               "label": "Members",
               "kind": "hex",
-              "description": "Repeated node IDs and endpoint/node-ID pairs followed by the 0x00 mark; entered as raw bytes because the count is variable.",
+              "description": "Node IDs followed by the 0x00 marker and endpoint/node-ID pairs when present; entered as raw bytes because the list is variable.",
               "remaining": true,
-              "required": true
+              "required": false
             }
           ]
         },
@@ -18859,9 +19374,9 @@
               "name": "members",
               "label": "Members",
               "kind": "hex",
-              "description": "Repeated node IDs and endpoint/node-ID pairs followed by the 0x00 mark; entered as raw bytes because the count is variable.",
+              "description": "Node IDs followed by the 0x00 marker and endpoint/node-ID pairs when present; an empty list removes all members from the group. Entered as raw bytes because the list is variable.",
               "remaining": true,
-              "required": true
+              "required": false
             }
           ]
         },
