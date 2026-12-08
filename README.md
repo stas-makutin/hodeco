@@ -59,9 +59,10 @@ EZSP/ZCL frames. The message builder can also compose outgoing frames with typed
 fields, packed bit groups, integer widths, TX options, and a per-send TTL.
 
 **It collects device state in the background.** Named collectors poll Z-Wave
-targets at a controlled pace, keep a fast in-memory latest value, and optionally
-persist the raw records. Successful outgoing Set commands can update the value
-as `optimistic` until a report replaces it.
+targets at a controlled pace, keep a fast in-memory latest value, and keep
+per-state records by default (10,000 rows / 10 MiB; `maxRows: 0` disables).
+Successful outgoing commands matched by a probe's `updates` rules can update the
+value as `optimistic` until a report replaces it.
 
 **It streams events.** The UI and your own clients can subscribe over a
 WebSocket to messages, discovery, service state, task runs, and state records. A
@@ -164,9 +165,10 @@ cd hodeco-ui
 ./scripts/build-web.sh
 ```
 
-The output is `hodeco-ui/dist`: raw assets, Brotli sidecars, and gzip sidecars.
-Point `httpServer.static.dir` at that directory. Precompressed serving is on by
-default; clients that do not accept Brotli or gzip still receive the raw files.
+The output is `hodeco-ui/dist`: raw assets and gzip sidecars, plus Brotli
+sidecars when a Brotli tool is available. Point `httpServer.static.dir` at that
+directory. Precompressed serving is on by default; clients that do not accept
+Brotli or gzip still receive the raw files.
 
 **Next:** [Getting Started](wiki/Getting-Started.md) walks through finding your
 serial port, adding the first controller, and checking that frames arrive.
@@ -272,7 +274,7 @@ The method surface is grouped by job:
 | Metadata | `protocols.*`, `transports.list` |
 | Discovery | `discovery.start`, `discovery.get`, `discovery.cancel` |
 | Services | `services.list`, `services.add`, `services.remove`, `services.alias`, `services.status`, `services.params`, `services.send` |
-| Messages | `messages.list`, `messages.get` |
+| Messages | `messages.list`, `messages.get`, `messages.find` |
 | States | `states.list`, `states.get`, `states.latest`, `states.log`, `states.poll`, `states.add`, `states.update`, `states.remove`, `states.purgeLog` |
 | Automation | `tasks.*`, `schedules.*`, `commands.*` |
 | Events | `events.subscribe`, `events.unsubscribe` |
@@ -281,9 +283,11 @@ The method surface is grouped by job:
 process. It reloads configuration and catalogs and resets `server.info.startedAt`;
 the process ID does not change.
 
-`messages.list` is the workhorse: timestamp-bounded paging, metadata and ID
-filters, and protocol-neutral masked `PayloadExpr` trees evaluated by the
-gateway, not the browser.
+`messages.list` is the workhorse: a filtered, time-bounded window selected by
+`order`, `offset`, and `limit`, with metadata and ID filters and
+protocol-neutral masked `PayloadExpr` trees evaluated by the gateway, not the
+browser. The result reports the matching `total` and the page's `position`;
+`messages.find` locates a single matching row for search.
 
 On the WebSocket, no events are delivered until the client subscribes:
 
@@ -347,6 +351,7 @@ states:
         service: { alias: ZW }
         addresses: ["5", "6"]
         interval: 15 s
+        deprioritizeOnUpdate: true
         probes:
           - id: switch
             request: { type: zwave, commandClass: 0x25, command: 0x02 }
@@ -354,13 +359,15 @@ states:
               - { type: zwave, commandClass: 0x25, command: 0x03 }
 ```
 
-The gateway polls one node slot per service at a time, stores raw responses in a
-per-state log, and exposes the newest value through `states.latest`. Applications with a
-short response deadline read `states.latest` once and parse the raw payload
-locally. Successful outgoing Set commands can also update the cache as
-`optimistic` values.
+The gateway polls one node at a time per service, using a per-target round-robin
+queue, stores raw records (polled responses and matched outgoing frames) in a
+per-state log, and exposes the newest value through `states.latest`. A target
+with N polling nodes refreshes each node about every N × its interval.
+Applications with a short response deadline read `states.latest` once and parse
+the raw payload locally. Successful outgoing commands matched by a probe's
+`updates` rules can also update the cache as `optimistic` values.
 
-State collectors are Z-Wave-only in 0.5.2. Secure Z-Wave devices such as locks
+State collectors are Z-Wave-only in 0.5.3. Secure Z-Wave devices such as locks
 and garage openers are not supported yet. See [States](wiki/States.md) for the
 full definition format, API, and limitations.
 
@@ -419,9 +426,9 @@ The `.deb` and `.rpm` packages install the systemd unit and manage the account
 and permissions:
 
 ```sh
-sudo apt install ./hodeco_0.5.2_amd64.deb
+sudo apt install ./hodeco_0.5.3_amd64.deb
 # or
-sudo dnf install ./hodeco-0.5.2-1.x86_64.rpm
+sudo dnf install ./hodeco-0.5.3-1.x86_64.rpm
 ```
 
 Installation creates the `hodeco` system user and group, adds the account to
@@ -512,8 +519,9 @@ cargo test --test real_zigbee -- --ignored --nocapture
 ```
 
 Tagged releases are built by GitHub Actions; ordinary branch and pull-request
-pushes do not run CI. See [`RELEASING.md`](RELEASING.md) for the release
-checklist, target matrix, and artifact layout.
+pushes do not run the build/test workflow. The wiki sync workflow still runs for
+wiki changes on `master` or `main`. See [`RELEASING.md`](RELEASING.md) for the
+release checklist, target matrix, and artifact layout.
 
 ## Releases
 

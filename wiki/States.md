@@ -27,6 +27,7 @@ states:
         service: { alias: ZW }
         addresses: ["5", "6", "7"]
         interval: 15 s
+        deprioritizeOnUpdate: true
         probes:
           - id: switch
             name: Switch state
@@ -54,9 +55,17 @@ Fields:
 
 - `targets[].addresses`: protocol-native addresses. Z-Wave uses decimal node IDs
   `1..232`.
-- `targets[].interval`: polling interval. Required when a probe has a request.
-- `probes[].request`: optional Get. Omit it for a listen-only probe.
-- `probes[].responses`: reports to collect.
+- `targets[].interval`: minimum spacing between node poll attempts in this
+  target. A target with N polling nodes refreshes each node about every
+  N × interval. Required when a probe has a request.
+- `targets[].deprioritizeOnUpdate`: when true, a matching optimistic update is
+  treated like an expected response: it moves the node to the end of the
+  target's poll queue and finishes its active poll. Default false.
+- `probes[].request`: optional Get. Omit it for a listen-only probe. A target
+  with no request probes is never polled.
+- `probes[].responses`: expected reports. Any matching entry can answer a poll,
+  and the same list is used for listen-only reports. At least one response is
+  required when a request is present, so every poll can complete or time out.
 - `probes[].updates`: outgoing commands that update the state as `optimistic`
   once they reach the successful `Outgoing` message state.
 - `endpoint`: optional Z-Wave Multi Channel destination/source endpoint.
@@ -86,15 +95,31 @@ in the API. `mask` applies to those command-data bytes.
 The mask only affects matching. The recorded optimistic value is still the full
 outgoing message payload.
 
-The scheduler polls one node slot per service at a time. `stateEngine` in
-`config.yaml` controls pacing:
+The scheduler polls one node attempt per service at a time. Each target keeps an
+ordered queue of its polling nodes, initially in `addresses` order. One node is
+polled per target interval. When a node's turn starts it moves to the end of the
+queue, regardless of response, timeout, or send failure. An expected report
+moves its node to the end early. An optimistic update does the same when
+`deprioritizeOnUpdate` is enabled, because it is treated as an expected
+response. If an attempt runs longer than the interval, the next node runs late;
+requests never overlap or get skipped.
+
+Multiple request probes on one node are sent in sequence with a short internal
+gap. The gap is not configurable. The collector then waits for any expected
+response up to `responseTimeout`. A target with N polling nodes refreshes each
+node roughly every N × interval.
+
+`stateEngine` in `config.yaml` controls the service floor and response wait:
 
 ```yaml
 stateEngine:
   minPollInterval: 3 s
-  requestGap: 250 ms
   responseTimeout: 5 s
 ```
+
+`minPollInterval` is the minimum spacing between node poll attempts on one
+service, across all targets. `responseTimeout` is how long a node attempt waits
+for an expected response.
 
 ## UI
 
@@ -115,8 +140,9 @@ The **States** tab has three sub-tabs:
   table. Selecting a row opens a resizable context pane with the same Summary,
   Hex, Parsed, and JSON views as Messages.
 - **Log** — a keyboard-selectable table of saved records with searchable
-  state/source filters, older-page loading, the same context pane, and a
-  confirmed **Purge log** action for the selected state.
+  state/source filters, offset-window loading around the visible row in both
+  directions, the same context pane, and a confirmed **Purge log** action for the
+  selected state.
 
 ## API
 
@@ -136,20 +162,23 @@ states.purgeLog
 one entry per runtime point, and never reads the log files. It accepts the same
 `stateIds`, `targetIds`, `probeIds`, `devices`, and `sources` filters. Each entry
 has the latest raw `record`, `ageSeconds`, `intervalSeconds`, `nextPoll`, and
-`lastError`; the record carries its own `source`.
+`lastError`; the record carries its own `source`. `intervalSeconds` is the
+effective per-node interval for polling points (target interval × polling node
+count), and `nextPoll` is an estimate from the node's queue position.
 
 `source` is one of:
 
-- `polled` — a response to a scheduled or manual Get;
-- `unsolicited` — a report received without an outstanding Get;
+- `polled` — a response to a request probe sent in the current node attempt;
+- `unsolicited` — a listen-only report, or a report received outside the active
+  node attempt;
 - `optimistic` — a successful outgoing command matched by `probes[].updates`.
 
 Optimistic values are assumptions. A later report replaces them.
 
 `states.log` supports `stateIds`, `targetIds`, `probeIds`, `devices`, `sources`,
-`from`, `until`, `order`, `limit`, and a raw `payload` expression. It uses the
-same paging bounds as `messages.list` and returns `storeTotals` with the retained
-rows and bytes per state.
+`from`, `until`, `order`, `offset`, `limit`, and a raw `payload` expression. It
+returns `records`, the matching `total`, and `storeTotals` with the retained rows
+and bytes per state. There is no `next` cursor; `offset` selects the window.
 
 State records are raw frames. Applications parse the payload locally. The UI
 can render a decoded summary for display without changing the stored bytes.
@@ -163,7 +192,7 @@ Topic: `states`.
 
 ## Limitations
 
-- Z-Wave only in 0.5.2. ZigBee state targets are rejected.
+- Z-Wave only in 0.5.3. ZigBee state targets are rejected.
 - No Z-Wave S0/S2 security, secure inclusion, or decryption.
 - No CRC16 or Security/S2 encapsulation matching.
 - No Z-Wave Long Range.

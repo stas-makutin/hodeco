@@ -9,7 +9,8 @@ use hodeco_contract::api::notifications::Notification;
 use serde_json::Value;
 
 pub use gateway::{
-    Gateway, GatewayEvent, MessagePageKind, Phase, RequestTag, RunPageKind, backoff,
+    Gateway, GatewayEvent, MessagePageKind, Phase, RequestTag, RunPageKind, StateLogPageKind,
+    TaskHistoryPageKind, backoff,
 };
 pub use transport::{LiveTransport, Transport, TransportEvent, Wake};
 

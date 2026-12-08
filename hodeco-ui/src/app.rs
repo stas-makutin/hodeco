@@ -7,7 +7,10 @@
 mod views;
 
 use crate::client::endpoint;
-use crate::client::{Gateway, GatewayEvent, MessagePageKind, Phase, RequestTag, RunPageKind, Wake};
+use crate::client::{
+    Gateway, GatewayEvent, MessagePageKind, Phase, RequestTag, RunPageKind, StateLogPageKind,
+    TaskHistoryPageKind, Wake,
+};
 use crate::model::{
     self, EXPECTED_PROTOCOL_VERSION, MESSAGE_NOTIFICATION_BATCH, MESSAGE_PAGE_LIMIT, MESSAGE_STATES,
 };
@@ -25,7 +28,7 @@ use hodeco_codec::zigbee;
 use hodeco_contract::api::notifications::Notification;
 use hodeco_contract::api::payloads::{
     CommandsAddResult, CommandsListResult, CommandsUpdateResult, ConfigUpdateResult,
-    DiscoveryGetResult, DiscoveryStartResult, MessageTimeRange, MessagesGetResult,
+    DiscoveryGetResult, DiscoveryStartResult, MessagesFindResult, MessagesGetResult,
     MessagesListResult, ProtocolParamsResult, ProtocolsListResult, SchedulesAddResult,
     SchedulesListResult, SchedulesPreviewResult, SchedulesSetDefaultsResult,
     SchedulesSolarPreviewResult, SchedulesUpdateResult, ServerInfoResult, ServicesAddResult,
@@ -1306,20 +1309,14 @@ pub struct MessageNotice {
 
 #[derive(Debug, Clone)]
 pub struct MessagesUi {
-    /// Bounded local list in oldest-first display order.
+    /// Loaded window in oldest-first display order.
     pub messages: Vec<Message>,
+    /// Matching rows after filters and timestamp bounds.
+    pub total: u64,
     pub store_total: u64,
     pub loading: bool,
-    pub loading_older: bool,
-    pub loading_newer: bool,
     pub locating: Option<Uuid>,
     pub notice: Option<MessageNotice>,
-    /// Bound pair returned by the last newest-first page. `None` means there
-    /// are no older matching messages.
-    pub older_next: Option<MessageTimeRange>,
-    /// Bound pair returned by the last oldest-first page. `None` means there
-    /// are no newer matching messages.
-    pub newer_next: Option<MessageTimeRange>,
     pub selected: Option<Uuid>,
     pub selected_message: Option<Message>,
     pub view: MessageView,
@@ -1345,10 +1342,15 @@ pub struct MessagesUi {
     pub scroll_to_bottom: bool,
     pub scroll_to_top: bool,
     pub scroll_to_selected: bool,
-    /// Row to keep at the top after prepending an older page.
-    pub scroll_anchor: Option<Uuid>,
+    /// Body height of the message table in the last frame. Used to keep the
+    /// selected row visible when a detail pane or window resize shrinks it.
+    pub list_height: f32,
     /// First row rendered in the last frame.
     pub visible_start: u64,
+    /// Absolute oldest-first index of the first loaded row when the list is
+    /// virtualized over the full unfiltered store.
+    pub window_offset: u64,
+    pub window_loading: bool,
     /// The list is the keyboard navigation target. This is intentionally
     /// logical rather than egui's widget focus: context-panel controls may own
     /// widget focus while the arrow keys still drive the message list.
@@ -1360,14 +1362,11 @@ impl Default for MessagesUi {
     fn default() -> Self {
         Self {
             messages: Vec::new(),
+            total: 0,
             store_total: 0,
             loading: true,
-            loading_older: false,
-            loading_newer: false,
             locating: None,
             notice: None,
-            older_next: None,
-            newer_next: None,
             selected: None,
             selected_message: None,
             view: MessageView::Summary,
@@ -1393,8 +1392,10 @@ impl Default for MessagesUi {
             scroll_to_bottom: false,
             scroll_to_top: false,
             scroll_to_selected: false,
-            scroll_anchor: None,
+            list_height: 0.0,
             visible_start: 0,
+            window_offset: 0,
+            window_loading: false,
             list_keyboard: false,
             at_bottom: true,
         }
@@ -1406,10 +1407,6 @@ impl MessagesUi {
         self.selected_message.as_ref()
     }
 
-    pub fn message_at(&self, index: usize) -> Option<&Message> {
-        self.messages.get(index)
-    }
-
     pub fn message_by_id(&self, id: Uuid) -> Option<&Message> {
         self.messages.iter().find(|message| message.id == id)
     }
@@ -1417,6 +1414,32 @@ impl MessagesUi {
     pub fn selected_row(&self) -> Option<usize> {
         self.selected
             .and_then(|id| self.messages.iter().position(|message| message.id == id))
+            .map(|local| self.window_offset as usize + local)
+    }
+
+    pub fn message_at_global(&self, index: usize) -> Option<&Message> {
+        let local = index.checked_sub(self.window_offset as usize)?;
+        self.messages.get(local)
+    }
+
+    pub fn replace_window(
+        &mut self,
+        offset: u64,
+        messages: Vec<Message>,
+        total: u64,
+        store_total: u64,
+    ) {
+        self.messages = sorted_unique(messages);
+        self.window_offset = offset;
+        self.total = total;
+        self.store_total = store_total;
+        self.loading = false;
+        self.window_loading = false;
+        if let Some(selected) = self.selected
+            && let Some(message) = self.message_by_id(selected)
+        {
+            self.selected_message = Some(message.clone());
+        }
     }
 
     pub fn clear_selection(&mut self) {
@@ -1459,74 +1482,6 @@ impl MessagesUi {
         };
     }
 
-    pub fn replace_page(
-        &mut self,
-        messages: Vec<Message>,
-        next: Option<MessageTimeRange>,
-        store_total: u64,
-    ) {
-        self.messages = sorted_unique(messages);
-        self.older_next = next;
-        self.newer_next = None;
-        self.store_total = store_total;
-        self.loading = false;
-        self.loading_older = false;
-        self.loading_newer = false;
-    }
-
-    pub fn prepend_older(
-        &mut self,
-        messages: Vec<Message>,
-        next: Option<MessageTimeRange>,
-        store_total: u64,
-    ) {
-        let anchor = self
-            .message_at(self.visible_start as usize)
-            .map(|message| message.id);
-        let mut merged = messages;
-        merged.extend(std::mem::take(&mut self.messages));
-        self.messages = sorted_unique(merged);
-        self.older_next = next;
-        self.store_total = store_total;
-        self.loading_older = false;
-        self.trim_newest();
-        self.scroll_anchor = anchor.filter(|id| self.message_by_id(*id).is_some());
-    }
-
-    pub fn append_newer(
-        &mut self,
-        messages: Vec<Message>,
-        next: Option<MessageTimeRange>,
-        store_total: u64,
-    ) {
-        let mut merged = std::mem::take(&mut self.messages);
-        merged.extend(messages);
-        self.messages = sorted_unique(merged);
-        self.newer_next = next;
-        self.store_total = store_total;
-        self.loading_newer = false;
-        self.trim_oldest();
-    }
-
-    pub fn replace_oldest_page(
-        &mut self,
-        messages: Vec<Message>,
-        next: Option<MessageTimeRange>,
-        store_total: u64,
-    ) {
-        self.messages = sorted_unique(messages);
-        self.older_next = None;
-        self.newer_next = next;
-        self.store_total = store_total;
-        self.loading = false;
-        self.loading_older = false;
-        self.loading_newer = false;
-        self.at_bottom = false;
-        self.scroll_to_top = true;
-        self.scroll_to_selected = false;
-        self.scroll_anchor = None;
-    }
-
     pub fn upsert_messages(&mut self, messages: &[Message]) {
         for message in messages {
             if let Some(existing) = self
@@ -1542,7 +1497,6 @@ impl MessagesUi {
                 self.messages.insert(index, message.clone());
             }
         }
-        self.trim_oldest();
         if let Some(selected) = self.selected
             && let Some(message) = self.message_by_id(selected)
         {
@@ -1554,11 +1508,9 @@ impl MessagesUi {
         let removed: HashSet<Uuid> = ids.iter().copied().collect();
         self.messages
             .retain(|message| !removed.contains(&message.id));
-        self.store_total = self.store_total.saturating_sub(removed.len() as u64);
         if self.selected.is_some_and(|id| removed.contains(&id)) {
             self.clear_selection();
         }
-        self.refresh_paging_bounds();
     }
 
     /// Drops rows trimmed from the server history without removing rows that
@@ -1569,64 +1521,6 @@ impl MessagesUi {
             .selected_message
             .as_ref()
             .is_some_and(|message| message.time < before)
-        {
-            self.clear_selection();
-        }
-        self.refresh_paging_bounds();
-    }
-
-    fn trim_oldest(&mut self) {
-        if self.messages.len() > model::MESSAGE_LIST_CAP {
-            let excess = self.messages.len() - model::MESSAGE_LIST_CAP;
-            self.messages.drain(0..excess);
-            self.keep_selection_visible();
-            self.refresh_older_next();
-        }
-    }
-
-    fn trim_newest(&mut self) {
-        if self.messages.len() > model::MESSAGE_LIST_CAP {
-            self.messages.truncate(model::MESSAGE_LIST_CAP);
-            self.keep_selection_visible();
-            self.refresh_newer_next();
-        }
-    }
-
-    /// Keeps a server-provided bound pair usable after local trimming or
-    /// deletion by moving its known edge to the current local edge.
-    fn refresh_paging_bounds(&mut self) {
-        self.refresh_older_next();
-        self.refresh_newer_next();
-    }
-
-    fn refresh_older_next(&mut self) {
-        if let Some(previous) = &self.older_next {
-            let from = previous.from;
-            self.older_next = self.messages.first().map(|message| MessageTimeRange {
-                from,
-                until: Some(message.time),
-            });
-        }
-    }
-
-    fn refresh_newer_next(&mut self) {
-        if let Some(previous) = &self.newer_next {
-            let until = previous.until;
-            self.newer_next = self.messages.last().and_then(|message| {
-                message
-                    .time
-                    .checked_add_signed(chrono::TimeDelta::nanoseconds(1))
-                    .map(|from| MessageTimeRange {
-                        from: Some(from),
-                        until,
-                    })
-            });
-        }
-    }
-
-    fn keep_selection_visible(&mut self) {
-        if let Some(selected) = self.selected
-            && self.message_by_id(selected).is_none()
         {
             self.clear_selection();
         }
@@ -1770,6 +1664,18 @@ pub struct ConditionEditor {
     pub index: Option<usize>,
     pub draft: PayloadConditionDraft,
     pub error: Option<String>,
+    /// Set when the user asked to turn raw bytes into a protocol frame and
+    /// more than one equivalent interpretation exists.
+    pub recognition: Option<RecognitionDialog>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RecognitionDialog {
+    pub candidates: Vec<views::recognize::RecognizedFrame>,
+    /// Byte matches that every candidate reproduces.
+    pub matched: String,
+    /// Index into `candidates`; `candidates.len()` means "keep raw bytes".
+    pub selected: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -2074,7 +1980,7 @@ impl App {
                 detail: Some("Filters were reset so the linked message can be shown.".to_string()),
             });
         }
-        self.request_reanchor(message);
+        self.request_message_anchor(message);
     }
 
     fn finish_message_locate_error(&mut self, error: ApiError) {
@@ -2090,7 +1996,7 @@ impl App {
                         .to_string(),
                 ),
             });
-            self.request_message_page(MessagePageKind::Oldest);
+            self.request_message_window(0);
         } else {
             self.messages.notice = Some(MessageNotice {
                 tone: Tone::Error,
@@ -2341,6 +2247,18 @@ impl App {
         sent
     }
 
+    pub(crate) fn set_state_enabled(&mut self, state: &StateDefinition, enabled: bool) {
+        let mut updated = state.clone();
+        updated.enabled = enabled;
+        if self.rpc(
+            RequestTag::StateUpdate,
+            Method::StatesUpdate,
+            json!({ "stateId": updated.id, "state": updated }),
+        ) {
+            self.refresh_states();
+        }
+    }
+
     pub(crate) fn delete_state(&mut self, state_id: &str) {
         if self.rpc(
             RequestTag::StateRemove {
@@ -2390,47 +2308,54 @@ impl App {
     }
 
     pub(crate) fn refresh_states_log(&mut self) {
-        self.states.log_generation = self.states.log_generation.wrapping_add(1);
+        self.request_states_log_page(StateLogPageKind::Refresh);
+    }
+
+    fn request_states_log_page(&mut self, kind: StateLogPageKind) {
+        if kind == StateLogPageKind::Refresh {
+            self.states.log_generation = self.states.log_generation.wrapping_add(1);
+            self.states.clear_log();
+            self.states.log_scroll_to_top = true;
+        } else {
+            if self.states.log_loading || self.states.log_window_loading {
+                return;
+            }
+            self.states.log_window_loading = true;
+        }
         let generation = self.states.log_generation;
-        let mut params = json!({ "limit": 100 });
+        let (order, offset) = match kind {
+            StateLogPageKind::Refresh => (MessageOrder::NewestFirst, 0),
+            StateLogPageKind::Window(offset) => (MessageOrder::NewestFirst, offset),
+        };
+        let mut params = json!({ "limit": 50, "order": order, "offset": offset });
         if let Some(state_id) = &self.states.log_state_filter {
             params["stateIds"] = json!([state_id]);
         }
         if let Some(source) = self.states.log_source_filter {
             params["sources"] = json!([source]);
         }
-        if self.rpc(
-            RequestTag::StateLog { generation },
+        if !self.rpc(
+            RequestTag::StateLog { generation, kind },
             Method::StatesLog,
             params,
         ) {
-            self.states.clear_log();
+            self.states.log_loading = false;
+            self.states.log_window_loading = false;
+            self.states.log_error = Some("not connected to the gateway".to_string());
         }
     }
 
-    pub(crate) fn refresh_states_log_older(&mut self) {
-        let Some(next) = self.states.log_next.clone() else {
+    pub(crate) fn request_states_log_window(&mut self, row: u64) {
+        if self.states.log_loading || self.states.log_window_loading {
             return;
-        };
-        let generation = self.states.log_generation;
-        let mut params = json!({
-            "limit": 100,
-            "from": next.from,
-            "until": next.until
-        });
-        if let Some(state_id) = &self.states.log_state_filter {
-            params["stateIds"] = json!([state_id]);
         }
-        if let Some(source) = self.states.log_source_filter {
-            params["sources"] = json!([source]);
+        let total = self.states.log_total;
+        if total == 0 {
+            return;
         }
-        if self.rpc(
-            RequestTag::StateLogOlder { generation },
-            Method::StatesLog,
-            params,
-        ) {
-            self.states.log_loading = true;
-        }
+        let page = 50_u64;
+        let offset = row.saturating_sub(page / 2).min(total.saturating_sub(page));
+        self.request_states_log_page(StateLogPageKind::Window(offset));
     }
 
     pub(crate) fn refresh_tasks(&mut self) {
@@ -2950,7 +2875,7 @@ impl App {
             .map(|info| info.task.name.clone())
             .unwrap_or_else(|| task_id.to_string());
         let mut history = views::task_history::TaskHistoryUi::new(task_id.to_string(), name);
-        views::task_history::request_page(self, &mut history, RunPageKind::Refresh);
+        views::task_history::request_page(self, &mut history, TaskHistoryPageKind::Refresh);
         self.tasks.history = Some(history);
     }
 
@@ -3063,10 +2988,9 @@ impl App {
     fn reload_message_list(&mut self) {
         self.messages.list_generation = self.messages.list_generation.wrapping_add(1);
         self.messages.messages.clear();
-        self.messages.older_next = None;
-        self.messages.newer_next = None;
-        self.messages.loading_older = false;
-        self.messages.loading_newer = false;
+        self.messages.total = 0;
+        self.messages.window_loading = false;
+        self.messages.window_offset = 0;
         self.messages.loading = true;
         self.messages.error = None;
         self.messages.notice = None;
@@ -3100,7 +3024,38 @@ impl App {
         order: MessageOrder,
         limit: u32,
         ids: &[Uuid],
+        offset: u64,
     ) -> Result<Value, String> {
+        let mut params = self.message_filter_params(filters, payload, from, until, order);
+        params.insert("limit".to_string(), json!(limit));
+        params.insert("offset".to_string(), json!(offset));
+        if !ids.is_empty() {
+            params.insert("ids".to_string(), json!(ids));
+        }
+        Ok(Value::Object(params))
+    }
+
+    fn message_find_params(
+        &self,
+        filters: &MessageFilters,
+        payload: Option<&PayloadExpr>,
+        from: Option<DateTime<Utc>>,
+        until: Option<DateTime<Utc>>,
+        order: MessageOrder,
+    ) -> Result<Value, String> {
+        Ok(Value::Object(self.message_filter_params(
+            filters, payload, from, until, order,
+        )))
+    }
+
+    fn message_filter_params(
+        &self,
+        filters: &MessageFilters,
+        payload: Option<&PayloadExpr>,
+        from: Option<DateTime<Utc>>,
+        until: Option<DateTime<Utc>>,
+        order: MessageOrder,
+    ) -> serde_json::Map<String, Value> {
         let mut params = serde_json::Map::new();
         if let Some(from) = from {
             params.insert("from".to_string(), json!(from));
@@ -3109,7 +3064,6 @@ impl App {
             params.insert("until".to_string(), json!(until));
         }
         params.insert("order".to_string(), json!(order));
-        params.insert("limit".to_string(), json!(limit));
         if !filters.states.is_empty() {
             params.insert("states".to_string(), json!(filters.states));
         }
@@ -3125,19 +3079,17 @@ impl App {
         if !filters.services.is_empty() {
             params.insert("services".to_string(), json!(filters.services));
         }
-        if !ids.is_empty() {
-            params.insert("ids".to_string(), json!(ids));
-        }
         if let Some(payload) = payload {
             params.insert("payload".to_string(), json!(payload));
         }
-        Ok(Value::Object(params))
+        params
     }
 
     fn request_message_page(&mut self, kind: MessagePageKind) {
-        if matches!(kind, MessagePageKind::Refresh | MessagePageKind::Oldest) {
+        if kind == MessagePageKind::Refresh {
             self.messages.list_generation = self.messages.list_generation.wrapping_add(1);
             self.messages.loading = true;
+            self.messages.window_loading = false;
             if !self.messages.batch_in_flight.is_empty() {
                 let ids = std::mem::take(&mut self.messages.batch_in_flight);
                 let state_ids = std::mem::take(&mut self.messages.batch_in_flight_state_ids);
@@ -3145,46 +3097,25 @@ impl App {
             }
         }
         let generation = self.messages.list_generation;
-        let (from, until, order) = match kind {
+        let (order, offset) = match kind {
             MessagePageKind::Refresh => {
                 self.messages.scroll_to_bottom = self.messages.selected.is_none();
                 self.messages.scroll_to_top = false;
-                (None, None, MessageOrder::NewestFirst)
+                (MessageOrder::NewestFirst, 0)
             }
-            MessagePageKind::Oldest => {
-                self.messages.scroll_to_bottom = false;
-                self.messages.scroll_to_selected = false;
-                self.messages.scroll_anchor = None;
-                self.messages.scroll_to_top = true;
-                (None, None, MessageOrder::OldestFirst)
-            }
-            MessagePageKind::Older => {
-                let Some(bounds) = self.messages.older_next.clone() else {
-                    return;
-                };
-                if self.messages.loading_older {
+            MessagePageKind::Window(offset) => {
+                if self.messages.window_loading {
                     return;
                 }
-                self.messages.loading_older = true;
-                (bounds.from, bounds.until, MessageOrder::NewestFirst)
-            }
-            MessagePageKind::Newer => {
-                let Some(bounds) = self.messages.newer_next.clone() else {
-                    return;
-                };
-                if self.messages.loading_newer {
-                    return;
-                }
-                self.messages.loading_newer = true;
-                (bounds.from, bounds.until, MessageOrder::OldestFirst)
+                self.messages.window_loading = true;
+                (MessageOrder::OldestFirst, offset)
             }
         };
         let payload = match self.messages.filters.payload_expr() {
             Ok(payload) => payload,
             Err(error) => {
                 self.messages.loading = false;
-                self.messages.loading_older = false;
-                self.messages.loading_newer = false;
+                self.messages.window_loading = false;
                 self.messages.error = Some(error);
                 return;
             }
@@ -3192,17 +3123,17 @@ impl App {
         let params = match self.message_list_params(
             &self.messages.filters,
             payload.as_ref(),
-            from,
-            until,
+            None,
+            None,
             order,
             MESSAGE_PAGE_LIMIT,
             &[],
+            offset,
         ) {
             Ok(params) => params,
             Err(error) => {
                 self.messages.loading = false;
-                self.messages.loading_older = false;
-                self.messages.loading_newer = false;
+                self.messages.window_loading = false;
                 self.messages.error = Some(error);
                 return;
             }
@@ -3213,18 +3144,36 @@ impl App {
             params,
         ) {
             self.messages.loading = false;
-            self.messages.loading_older = false;
-            self.messages.loading_newer = false;
+            self.messages.window_loading = false;
             self.messages.error = Some("not connected to the gateway".to_string());
         }
     }
 
+    /// Loads a window centered on `row`.
+    fn request_message_window(&mut self, row: u64) {
+        if self.messages.loading || self.messages.window_loading {
+            return;
+        }
+        let total = self.messages.total;
+        if total == 0 {
+            return;
+        }
+        let page = u64::from(MESSAGE_PAGE_LIMIT);
+        let half = page / 2;
+        let max_offset = total.saturating_sub(page);
+        let offset = row.saturating_sub(half).min(max_offset);
+        self.request_message_page(MessagePageKind::Window(offset));
+    }
+
     fn apply_message_page(&mut self, kind: MessagePageKind, result: MessagesListResult) {
+        let total = result.total;
+        let store_total = result.store_total;
         match kind {
             MessagePageKind::Refresh => {
                 let selected = self.messages.selected;
+                let offset = total.saturating_sub(result.messages.len() as u64);
                 self.messages
-                    .replace_page(result.messages, result.next, result.store_total);
+                    .replace_window(offset, result.messages, total, store_total);
                 if selected.is_some_and(|id| self.messages.message_by_id(id).is_some()) {
                     self.messages.selected = selected;
                     self.messages.selected_message =
@@ -3236,127 +3185,12 @@ impl App {
                 }
                 self.messages.at_bottom = true;
             }
-            MessagePageKind::Older => {
+            MessagePageKind::Window(offset) => {
                 self.messages
-                    .prepend_older(result.messages, result.next, result.store_total);
-                if self.messages.messages.is_empty() {
-                    self.messages.older_next = None;
-                }
-            }
-            MessagePageKind::Newer => {
-                let selected = self.messages.selected;
-                let was_at_bottom = self.messages.at_bottom;
-                self.messages
-                    .append_newer(result.messages, result.next, result.store_total);
-                if self.messages.messages.is_empty() {
-                    self.messages.newer_next = None;
-                } else if selected.is_some_and(|id| self.messages.message_by_id(id).is_some()) {
-                    self.messages.selected_message =
-                        selected.and_then(|id| self.messages.message_by_id(id).cloned());
-                    self.messages.scroll_to_selected = true;
-                } else if was_at_bottom {
-                    self.messages.scroll_to_bottom = true;
-                }
-            }
-            MessagePageKind::Oldest => {
-                self.messages
-                    .replace_oldest_page(result.messages, result.next, result.store_total);
+                    .replace_window(offset, result.messages, total, store_total);
             }
         }
         self.messages.error = None;
-    }
-
-    fn request_reanchor(&mut self, hit: Message) {
-        self.messages.list_generation = self.messages.list_generation.wrapping_add(1);
-        self.messages.loading = true;
-        let payload = match self.messages.filters.payload_expr() {
-            Ok(payload) => payload,
-            Err(error) => {
-                self.messages.loading = false;
-                self.messages.searching = false;
-                self.messages.search_status = Some(error);
-                return;
-            }
-        };
-        let until = hit
-            .time
-            .checked_add_signed(chrono::TimeDelta::nanoseconds(1))
-            .unwrap_or(hit.time);
-        let params = match self.message_list_params(
-            &self.messages.filters,
-            payload.as_ref(),
-            None,
-            Some(until),
-            MessageOrder::NewestFirst,
-            MESSAGE_PAGE_LIMIT,
-            &[],
-        ) {
-            Ok(params) => params,
-            Err(error) => {
-                self.messages.loading = false;
-                self.messages.searching = false;
-                self.messages.search_status = Some(error);
-                return;
-            }
-        };
-        let generation = self.messages.list_generation;
-        if !self.rpc(
-            RequestTag::MessageAnchor {
-                list_generation: generation,
-                search_generation: self.messages.search_generation,
-                hit: hit.id,
-            },
-            Method::MessagesList,
-            params,
-        ) {
-            self.messages.loading = false;
-            self.messages.searching = false;
-            self.messages.search_status = Some("not connected to the gateway".to_string());
-        }
-    }
-
-    fn apply_message_anchor(&mut self, hit: Uuid, result: MessagesListResult) {
-        let Some(message) = result
-            .messages
-            .iter()
-            .find(|message| message.id == hit)
-            .cloned()
-        else {
-            self.messages.loading = false;
-            self.messages.searching = false;
-            self.messages.search_status = None;
-            self.messages.clear_selection();
-            self.messages.notice = Some(MessageNotice {
-                tone: Tone::Warning,
-                title: "Message not found".to_string(),
-                detail: Some(
-                    "It may have been trimmed from message history. Showing the oldest messages."
-                        .to_string(),
-                ),
-            });
-            self.request_message_page(MessagePageKind::Oldest);
-            return;
-        };
-        self.messages
-            .replace_page(result.messages, result.next, result.store_total);
-        // The hit is the newest row in this anchor page. Prepare one newer page
-        // so the local window does not look filtered; append_newer keeps the
-        // selected hit visible instead of snapping to the bottom.
-        let newer_from = self.messages.messages.last().and_then(|message| {
-            message
-                .time
-                .checked_add_signed(chrono::TimeDelta::nanoseconds(1))
-        });
-        self.messages.newer_next = newer_from.map(|from| MessageTimeRange {
-            from: Some(from),
-            until: None,
-        });
-        self.messages.selected = Some(message.id);
-        self.messages.selected_message = Some(message);
-        self.messages.scroll_to_selected = true;
-        self.messages.searching = false;
-        self.messages.search_status = None;
-        self.messages.at_bottom = false;
     }
 
     pub(crate) fn apply_filters(&mut self) {
@@ -3487,25 +3321,19 @@ impl App {
         let generation = self.messages.search_generation;
         self.messages.searching = true;
         self.messages.search_status = None;
-        let params = match self.message_list_params(
-            &filters,
-            combined_payload.as_ref(),
-            from,
-            until,
-            order,
-            1,
-            &[],
-        ) {
-            Ok(params) => params,
-            Err(error) => {
-                self.messages.searching = false;
-                self.messages.search_error = Some(error);
-                return;
-            }
-        };
+        let params =
+            match self.message_find_params(&filters, combined_payload.as_ref(), from, until, order)
+            {
+                Ok(params) => params,
+                Err(error) => {
+                    self.messages.searching = false;
+                    self.messages.search_error = Some(error);
+                    return;
+                }
+            };
         if !self.rpc(
-            RequestTag::MessageSearch { generation },
-            Method::MessagesList,
+            RequestTag::MessageFind { generation },
+            Method::MessagesFind,
             params,
         ) {
             self.messages.searching = false;
@@ -3529,9 +3357,8 @@ impl App {
         Ok(Some(PayloadExpr::anywhere(bytes)))
     }
 
-    fn apply_search_result(&mut self, result: MessagesListResult) {
-        self.messages.store_total = result.store_total;
-        let Some(hit) = result.messages.into_iter().next() else {
+    fn apply_search_result(&mut self, result: MessagesFindResult) {
+        let Some(hit) = result.message else {
             self.messages.searching = false;
             self.messages.search_status = Some(no_match_message(
                 self.messages.search_from_selection,
@@ -3547,8 +3374,83 @@ impl App {
             self.messages.search_status = None;
             self.messages.upsert_messages(&[hit]);
         } else {
-            self.request_reanchor(hit);
+            self.request_message_anchor(hit);
         }
+    }
+
+    fn request_message_anchor(&mut self, hit: Message) {
+        self.messages.list_generation = self.messages.list_generation.wrapping_add(1);
+        self.messages.loading = true;
+        self.messages.window_loading = false;
+        let payload = match self.messages.filters.payload_expr() {
+            Ok(payload) => payload,
+            Err(error) => {
+                self.messages.loading = false;
+                self.messages.searching = false;
+                self.messages.search_status = Some(error);
+                return;
+            }
+        };
+        let until = hit
+            .time
+            .checked_add_signed(chrono::TimeDelta::nanoseconds(1))
+            .unwrap_or(hit.time);
+        let params = match self.message_list_params(
+            &self.messages.filters,
+            payload.as_ref(),
+            None,
+            Some(until),
+            MessageOrder::NewestFirst,
+            MESSAGE_PAGE_LIMIT,
+            &[],
+            0,
+        ) {
+            Ok(params) => params,
+            Err(error) => {
+                self.messages.loading = false;
+                self.messages.searching = false;
+                self.messages.search_status = Some(error);
+                return;
+            }
+        };
+        let generation = self.messages.list_generation;
+        if !self.rpc(
+            RequestTag::MessageAnchor {
+                list_generation: generation,
+                search_generation: self.messages.search_generation,
+                hit: hit.id,
+            },
+            Method::MessagesList,
+            params,
+        ) {
+            self.messages.loading = false;
+            self.messages.searching = false;
+            self.messages.search_status = Some("not connected to the gateway".to_string());
+        }
+    }
+
+    fn apply_message_anchor(&mut self, hit: Uuid, result: MessagesListResult) {
+        if !result.messages.iter().any(|message| message.id == hit) {
+            self.messages.loading = false;
+            self.messages.searching = false;
+            self.messages.search_status = None;
+            self.messages.clear_selection();
+            self.messages.notice = Some(MessageNotice {
+                tone: Tone::Warning,
+                title: "Message not found".to_string(),
+                detail: Some("It may have been trimmed from message history.".to_string()),
+            });
+            return;
+        }
+        let total = self.messages.total;
+        self.messages
+            .replace_window(result.position, result.messages, total, result.store_total);
+        self.messages.selected = Some(hit);
+        let selected_message = self.messages.message_by_id(hit).cloned();
+        self.messages.selected_message = selected_message;
+        self.messages.scroll_to_selected = true;
+        self.messages.searching = false;
+        self.messages.search_status = None;
     }
 
     fn queue_message_notification(&mut self, id: Uuid, kind: PendingNotification, now: Instant) {
@@ -3615,6 +3517,7 @@ impl App {
             MessageOrder::OldestFirst,
             MESSAGE_NOTIFICATION_BATCH,
             &ids,
+            0,
         ) {
             Ok(params) => params,
             Err(error) => {
@@ -3663,10 +3566,6 @@ impl App {
     fn apply_notification_batch(&mut self, result: MessagesListResult) {
         let returned: HashSet<Uuid> = result.messages.iter().map(|message| message.id).collect();
         let was_at_bottom = self.messages.at_bottom;
-        self.messages.upsert_messages(&result.messages);
-        if was_at_bottom {
-            self.messages.scroll_to_bottom = true;
-        }
         let missing: Vec<Uuid> = self
             .messages
             .batch_in_flight_state_ids
@@ -3677,9 +3576,55 @@ impl App {
         if !missing.is_empty() {
             self.messages.remove_ids(&missing);
         }
+        if was_at_bottom {
+            let pin_to_bottom = self.messages.selected.is_none();
+            self.messages.upsert_messages(&result.messages);
+            let window = MESSAGE_PAGE_LIMIT as usize;
+            if self.messages.messages.len() > window {
+                let excess = self.messages.messages.len() - window;
+                self.messages.messages.drain(0..excess);
+            }
+            self.messages.window_offset = result
+                .total
+                .saturating_sub(self.messages.messages.len() as u64);
+            if pin_to_bottom {
+                self.messages.scroll_to_bottom = true;
+            }
+        } else {
+            // New rows are outside the loaded window; keep the window
+            // contiguous and let the total grow.
+            for message in &result.messages {
+                if let Some(existing) = self
+                    .messages
+                    .messages
+                    .iter_mut()
+                    .find(|existing| existing.id == message.id)
+                {
+                    *existing = message.clone();
+                }
+            }
+            if let Some(selected) = self.messages.selected
+                && let Some(message) = self.messages.message_by_id(selected)
+            {
+                self.messages.selected_message = Some(message.clone());
+            }
+        }
+        // Never let a notification batch report a total smaller than the rows
+        // already loaded in the window. Older gateways counted only the batch
+        // IDs, which collapsed the virtualized list to one row.
+        self.messages.total = result.total.max(
+            self.messages
+                .window_offset
+                .saturating_add(self.messages.messages.len() as u64),
+        );
         self.messages.store_total = result.store_total;
         self.messages.batch_in_flight.clear();
         self.messages.batch_in_flight_state_ids.clear();
+        if !was_at_bottom && !missing.is_empty() {
+            self.messages.window_loading = false;
+            let row = self.messages.window_offset;
+            self.request_message_window(row);
+        }
         if !self.messages.pending_notifications.is_empty() {
             self.messages.notification_due_at = Some(Instant::now());
         }
@@ -4204,33 +4149,25 @@ impl App {
                     }
                 }
             }
-            RequestTag::StateLog { generation } => {
+            RequestTag::StateLog { generation, kind } => {
                 if generation == self.states.log_generation {
+                    self.states.log_loading = false;
+                    self.states.log_window_loading = false;
                     match parse_result::<StatesLogResult>(result) {
                         Ok(log) => {
-                            self.states.log_loading = false;
                             self.states.log_error = None;
+                            self.states.log_total = log.total;
+                            match kind {
+                                StateLogPageKind::Refresh => {
+                                    self.states.log_window_offset = 0;
+                                }
+                                StateLogPageKind::Window(offset) => {
+                                    self.states.log_window_offset = offset;
+                                }
+                            }
                             self.states.log = log.records;
-                            self.states.log_next = log.next;
                         }
                         Err(error) => {
-                            self.states.log_loading = false;
-                            self.states.log_error = Some(error);
-                        }
-                    }
-                }
-            }
-            RequestTag::StateLogOlder { generation } => {
-                if generation == self.states.log_generation {
-                    match parse_result::<StatesLogResult>(result) {
-                        Ok(log) => {
-                            self.states.log_loading = false;
-                            self.states.log_error = None;
-                            self.states.log.extend(log.records);
-                            self.states.log_next = log.next;
-                        }
-                        Err(error) => {
-                            self.states.log_loading = false;
                             self.states.log_error = Some(error);
                         }
                     }
@@ -4251,7 +4188,6 @@ impl App {
                     .retain(|point| point.state_id != state_id);
                 self.states.latest_selected = None;
                 self.states.log.retain(|record| record.state_id != state_id);
-                self.states.log_next = None;
                 self.states.context = None;
                 self.states.log_selected = None;
                 if let Some(info) = self
@@ -4264,6 +4200,7 @@ impl App {
                     info.bytes = 0;
                 }
                 self.toast(Tone::Success, "State log purged.");
+                self.refresh_states_log();
             }
             RequestTag::TasksList => match parse_result::<TasksListResult>(result) {
                 Ok(list) => {
@@ -4417,40 +4354,20 @@ impl App {
                     return;
                 }
                 dialog.loading = false;
-                dialog.loading_older = false;
-                dialog.loading_newer = false;
+                dialog.window_loading = false;
                 match parse_result::<TasksHistoryResult>(result) {
                     Ok(page) => {
-                        let cap = views::task_history::WINDOW_CAP;
+                        dialog.total = page.total;
                         match kind {
-                            RunPageKind::Refresh => {
+                            TaskHistoryPageKind::Refresh => {
+                                dialog.window_offset =
+                                    page.total.saturating_sub(page.runs.len() as u64);
                                 dialog.runs = views::runs::sorted_runs(page.runs);
-                                dialog.older_next = page.next;
-                                dialog.newer_next = None;
-                                dialog.scroll_anchor = None;
                                 dialog.scroll_to_bottom = dialog.selected.is_none();
                             }
-                            RunPageKind::Older => {
-                                dialog.scroll_anchor = dialog.runs.first().map(|run| run.id);
-                                views::runs::window_prepend_older(
-                                    &mut dialog.runs,
-                                    &mut dialog.newer_next,
-                                    page.runs,
-                                    cap,
-                                );
-                                dialog.older_next = page.next;
-                            }
-                            RunPageKind::Newer => {
-                                views::runs::window_append_newer(
-                                    &mut dialog.runs,
-                                    &mut dialog.older_next,
-                                    page.runs,
-                                    cap,
-                                );
-                                dialog.newer_next = page.next;
-                                if dialog.selected.is_none() {
-                                    dialog.scroll_to_bottom = true;
-                                }
+                            TaskHistoryPageKind::Window(offset) => {
+                                dialog.window_offset = offset;
+                                dialog.runs = views::runs::sorted_runs(page.runs);
                             }
                         }
                         if dialog
@@ -4707,17 +4624,17 @@ impl App {
                     Ok(page) => self.apply_message_page(kind, page),
                     Err(error) => {
                         self.messages.loading = false;
-                        self.messages.loading_older = false;
-                        self.messages.loading_newer = false;
+
+                        self.messages.window_loading = false;
                         self.messages.error = Some(error);
                     }
                 }
             }
-            RequestTag::MessageSearch { generation } => {
+            RequestTag::MessageFind { generation } => {
                 if generation != self.messages.search_generation {
                     return;
                 }
-                match parse_result::<MessagesListResult>(result) {
+                match parse_result::<MessagesFindResult>(result) {
                     Ok(page) => self.apply_search_result(page),
                     Err(error) => {
                         self.messages.searching = false;
@@ -4897,11 +4814,11 @@ impl App {
                 if *generation == self.messages.list_generation =>
             {
                 self.messages.loading = false;
-                self.messages.loading_older = false;
-                self.messages.loading_newer = false;
+
+                self.messages.window_loading = false;
                 self.messages.error = Some(error.message.clone());
             }
-            RequestTag::MessageSearch { generation }
+            RequestTag::MessageFind { generation }
                 if *generation == self.messages.search_generation =>
             {
                 self.messages.searching = false;
@@ -4936,7 +4853,7 @@ impl App {
                 }
             }
             RequestTag::MessagesPage { .. }
-            | RequestTag::MessageSearch { .. }
+            | RequestTag::MessageFind { .. }
             | RequestTag::MessageBatch { .. }
             | RequestTag::MessageAnchor { .. } => (),
             RequestTag::ConfigUpdate => {
@@ -5007,18 +4924,17 @@ impl App {
                 self.states.latest_loading = false;
                 self.states.latest_error = Some(error.message.clone());
             }
-            RequestTag::StateLog { generation } | RequestTag::StateLogOlder { generation }
+            RequestTag::StateLog { generation, .. }
                 if *generation == self.states.log_generation =>
             {
                 self.states.log_loading = false;
+                self.states.log_window_loading = false;
                 self.states.log_error = Some(error.message.clone());
             }
             RequestTag::StateRemove { .. }
             | RequestTag::StatePoll
             | RequestTag::StatePurgeLog { .. } => self.toast(Tone::Error, error.message),
-            RequestTag::StateLatest { .. }
-            | RequestTag::StateLog { .. }
-            | RequestTag::StateLogOlder { .. } => {}
+            RequestTag::StateLatest { .. } | RequestTag::StateLog { .. } => {}
             RequestTag::TasksList => {
                 self.tasks.loading = false;
                 self.tasks.error = Some(error.message.clone());
@@ -5058,8 +4974,7 @@ impl App {
                     return;
                 }
                 dialog.loading = false;
-                dialog.loading_older = false;
-                dialog.loading_newer = false;
+                dialog.window_loading = false;
                 dialog.error = Some(error.message.clone());
             }
             RequestTag::TaskHistoryRunGet { task_id, run_id } => {
@@ -5139,11 +5054,11 @@ impl App {
                 if *generation == self.messages.list_generation =>
             {
                 self.messages.loading = false;
-                self.messages.loading_older = false;
-                self.messages.loading_newer = false;
+
+                self.messages.window_loading = false;
                 self.messages.error = Some(format!("{label} timed out"));
             }
-            RequestTag::MessageSearch { generation }
+            RequestTag::MessageFind { generation }
                 if *generation == self.messages.search_generation =>
             {
                 self.messages.searching = false;
@@ -5182,7 +5097,7 @@ impl App {
                 }
             }
             RequestTag::MessagesPage { .. }
-            | RequestTag::MessageSearch { .. }
+            | RequestTag::MessageFind { .. }
             | RequestTag::MessageBatch { .. }
             | RequestTag::MessageAnchor { .. } => (),
             RequestTag::ConfigUpdate => {
@@ -5247,10 +5162,11 @@ impl App {
                 self.states.latest_loading = false;
                 self.states.latest_error = Some(format!("{label} timed out"));
             }
-            RequestTag::StateLog { generation } | RequestTag::StateLogOlder { generation }
+            RequestTag::StateLog { generation, .. }
                 if *generation == self.states.log_generation =>
             {
                 self.states.log_loading = false;
+                self.states.log_window_loading = false;
                 self.states.log_error = Some(format!("{label} timed out"));
             }
             RequestTag::StateRemove { .. }
@@ -5258,9 +5174,7 @@ impl App {
             | RequestTag::StatePurgeLog { .. } => {
                 self.toast(Tone::Warning, format!("{label} timed out"));
             }
-            RequestTag::StateLatest { .. }
-            | RequestTag::StateLog { .. }
-            | RequestTag::StateLogOlder { .. } => {}
+            RequestTag::StateLatest { .. } | RequestTag::StateLog { .. } => {}
             RequestTag::TasksList => {
                 self.tasks.loading = false;
                 self.tasks.error = Some(format!("{label} timed out"));
@@ -5298,8 +5212,7 @@ impl App {
                     return;
                 }
                 dialog.loading = false;
-                dialog.loading_older = false;
-                dialog.loading_newer = false;
+                dialog.window_loading = false;
                 dialog.error = Some(format!("{label} timed out"));
             }
             RequestTag::TaskHistoryRunGet { task_id, run_id } => {
@@ -5380,15 +5293,8 @@ impl App {
         match notification {
             Notification::MessageNew(update) => {
                 self.update_message_dialog(&update.message);
-                // The batch refresh sets the authoritative total; count each
-                // message once even if notifications arrive more than once.
-                if !self
-                    .messages
-                    .pending_notifications
-                    .contains_key(&update.message.id)
-                {
-                    self.messages.store_total = self.messages.store_total.saturating_add(1);
-                }
+                // The batched list request sets the authoritative totals. Waiting
+                // for it also keeps `at_bottom` true so new rows auto-follow.
                 self.queue_message_notification(
                     update.message.id,
                     PendingNotification::New,
@@ -5396,8 +5302,14 @@ impl App {
                 );
             }
             Notification::MessageTrimmed(update) => {
+                let dropped = self.messages.store_total.saturating_sub(update.store_total);
+                self.messages.window_offset = self.messages.window_offset.saturating_sub(dropped);
+                self.messages.total = self.messages.total.saturating_sub(dropped);
                 self.messages.retain_from(update.before);
                 self.messages.store_total = update.store_total;
+                self.messages.window_loading = false;
+                let row = self.messages.window_offset;
+                self.request_message_window(row);
             }
             Notification::MessageStateChanged(update) => {
                 self.update_message_dialog(&update.message);
@@ -5437,11 +5349,16 @@ impl App {
                         .log_source_filter
                         .is_none_or(|source| source == record.source);
                 if log_matches {
-                    self.states.log.insert(0, record);
-                    self.states.log_selected = None;
-                    if self.states.log.len() > 1_000 {
-                        self.states.log.truncate(1_000);
+                    self.states.log_total = self.states.log_total.saturating_add(1);
+                    if self.states.log_window_offset == 0 {
+                        self.states.log.insert(0, record);
+                        self.states.log.truncate(model::MESSAGE_PAGE_LIMIT as usize);
+                        self.states.log_scroll_to_top = true;
+                    } else {
+                        self.states.log_window_offset =
+                            self.states.log_window_offset.saturating_add(1);
                     }
+                    self.states.log_selected = None;
                 }
             }
             Notification::StateTrimmed(update) => {
@@ -5455,6 +5372,9 @@ impl App {
                     self.states.log_selected = None;
                     self.states.latest_selected = None;
                 }
+                self.states.log_window_loading = false;
+                let row = self.states.log_window_offset;
+                self.request_states_log_window(row);
             }
             Notification::ServiceStateChanged(update) => {
                 if let Some(service) = model::find_service_mut(&mut self.services, &update.service)
@@ -6074,7 +5994,7 @@ fn replace_sorted<T>(
 pub(crate) fn tag_label(tag: &RequestTag) -> String {
     match tag {
         RequestTag::Subscribe => "subscription".to_string(),
-        RequestTag::MessageSearch { .. } => "messages.list (find)".to_string(),
+        RequestTag::MessageFind { .. } => "messages.find".to_string(),
         RequestTag::MessageBatch { .. } => "messages.list (notifications)".to_string(),
         RequestTag::MessageAnchor { .. } => "messages.list (anchor)".to_string(),
         RequestTag::RawConsole => "console request".to_string(),
@@ -6113,15 +6033,11 @@ mod tests {
     }
 
     #[test]
-    fn local_pages_keep_oldest_first_order() {
+    fn windows_keep_oldest_first_order_and_absolute_positions() {
         let mut messages = MessagesUi::default();
         let first = message(1);
         let second = message(2);
-        let older = MessageTimeRange {
-            from: None,
-            until: Some(first.time),
-        };
-        messages.replace_page(vec![second.clone(), first.clone()], Some(older.clone()), 20);
+        messages.replace_window(0, vec![second.clone(), first.clone()], 20, 20);
         assert_eq!(
             messages
                 .messages
@@ -6130,32 +6046,20 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![first.id, second.id]
         );
-        assert_eq!(messages.older_next, Some(older));
+        assert_eq!(messages.total, 20);
         assert_eq!(messages.store_total, 20);
-    }
 
-    #[test]
-    fn oldest_pages_preserve_oldest_first_and_scroll_to_top() {
-        let mut messages = MessagesUi::default();
-        let first = message(1);
-        let second = message(2);
-        let newer = MessageTimeRange {
-            from: Some(second.time),
-            until: None,
-        };
-        messages.replace_oldest_page(vec![first.clone(), second.clone()], Some(newer.clone()), 20);
+        let page: Vec<Message> = (0..50).map(message).collect();
+        messages.replace_window(100, page.clone(), 200, 200);
+        assert_eq!(messages.window_offset, 100);
+        messages.selected = Some(page[10].id);
+        assert_eq!(messages.selected_row(), Some(110));
         assert_eq!(
-            messages
-                .messages
-                .iter()
-                .map(|message| message.id)
-                .collect::<Vec<_>>(),
-            vec![first.id, second.id]
+            messages.message_at_global(110).map(|message| message.id),
+            Some(page[10].id)
         );
-        assert!(messages.older_next.is_none());
-        assert_eq!(messages.newer_next, Some(newer));
-        assert!(messages.scroll_to_top);
-        assert!(!messages.at_bottom);
+        assert!(messages.message_at_global(99).is_none());
+        assert!(messages.message_at_global(150).is_none());
     }
 
     #[test]
@@ -6163,7 +6067,7 @@ mod tests {
         let mut messages = MessagesUi::default();
         let first = message(1);
         let second = message(2);
-        messages.replace_page(vec![first.clone(), second.clone()], None, 2);
+        messages.replace_window(0, vec![first.clone(), second.clone()], 2, 2);
         messages.selected = Some(first.id);
         messages.selected_message = Some(first.clone());
 
@@ -6175,20 +6079,20 @@ mod tests {
         messages.remove_ids(&[first.id]);
         assert_eq!(messages.messages.len(), 1);
         assert!(messages.selected.is_none());
-        assert_eq!(messages.store_total, 1);
     }
 
     #[test]
-    fn trims_rows_older_than_the_retained_window() {
+    fn retention_drops_rows_older_than_the_retained_window() {
         let mut messages = MessagesUi::default();
         let mut first = message(1);
         first.time = Utc::now() - chrono::TimeDelta::seconds(2);
         let mut second = message(2);
         second.time = Utc::now() - chrono::TimeDelta::seconds(1);
         let third = message(3);
-        messages.replace_page(
+        messages.replace_window(
+            0,
             vec![first.clone(), second.clone(), third.clone()],
-            None,
+            3,
             120,
         );
         messages.selected = Some(first.id);
@@ -6205,71 +6109,6 @@ mod tests {
         );
         assert!(messages.selected.is_none());
         assert!(messages.selected_message.is_none());
-    }
-
-    #[test]
-    fn pages_store_the_gateway_next_bounds() {
-        let mut messages = MessagesUi::default();
-        let first = message(1);
-        let second = message(2);
-        let older = MessageTimeRange {
-            from: None,
-            until: Some(first.time),
-        };
-        let older_again = MessageTimeRange {
-            from: None,
-            until: Some(first.time),
-        };
-        let newer = MessageTimeRange {
-            from: Some(
-                second
-                    .time
-                    .checked_add_signed(chrono::TimeDelta::nanoseconds(1))
-                    .unwrap(),
-            ),
-            until: None,
-        };
-
-        messages.replace_page(vec![first.clone(), second.clone()], Some(older), 2);
-        messages.prepend_older(vec![first.clone()], Some(older_again.clone()), 3);
-        assert_eq!(messages.older_next, Some(older_again));
-
-        messages.append_newer(vec![second.clone()], Some(newer.clone()), 4);
-        assert_eq!(messages.newer_next, Some(newer));
-    }
-
-    #[test]
-    fn paging_bounds_follow_removed_edges() {
-        let mut messages = MessagesUi::default();
-        let first = message(1);
-        let second = message(2);
-        messages.replace_page(vec![first.clone(), second.clone()], None, 2);
-        messages.older_next = Some(MessageTimeRange {
-            from: None,
-            until: Some(first.time),
-        });
-        messages.newer_next = Some(MessageTimeRange {
-            from: Some(
-                second
-                    .time
-                    .checked_add_signed(chrono::TimeDelta::nanoseconds(1))
-                    .unwrap(),
-            ),
-            until: None,
-        });
-
-        messages.remove_ids(&[first.id]);
-        assert_eq!(
-            messages.older_next,
-            Some(MessageTimeRange {
-                from: None,
-                until: Some(second.time),
-            })
-        );
-
-        messages.remove_ids(&[second.id]);
-        assert_eq!(messages.older_next, None);
-        assert_eq!(messages.newer_next, None);
     }
 
     #[test]
@@ -6766,6 +6605,329 @@ mod tests {
             .into_iter()
             .next()
             .unwrap_or_else(|| panic!("no text shape {text:?}"))
+    }
+
+    #[test]
+    fn message_selection_stays_visible_when_the_detail_pane_opens() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Messages;
+        for _ in 0..40 {
+            let _ = demo.run(Vec::new());
+            if demo.app.messages.total > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let last = demo
+            .app
+            .messages
+            .messages
+            .last()
+            .cloned()
+            .expect("demo messages");
+        demo.app.messages.selected = Some(last.id);
+        demo.app.messages.selected_message = Some(last);
+        for _ in 0..10 {
+            let _ = demo.run(Vec::new());
+        }
+        let selected = demo.app.messages.selected_row().expect("selection");
+        assert!(
+            selected >= demo.app.messages.visible_start as usize,
+            "selected row {selected} scrolled out of the visible range starting at {}",
+            demo.app.messages.visible_start
+        );
+    }
+
+    #[test]
+    fn virtualized_message_table_fills_the_available_height() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Messages;
+        demo.app.messages.loading = false;
+        demo.app.messages.window_loading = false;
+        demo.app.messages.total = 1000;
+        demo.app.messages.store_total = 1000;
+        demo.app.messages.window_offset = 950;
+        demo.app.messages.messages = vec![message(1)];
+        demo.app.messages.at_bottom = false;
+        demo.app.messages.scroll_to_bottom = false;
+        demo.app.messages.scroll_to_selected = false;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut output = demo.ctx.run_ui(input, |ui| {
+            use eframe::App as _;
+            demo.app.ui(ui, &mut demo.frame);
+        });
+        output.textures_delta.clear();
+        let loading = text_rects(&output, "Loading…");
+        assert!(
+            loading.len() > 1,
+            "only {} virtualized loading row(s) were painted",
+            loading.len()
+        );
+    }
+
+    #[test]
+    fn notification_batch_total_never_hides_loaded_rows() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.messages.window_offset = 100;
+        demo.app.messages.messages = vec![message(1), message(2), message(3)];
+        demo.app.messages.at_bottom = true;
+        demo.app.messages.total = 103;
+        demo.app.apply_notification_batch(MessagesListResult {
+            messages: vec![message(4)],
+            total: 1,
+            position: 0,
+            store_total: 104,
+        });
+        assert!(
+            demo.app.messages.total >= 4,
+            "a one-ID batch collapsed the list total to {}",
+            demo.app.messages.total
+        );
+    }
+
+    #[test]
+    fn task_editor_tree_renders_one_action_detail() {
+        let mut demo = DemoUi::new();
+        let task = TaskDefinition {
+            id: "tree-test".to_string(),
+            name: "Tree test".to_string(),
+            actions: vec![hodeco_contract::domain::TaskAction {
+                id: "action-1".to_string(),
+                kind: ActionKind::Command(hodeco_contract::domain::CommandAction {
+                    command: "echo".to_string(),
+                    args: Vec::new(),
+                    output: hodeco_contract::domain::OutputMode::Ignore,
+                }),
+            }],
+            ..TaskDefinition::default()
+        };
+        demo.app.tab = Tab::Tasks;
+        demo.app.open_task_editor(Some(task));
+        demo.app
+            .tasks
+            .editor
+            .as_mut()
+            .expect("task editor")
+            .select_action(0);
+
+        let output = demo.run(Vec::new());
+        let action = text_rect(&output, "1. action-1");
+        let triggers = text_rect(&output, "Triggers");
+        assert!(
+            action.left() > triggers.left() + 8.0,
+            "action rows must be indented below section labels"
+        );
+        let add_action = text_rect(&output, "+ Add action");
+        let action_card = text_rect(&output, "Action 1");
+        assert!(
+            add_action.bottom() < action_card.top(),
+            "the add action bar must sit above the selected item"
+        );
+    }
+
+    #[test]
+    fn state_editor_tree_renders_target_and_probe_details() {
+        use hodeco_contract::domain::{StateProbe, StateTarget};
+
+        let mut demo = DemoUi::new();
+        let state = StateDefinition {
+            id: "tree-state".to_string(),
+            name: "Tree state".to_string(),
+            targets: vec![StateTarget {
+                id: "t1".to_string(),
+                name: "Kitchen".to_string(),
+                service: ServiceRef::Alias {
+                    alias: "ZW".to_string(),
+                },
+                addresses: vec!["5".to_string()],
+                interval: Some(HumanDuration::from_std(Duration::from_secs(15))),
+                deprioritize_on_update: false,
+                probes: vec![StateProbe {
+                    id: "p1".to_string(),
+                    name: "Relay".to_string(),
+                    request: None,
+                    responses: Vec::new(),
+                    updates: Vec::new(),
+                }],
+            }],
+            ..StateDefinition::default()
+        };
+        demo.app.tab = Tab::States;
+        demo.app.open_state_editor(Some(state));
+
+        let output = demo.run(Vec::new());
+        let targets = text_rect(&output, "Targets & probes");
+        let history = text_rect(&output, "History");
+        let kitchen = text_rect(&output, "Kitchen");
+        let relay = text_rect(&output, "Relay");
+        assert!(
+            (targets.left() - history.left()).abs() <= 2.0,
+            "section labels must share the same left edge: targets={targets:?} history={history:?}"
+        );
+        assert!(
+            kitchen.left() > history.left() + 8.0,
+            "targets must be indented below section labels"
+        );
+        assert!(
+            relay.left() > kitchen.left() + 8.0,
+            "probes must be indented below targets"
+        );
+
+        demo.app
+            .states
+            .editor
+            .as_mut()
+            .expect("state editor")
+            .select_target(0);
+        let output = demo.run(Vec::new());
+        let add_target = text_rect(&output, "+ Add target");
+        let remove_target = text_rect(&output, "Remove target");
+        let _ = text_rect(&output, "+ Add probe");
+        assert!(
+            add_target.bottom() < remove_target.top(),
+            "the add target bar must sit above the selected target"
+        );
+
+        demo.app
+            .states
+            .editor
+            .as_mut()
+            .expect("state editor")
+            .select_probe(0, 0);
+        let output = demo.run(Vec::new());
+        let add_probe = text_rect(&output, "+ Add probe");
+        let remove_probe = text_rect(&output, "Remove probe");
+        let _ = text_rect(&output, "+ Add target");
+        assert!(
+            add_probe.bottom() < remove_probe.top(),
+            "the add probe bar must sit above the selected probe"
+        );
+    }
+
+    #[test]
+    fn trigger_payload_filter_recognizes_only_on_demand() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        for _ in 0..40 {
+            let _ = demo.run(Vec::new());
+            if !demo.app.tasks.tasks.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let task = demo
+            .app
+            .tasks
+            .tasks
+            .iter()
+            .find(|info| info.task.id == "porch-switch")
+            .map(|info| info.task.clone())
+            .expect("porch-switch demo task");
+        let trigger_index = task
+            .triggers
+            .iter()
+            .position(|trigger| {
+                matches!(
+                    trigger,
+                    hodeco_contract::domain::TaskTrigger::Message(message)
+                        if message.payload.is_some()
+                )
+            })
+            .expect("the demo task should have a payload-filter trigger");
+        demo.app.tab = Tab::Tasks;
+        demo.app.open_task_editor(Some(task));
+        demo.app
+            .tasks
+            .editor
+            .as_mut()
+            .expect("task editor")
+            .select_trigger(trigger_index);
+
+        let output = demo.run(Vec::new());
+        let edit = text_rect(&output, "Edit filter…");
+        demo.click(edit.center());
+        let mut output = demo.run(Vec::new());
+        let dialog = demo
+            .app
+            .tasks
+            .editor
+            .as_ref()
+            .and_then(|editor| editor.payload_filter.as_ref())
+            .expect("payload filter dialog");
+        assert_eq!(
+            dialog.draft.payload_conditions.len(),
+            3,
+            "the demo trigger should expose three byte-range conditions"
+        );
+        assert!(
+            dialog
+                .draft
+                .payload_conditions
+                .iter()
+                .all(|condition| matches!(condition, PayloadConditionDraft::Raw(_))),
+            "opening the filter must keep every condition raw"
+        );
+        assert!(dialog.condition_editor.is_none());
+
+        let mut recognize_buttons = text_rects(&output, "Recognize Z-Wave…");
+        recognize_buttons.sort_by(|left, right| left.center().y.total_cmp(&right.center().y));
+        demo.click(
+            recognize_buttons
+                .first()
+                .expect("Recognize Z-Wave… button")
+                .center(),
+        );
+        output = demo.run(Vec::new());
+        let editor = demo
+            .app
+            .tasks
+            .editor
+            .as_ref()
+            .and_then(|editor| editor.payload_filter.as_ref())
+            .and_then(|dialog| dialog.condition_editor.as_ref())
+            .expect("condition editor");
+        let recognition = editor.recognition.as_ref().expect("recognition chooser");
+        assert_eq!(recognition.candidates.len(), 2);
+        assert!(!text_rects(&output, "Stored byte matches").is_empty());
+
+        let use_selected = text_rect(&output, "Use selected");
+        demo.click(use_selected.center());
+        output = demo.run(Vec::new());
+        let editor = demo
+            .app
+            .tasks
+            .editor
+            .as_ref()
+            .and_then(|editor| editor.payload_filter.as_ref())
+            .and_then(|dialog| dialog.condition_editor.as_ref())
+            .expect("condition editor");
+        assert!(editor.recognition.is_none());
+        assert!(matches!(editor.draft, PayloadConditionDraft::Frame(_)));
+
+        let save = text_rect(&output, "Save condition");
+        demo.click(save.center());
+        let _ = demo.run(Vec::new());
+        let dialog = demo
+            .app
+            .tasks
+            .editor
+            .as_ref()
+            .and_then(|editor| editor.payload_filter.as_ref())
+            .expect("payload filter dialog");
+        assert!(dialog.condition_editor.is_none());
+        assert!(matches!(
+            dialog.draft.payload_conditions.first(),
+            Some(PayloadConditionDraft::Frame(_))
+        ));
     }
 
     #[test]

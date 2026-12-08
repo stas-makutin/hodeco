@@ -445,6 +445,11 @@ fn validate_state_at(
                     "{probe_prefix} must have a request, at least one response, or at least one update"
                 ));
             }
+            if probe.request.is_some() && probe.responses.is_empty() {
+                errors.push(format!(
+                    "{probe_prefix} must have at least one response when it has a request"
+                ));
+            }
             if let Some(request) = &probe.request {
                 validate_state_request(request, &probe_prefix, false, errors);
             }
@@ -1441,6 +1446,7 @@ mod automation_tests {
                 },
                 addresses: vec!["5".to_string()],
                 interval: Some(HumanDuration::from_std(Duration::from_secs(15))),
+                deprioritize_on_update: false,
                 probes: vec![StateProbe {
                     id: "switch".to_string(),
                     name: "Switch".to_string(),
@@ -1490,6 +1496,13 @@ mod automation_tests {
         invalid.states.states[0].targets[0].addresses = vec!["0".to_string()];
         let error = validate_bundle(&invalid).unwrap_err().to_string();
         assert!(error.contains("expected a Z-Wave node ID"), "{error}");
+
+        let mut invalid = state_bundle("zwave");
+        invalid.states.states[0].targets[0].probes[0]
+            .responses
+            .clear();
+        let error = validate_bundle(&invalid).unwrap_err().to_string();
+        assert!(error.contains("at least one response"), "{error}");
     }
 
     #[test]

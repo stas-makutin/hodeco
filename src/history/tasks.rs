@@ -3,7 +3,7 @@
 use crate::history::format::SegmentKind;
 use crate::history::partition::Partition;
 use crate::history::{HistoryError, HistoryLoadReport};
-use crate::paging::{page_by_time, page_limit};
+use crate::paging::{page_limit, window_by_time};
 use hodeco_contract::api::payloads::{TaskStoreTotal, TasksHistoryParams, TasksHistoryResult};
 use hodeco_contract::domain::{RunSummary, TaskHistoryConfig, TaskRun};
 use hodeco_contract::utils::FileMode;
@@ -123,33 +123,7 @@ impl TaskHistory {
 
     /// Removes task directories that no longer belong to a task.
     pub fn cleanup_orphans(&self, tasks: &BTreeMap<String, TaskHistoryConfig>) -> Vec<PathBuf> {
-        let mut removed = Vec::new();
-        let Ok(entries) = std::fs::read_dir(&self.root) else {
-            return removed;
-        };
-        for path in entries.filter_map(Result::ok).map(|entry| entry.path()) {
-            if !path.is_dir() {
-                continue;
-            }
-            let Some(task_id) = path.file_name().and_then(|name| name.to_str()) else {
-                continue;
-            };
-            if tasks.contains_key(task_id) {
-                continue;
-            }
-            match std::fs::remove_dir_all(&path) {
-                Ok(()) => removed.push(path),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    crate::logging::warn!(
-                        path = %path.display(),
-                        error = %error,
-                        "unable to remove orphan task history directory"
-                    );
-                }
-            }
-        }
-        removed
+        crate::history::cleanup_orphan_directories(&self.root, tasks, "task")
     }
 
     pub async fn append_async(
@@ -259,6 +233,8 @@ impl TaskHistory {
         };
         let from = params.from;
         let until = params.until;
+        let from_nanos = from.and_then(|time| time.timestamp_nanos_opt());
+        let until_nanos = until.and_then(|time| time.timestamp_nanos_opt());
         let mut runs: BTreeMap<Uuid, RunSummary> = BTreeMap::new();
         let mut store_totals = Vec::new();
         for task_id in &task_ids {
@@ -276,8 +252,6 @@ impl TaskHistory {
                 rows,
                 bytes,
             });
-            let from_nanos = from.and_then(|time| time.timestamp_nanos_opt());
-            let until_nanos = until.and_then(|time| time.timestamp_nanos_opt());
             for (_, summary) in partition.read_run_summaries(from_nanos, until_nanos)? {
                 if summary_matches(&summary, params) {
                     runs.insert(summary.id, summary);
@@ -289,17 +263,23 @@ impl TaskHistory {
                 runs.entry(run.id).or_insert(run);
             }
         }
-        let (runs, next) = page_by_time(
-            runs.into_values().collect(),
-            from,
-            until,
+        let runs: Vec<RunSummary> = runs
+            .into_values()
+            .filter(|run| {
+                from.is_none_or(|from| run.time >= from)
+                    && until.is_none_or(|until| run.time < until)
+            })
+            .collect();
+        let window = window_by_time(
+            runs,
             params.order,
+            params.offset,
             page_limit(params.limit),
             |run| run.time,
         );
         Ok(TasksHistoryResult {
-            runs,
-            next,
+            runs: window.items,
+            total: window.total,
             store_totals,
         })
     }

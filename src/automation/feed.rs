@@ -80,13 +80,13 @@ impl RunFeed {
             .is_some_and(|entry| entry.run.summary.task_id == task_id)
     }
 
-    pub fn get(&self, task_id: &str, run_id: Uuid) -> Option<TaskRun> {
+    pub fn get(&self, task_id: &str, run_id: Uuid) -> Option<Arc<TaskRun>> {
         let inner = self.inner.lock();
         inner
             .runs
             .get(&run_id)
             .filter(|entry| entry.run.summary.task_id == task_id)
-            .map(|entry| entry.run.as_ref().clone())
+            .map(|entry| entry.run.clone())
     }
 
     pub fn list(&self, params: &TasksRunFeedParams) -> TasksRunFeedResult {

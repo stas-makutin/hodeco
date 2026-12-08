@@ -128,7 +128,6 @@ pub struct FilesDraft {
 #[derive(Debug, Clone)]
 pub struct StateEngineDraft {
     pub min_poll_interval: String,
-    pub request_gap: String,
     pub response_timeout: String,
 }
 
@@ -217,7 +216,6 @@ impl ConfigDraft {
             },
             state_engine: StateEngineDraft {
                 min_poll_interval: config.state_engine.min_poll_interval.to_string(),
-                request_gap: config.state_engine.request_gap.to_string(),
                 response_timeout: config.state_engine.response_timeout.to_string(),
             },
         }
@@ -358,10 +356,6 @@ impl ConfigDraft {
                 min_poll_interval: parse_duration(
                     &self.state_engine.min_poll_interval,
                     "stateEngine.minPollInterval",
-                )?,
-                request_gap: parse_duration(
-                    &self.state_engine.request_gap,
-                    "stateEngine.requestGap",
                 )?,
                 response_timeout: parse_duration(
                     &self.state_engine.response_timeout,

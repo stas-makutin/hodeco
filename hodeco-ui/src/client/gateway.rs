@@ -74,7 +74,7 @@ pub enum RequestTag {
         generation: u64,
         kind: MessagePageKind,
     },
-    MessageSearch {
+    MessageFind {
         generation: u64,
     },
     MessageBatch {
@@ -102,9 +102,7 @@ pub enum RequestTag {
     },
     StateLog {
         generation: u64,
-    },
-    StateLogOlder {
-        generation: u64,
+        kind: StateLogPageKind,
     },
     StatePoll,
     StatePurgeLog {
@@ -147,7 +145,7 @@ pub enum RequestTag {
     },
     TaskHistoryPage {
         generation: u64,
-        kind: RunPageKind,
+        kind: TaskHistoryPageKind,
     },
     TaskRunGet {
         task_id: String,
@@ -183,9 +181,8 @@ pub enum RequestTag {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessagePageKind {
     Refresh,
-    Older,
-    Newer,
-    Oldest,
+    /// Absolute oldest-first window for the virtualized list.
+    Window(u64),
 }
 
 /// The reason a `tasks.runFeed` page is being requested.
@@ -194,6 +191,20 @@ pub enum RunPageKind {
     Refresh,
     Older,
     Newer,
+}
+
+/// The reason a `tasks.history` window is being requested.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskHistoryPageKind {
+    Refresh,
+    Window(u64),
+}
+
+/// The reason a `states.log` window is being requested.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StateLogPageKind {
+    Refresh,
+    Window(u64),
 }
 
 impl RequestTag {
@@ -209,17 +220,17 @@ impl RequestTag {
             Self::Config => Method::ConfigGet,
             Self::ConfigUpdate => Method::ConfigUpdate,
             Self::ServiceList => Method::ServicesList,
-            Self::MessagesPage { .. }
-            | Self::MessageSearch { .. }
-            | Self::MessageBatch { .. }
-            | Self::MessageAnchor { .. } => Method::MessagesList,
+            Self::MessagesPage { .. } | Self::MessageBatch { .. } | Self::MessageAnchor { .. } => {
+                Method::MessagesList
+            }
+            Self::MessageFind { .. } => Method::MessagesFind,
             Self::MessageGet { .. } | Self::MessageLocate { .. } => Method::MessagesGet,
             Self::StatesList => Method::StatesList,
             Self::StateAdd => Method::StatesAdd,
             Self::StateUpdate => Method::StatesUpdate,
             Self::StateRemove { .. } => Method::StatesRemove,
             Self::StateLatest { .. } => Method::StatesLatest,
-            Self::StateLog { .. } | Self::StateLogOlder { .. } => Method::StatesLog,
+            Self::StateLog { .. } => Method::StatesLog,
             Self::StatePoll => Method::StatesPoll,
             Self::StatePurgeLog { .. } => Method::StatesPurgeLog,
             Self::ServiceAdd => Method::ServicesAdd,

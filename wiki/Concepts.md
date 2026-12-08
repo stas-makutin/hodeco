@@ -109,9 +109,10 @@ and [Persistence](Persistence) for how message, task, and state history differ.
   operation and belongs to the codec data files.
 - **A schedule is not a task.** The schedule answers *when*; the task decides
   *what* happens and owns the triggers, actions, and history.
-- **History has three meanings.** Message history is the frame log. Task
-  history is the opt-in record of automation runs. State history is the opt-in
-  record of values collected for a state collector.
+- **History has three stores.** Message history is the frame log. Task
+  history is the opt-in record of automation runs. State history is the
+  per-state record of collected values; it is enabled by default and can be
+  disabled with `maxRows: 0`. The operational log is separate from all three.
 
 ## Related pages
 

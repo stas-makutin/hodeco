@@ -26,6 +26,9 @@ pub struct ScheduleContext {
 }
 
 impl ScheduleContext {
+    /// Resolves the schedule timezone. The fallback performs a host timezone
+    /// lookup that can read the timezone database, so async callers should set
+    /// `default_timezone` (the gateway uses UTC when detection is unavailable).
     pub fn timezone(&self, schedule: &ScheduleDefinition) -> Result<Tz, String> {
         if let Some(timezone) = &schedule.timezone {
             return timezone

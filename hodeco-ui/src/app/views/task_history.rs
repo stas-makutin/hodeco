@@ -2,34 +2,31 @@
 
 use super::super::App;
 use super::runs;
-use crate::client::{RequestTag, RunPageKind};
+use crate::client::{RequestTag, TaskHistoryPageKind};
 use crate::model;
 use crate::ui::widgets;
 use chrono::{Duration, Utc};
 use egui::{RichText, Ui};
 use egui_extras::{Column, TableBuilder};
 use hodeco_contract::api::Method;
-use hodeco_contract::api::payloads::{MessageTimeRange, TasksHistoryParams};
-#[cfg(test)]
-use hodeco_contract::domain::MessageOrder;
-use hodeco_contract::domain::{RunOutcome, RunSummary, TaskRun, TriggerType};
+use hodeco_contract::api::payloads::TasksHistoryParams;
+use hodeco_contract::domain::{MessageOrder, RunOutcome, RunSummary, TaskRun, TriggerType};
 use serde_json::json;
 use uuid::Uuid;
 
 pub(crate) const PAGE_LIMIT: u32 = runs::RUN_PAGE_LIMIT;
-pub(crate) const WINDOW_CAP: usize = runs::RUN_LIST_CAP;
+
+const TABLE_HEADER_HEIGHT: f32 = 26.0;
 
 #[derive(Debug, Clone)]
 pub struct TaskHistoryUi {
     pub task_id: String,
     pub task_name: String,
-    /// Completed runs in oldest-first display order.
+    /// Loaded window in oldest-first display order.
     pub runs: Vec<RunSummary>,
-    pub older_next: Option<MessageTimeRange>,
-    pub newer_next: Option<MessageTimeRange>,
+    /// Matching retained run count.
+    pub total: u64,
     pub loading: bool,
-    pub loading_older: bool,
-    pub loading_newer: bool,
     pub error: Option<String>,
     pub selected: Option<Uuid>,
     pub detail: Option<TaskRun>,
@@ -38,8 +35,11 @@ pub struct TaskHistoryUi {
     pub generation: u64,
     pub scroll_to_bottom: bool,
     pub scroll_to_selected: bool,
-    pub scroll_anchor: Option<Uuid>,
+    /// Body height of the history table in the last frame.
+    pub list_height: f32,
     pub visible_start: u64,
+    pub window_offset: u64,
+    pub window_loading: bool,
     pub filter_type: Option<TriggerType>,
     pub filter_outcome: Option<RunOutcome>,
     pub period_hours: u32,
@@ -51,11 +51,8 @@ impl TaskHistoryUi {
             task_id,
             task_name,
             runs: Vec::new(),
-            older_next: None,
-            newer_next: None,
+            total: 0,
             loading: false,
-            loading_older: false,
-            loading_newer: false,
             error: None,
             selected: None,
             detail: None,
@@ -64,8 +61,10 @@ impl TaskHistoryUi {
             generation: 0,
             scroll_to_bottom: true,
             scroll_to_selected: false,
-            scroll_anchor: None,
+            list_height: 0.0,
             visible_start: 0,
+            window_offset: 0,
+            window_loading: false,
             filter_type: None,
             filter_outcome: None,
             period_hours: 0,
@@ -79,36 +78,42 @@ impl TaskHistoryUi {
         self.detail_error = None;
         self.scroll_to_selected = false;
     }
-}
 
-fn page_params(dialog: &TaskHistoryUi, kind: RunPageKind) -> TasksHistoryParams {
-    let period_from =
-        (dialog.period_hours > 0).then(|| Utc::now() - Duration::hours(dialog.period_hours as i64));
-    let (from, until, order) =
-        runs::run_page_bounds(period_from, kind, &dialog.older_next, &dialog.newer_next);
-    TasksHistoryParams {
-        task_ids: vec![dialog.task_id.clone()],
-        types: dialog.filter_type.into_iter().collect(),
-        outcomes: dialog.filter_outcome.into_iter().collect(),
-        from,
-        until,
-        order,
-        limit: Some(PAGE_LIMIT),
-        include_feed: true,
-        ..Default::default()
+    fn run_at(&self, row: usize) -> Option<&RunSummary> {
+        row.checked_sub(self.window_offset as usize)
+            .and_then(|local| self.runs.get(local))
     }
 }
 
-pub(crate) fn request_page(app: &mut App, dialog: &mut TaskHistoryUi, kind: RunPageKind) {
-    if !runs::run_page_request_allowed(
-        kind,
-        dialog.loading,
-        dialog.loading_older,
-        dialog.loading_newer,
-        &dialog.older_next,
-        &dialog.newer_next,
-    ) {
-        return;
+fn page_params(dialog: &TaskHistoryUi, kind: TaskHistoryPageKind) -> TasksHistoryParams {
+    let from =
+        (dialog.period_hours > 0).then(|| Utc::now() - Duration::hours(dialog.period_hours as i64));
+    let (order, offset) = match kind {
+        TaskHistoryPageKind::Refresh => (MessageOrder::NewestFirst, 0),
+        TaskHistoryPageKind::Window(offset) => (MessageOrder::OldestFirst, offset),
+    };
+    TasksHistoryParams {
+        task_ids: vec![dialog.task_id.clone()],
+        trigger_ids: Vec::new(),
+        types: dialog.filter_type.into_iter().collect(),
+        outcomes: dialog.filter_outcome.into_iter().collect(),
+        from,
+        until: None,
+        order,
+        limit: Some(PAGE_LIMIT),
+        offset,
+        include_feed: true,
+    }
+}
+
+pub(crate) fn request_page(app: &mut App, dialog: &mut TaskHistoryUi, kind: TaskHistoryPageKind) {
+    if kind == TaskHistoryPageKind::Refresh {
+        dialog.loading = true;
+    } else {
+        if dialog.window_loading || dialog.loading {
+            return;
+        }
+        dialog.window_loading = true;
     }
     dialog.generation = dialog.generation.wrapping_add(1);
     let generation = dialog.generation;
@@ -118,24 +123,26 @@ pub(crate) fn request_page(app: &mut App, dialog: &mut TaskHistoryUi, kind: RunP
         Method::TasksHistory,
         params,
     ) {
-        match kind {
-            RunPageKind::Refresh => {
-                dialog.loading = true;
-                dialog.older_next = None;
-                dialog.newer_next = None;
-                dialog.scroll_anchor = None;
-                dialog.scroll_to_bottom = dialog.selected.is_none();
-            }
-            RunPageKind::Older => dialog.loading_older = true,
-            RunPageKind::Newer => dialog.loading_newer = true,
+        if kind == TaskHistoryPageKind::Refresh {
+            dialog.scroll_to_bottom = dialog.selected.is_none();
         }
         dialog.error = None;
     } else {
         dialog.loading = false;
-        dialog.loading_older = false;
-        dialog.loading_newer = false;
+        dialog.window_loading = false;
         dialog.error = Some("The gateway is not connected.".to_string());
     }
+}
+
+fn request_window(app: &mut App, dialog: &mut TaskHistoryUi, row: u64) {
+    if dialog.loading || dialog.window_loading || dialog.total == 0 {
+        return;
+    }
+    let page = u64::from(PAGE_LIMIT);
+    let offset = row
+        .saturating_sub(page / 2)
+        .min(dialog.total.saturating_sub(page));
+    request_page(app, dialog, TaskHistoryPageKind::Window(offset));
 }
 
 pub(crate) fn request_detail(app: &mut App, dialog: &mut TaskHistoryUi, run_id: Uuid) {
@@ -163,8 +170,6 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     let palette = app.palette();
     let mut back = false;
     let mut refresh = false;
-    let mut load_older = false;
-    let mut load_newer = false;
     let mut select = None;
     let mut detail_actions = runs::RunDetailActions::default();
     let mut leave_history = false;
@@ -205,7 +210,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             }
             ui.add_space(12.0);
             ui.label(
-                RichText::new(format!("{} loaded", history.runs.len()))
+                RichText::new(format!("{} runs", history.total))
                     .small()
                     .color(palette.muted),
             );
@@ -301,16 +306,20 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     if let Some(error) = &history.error {
         ui.label(RichText::new(error).color(palette.red));
     }
-    if history.loading || history.loading_older || history.loading_newer {
+    if history.loading || history.window_loading {
         ui.horizontal(|ui| {
             ui.spinner();
         });
     }
 
-    let mut selected_row = history
-        .selected
-        .and_then(|id| history.runs.iter().position(|run| run.id == id));
-    let total = history.runs.len();
+    let total = usize::try_from(history.total).unwrap_or(usize::MAX);
+    let mut selected_row = history.selected.and_then(|id| {
+        history
+            .runs
+            .iter()
+            .position(|run| run.id == id)
+            .map(|local| history.window_offset as usize + local)
+    });
     let nav = if total > 0 && app.dialog.is_none() && !ui.ctx().any_popup_open() {
         widgets::list_nav_global(ui)
     } else {
@@ -319,7 +328,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     if let Some(nav) = nav {
         let last = total.saturating_sub(1);
         let target = nav.apply_from(selected_row, history.visible_start as usize, last, 10);
-        select = history.runs.get(target).map(|run| run.id);
+        select = history.run_at(target).map(|run| run.id);
         selected_row = Some(target);
         if let Some(id) = select {
             if history.selected != Some(id) {
@@ -329,6 +338,8 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             }
             history.selected = Some(id);
             history.scroll_to_selected = true;
+        } else {
+            request_window(app, &mut history, target as u64);
         }
     }
 
@@ -342,17 +353,23 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
         && let Some(row) = selected_row
     {
-        select = history.runs.get(row).map(|run| run.id);
+        select = history.run_at(row).map(|run| run.id);
     }
 
     let full_rect = ui.available_rect_before_wrap();
     let detail_height = if history.selected.is_some() {
-        360.0
+        360.0_f32.min((full_rect.height() - 168.0).max(140.0))
     } else {
         0.0
     };
     let gap = if detail_height > 0.0 { 8.0 } else { 0.0 };
     let table_height = (full_rect.height() - detail_height - gap).max(120.0);
+    let height_changed = (history.list_height - table_height).abs() > 0.5;
+    history.list_height = table_height;
+    if height_changed && history.selected.is_some() {
+        history.scroll_to_selected = true;
+    }
+    let table_body_height = (table_height - TABLE_HEADER_HEIGHT).max(60.0);
     let table_rect =
         egui::Rect::from_min_size(full_rect.min, egui::vec2(full_rect.width(), table_height));
     ui.scope_builder(
@@ -376,12 +393,6 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 let mut last_visible = None;
                 let scroll_to = if history.scroll_to_selected {
                     selected_row.map(|index| (index, egui::Align::Center))
-                } else if let Some(anchor) = history.scroll_anchor.take() {
-                    history
-                        .runs
-                        .iter()
-                        .position(|run| run.id == anchor)
-                        .map(|index| (index, egui::Align::Center))
                 } else if history.scroll_to_bottom {
                     Some((total - 1, egui::Align::BOTTOM))
                 } else {
@@ -389,6 +400,11 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 };
                 history.scroll_to_selected = false;
                 history.scroll_to_bottom = false;
+                if let Some((index, _)) = scroll_to
+                    && history.run_at(index).is_none()
+                {
+                    request_window(app, &mut history, index as u64);
+                }
 
                 // Text in the table stays selectable so Ctrl+C can copy it.
                 // Selectable labels consume clicks, so row selection is also
@@ -411,8 +427,8 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                     table = table.scroll_to_row(index, Some(align));
                 }
                 table
-                    .max_scroll_height(table_height)
-                    .header(26.0, |mut header| {
+                    .max_scroll_height(table_body_height)
+                    .header(TABLE_HEADER_HEIGHT, |mut header| {
                         for (title, hover) in [
                             ("Time", "When the run was recorded"),
                             ("Trigger", "Trigger ID and type"),
@@ -434,7 +450,17 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                                 first_visible = Some(index);
                             }
                             last_visible = Some(index);
-                            let run = &history.runs[index];
+                            let Some(run) = history.run_at(index) else {
+                                row.col(|ui| {
+                                    ui.label(
+                                        RichText::new("Loading…").small().color(palette.muted),
+                                    );
+                                });
+                                for _ in 1..7 {
+                                    row.col(|_| {});
+                                }
+                                return;
+                            };
                             row.set_selected(history.selected == Some(run.id));
                             row.col(|ui| {
                                 ui.label(RichText::new(model::format_datetime(run.time)).small());
@@ -474,29 +500,31 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                                     ui.label(RichText::new("—").color(palette.muted));
                                 }
                             });
+                            let run_id = run.id;
                             let response = row.response();
                             if response.clicked() || widgets::row_clicked(&response) {
-                                if history.selected == Some(run.id) {
+                                if history.selected == Some(run_id) {
                                     history.clear_selection();
                                     selected_row = None;
                                 } else {
-                                    history.selected = Some(run.id);
-                                    history.scroll_to_selected = true;
+                                    history.selected = Some(run_id);
                                     selected_row = Some(index);
-                                    select = Some(run.id);
+                                    select = Some(run_id);
                                 }
                             }
                         });
                     });
 
                 history.visible_start = first_visible.unwrap_or(0) as u64;
-                if first_visible == Some(0) && history.older_next.is_some() && !history.loading_older {
-                    load_older = true;
-                } else if last_visible.is_some_and(|last| last.saturating_add(1) >= total)
-                    && history.newer_next.is_some()
-                    && !history.loading_newer
-                {
-                    load_newer = true;
+                if let (Some(first), Some(last)) = (first_visible, last_visible) {
+                    let window_start = history.window_offset;
+                    let window_end = window_start + history.runs.len() as u64;
+                    let first = first as u64;
+                    let last = last as u64;
+                    if history.runs.is_empty() || first < window_start || last >= window_end {
+                        let target = if first < window_start { first } else { last };
+                        request_window(app, &mut history, target);
+                    }
                 }
             }
         },
@@ -532,11 +560,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         request_detail(app, &mut history, run_id);
     }
     if refresh {
-        request_page(app, &mut history, RunPageKind::Refresh);
-    } else if load_older {
-        request_page(app, &mut history, RunPageKind::Older);
-    } else if load_newer {
-        request_page(app, &mut history, RunPageKind::Newer);
+        request_page(app, &mut history, TaskHistoryPageKind::Refresh);
     }
 
     if back || leave_history {
@@ -604,26 +628,18 @@ fn detail_frame(app: &App, ui: &mut Ui, history: &mut TaskHistoryUi) -> runs::Ru
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{TimeZone, Utc};
 
     #[test]
-    fn paging_bounds_round_trip_like_messages_list() {
-        let mut dialog = TaskHistoryUi::new("task".to_string(), "Task".to_string());
-        dialog.older_next = Some(MessageTimeRange {
-            from: None,
-            until: Some(Utc.timestamp_opt(100, 0).unwrap()),
-        });
-        let params = page_params(&dialog, RunPageKind::Older);
-        assert_eq!(params.order, MessageOrder::NewestFirst);
-        assert_eq!(params.until, dialog.older_next.as_ref().unwrap().until);
-
-        dialog.newer_next = Some(MessageTimeRange {
-            from: Some(Utc.timestamp_opt(101, 0).unwrap()),
-            until: None,
-        });
-        let params = page_params(&dialog, RunPageKind::Newer);
+    fn offsets_are_sent_to_api() {
+        let dialog = TaskHistoryUi::new("task".to_string(), "Task".to_string());
+        let params = page_params(&dialog, TaskHistoryPageKind::Window(150));
         assert_eq!(params.order, MessageOrder::OldestFirst);
-        assert_eq!(params.from, dialog.newer_next.as_ref().unwrap().from);
+        assert_eq!(params.offset, 150);
+        assert!(params.until.is_none());
+
+        let params = page_params(&dialog, TaskHistoryPageKind::Refresh);
+        assert_eq!(params.order, MessageOrder::NewestFirst);
+        assert_eq!(params.offset, 0);
     }
 
     #[test]
@@ -633,7 +649,7 @@ mod tests {
         dialog.filter_outcome = Some(RunOutcome::Failed);
         dialog.period_hours = 1;
 
-        let params = page_params(&dialog, RunPageKind::Refresh);
+        let params = page_params(&dialog, TaskHistoryPageKind::Refresh);
         assert_eq!(params.task_ids, vec!["task".to_string()]);
         assert_eq!(params.types, vec![TriggerType::Schedule]);
         assert_eq!(params.outcomes, vec![RunOutcome::Failed]);

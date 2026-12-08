@@ -148,9 +148,9 @@ Build the web assets:
 ```
 
 The scripts need `wasm-bindgen` matching `hodeco-ui/Cargo.lock` and optionally
-`wasm-opt`. The result is raw assets plus Brotli and gzip sidecars; licenses are
-added at the package level, not inside `dist/`. See the
-[UI README](../blob/HEAD/hodeco-ui/README.md) for details.
+`wasm-opt`. The result is raw assets and gzip sidecars, plus Brotli sidecars when
+a Brotli tool is available; licenses are added at the package level, not inside
+`dist/`. See the [UI README](../blob/HEAD/hodeco-ui/README.md) for details.
 
 ## Licenses
 
@@ -178,10 +178,11 @@ cargo deny --manifest-path hodeco-ui/Cargo.toml check licenses
 
 ## CI and releases
 
-Ordinary branch and pull-request pushes do not run CI. The release workflow runs
-formatting for both workspaces, backend clippy and tests, the WASM contract
-check, the web build, and cross-platform builds when a `v*` tag is pushed. It can
-also be run manually from the Actions tab without publishing.
+Ordinary branch and pull-request pushes do not run the build/test workflow; the
+wiki sync workflow still runs for wiki changes on `master`/`main`. The release
+workflow runs formatting for both workspaces, backend clippy and tests, the WASM
+contract check, the web build, and cross-platform builds when a `v*` tag is
+pushed. It can also be run manually from the Actions tab without publishing.
 
 See [`RELEASING.md`](../blob/HEAD/RELEASING.md) for the target list, artifact
 layout, and the wiki token setup.

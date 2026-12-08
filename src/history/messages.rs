@@ -4,8 +4,8 @@ use crate::history::HistoryError;
 use crate::history::format::SegmentKind;
 use crate::history::partition::Partition;
 use crate::history::wire::{read_i64, read_string, read_u8, read_u32, timestamp, write_string};
-use crate::messages::store::{MessageFilter, MessagePage, StoreEvent};
-use crate::paging::page_by_time;
+use crate::messages::store::{MessageFilter, MessageFind, MessageWindow, StoreEvent};
+use crate::paging::window_by_time;
 use chrono::{DateTime, TimeDelta, Utc};
 use hodeco_contract::config::MessageHistoryConfig;
 use hodeco_contract::domain::{Message, MessageOrder, MessageState, ServiceKey};
@@ -19,6 +19,15 @@ use uuid::Uuid;
 pub struct MessageTrim {
     pub before: DateTime<Utc>,
     pub store_total: u64,
+}
+
+struct ScannedMessages {
+    messages: Vec<Message>,
+    /// Matching rows inside the requested timestamp bounds.
+    total: u64,
+    /// Matching rows older than the lower timestamp bound.
+    before: u64,
+    store_total: u64,
 }
 
 pub struct MessageHistory {
@@ -180,8 +189,7 @@ impl MessageHistory {
         self.partition.rows() + self.pending.lock().len() as u64
     }
 
-    /// Test-only convenience: lists with no live-store overlay. Production
-    /// listing goes through [`MessageHistory::list_with_hot`].
+    /// Test-only convenience: lists a window with no live-store overlay.
     #[cfg(test)]
     pub fn list(
         &self,
@@ -190,77 +198,125 @@ impl MessageHistory {
         order: MessageOrder,
         limit: usize,
         filter: &MessageFilter,
-    ) -> Result<MessagePage, HistoryError> {
-        self.list_with_hot(from, until, order, limit, filter, &[])
+    ) -> Result<MessageWindow, HistoryError> {
+        self.list_window(from, until, order, limit, 0, filter, &[])
     }
 
-    /// Lists retained history plus pending and live-store rows that have not
-    /// been written to history yet. History rows win when IDs overlap.
-    pub fn list_with_hot(
+    /// Fetches a filtered window in `order` and reports the matching total.
+    /// `ids` restrict the returned rows but not the reported total.
+    #[allow(clippy::too_many_arguments)]
+    pub fn list_window(
         &self,
         from: Option<DateTime<Utc>>,
         until: Option<DateTime<Utc>>,
         order: MessageOrder,
         limit: usize,
+        offset: u64,
         filter: &MessageFilter,
         hot: &[(ServiceKey, Message)],
-    ) -> Result<MessagePage, HistoryError> {
-        let limit = limit.max(1);
-        let from_nanos = from.and_then(|time| time.timestamp_nanos_opt());
-        let until_nanos = until.and_then(|time| time.timestamp_nanos_opt());
-        let mut metas = self.partition.segment_metas();
-        if order == MessageOrder::NewestFirst {
-            metas.sort_by_key(|meta| std::cmp::Reverse(meta.max_time));
-        } else {
-            metas.sort_by_key(|meta| meta.min_time);
-        }
+    ) -> Result<MessageWindow, HistoryError> {
+        let scanned = self.scan_matching(from, until, filter, hot)?;
+        let window = window_by_time(scanned.messages, order, offset, limit, |message| {
+            message.time
+        });
+        Ok(MessageWindow {
+            messages: window.items,
+            total: scanned.total,
+            position: scanned.before + window.position,
+            store_total: scanned.store_total,
+        })
+    }
 
+    /// Finds the first matching message in `order` without timestamp bounds and
+    /// reports its absolute oldest-first position and the matching total.
+    pub fn find(
+        &self,
+        from: Option<DateTime<Utc>>,
+        until: Option<DateTime<Utc>>,
+        order: MessageOrder,
+        filter: &MessageFilter,
+        hot: &[(ServiceKey, Message)],
+    ) -> Result<MessageFind, HistoryError> {
+        let scanned = self.scan_matching(None, None, filter, hot)?;
+        let messages = scanned.messages;
+        let start = from.map_or(0, |from| {
+            messages.partition_point(|message| message.time < from)
+        });
+        let end = until.map_or(messages.len(), |until| {
+            messages.partition_point(|message| message.time < until)
+        });
+        if start >= end {
+            return Ok(MessageFind {
+                message: None,
+                position: None,
+                total: scanned.total,
+            });
+        }
+        let index = match order {
+            MessageOrder::OldestFirst => start,
+            MessageOrder::NewestFirst => end - 1,
+        };
+        Ok(MessageFind {
+            message: Some(messages[index].clone()),
+            position: Some(index as u64),
+            total: scanned.total,
+        })
+    }
+
+    fn scan_matching(
+        &self,
+        from: Option<DateTime<Utc>>,
+        until: Option<DateTime<Utc>>,
+        filter: &MessageFilter,
+        hot: &[(ServiceKey, Message)],
+    ) -> Result<ScannedMessages, HistoryError> {
+        // Count rows before `from` and rows inside the range in one pass. An
+        // empty range still scans up to `from` so `position` stays meaningful.
+        let scan_until = if from.is_some_and(|from| until.is_some_and(|until| from >= until)) {
+            from
+        } else {
+            until
+        };
+        let scan_until_nanos = scan_until.and_then(|time| time.timestamp_nanos_opt());
         let pending = self.pending.lock().clone();
         let history_latest = self.partition.latest_time();
-        let mut seen = HashSet::with_capacity(pending.len() + hot.len() + limit.min(1024));
-        let mut messages = Vec::with_capacity(limit.saturating_add(1).min(1024));
+        let mut seen = HashSet::with_capacity(pending.len() + hot.len());
+        let mut messages = Vec::new();
+        let mut total = 0_u64;
+        let mut before = 0_u64;
 
-        for (index, meta) in metas.iter().enumerate() {
+        let mut consider = |key: &ServiceKey, message: Message| {
+            let time = message.time;
+            let in_bounds =
+                from.is_none_or(|from| time >= from) && until.is_none_or(|until| time < until);
+            let is_before = from.is_some_and(|from| time < from);
+            if (!in_bounds && !is_before) || !filter.matches_metadata(key, &message) {
+                return;
+            }
+            if is_before {
+                before += 1;
+                return;
+            }
+            total += 1;
+            if filter.ids.is_empty() || filter.ids.contains(&message.id) {
+                messages.push(message);
+            }
+        };
+
+        for meta in self.partition.segment_metas() {
             self.partition
-                .for_each_record_in(meta, from_nanos, until_nanos, |_, body| {
+                .for_each_record_in(&meta, None, scan_until_nanos, |_, body| {
                     let (key, message) = decode_message(body)?;
-                    if seen.insert(message.id) && filter.matches(&key, &message) {
-                        messages.push(message);
+                    if seen.insert(message.id) {
+                        consider(&key, message);
                     }
                     Ok(true)
                 })?;
-
-            // One extra match is enough to build the page and its `next` bound.
-            // Stop once every remaining segment is older/newer than that match.
-            if messages.len() > limit {
-                messages.sort_by_key(|message| message.time);
-                let boundary = if order == MessageOrder::NewestFirst {
-                    messages[messages.len() - limit]
-                        .time
-                        .timestamp_nanos_opt()
-                        .unwrap_or(i64::MAX)
-                } else {
-                    messages[limit - 1]
-                        .time
-                        .timestamp_nanos_opt()
-                        .unwrap_or(i64::MIN)
-                };
-                let can_stop = metas.get(index + 1).is_none_or(|next| {
-                    if order == MessageOrder::NewestFirst {
-                        next.max_time < boundary
-                    } else {
-                        next.min_time > boundary
-                    }
-                });
-                if can_stop {
-                    break;
-                }
-            }
         }
 
         for entry in pending.values() {
-            if seen.insert(entry.message.id) && filter.matches(&entry.key, &entry.message) {
-                messages.push(entry.message.clone());
+            if seen.insert(entry.message.id) {
+                consider(&entry.key, entry.message.clone());
             }
         }
 
@@ -277,17 +333,15 @@ impl MessageHistory {
                 continue;
             }
             hot_extra += 1;
-            if filter.matches(key, message) {
-                messages.push(message.clone());
-            }
+            consider(key, message.clone());
         }
 
-        let (messages, next) =
-            page_by_time(messages, from, until, order, limit, |message| message.time);
-        Ok(MessagePage {
+        let store_total = self.partition.rows() + pending.len() as u64 + hot_extra;
+        Ok(ScannedMessages {
             messages,
-            next,
-            store_total: self.partition.rows() + pending.len() as u64 + hot_extra,
+            total,
+            before,
+            store_total,
         })
     }
 
@@ -335,6 +389,21 @@ fn encode_message(key: &ServiceKey, message: &Message) -> Result<Vec<u8>, Histor
     Ok(body)
 }
 
+/// Reads the timestamp directly from an encoded message record without
+/// allocating its service key or payload. The layout lives next to the encoder
+/// so segment scanning cannot drift from the record format.
+pub(crate) fn message_time(body: &[u8]) -> Option<i64> {
+    let mut offset = 0_usize;
+    for _ in 0..3 {
+        let length = u32::from_le_bytes(body.get(offset..offset + 4)?.try_into().ok()?) as usize;
+        offset = offset.checked_add(4 + length)?;
+    }
+    offset = offset.checked_add(16)?;
+    Some(i64::from_le_bytes(
+        body.get(offset..offset + 8)?.try_into().ok()?,
+    ))
+}
+
 fn decode_message(body: &[u8]) -> Result<(ServiceKey, Message), HistoryError> {
     let mut cursor = Cursor::new(body);
     let protocol = read_string(&mut cursor)?;
@@ -370,7 +439,6 @@ fn decode_message(body: &[u8]) -> Result<(ServiceKey, Message), HistoryError> {
 mod tests {
     use super::*;
     use chrono::TimeDelta;
-    use hodeco_contract::api::payloads::MessageTimeRange;
     use std::path::PathBuf;
 
     fn config(name: &str, history_size: u64, segment_size: u64) -> MessageHistoryConfig {
@@ -523,13 +591,8 @@ mod tests {
         assert_eq!(page.messages[0].id, pending.id);
         assert_eq!(page.messages[1].id, second.id);
         assert_eq!(page.store_total, 3);
-        assert_eq!(
-            page.next,
-            Some(MessageTimeRange {
-                from: None,
-                until: Some(second.time),
-            })
-        );
+        assert_eq!(page.total, 3);
+        assert_eq!(page.position, 1);
 
         let filtered = history
             .list(
@@ -542,6 +605,148 @@ mod tests {
             .unwrap();
         assert_eq!(filtered.messages.len(), 1);
         assert_eq!(filtered.messages[0].id, first.id);
+        std::fs::remove_dir_all(config.dir).unwrap();
+    }
+
+    #[test]
+    fn offset_windows_report_the_matching_total() {
+        let config = config("offset", 1024 * 1024, 64 * 1024);
+        let history = MessageHistory::open(
+            &config,
+            None,
+            hodeco_contract::config::CorruptPolicy::Ignore,
+        )
+        .unwrap();
+        let base = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let mut sent = Vec::new();
+        for index in 0..120 {
+            let time = base + TimeDelta::milliseconds(index);
+            let message = message(time, MessageState::Incoming, &[index as u8]);
+            sent.push(message.clone());
+            history.append(&new_event(message)).unwrap();
+        }
+
+        let oldest = history
+            .list_window(
+                None,
+                None,
+                MessageOrder::OldestFirst,
+                50,
+                100,
+                &MessageFilter::default(),
+                &[],
+            )
+            .unwrap();
+        assert_eq!(oldest.total, 120);
+        assert_eq!(oldest.messages.len(), 20);
+        assert_eq!(oldest.messages[0].id, sent[100].id);
+        assert_eq!(oldest.position, 100);
+
+        let newest = history
+            .list_window(
+                None,
+                None,
+                MessageOrder::NewestFirst,
+                50,
+                0,
+                &MessageFilter::default(),
+                &[],
+            )
+            .unwrap();
+        assert_eq!(newest.total, 120);
+        assert_eq!(newest.messages.len(), 50);
+        assert_eq!(newest.messages[0].id, sent[119].id);
+        assert_eq!(newest.position, 70);
+
+        std::fs::remove_dir_all(config.dir).unwrap();
+    }
+
+    #[test]
+    fn id_restricted_windows_keep_the_filtered_total() {
+        let config = config("ids-total", 1024 * 1024, 64 * 1024);
+        let history = MessageHistory::open(
+            &config,
+            None,
+            hodeco_contract::config::CorruptPolicy::Ignore,
+        )
+        .unwrap();
+        let base = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let mut sent = Vec::new();
+        for index in 0..5 {
+            let time = base + TimeDelta::seconds(index);
+            let message = message(time, MessageState::Incoming, &[index as u8]);
+            sent.push(message.clone());
+            history.append(&new_event(message)).unwrap();
+        }
+        let filter = MessageFilter {
+            ids: HashSet::from([sent[1].id, sent[3].id]),
+            ..MessageFilter::default()
+        };
+        let page = history
+            .list_window(None, None, MessageOrder::OldestFirst, 10, 0, &filter, &[])
+            .unwrap();
+        assert_eq!(
+            page.total, 5,
+            "the id restriction must not narrow the total"
+        );
+        assert_eq!(page.messages.len(), 2);
+        assert_eq!(page.messages[0].id, sent[1].id);
+        assert_eq!(page.messages[1].id, sent[3].id);
+
+        let page = history
+            .list_window(
+                Some(sent[1].time),
+                Some(sent[4].time),
+                MessageOrder::OldestFirst,
+                10,
+                0,
+                &filter,
+                &[],
+            )
+            .unwrap();
+        assert_eq!(page.total, 3);
+        assert_eq!(page.position, 1);
+        assert_eq!(page.messages.len(), 2);
+
+        std::fs::remove_dir_all(config.dir).unwrap();
+    }
+
+    #[test]
+    fn anchor_pages_report_their_absolute_offset() {
+        let config = config("position", 1024 * 1024, 64 * 1024);
+        let history = MessageHistory::open(
+            &config,
+            None,
+            hodeco_contract::config::CorruptPolicy::Ignore,
+        )
+        .unwrap();
+        let base = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let mut sent = Vec::new();
+        for index in 0..120 {
+            let time = base + TimeDelta::milliseconds(index);
+            let message = message(time, MessageState::Incoming, &[index as u8]);
+            sent.push(message.clone());
+            history.append(&new_event(message)).unwrap();
+        }
+        let until = sent[70].time + TimeDelta::nanoseconds(1);
+
+        let page = history
+            .list_window(
+                None,
+                Some(until),
+                MessageOrder::NewestFirst,
+                50,
+                0,
+                &MessageFilter::default(),
+                &[],
+            )
+            .unwrap();
+        assert_eq!(page.messages.len(), 50);
+        assert_eq!(page.messages[0].id, sent[70].id);
+        assert_eq!(page.messages[49].id, sent[21].id);
+        assert_eq!(page.position, 21);
+        assert_eq!(page.total, 71);
+
         std::fs::remove_dir_all(config.dir).unwrap();
     }
 
@@ -638,16 +843,18 @@ mod tests {
 
         let hot = vec![(key(), first), (key(), second), (key(), newer.clone())];
         let page = history
-            .list_with_hot(
+            .list_window(
                 None,
                 None,
                 MessageOrder::NewestFirst,
                 10,
+                0,
                 &MessageFilter::default(),
                 &hot,
             )
             .unwrap();
         assert_eq!(page.store_total, 3);
+        assert_eq!(page.total, 3);
         assert_eq!(page.messages.len(), 3);
         assert_eq!(page.messages[0].id, newer.id);
         std::fs::remove_dir_all(config.dir).unwrap();

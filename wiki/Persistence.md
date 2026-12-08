@@ -8,7 +8,7 @@ format; the operational log is covered in [Logging](Logging).
 | --- | --- | --- | --- |
 | Message history | `history.messages.dir` | What did the devices say? | Yes; finalized messages only. |
 | Task history | `history.tasks.dir/<task-id>/` | What did my automation do? | Yes, when enabled per task. |
-| State history | `history.states.dir/<state-id>/` | What values did state collectors observe? | Yes, when enabled per state. |
+| State history | `history.states.dir/<state-id>/` | What values did state collectors observe? | Yes; enabled by default (`maxRows: 0` disables). |
 | Operational log | `hodeco.log` | What did the gateway do? | Yes, subject to rotation. |
 
 ## Storage layout

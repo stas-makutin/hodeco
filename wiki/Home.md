@@ -99,8 +99,8 @@ The detailed version, including serial-port discovery and troubleshooting, is in
   history you can page through, filter by time or metadata, and search with
   masked payload expressions.
 - **Collects device state.** Background collectors poll Z-Wave targets at a
-  controlled pace, expose a fast latest-value cache, and can keep per-state
-  record logs.
+  controlled pace, expose a fast latest-value cache, and keep per-state record
+  logs by default.
 - **Streams events.** Subscribe to `messages`, `discovery`, `services`, `tasks`,
   and `states` over a WebSocket. Slow consumers get a clear `1013` close instead
   of silently falling behind.
@@ -156,8 +156,8 @@ was written.
 
 ## Project status
 
-The project is pre-1.0 (`0.5.2`). The protocol version is independent of the
-crate version and is currently `1.0`. Z-Wave and ZigBee EZSP over serial are
+The project is pre-1.0 (`0.5.3`). The protocol version is independent of the
+crate version and is currently `1.1`. Z-Wave and ZigBee EZSP over serial are
 supported today. New protocols are added behind the same shared contract, so the
 API shape stays consistent as support grows.
 

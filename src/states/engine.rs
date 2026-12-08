@@ -3,7 +3,8 @@
 use crate::app::AppState;
 use crate::logging::warn;
 use crate::messages::StoreEvent;
-use hodeco_contract::domain::MessageState;
+use hodeco_contract::domain::{MessageState, StateRecord};
+use std::sync::Arc;
 
 pub async fn handle_store_events(state: &AppState, events: &[StoreEvent]) {
     let mut records = Vec::new();
@@ -24,6 +25,7 @@ pub async fn handle_store_events(state: &AppState, events: &[StoreEvent]) {
         return;
     }
 
+    let records: Arc<[StateRecord]> = records.into();
     if let Err(error) = state.state_history.append_many_async(records.clone()).await {
         warn!(error = %error, "unable to append state history");
     }
@@ -34,7 +36,7 @@ pub async fn handle_store_events(state: &AppState, events: &[StoreEvent]) {
             store_total: trim.store_total,
         });
     }
-    for record in records {
+    for record in records.iter().cloned() {
         let _ = state
             .events
             .send(crate::events::Event::StateRecordNew(record));

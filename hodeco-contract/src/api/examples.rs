@@ -8,15 +8,16 @@ use super::Method;
 use super::payloads::{
     CommandsAddParams, CommandsGetParams, CommandsRemoveParams, CommandsUpdateParams,
     ConfigUpdateParams, DiscoveryCancelParams, DiscoveryGetParams, DiscoveryStartParams,
-    EventTopic, EventsSubscribeParams, EventsUnsubscribeParams, MessagesGetParams,
-    MessagesListParams, ProtocolInfoParams, ProtocolParamsParams, SchedulesAddParams,
-    SchedulesGetParams, SchedulesPreviewParams, SchedulesRemoveParams, SchedulesSetDefaultsParams,
-    SchedulesSolarPreviewParams, SchedulesUpdateParams, ServicesAddParams, ServicesAliasParams,
-    ServicesParamsParams, ServicesRemoveParams, ServicesSendParams, ServicesStatusParams,
-    StatesAddParams, StatesGetParams, StatesLatestParams, StatesLogParams, StatesPollParams,
-    StatesPurgeLogParams, StatesRemoveParams, StatesUpdateParams, TasksAddParams,
-    TasksCancelRunParams, TasksFireParams, TasksGetParams, TasksGetRunParams, TasksHistoryParams,
-    TasksPurgeHistoryParams, TasksRemoveParams, TasksRunFeedParams, TasksUpdateParams,
+    EventTopic, EventsSubscribeParams, EventsUnsubscribeParams, MessagesFindParams,
+    MessagesGetParams, MessagesListParams, ProtocolInfoParams, ProtocolParamsParams,
+    SchedulesAddParams, SchedulesGetParams, SchedulesPreviewParams, SchedulesRemoveParams,
+    SchedulesSetDefaultsParams, SchedulesSolarPreviewParams, SchedulesUpdateParams,
+    ServicesAddParams, ServicesAliasParams, ServicesParamsParams, ServicesRemoveParams,
+    ServicesSendParams, ServicesStatusParams, StatesAddParams, StatesGetParams, StatesLatestParams,
+    StatesLogParams, StatesPollParams, StatesPurgeLogParams, StatesRemoveParams,
+    StatesUpdateParams, TasksAddParams, TasksCancelRunParams, TasksFireParams, TasksGetParams,
+    TasksGetRunParams, TasksHistoryParams, TasksPurgeHistoryParams, TasksRemoveParams,
+    TasksRunFeedParams, TasksUpdateParams,
 };
 use crate::config::Config;
 use crate::domain::{
@@ -45,6 +46,7 @@ pub fn example_params(method: Method) -> Value {
             limit: Some(50),
             ..MessagesListParams::default()
         }),
+        Method::MessagesFind => encode(MessagesFindParams::default()),
         Method::ConfigUpdate => encode(ConfigUpdateParams {
             config: Config::default(),
         }),
@@ -260,6 +262,7 @@ fn state_example() -> StateDefinition {
             service: service_ref(),
             addresses: vec!["5".to_string()],
             interval: Some(HumanDuration::from_std(Duration::from_secs(15))),
+            deprioritize_on_update: false,
             probes: vec![StateProbe {
                 id: "switch".to_string(),
                 name: "Switch state".to_string(),

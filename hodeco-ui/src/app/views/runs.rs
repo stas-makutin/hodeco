@@ -260,7 +260,10 @@ pub(crate) struct RunsUi {
     pub period_hours: u32,
     pub at_bottom: bool,
     pub scroll_to_bottom: bool,
+    pub scroll_to_selected: bool,
     pub scroll_anchor: Option<uuid::Uuid>,
+    /// Height available to the run table in the last frame.
+    pub list_height: f32,
     pub selected: Option<(String, uuid::Uuid)>,
     pub selected_running: Option<uuid::Uuid>,
     pub selected_index: Option<usize>,
@@ -318,7 +321,9 @@ impl Default for RunsUi {
             period_hours: 24,
             at_bottom: true,
             scroll_to_bottom: false,
+            scroll_to_selected: false,
             scroll_anchor: None,
+            list_height: 0.0,
             selected: None,
             selected_running: None,
             selected_index: None,
@@ -604,7 +609,15 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     let mut first_visible_index = None;
     let mut last_visible_index = None;
     let mut action_focus_id = None;
+    let list_height = ui.available_height();
+    let height_changed = (app.runs.list_height - list_height).abs() > 0.5;
+    app.runs.list_height = list_height;
+    if height_changed && selected.is_some() {
+        app.runs.scroll_to_selected = true;
+    }
     let scroll_to = if nav.is_some() {
+        selected.map(|index| (index, egui::Align::Center))
+    } else if app.runs.scroll_to_selected {
         selected.map(|index| (index, egui::Align::Center))
     } else if let Some(anchor) = app.runs.scroll_anchor.take() {
         runs.iter()
@@ -615,6 +628,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     } else {
         None
     };
+    app.runs.scroll_to_selected = false;
     app.runs.scroll_to_bottom = false;
 
     let cancel_available = selected
@@ -649,7 +663,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
 
     egui::ScrollArea::horizontal()
         .id_salt("runs-horizontal")
-        .auto_shrink([false, true])
+        .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_min_width(1050.0);
             let mut table = TableBuilder::new(ui)
@@ -895,10 +909,12 @@ fn run_context(app: &mut App, ui: &mut Ui) {
     let mut refresh = false;
     let mut cancel = None;
     let mut detail_actions = RunDetailActions::default();
+    let max_height = (ui.available_height() - 160.0).max(140.0);
     egui::Panel::bottom("hodeco-run-context")
         .resizable(true)
         .default_size(360.0)
         .min_size(140.0)
+        .max_size(max_height)
         .frame(
             egui::Frame::new()
                 .fill(palette.panel)

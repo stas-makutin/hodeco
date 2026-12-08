@@ -12,9 +12,10 @@ use egui_extras::{Column, TableBuilder};
 use hodeco_contract::domain::{
     ActionKind, CommandAction, DelayAction, HttpMethod, HttpTrigger, MAX_ACTION_DELAY,
     MAX_TASK_LABEL_LEN, MAX_TASK_LABELS, MessageAction, MessageActionPayload, MessageDirection,
-    MessageTrigger, MessageTriggerWhen, NextCondition, NextRule, OneOrMany, OutputMode,
-    PayloadExpr, PayloadLeaf, PayloadOffset, PayloadOp, ScheduleTrigger, ServiceRef, TaskAction,
-    TaskDefinition, TaskEnabledAction, TaskInfo, TaskTrigger, TriggerType, validate_task_labels,
+    MessageState, MessageTrigger, MessageTriggerWhen, NextCondition, NextRule, OneOrMany,
+    OutputMode, PayloadExpr, PayloadLeaf, PayloadOffset, PayloadOp, ScheduleTrigger, ServiceRef,
+    TaskAction, TaskDefinition, TaskEnabledAction, TaskInfo, TaskTrigger, TriggerType,
+    validate_task_labels,
 };
 use hodeco_contract::utils::{Base64Bytes, HumanDuration, Size, id_from_name};
 use serde_json::Value;
@@ -23,6 +24,7 @@ use std::str::FromStr;
 
 const DEFAULT_HISTORY_ROWS: u32 = 200;
 const LABEL_PICKER_HEIGHT: f32 = 360.0;
+const NAV_WIDTH: f32 = 240.0;
 
 #[derive(Debug, Clone)]
 pub(crate) struct LabelOption {
@@ -171,6 +173,35 @@ impl TaskSection {
             Self::Limits => "Limits & History",
         }
     }
+
+    const fn index(self) -> usize {
+        match self {
+            Self::General => 0,
+            Self::Triggers => 1,
+            Self::Actions => 2,
+            Self::Next => 3,
+            Self::Limits => 4,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TaskNav {
+    Section(TaskSection),
+    Trigger(usize),
+    Action(usize),
+    NextRule(usize),
+}
+
+impl TaskNav {
+    const fn scroll_key(self) -> (u8, usize, usize) {
+        match self {
+            Self::Section(section) => (0, section.index(), 0),
+            Self::Trigger(index) => (1, index, 0),
+            Self::Action(index) => (2, index, 0),
+            Self::NextRule(index) => (3, index, 0),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -207,7 +238,11 @@ pub(crate) struct TaskEditor {
     pub initial: TaskDefinition,
     pub is_new: bool,
     pub id_auto: bool,
-    pub section: TaskSection,
+    pub nav: TaskNav,
+    expanded_triggers: bool,
+    expanded_actions: bool,
+    expanded_next: bool,
+    reveal_nav: bool,
     pub run_timeout: String,
     pub action_delays: Vec<Option<DelayDraft>>,
     pub history_size: String,
@@ -317,7 +352,11 @@ impl TaskEditor {
             initial,
             is_new,
             id_auto: is_new,
-            section: TaskSection::General,
+            nav: TaskNav::Section(TaskSection::General),
+            expanded_triggers: true,
+            expanded_actions: true,
+            expanded_next: true,
+            reveal_nav: false,
             run_timeout,
             action_delays,
             history_size,
@@ -330,6 +369,158 @@ impl TaskEditor {
             label_search: String::new(),
             label_picker_was_open: false,
         }
+    }
+
+    pub(crate) fn select_trigger(&mut self, index: usize) {
+        if index < self.draft.triggers.len() {
+            self.nav = TaskNav::Trigger(index);
+            self.expanded_triggers = true;
+            self.reveal_nav = true;
+        }
+    }
+
+    pub(crate) fn select_action(&mut self, index: usize) {
+        if index < self.draft.actions.len() {
+            self.nav = TaskNav::Action(index);
+            self.expanded_actions = true;
+            self.reveal_nav = true;
+        }
+    }
+
+    fn select_next_rule(&mut self, index: usize) {
+        if index < self.draft.next.len() {
+            self.nav = TaskNav::NextRule(index);
+            self.expanded_next = true;
+            self.reveal_nav = true;
+        }
+    }
+
+    fn ensure_action_delays(&mut self) {
+        self.action_delays
+            .resize_with(self.draft.actions.len(), || None);
+    }
+
+    fn reconcile_nav(&mut self) {
+        self.nav = match self.nav {
+            TaskNav::Trigger(index) if index < self.draft.triggers.len() => TaskNav::Trigger(index),
+            TaskNav::Trigger(_) => TaskNav::Section(TaskSection::Triggers),
+            TaskNav::Action(index) if index < self.draft.actions.len() => TaskNav::Action(index),
+            TaskNav::Action(_) => TaskNav::Section(TaskSection::Actions),
+            TaskNav::NextRule(index) if index < self.draft.next.len() => TaskNav::NextRule(index),
+            TaskNav::NextRule(_) => TaskNav::Section(TaskSection::Next),
+            nav => nav,
+        };
+    }
+
+    fn select_nav_if_changed(&mut self, nav: TaskNav) {
+        if self.nav != nav {
+            self.nav = nav;
+            self.reveal_nav = true;
+            match nav {
+                TaskNav::Trigger(_) => self.expanded_triggers = true,
+                TaskNav::Action(_) => self.expanded_actions = true,
+                TaskNav::NextRule(_) => self.expanded_next = true,
+                TaskNav::Section(_) => {}
+            }
+        }
+    }
+
+    fn after_remove_trigger(&mut self, index: usize) {
+        let len = self.draft.triggers.len();
+        let nav = match self.nav {
+            TaskNav::Trigger(selected) if selected == index => {
+                if index < len {
+                    TaskNav::Trigger(index)
+                } else if index > 0 {
+                    TaskNav::Trigger(index - 1)
+                } else {
+                    TaskNav::Section(TaskSection::Triggers)
+                }
+            }
+            TaskNav::Trigger(selected) if selected > index => TaskNav::Trigger(selected - 1),
+            nav => nav,
+        };
+        self.select_nav_if_changed(nav);
+    }
+
+    fn after_remove_action(&mut self, index: usize) {
+        let len = self.draft.actions.len();
+        let nav = match self.nav {
+            TaskNav::Action(selected) if selected == index => {
+                if index < len {
+                    TaskNav::Action(index)
+                } else if index > 0 {
+                    TaskNav::Action(index - 1)
+                } else {
+                    TaskNav::Section(TaskSection::Actions)
+                }
+            }
+            TaskNav::Action(selected) if selected > index => TaskNav::Action(selected - 1),
+            nav => nav,
+        };
+        self.select_nav_if_changed(nav);
+    }
+
+    fn after_remove_next_rule(&mut self, index: usize) {
+        let len = self.draft.next.len();
+        let nav = match self.nav {
+            TaskNav::NextRule(selected) if selected == index => {
+                if index < len {
+                    TaskNav::NextRule(index)
+                } else if index > 0 {
+                    TaskNav::NextRule(index - 1)
+                } else {
+                    TaskNav::Section(TaskSection::Next)
+                }
+            }
+            TaskNav::NextRule(selected) if selected > index => TaskNav::NextRule(selected - 1),
+            nav => nav,
+        };
+        self.select_nav_if_changed(nav);
+    }
+
+    fn after_move_action(&mut self, from: usize, delta: isize) {
+        let Some(to) = from.checked_add_signed(delta) else {
+            return;
+        };
+        let nav = match self.nav {
+            TaskNav::Action(selected) if selected == from => TaskNav::Action(to),
+            TaskNav::Action(selected) if selected == to => TaskNav::Action(from),
+            nav => nav,
+        };
+        self.select_nav_if_changed(nav);
+    }
+
+    fn after_move_next_rule(&mut self, from: usize, delta: isize) {
+        let Some(to) = from.checked_add_signed(delta) else {
+            return;
+        };
+        let nav = match self.nav {
+            TaskNav::NextRule(selected) if selected == from => TaskNav::NextRule(to),
+            TaskNav::NextRule(selected) if selected == to => TaskNav::NextRule(from),
+            nav => nav,
+        };
+        self.select_nav_if_changed(nav);
+    }
+
+    fn insert_trigger_after(&mut self, index: usize, trigger: TaskTrigger) {
+        let position = (index + 1).min(self.draft.triggers.len());
+        self.draft.triggers.insert(position, trigger);
+        self.select_trigger(position);
+    }
+
+    fn insert_action_after(&mut self, index: usize, action: TaskAction, delay: Option<DelayDraft>) {
+        self.ensure_action_delays();
+        let position = (index + 1).min(self.draft.actions.len());
+        self.draft.actions.insert(position, action);
+        self.action_delays.insert(position, delay);
+        self.select_action(position);
+    }
+
+    fn insert_next_rule_after(&mut self, index: usize, rule: NextRule) {
+        let position = (index + 1).min(self.draft.next.len());
+        self.draft.next.insert(position, rule);
+        self.select_next_rule(position);
     }
 
     pub fn build(&self) -> Result<TaskDefinition, String> {
@@ -1078,6 +1269,8 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
     let mut delete = false;
     let mut discard = false;
     let mut cancel_delete = false;
+    editor.ensure_action_delays();
+    editor.reconcile_nav();
     let validation_error = editor.build().err();
     let header_error = validation_error.clone().or_else(|| editor.error.clone());
     let close_blocked = validation_error.is_some() || (editor.error.is_some() && editor.is_dirty());
@@ -1198,36 +1391,65 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
     });
     ui.separator();
 
+    let nav_key = editor.nav.scroll_key();
     ui.horizontal_top(|ui| {
         ui.set_min_width(ui.available_width());
-        ui.vertical(|ui| {
-            ui.set_width(210.0);
-            for section in TaskSection::ALL {
-                if ui
-                    .add_sized(
-                        [ui.available_width(), 24.0],
-                        egui::Button::selectable(editor.section == section, section.label()),
-                    )
-                    .clicked()
-                {
-                    editor.section = section;
-                }
-            }
-        });
+        let nav_height = ui.available_height();
+        ui.allocate_ui_with_layout(
+            egui::vec2(NAV_WIDTH, nav_height),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("task-editor-nav")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        task_nav_tree(ui, &mut editor);
+                    });
+            },
+        );
         ui.separator();
-        egui::ScrollArea::vertical()
-            .id_salt("task-editor-scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.vertical(|ui| match editor.section {
-                    TaskSection::General => general_section(app, ui, &mut editor),
-                    TaskSection::Triggers => triggers_section(app, ui, &mut editor),
-                    TaskSection::Actions => actions_section(app, ui, &mut editor),
-                    TaskSection::Next => next_section(app, ui, &mut editor),
-                    TaskSection::Limits => limits_section(app, ui, &mut editor),
-                });
-            });
+        let content_height = ui.available_height();
+        let content_width = ui.available_width();
+        ui.allocate_ui_with_layout(
+            egui::vec2(content_width, content_height),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                if task_nav_has_actions(editor.nav) {
+                    task_detail_actions(ui, &mut editor);
+                    ui.separator();
+                }
+                let scroll_height = ui.available_height();
+                egui::ScrollArea::vertical()
+                    .id_salt(("task-editor-scroll", nav_key))
+                    .max_height(scroll_height)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.vertical(|ui| match editor.nav {
+                            TaskNav::Section(TaskSection::General) => {
+                                general_section(app, ui, &mut editor)
+                            }
+                            TaskNav::Section(TaskSection::Triggers) => {
+                                triggers_overview(app, ui, &mut editor)
+                            }
+                            TaskNav::Trigger(index) => trigger_detail(app, ui, &mut editor, index),
+                            TaskNav::Section(TaskSection::Actions) => {
+                                actions_overview(app, ui, &mut editor)
+                            }
+                            TaskNav::Action(index) => action_detail(app, ui, &mut editor, index),
+                            TaskNav::Section(TaskSection::Next) => {
+                                next_overview(app, ui, &mut editor)
+                            }
+                            TaskNav::NextRule(index) => {
+                                next_rule_detail(app, ui, &mut editor, index)
+                            }
+                            TaskNav::Section(TaskSection::Limits) => {
+                                limits_section(app, ui, &mut editor)
+                            }
+                        });
+                    });
+            },
+        );
     });
 
     if editor.payload_filter.is_some() {
@@ -1284,6 +1506,255 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
     }
     if keep {
         app.tasks.editor = Some(editor);
+    }
+}
+
+fn task_nav_tree(ui: &mut Ui, editor: &mut TaskEditor) {
+    let triggers: Vec<(String, String)> = editor
+        .draft
+        .triggers
+        .iter()
+        .enumerate()
+        .map(|(index, trigger)| {
+            (
+                trigger_nav_label(trigger, index),
+                trigger_nav_hint(trigger).to_string(),
+            )
+        })
+        .collect();
+    let actions: Vec<(String, String)> = editor
+        .draft
+        .actions
+        .iter()
+        .enumerate()
+        .map(|(index, action)| {
+            (
+                action_nav_label(action, index),
+                action_nav_hint(&action.kind).to_string(),
+            )
+        })
+        .collect();
+    let rules: Vec<(String, String)> = editor
+        .draft
+        .next
+        .iter()
+        .enumerate()
+        .map(|(index, rule)| (format!("Rule {}", index + 1), rule.when.label().to_string()))
+        .collect();
+
+    let mut clicked = None;
+    let mut reveal = editor.reveal_nav;
+    for section in TaskSection::ALL {
+        let nav = TaskNav::Section(section);
+        let (count, open) = match section {
+            TaskSection::Triggers => (Some(triggers.len()), editor.expanded_triggers),
+            TaskSection::Actions => (Some(actions.len()), editor.expanded_actions),
+            TaskSection::Next => (Some(rules.len()), editor.expanded_next),
+            TaskSection::General | TaskSection::Limits => (None, false),
+        };
+        let response = widgets::nav_section(
+            ui,
+            0,
+            section.label(),
+            count,
+            open,
+            editor.nav == nav,
+            section.label(),
+        );
+        if response.selected {
+            clicked = Some(nav);
+        }
+        if response.toggled {
+            match section {
+                TaskSection::Triggers => editor.expanded_triggers = !editor.expanded_triggers,
+                TaskSection::Actions => editor.expanded_actions = !editor.expanded_actions,
+                TaskSection::Next => editor.expanded_next = !editor.expanded_next,
+                TaskSection::General | TaskSection::Limits => {}
+            }
+        }
+        if reveal && editor.nav == nav {
+            response.response.scroll_to_me(Some(egui::Align::Center));
+            reveal = false;
+        }
+
+        let open_now = match section {
+            TaskSection::Triggers => editor.expanded_triggers,
+            TaskSection::Actions => editor.expanded_actions,
+            TaskSection::Next => editor.expanded_next,
+            TaskSection::General | TaskSection::Limits => false,
+        };
+        if !open_now {
+            continue;
+        }
+        match section {
+            TaskSection::Triggers => {
+                for (index, (label, hint)) in triggers.iter().enumerate() {
+                    let nav = TaskNav::Trigger(index);
+                    let row = widgets::nav_item(
+                        ui,
+                        1,
+                        label,
+                        Some(hint),
+                        editor.nav == nav,
+                        &format!("{label} · {hint}"),
+                    );
+                    if row.clicked() {
+                        clicked = Some(nav);
+                    }
+                    if reveal && editor.nav == nav {
+                        row.scroll_to_me(Some(egui::Align::Center));
+                        reveal = false;
+                    }
+                }
+            }
+            TaskSection::Actions => {
+                for (index, (label, hint)) in actions.iter().enumerate() {
+                    let nav = TaskNav::Action(index);
+                    let row = widgets::nav_item(
+                        ui,
+                        1,
+                        label,
+                        Some(hint),
+                        editor.nav == nav,
+                        &format!("{label} · {hint}"),
+                    );
+                    if row.clicked() {
+                        clicked = Some(nav);
+                    }
+                    if reveal && editor.nav == nav {
+                        row.scroll_to_me(Some(egui::Align::Center));
+                        reveal = false;
+                    }
+                }
+            }
+            TaskSection::Next => {
+                for (index, (label, hint)) in rules.iter().enumerate() {
+                    let nav = TaskNav::NextRule(index);
+                    let row = widgets::nav_item(
+                        ui,
+                        1,
+                        label,
+                        Some(hint),
+                        editor.nav == nav,
+                        &format!("{label} · {hint}"),
+                    );
+                    if row.clicked() {
+                        clicked = Some(nav);
+                    }
+                    if reveal && editor.nav == nav {
+                        row.scroll_to_me(Some(egui::Align::Center));
+                        reveal = false;
+                    }
+                }
+            }
+            TaskSection::General | TaskSection::Limits => {}
+        }
+    }
+    if let Some(nav) = clicked {
+        editor.nav = nav;
+    }
+    editor.reveal_nav = false;
+}
+
+fn task_nav_has_actions(nav: TaskNav) -> bool {
+    matches!(
+        nav,
+        TaskNav::Trigger(_) | TaskNav::Action(_) | TaskNav::NextRule(_)
+    )
+}
+
+fn task_detail_actions(ui: &mut Ui, editor: &mut TaskEditor) {
+    ui.horizontal(|ui| match editor.nav {
+        TaskNav::Trigger(index) => {
+            let kind = editor.draft.triggers.get(index).map(trigger_kind);
+            let enabled = kind.is_some_and(|kind| kind != TriggerEditKind::Http);
+            let response = ui
+                .add_enabled(enabled, egui::Button::new("+ Add trigger"))
+                .on_hover_text("Insert a trigger of the same kind after this one")
+                .on_disabled_hover_text(
+                    "Only one HTTP trigger is allowed; add another kind from the Triggers overview",
+                );
+            if response.clicked()
+                && let Some(kind) = kind
+            {
+                let id = next_trigger_id(&editor.draft.triggers, kind);
+                editor.insert_trigger_after(index, default_trigger(kind, id));
+            }
+        }
+        TaskNav::Action(index) => {
+            let Some(kind) = editor
+                .draft
+                .actions
+                .get(index)
+                .map(|action| action_edit_kind(&action.kind))
+            else {
+                return;
+            };
+            if ui
+                .button("+ Add action")
+                .on_hover_text("Insert an action of the same kind after this one")
+                .clicked()
+            {
+                let id = next_action_id(&editor.draft.actions);
+                editor.insert_action_after(
+                    index,
+                    default_action(kind, id),
+                    action_delay_slot(kind),
+                );
+            }
+        }
+        TaskNav::NextRule(index) => {
+            let when = editor.draft.next.get(index).map(|rule| rule.when);
+            if ui
+                .button("+ Add rule")
+                .on_hover_text("Insert another next rule after this one")
+                .clicked()
+            {
+                editor.insert_next_rule_after(
+                    index,
+                    NextRule {
+                        when: when.unwrap_or(NextCondition::AllSucceeded),
+                        ..NextRule::default()
+                    },
+                );
+            }
+        }
+        TaskNav::Section(_) => {}
+    });
+}
+
+fn trigger_nav_label(trigger: &TaskTrigger, index: usize) -> String {
+    let id = trigger.id().trim();
+    if id.is_empty() {
+        format!("Trigger {}", index + 1)
+    } else {
+        id.to_string()
+    }
+}
+
+fn trigger_nav_hint(trigger: &TaskTrigger) -> &'static str {
+    match trigger {
+        TaskTrigger::Message(_) => "message",
+        TaskTrigger::Schedule(_) => "schedule",
+        TaskTrigger::Http(_) => "HTTP",
+    }
+}
+
+fn action_nav_label(action: &TaskAction, index: usize) -> String {
+    let id = action.id.trim();
+    if id.is_empty() {
+        format!("Action {}", index + 1)
+    } else {
+        format!("{}. {id}", index + 1)
+    }
+}
+
+fn action_nav_hint(kind: &ActionKind) -> &'static str {
+    match kind {
+        ActionKind::Command(_) => "command",
+        ActionKind::Message(_) => "message",
+        ActionKind::Delay(_) => "delay",
+        ActionKind::TaskEnabled(_) => "task enabled",
     }
 }
 
@@ -1564,7 +2035,7 @@ fn general_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
     });
 }
 
-fn actions_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
+fn action_detail(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor, selected_index: usize) {
     let palette = app.palette();
     let commands: Vec<(String, String, Vec<String>)> = app
         .commands
@@ -1606,15 +2077,6 @@ fn actions_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
             (info.task.id.clone(), label)
         })
         .collect();
-    ui.label(
-        RichText::new(
-            "Actions run sequentially. Delay actions pause before the next action; task actions enable or disable a task. Command output is captured only when requested; message actions publish through a configured service.",
-        )
-        .small()
-        .color(palette.muted),
-    );
-    ui.add_space(4.0);
-
     let mut remove = None;
     let mut move_action = None;
     let mut compose_payload = None;
@@ -1627,7 +2089,13 @@ fn actions_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
     if action_delays.len() != draft.actions.len() {
         action_delays.resize_with(draft.actions.len(), || None);
     }
-    for (index, action) in draft.actions.iter_mut().enumerate() {
+    for (index, action) in draft
+        .actions
+        .iter_mut()
+        .enumerate()
+        .skip(selected_index)
+        .take(1)
+    {
         widgets::control_group_fill(ui, &format!("Action {}", index + 1), |ui| {
             ui.horizontal(|ui| {
                 widgets::field_label(ui, app.theme, "ID");
@@ -1923,56 +2391,49 @@ fn actions_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
     if let Some((action_index, service, payload, ttl)) = compose_payload {
         app.open_task_message_builder(service, action_index, payload, ttl);
     }
+    if let Some((index, delta)) = move_action {
+        editor.after_move_action(index, delta);
+    }
+    if let Some(index) = remove {
+        editor.after_remove_action(index);
+    }
+}
+
+fn actions_overview(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
+    let palette = app.palette();
+    let count = editor.draft.actions.len();
+    ui.label(
+        RichText::new(
+            "Actions run sequentially. Delay actions pause before the next action; task actions enable or disable a task. Command output is captured only when requested; message actions publish through a configured service.",
+        )
+        .small()
+        .color(palette.muted),
+    );
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(if count == 0 {
+            "No actions yet. Add the first action below.".to_string()
+        } else {
+            format!("{count} action(s) — select one in the tree to edit or reorder it.")
+        })
+        .small()
+        .color(palette.muted),
+    );
+    ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Add command action").clicked() {
-            let id = next_action_id(&draft.actions);
-            draft.actions.push(TaskAction {
-                id,
-                kind: ActionKind::Command(CommandAction {
-                    command: String::new(),
-                    args: Vec::new(),
-                    output: OutputMode::Ignore,
-                }),
-            });
-            action_delays.push(None);
-        }
-        if ui.button("Add message action").clicked() {
-            let id = next_action_id(&draft.actions);
-            draft.actions.push(TaskAction {
-                id,
-                kind: ActionKind::Message(MessageAction {
-                    message: MessageActionPayload {
-                        service: ServiceRef::Alias {
-                            alias: String::new(),
-                        },
-                        payload: Base64Bytes::default(),
-                        ttl: None,
-                    },
-                }),
-            });
-            action_delays.push(None);
-        }
-        if ui.button("Add delay action").clicked() {
-            let id = next_action_id(&draft.actions);
-            draft.actions.push(TaskAction {
-                id,
-                kind: ActionKind::Delay(DelayAction {
-                    delay: HumanDuration::from_std(std::time::Duration::from_secs(5)),
-                    jitter: None,
-                }),
-            });
-            action_delays.push(Some(DelayDraft::default_new()));
-        }
-        if ui.button("Add task enabled action").clicked() {
-            let id = next_action_id(&draft.actions);
-            draft.actions.push(TaskAction {
-                id,
-                kind: ActionKind::TaskEnabled(TaskEnabledAction {
-                    task: String::new(),
-                    enabled: true,
-                }),
-            });
-            action_delays.push(None);
+        for (kind, label) in [
+            (ActionEditKind::Command, "Add command action"),
+            (ActionEditKind::Message, "Add message action"),
+            (ActionEditKind::Delay, "Add delay action"),
+            (ActionEditKind::TaskEnabled, "Add task enabled action"),
+        ] {
+            if ui.button(label).clicked() {
+                let id = next_action_id(&editor.draft.actions);
+                editor.draft.actions.push(default_action(kind, id));
+                editor.action_delays.push(action_delay_slot(kind));
+                let index = editor.draft.actions.len() - 1;
+                editor.select_action(index);
+            }
         }
     });
 }
@@ -2000,6 +2461,43 @@ fn action_kind_label(kind: ActionEditKind) -> &'static str {
         ActionEditKind::Message => "Message",
         ActionEditKind::Delay => "Delay",
         ActionEditKind::TaskEnabled => "Task enabled",
+    }
+}
+
+fn default_action(kind: ActionEditKind, id: String) -> TaskAction {
+    TaskAction {
+        id,
+        kind: match kind {
+            ActionEditKind::Command => ActionKind::Command(CommandAction {
+                command: String::new(),
+                args: Vec::new(),
+                output: OutputMode::Ignore,
+            }),
+            ActionEditKind::Message => ActionKind::Message(MessageAction {
+                message: MessageActionPayload {
+                    service: ServiceRef::Alias {
+                        alias: String::new(),
+                    },
+                    payload: Base64Bytes::default(),
+                    ttl: None,
+                },
+            }),
+            ActionEditKind::Delay => ActionKind::Delay(DelayAction {
+                delay: HumanDuration::from_std(std::time::Duration::from_secs(5)),
+                jitter: None,
+            }),
+            ActionEditKind::TaskEnabled => ActionKind::TaskEnabled(TaskEnabledAction {
+                task: String::new(),
+                enabled: true,
+            }),
+        },
+    }
+}
+
+fn action_delay_slot(kind: ActionEditKind) -> Option<DelayDraft> {
+    match kind {
+        ActionEditKind::Delay => Some(DelayDraft::default_new()),
+        _ => None,
     }
 }
 
@@ -2055,7 +2553,7 @@ fn command_args_editor(ui: &mut Ui, args: &mut Vec<String>, add_label: &str) {
     }
 }
 
-fn next_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
+fn next_rule_detail(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor, selected_index: usize) {
     let palette = app.palette();
     let self_id = editor.draft.id.clone();
     let targets: Vec<(String, String, bool)> = app
@@ -2077,19 +2575,17 @@ fn next_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
         .iter()
         .map(|info| (info.command.id.clone(), info.command.name.clone()))
         .collect();
-    ui.label(
-        RichText::new(
-            "Next rules start other tasks after this run. Rules evaluate in order; command-result selects targets by exit code 0–254. A task cannot target itself directly; indirect loops through other tasks are allowed.",
-        )
-        .small()
-        .color(palette.muted),
-    );
-    ui.add_space(4.0);
-
     let mut remove_rule = None;
     let mut move_rule = None;
     let rule_count = editor.draft.next.len();
-    for (index, rule) in editor.draft.next.iter_mut().enumerate() {
+    for (index, rule) in editor
+        .draft
+        .next
+        .iter_mut()
+        .enumerate()
+        .skip(selected_index)
+        .take(1)
+    {
         widgets::control_group_fill(ui, &format!("Rule {}", index + 1), |ui| {
             let mut selector_width = None;
             ui.horizontal(|ui| {
@@ -2278,15 +2774,42 @@ fn next_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
     }
     if let Some((index, delta)) = move_rule {
         move_item(&mut editor.draft.next, index, delta);
+        editor.after_move_next_rule(index, delta);
     }
     if let Some(index) = remove_rule {
         editor.draft.next.remove(index);
+        editor.after_remove_next_rule(index);
     }
+}
+
+fn next_overview(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
+    let palette = app.palette();
+    let count = editor.draft.next.len();
+    ui.label(
+        RichText::new(
+            "Next rules start other tasks after this run. Rules evaluate in order; command-result selects targets by exit code 0–254. A task cannot target itself directly; indirect loops through other tasks are allowed.",
+        )
+        .small()
+        .color(palette.muted),
+    );
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(if count == 0 {
+            "No next rules yet. Add the first rule below.".to_string()
+        } else {
+            format!("{count} rule(s) — select one in the tree to edit or reorder it.")
+        })
+        .small()
+        .color(palette.muted),
+    );
+    ui.add_space(6.0);
     if ui.button("Add next rule").clicked() {
         editor.draft.next.push(NextRule {
             when: NextCondition::AllSucceeded,
             ..NextRule::default()
         });
+        let index = editor.draft.next.len() - 1;
+        editor.select_next_rule(index);
     }
 }
 
@@ -2359,14 +2882,9 @@ fn task_selection_label(selected: &[String], targets: &[(String, String, bool)])
     }
 }
 
-fn triggers_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
+fn trigger_detail(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor, selected_index: usize) {
     let palette = app.palette();
     let task_id = editor.draft.id.clone();
-    let has_http = editor
-        .draft
-        .triggers
-        .iter()
-        .any(|trigger| matches!(trigger, TaskTrigger::Http(_)));
     let schedules: Vec<(String, String, Option<String>)> = app
         .schedules
         .schedules
@@ -2398,18 +2916,16 @@ fn triggers_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
         .iter()
         .map(|transport| (transport.id.clone(), transport.name.clone()))
         .collect();
-    ui.label(
-        RichText::new(
-            "Message, schedule, and HTTP triggers start this task. Manual and API runs are always available and do not need a trigger entry.",
-        )
-        .small()
-        .color(palette.muted),
-    );
-    ui.add_space(4.0);
-
     let mut remove = None;
     let mut open_payload_filter = None;
-    for (index, trigger) in editor.draft.triggers.iter_mut().enumerate() {
+    for (index, trigger) in editor
+        .draft
+        .triggers
+        .iter_mut()
+        .enumerate()
+        .skip(selected_index)
+        .take(1)
+    {
         widgets::control_group_fill(ui, &format!("Trigger {}", index + 1), |ui| {
             ui.horizontal(|ui| {
                 widgets::field_label(ui, app.theme, "ID");
@@ -2463,6 +2979,22 @@ fn triggers_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
                         .small()
                         .color(palette.muted),
                     );
+                    let impossible_state_change = message.when == MessageTriggerWhen::StateChanged
+                        && (message.directions == [MessageDirection::Incoming]
+                            || (!message.states.is_empty()
+                                && message
+                                    .states
+                                    .iter()
+                                    .all(|state| *state == MessageState::Incoming)));
+                    if impossible_state_change {
+                        ui.label(
+                            RichText::new(
+                                "Incoming messages are registered once and do not change state; choose When settled or On registration.",
+                            )
+                            .small()
+                            .color(palette.amber),
+                        );
+                    }
                     widgets::field_label(ui, app.theme, "States");
                     ui.horizontal_wrapped(|ui| {
                         for state in model::MESSAGE_STATES {
@@ -2682,10 +3214,39 @@ fn triggers_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
     }
     if let Some(index) = remove {
         editor.draft.triggers.remove(index);
+        editor.after_remove_trigger(index);
     }
     if let Some(dialog) = open_payload_filter {
         editor.payload_filter = Some(dialog);
     }
+}
+
+fn triggers_overview(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
+    let palette = app.palette();
+    let count = editor.draft.triggers.len();
+    let has_http = editor
+        .draft
+        .triggers
+        .iter()
+        .any(|trigger| matches!(trigger, TaskTrigger::Http(_)));
+    ui.label(
+        RichText::new(
+            "Message, schedule, and HTTP triggers start this task. Manual and API runs are always available and do not need a trigger entry.",
+        )
+        .small()
+        .color(palette.muted),
+    );
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(if count == 0 {
+            "No triggers yet. Add the first trigger below.".to_string()
+        } else {
+            format!("{count} trigger(s) — select one in the tree to edit it.")
+        })
+        .small()
+        .color(palette.muted),
+    );
+    ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         for kind in TriggerEditKind::ALL {
             let enabled = !(kind == TriggerEditKind::Http && has_http);
@@ -2704,6 +3265,8 @@ fn triggers_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
             if response.clicked() {
                 let id = next_trigger_id(&editor.draft.triggers, kind);
                 editor.draft.triggers.push(default_trigger(kind, id));
+                let index = editor.draft.triggers.len() - 1;
+                editor.select_trigger(index);
             }
         }
     });
@@ -2944,7 +3507,9 @@ fn payload_filter_dialog(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
                 ui,
                 theme,
                 "Payload filter",
-                Some("Match raw payload bytes for this message trigger."),
+                Some(
+                    "Match payload bytes for this message trigger. Use Recognize Z-Wave… on a raw condition to try the Z-Wave frame editor.",
+                ),
             );
             widgets::dialog_body(ui, 560.0, |ui| {
                 if dialog.unsupported {
@@ -3896,6 +4461,153 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn task_payload_filter_stays_raw_until_recognized() {
+        let frame = |include_data: bool| {
+            let mut leaves = vec![
+                PayloadExpr::leaf(PayloadOffset::At(2), vec![0x00, 0x04]),
+                PayloadExpr::leaf(PayloadOffset::At(5), vec![2]),
+                PayloadExpr::leaf(PayloadOffset::At(7), vec![0x25, 0x03]),
+            ];
+            if include_data {
+                leaves.push(PayloadExpr::leaf(PayloadOffset::At(9), vec![0xff]));
+            }
+            MessageTrigger {
+                id: "frame".to_string(),
+                payload: Some(PayloadExpr::and(leaves)),
+                ..MessageTrigger::default()
+            }
+        };
+
+        for include_data in [false, true] {
+            let dialog = PayloadFilterDialog::from_trigger(&frame(include_data));
+            assert!(
+                matches!(
+                    dialog.draft.payload_conditions.as_slice(),
+                    [PayloadConditionDraft::Raw(_)]
+                ),
+                "opening the filter must not convert conditions automatically"
+            );
+            assert!(dialog.condition_editor.is_none());
+        }
+    }
+
+    fn nav_editor(action_count: usize) -> TaskEditor {
+        let actions = (1..=action_count)
+            .map(|index| TaskAction {
+                id: format!("action-{index}"),
+                kind: ActionKind::Command(CommandAction {
+                    command: String::new(),
+                    args: Vec::new(),
+                    output: OutputMode::Ignore,
+                }),
+            })
+            .collect();
+        TaskEditor::new(
+            TaskDefinition {
+                name: "Navigation".to_string(),
+                actions,
+                ..TaskDefinition::default()
+            },
+            true,
+        )
+    }
+
+    #[test]
+    fn collapsing_the_tree_does_not_change_selection() {
+        let mut editor = nav_editor(3);
+        editor.select_action(1);
+        assert!(editor.expanded_actions);
+        editor.expanded_actions = false;
+        editor.reconcile_nav();
+        assert_eq!(editor.nav, TaskNav::Action(1));
+        assert!(!editor.expanded_actions);
+    }
+
+    #[test]
+    fn action_nav_follows_removal() {
+        let mut editor = nav_editor(3);
+        editor.nav = TaskNav::Action(1);
+        editor.draft.actions.remove(1);
+        editor.after_remove_action(1);
+        assert_eq!(editor.nav, TaskNav::Action(1));
+
+        let mut editor = nav_editor(3);
+        editor.nav = TaskNav::Action(2);
+        editor.draft.actions.remove(2);
+        editor.after_remove_action(2);
+        assert_eq!(editor.nav, TaskNav::Action(1));
+
+        let mut editor = nav_editor(1);
+        editor.nav = TaskNav::Action(0);
+        editor.draft.actions.clear();
+        editor.after_remove_action(0);
+        assert_eq!(editor.nav, TaskNav::Section(TaskSection::Actions));
+    }
+
+    #[test]
+    fn action_nav_follows_moves() {
+        let mut editor = nav_editor(3);
+        editor.nav = TaskNav::Action(1);
+        move_item(&mut editor.draft.actions, 1, 1);
+        editor.after_move_action(1, 1);
+        assert_eq!(editor.nav, TaskNav::Action(2));
+
+        let mut editor = nav_editor(3);
+        editor.nav = TaskNav::Action(2);
+        move_item(&mut editor.draft.actions, 1, 1);
+        editor.after_move_action(1, 1);
+        assert_eq!(editor.nav, TaskNav::Action(1));
+    }
+
+    #[test]
+    fn navigation_does_not_dirty_the_task() {
+        let mut editor = TaskEditor::new(
+            TaskDefinition {
+                name: "Navigation".to_string(),
+                ..TaskDefinition::default()
+            },
+            false,
+        );
+        assert!(!editor.is_dirty());
+        editor.expanded_triggers = false;
+        editor.expanded_actions = false;
+        editor.expanded_next = false;
+        editor.nav = TaskNav::Section(TaskSection::Triggers);
+        assert!(!editor.is_dirty());
+    }
+
+    #[test]
+    fn action_insertion_keeps_selection_and_order() {
+        let mut editor = nav_editor(3);
+        let id = next_action_id(&editor.draft.actions);
+        editor.insert_action_after(
+            1,
+            default_action(ActionEditKind::Command, id),
+            action_delay_slot(ActionEditKind::Command),
+        );
+        assert_eq!(editor.draft.actions.len(), 4);
+        assert_eq!(editor.draft.actions[2].id, "action-4");
+        assert_eq!(editor.nav, TaskNav::Action(2));
+        assert_eq!(editor.action_delays.len(), 4);
+    }
+
+    #[test]
+    fn task_nav_reconciles_stale_items() {
+        let mut editor = nav_editor(0);
+        editor.nav = TaskNav::Trigger(3);
+        editor.reconcile_nav();
+        assert_eq!(editor.nav, TaskNav::Section(TaskSection::Triggers));
+
+        editor.nav = TaskNav::Action(0);
+        editor.reconcile_nav();
+        assert_eq!(editor.nav, TaskNav::Section(TaskSection::Actions));
+
+        editor.nav = TaskNav::NextRule(2);
+        editor.reconcile_nav();
+        assert_eq!(editor.nav, TaskNav::Section(TaskSection::Next));
     }
 }
 

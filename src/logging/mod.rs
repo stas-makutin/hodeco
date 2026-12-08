@@ -91,7 +91,10 @@ pub enum LoggingError {
 }
 
 enum LogCommand {
-    Record(Vec<u8>),
+    Record {
+        time: chrono::DateTime<chrono::Utc>,
+        bytes: Vec<u8>,
+    },
     Flush(SyncSender<()>),
     Shutdown,
 }
@@ -281,14 +284,10 @@ pub fn emit(
     let mut record = String::with_capacity(128);
     {
         use std::fmt::Write as _;
-        // One level character and one separator: no fixed-width padding, so the
-        // message starts immediately after a single space.
-        let _ = write!(
-            record,
-            "{} {} ",
-            chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"),
-            level.prefix()
-        );
+        // The timestamp is added by the writer thread, where local-time lookup
+        // is allowed to touch the filesystem. Only the level and message are
+        // formatted here.
+        let _ = write!(record, "{} ", level.prefix());
 
         let message = message.to_string();
         if !target.starts_with("hodeco") {
@@ -309,7 +308,10 @@ pub fn emit(
         record.push('\n');
     }
 
-    match sender.try_send(LogCommand::Record(record.into_bytes())) {
+    match sender.try_send(LogCommand::Record {
+        time: chrono::Utc::now(),
+        bytes: record.into_bytes(),
+    }) {
         Ok(()) | Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {}
     }
 }
@@ -317,8 +319,18 @@ pub fn emit(
 fn run_writer(mut writer: rotation::RotatingWriter, receiver: Receiver<LogCommand>) {
     while let Ok(command) = receiver.recv() {
         match command {
-            LogCommand::Record(record) => {
-                let _ = std::io::Write::write_all(&mut writer, &record);
+            LogCommand::Record { time, bytes } => {
+                // Local-time formatting can read the timezone database, so it
+                // belongs on this dedicated writer thread, not on a Tokio worker.
+                let header = format!(
+                    "{} ",
+                    time.with_timezone(&chrono::Local)
+                        .format("%Y-%m-%d %H:%M:%S%.3f")
+                );
+                let mut line = Vec::with_capacity(header.len() + bytes.len());
+                line.extend_from_slice(header.as_bytes());
+                line.extend_from_slice(&bytes);
+                let _ = std::io::Write::write_all(&mut writer, &line);
             }
             LogCommand::Flush(reply) => {
                 let _ = std::io::Write::flush(&mut writer);

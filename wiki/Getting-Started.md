@@ -240,10 +240,10 @@ Then run the platform script from `hodeco-ui`:
 ./scripts/build-web.sh
 ```
 
-The output is written to `hodeco-ui/dist`. It contains raw assets, Brotli
-sidecars, and gzip sidecars. Point `httpServer.static.dir` at that directory.
-Precompressed serving is enabled by default; clients without Brotli or gzip
-still receive the raw files.
+The output is written to `hodeco-ui/dist`. It contains raw assets and gzip
+sidecars, plus Brotli sidecars when a Brotli tool is available. Point
+`httpServer.static.dir` at that directory. Precompressed serving is enabled by
+default; clients without Brotli or gzip still receive the raw files.
 
 The browser connects to the page directory plus `/api/ws` by default, for
 example `ws(s)://host/hodeco/api/ws` for a UI served at `/hodeco/`; use

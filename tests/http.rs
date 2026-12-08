@@ -10,8 +10,8 @@ use axum::http::{HeaderMap, Request, StatusCode, header};
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use hodeco::app::AppState;
-use hodeco::automation::runtime::TaskRuntime;
 use hodeco::automation::store::{AutomationSnapshot, AutomationStore};
+use hodeco::automation::{engine as automation_engine, runtime::TaskRuntime};
 use hodeco::config::{CatalogPaths, ConfigStore, ServicesStore};
 use hodeco::events::{self, Event};
 use hodeco::history::{MessageHistory, StateHistory, TaskHistory};
@@ -349,7 +349,7 @@ async fn server_info_reports_version_and_start_time() {
     let value = body_json(&body);
     assert_eq!(value["id"], "2");
     assert_eq!(value["result"]["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(value["result"]["protocolVersion"], "1.0");
+    assert_eq!(value["result"]["protocolVersion"], "1.1");
     assert!(value["result"]["startedAt"].is_string());
 }
 
@@ -416,7 +416,7 @@ async fn services_list_starts_empty() {
 }
 
 #[tokio::test]
-async fn message_list_returns_newest_first_with_next_bounds() {
+async fn message_list_returns_windows_and_find_returns_position() {
     let (state, _cancel) = app(Config::default());
     let key = ServiceKey {
         protocol: "zwave".to_string(),
@@ -445,23 +445,44 @@ async fn message_list_returns_newest_first_with_next_bounds() {
         value["result"]["messages"][1]["state"],
         serde_json::json!(1)
     );
-    let until = value["result"]["next"]["until"]
-        .as_str()
-        .expect("next until")
-        .to_string();
-    assert!(value["result"]["next"]["from"].is_null());
+    assert_eq!(value["result"]["total"], 3);
+    assert_eq!(value["result"]["position"], 1);
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(Body::from(format!(
-            r#"{{"id":"21","method":"messages.list","params":{{"order":0,"limit":2,"until":"{until}"}}}}"#
-        ))),
+        rpc_request(
+            r#"{"id":"22","method":"messages.list","params":{"order":1,"limit":2,"offset":1}}"#,
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let value = body_json(&body);
-    assert_eq!(value["result"]["messages"][0]["id"], first.id.to_string());
-    assert!(value["result"]["next"].is_null());
+    assert_eq!(value["result"]["total"], 3);
+    assert_eq!(value["result"]["position"], 1);
+    assert_eq!(value["result"]["messages"][0]["id"], second.id.to_string());
+    assert_eq!(value["result"]["messages"][1]["id"], third.id.to_string());
+
+    let (status, _headers, body) = send(
+        &state,
+        rpc_request(r#"{"id":"23","method":"messages.find","params":{"order":1}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let value = body_json(&body);
+    assert_eq!(value["result"]["total"], 3);
+    assert_eq!(value["result"]["position"], 0);
+    assert_eq!(value["result"]["message"]["id"], first.id.to_string());
+
+    let (status, _headers, body) = send(
+        &state,
+        rpc_request(r#"{"id":"24","method":"messages.find","params":{"order":0}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let value = body_json(&body);
+    assert_eq!(value["result"]["total"], 3);
+    assert_eq!(value["result"]["position"], 2);
+    assert_eq!(value["result"]["message"]["id"], third.id.to_string());
 }
 
 #[tokio::test]
@@ -511,6 +532,10 @@ async fn message_list_filters_payload_and_metadata() {
     assert_eq!(status, StatusCode::OK);
     let value = body_json(&body);
     assert_eq!(value["result"]["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        value["result"]["total"], 2,
+        "ids restrict rows, not the matching total"
+    );
     assert_eq!(
         value["result"]["messages"][0]["id"],
         incoming.id.to_string()
@@ -619,7 +644,7 @@ async fn read_only_methods_return_expected_shapes() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body_json(&body)["result"],
-        json!({"messages": [], "storeTotal": 0})
+        json!({"messages": [], "total": 0, "position": 0, "storeTotal": 0})
     );
 
     let (status, _headers, body) = send(
@@ -2839,26 +2864,20 @@ async fn task_history_paging_matches_messages_list() {
         Some(2),
         "{history}"
     );
-    let next = history["next"].clone();
-    assert!(next["from"].is_null(), "{history}");
-    assert!(next["until"].is_string(), "{history}");
+    assert_eq!(history["total"], 3, "{history}");
 
     let older = rpc_json(
         &state,
         "tasks.history",
-        json!({
-            "from": next["from"],
-            "until": next["until"],
-            "limit": 2
-        }),
+        json!({ "order": 1, "offset": 2, "limit": 2 }),
     )
     .await;
     assert_eq!(older["runs"].as_array().map(Vec::len), Some(1), "{older}");
+    assert_eq!(older["total"], 3, "{older}");
 
     let oldest = rpc_json(&state, "tasks.history", json!({ "order": 1, "limit": 2 })).await;
     assert_eq!(oldest["runs"].as_array().map(Vec::len), Some(2), "{oldest}");
-    assert!(oldest["next"]["from"].is_string(), "{oldest}");
-    assert!(oldest["next"]["until"].is_null(), "{oldest}");
+    assert_eq!(oldest["total"], 3, "{oldest}");
 }
 
 #[tokio::test]
@@ -3088,4 +3107,54 @@ async fn only_persistent_history_survives_restart() {
     )
     .await;
     assert_eq!(detail["run"]["summary"]["id"], file_run, "{detail}");
+}
+
+#[tokio::test]
+async fn message_trigger_fires_for_switch_report() {
+    let (state, _cancel) = app(Config::default());
+    let task = json!({
+        "id": "switch-off",
+        "name": "Switch off",
+        "triggers": [{
+            "type": "message",
+            "id": "msg",
+            "when": "settled",
+            "states": [],
+            "directions": [0],
+            "protocols": ["zwave"],
+            "transports": [],
+            "services": [],
+            "payload": {
+                "op": "and",
+                "args": [
+                    {"offset": 2, "bytes": "AAQ="},
+                    {"offset": 5, "bytes": "BQ=="},
+                    {"offset": 7, "bytes": "JQMA"}
+                ]
+            }
+        }],
+        "actions": [{"id": "wait", "delay": "1ms"}]
+    });
+    let added = rpc_json(&state, "tasks.add", json!({ "task": task })).await;
+    assert_eq!(added["task"]["task"]["id"], "switch-off", "{added}");
+
+    let key = ServiceKey {
+        protocol: "zwave".to_string(),
+        transport: "serial".to_string(),
+        entry: "COM3".to_string(),
+    };
+    let mut frame = vec![0x01, 0x09, 0x00, 0x04, 0x00, 5, 0x03, 0x25, 0x03, 0x00];
+    frame.push(0xd2);
+    let message = Message::from_key(
+        uuid::Uuid::new_v4(),
+        Utc::now(),
+        &key,
+        MessageState::Incoming,
+        frame,
+    );
+    let event = StoreEvent::New { key, message };
+    automation_engine::handle_store_event(&state, &event);
+
+    let runs = poll_feed(&state, 1).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
 }

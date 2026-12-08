@@ -279,16 +279,20 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
 
     egui::CentralPanel::default().show(ui, |ui| {
         if app.messages.messages.is_empty() {
-            if app.messages.loading {
+            if app.messages.loading || app.messages.window_loading {
                 widgets::loading_state(ui, theme, "Loading messages…");
-            } else if store_total == 0 {
+                return;
+            }
+            if store_total == 0 {
                 widgets::empty_state(
                     ui,
                     theme,
                     "No messages",
                     "Messages appear here as the gateway receives or sends them.",
                 );
-            } else {
+                return;
+            }
+            if app.messages.total == 0 {
                 widgets::empty_state(
                     ui,
                     theme,
@@ -302,8 +306,8 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                         }
                     });
                 }
+                return;
             }
-            return;
         }
 
         // Text in the table stays selectable so Ctrl+C can copy it. Selectable
@@ -314,6 +318,11 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         let services = app.services.clone();
         let compact = ui.available_width() < 1200.0;
         let table_height = (ui.available_height() - 58.0).max(80.0);
+        let height_changed = (app.messages.list_height - table_height).abs() > 0.5;
+        app.messages.list_height = table_height;
+        if height_changed && app.messages.selected.is_some() {
+            app.messages.scroll_to_selected = true;
+        }
         let payload_char_width = ui
             .fonts_mut(|fonts| fonts.glyph_width(&FontId::monospace(13.5), '0'))
             .max(1.0);
@@ -339,7 +348,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             ui.ctx().memory_mut(|memory| memory.stop_text_input());
         }
 
-        let total = app.messages.messages.len();
+        let total = usize::try_from(app.messages.total).unwrap_or(usize::MAX);
         let last_index = total.saturating_sub(1);
         let mut selected_row = app.messages.selected_row();
         if let Some(nav) = list_nav {
@@ -349,7 +358,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 last_index,
                 10,
             );
-            if let Some(message) = app.messages.message_at(target).cloned() {
+            if let Some(message) = app.messages.message_at_global(target).cloned() {
                 if nav == widgets::ListNav::Activate {
                     app.open_message(message.id);
                 } else {
@@ -359,6 +368,8 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                     app.messages.invalidate_search();
                     selected_row = Some(target);
                 }
+            } else {
+                app.request_message_window(target as u64);
             }
         }
 
@@ -376,11 +387,6 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         }
         let scroll_to = if request_scroll_selected {
             selected_row
-        } else if let Some(anchor) = app.messages.scroll_anchor.take() {
-            app.messages
-                .messages
-                .iter()
-                .position(|message| message.id == anchor)
         } else if request_scroll_top {
             Some(0)
         } else if app.messages.scroll_to_bottom {
@@ -390,12 +396,18 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         };
         let force_bottom = app.messages.scroll_to_bottom && scroll_to.is_none();
         app.messages.scroll_to_bottom = false;
+        if let Some(index) = scroll_to
+            && app.messages.message_at_global(index).is_none()
+        {
+            app.request_message_window(index as u64);
+        }
 
         egui::ScrollArea::horizontal()
             .id_salt("messages-horizontal")
-            .auto_shrink([false, true])
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_min_width(if compact { 640.0 } else { 940.0 });
+                ui.set_min_height(table_height + 28.0);
                 let mut table = TableBuilder::new(ui)
                     .id_salt("messages-table")
                     .striped(true)
@@ -438,7 +450,22 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                                 first_visible_index = Some(index);
                             }
                             last_visible_index = Some(index);
-                            let message = app.messages.messages[index].clone();
+                            let Some(message) = app.messages.message_at_global(index).cloned()
+                            else {
+                                let columns = if compact { 5 } else { 6 };
+                                for column in 0..columns {
+                                    row.col(|ui| {
+                                        if column == 0 {
+                                            ui.label(
+                                                RichText::new("Loading…")
+                                                    .small()
+                                                    .color(palette.muted),
+                                            );
+                                        }
+                                    });
+                                }
+                                return;
+                            };
                             let is_current = selected_row == Some(index);
                             let is_selected = app.messages.selected == Some(message.id);
                             row.set_selected(is_selected);
@@ -490,7 +517,6 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                             if response.double_clicked() || widgets::row_double_clicked(&response) {
                                 app.messages.selected = Some(message.id);
                                 app.messages.selected_message = Some(message.clone());
-                                app.messages.scroll_to_selected = true;
                                 app.messages.invalidate_search();
                                 reset_view_for_message(app, &services);
                                 app.open_message(message.id);
@@ -500,7 +526,6 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                                 } else {
                                     app.messages.selected = Some(message.id);
                                     app.messages.selected_message = Some(message.clone());
-                                    app.messages.scroll_to_selected = true;
                                 }
                                 app.messages.invalidate_search();
                             }
@@ -522,17 +547,15 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         app.messages.visible_start = first_visible_index.unwrap_or(0) as u64;
         app.messages.at_bottom =
             total == 0 || last_visible_index.is_some_and(|last| last.saturating_add(1) >= total);
-        if !app.messages.loading_older
-            && first_visible_index == Some(0)
-            && app.messages.older_next.is_some()
-        {
-            app.request_message_page(crate::client::MessagePageKind::Older);
-        }
-        if !app.messages.loading_newer
-            && last_visible_index.is_some_and(|last| last + 1 >= total)
-            && app.messages.newer_next.is_some()
-        {
-            app.request_message_page(crate::client::MessagePageKind::Newer);
+        if let (Some(first), Some(last)) = (first_visible_index, last_visible_index) {
+            let window_start = app.messages.window_offset;
+            let window_end = window_start + app.messages.messages.len() as u64;
+            let first = first as u64;
+            let last = last as u64;
+            if app.messages.messages.is_empty() || first < window_start || last >= window_end {
+                let target = if first < window_start { first } else { last };
+                app.request_message_window(target);
+            }
         }
     });
 }
@@ -701,11 +724,13 @@ fn ui_context(app: &mut App, ui: &mut Ui) {
     let services = app.services.clone();
     let live = app.gateway.phase().is_live();
     let mut resend = false;
+    let max_height = (ui.available_height() - 160.0).max(140.0);
 
     egui::Panel::bottom("hodeco-message-context")
         .resizable(true)
         .default_size(280.0)
         .min_size(140.0)
+        .max_size(max_height)
         .show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -927,6 +952,7 @@ pub(crate) fn payload_conditions_list(
     );
     let mut edit = None;
     let mut remove = None;
+    let mut recognize = None;
     for (index, condition) in draft.payload_conditions.iter().enumerate() {
         ui.add_space(4.0);
         egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -938,6 +964,14 @@ pub(crate) fn payload_conditions_list(
                     }
                     if ui.small_button("Edit").clicked() {
                         edit = Some(index);
+                    }
+                    if matches!(condition, PayloadConditionDraft::Raw(_))
+                        && ui
+                            .small_button("Recognize Z-Wave…")
+                            .on_hover_text("Try to edit these bytes as a Z-Wave frame")
+                            .clicked()
+                    {
+                        recognize = Some(index);
                     }
                 });
             });
@@ -952,7 +986,20 @@ pub(crate) fn payload_conditions_list(
             index: Some(index),
             draft: condition,
             error: None,
+            recognition: None,
         });
+    }
+    if let Some(index) = recognize
+        && let Some(condition) = draft.payload_conditions.get(index).cloned()
+    {
+        let mut current = ConditionEditor {
+            index: Some(index),
+            draft: condition,
+            error: None,
+            recognition: None,
+        };
+        start_recognition(&mut current);
+        *editor = Some(current);
     }
     ui.add_space(6.0);
     ui.horizontal(|ui| {
@@ -961,6 +1008,7 @@ pub(crate) fn payload_conditions_list(
                 index: None,
                 draft: PayloadConditionDraft::Frame(default_frame_condition()),
                 error: None,
+                recognition: None,
             });
         }
         if ui.button("Add ZigBee frame...").clicked() {
@@ -968,6 +1016,7 @@ pub(crate) fn payload_conditions_list(
                 index: None,
                 draft: PayloadConditionDraft::Zigbee(ZigbeeConditionDraft::default()),
                 error: None,
+                recognition: None,
             });
         }
         if ui.button("Add raw bytes...").clicked() {
@@ -975,6 +1024,7 @@ pub(crate) fn payload_conditions_list(
                 index: None,
                 draft: PayloadConditionDraft::Raw(RawConditionDraft::new()),
                 error: None,
+                recognition: None,
             });
         }
     });
@@ -1002,42 +1052,127 @@ pub(crate) fn payload_condition_modal(
     let Some(mut current) = editor.take() else {
         return;
     };
-    let editor_title = match &current.draft {
-        PayloadConditionDraft::Frame(_) => "Z-Wave frame condition",
-        PayloadConditionDraft::Zigbee(_) => "ZigBee frame condition",
-        PayloadConditionDraft::Raw(_) => "Raw bytes condition",
+    let recognizing = current.recognition.is_some();
+    let editor_title = if recognizing {
+        "Recognize Z-Wave message"
+    } else {
+        match &current.draft {
+            PayloadConditionDraft::Frame(_) => "Z-Wave frame condition",
+            PayloadConditionDraft::Zigbee(_) => "ZigBee frame condition",
+            PayloadConditionDraft::Raw(_) => "Raw bytes condition",
+        }
     };
     let mut save = false;
     let mut close = false;
+    let mut recognize_requested = false;
+    let mut keep_raw = false;
+    let mut use_selected = false;
     let editor_modal = egui::Modal::new(Id::unique("hodeco-payload-condition"))
         .frame(widgets::modal_frame(theme))
         .show(ctx, |ui| {
             widgets::dialog_width(ui, 860.0);
-            widgets::dialog_header(ui, theme, editor_title, None);
-            widgets::dialog_body(ui, 540.0, |ui| match &mut current.draft {
-                PayloadConditionDraft::Frame(spec) => {
-                    frame_condition_editor(app, ui, spec, &draft.services)
+            widgets::dialog_header(
+                ui,
+                theme,
+                editor_title,
+                recognizing.then_some(
+                    "Choose how these bytes should be edited. Every option matches the same message.",
+                ),
+            );
+            widgets::dialog_body(ui, 540.0, |ui| {
+                if let Some(recognition) = &mut current.recognition {
+                    ui.label(
+                        RichText::new(
+                            "Raw conditions store byte matches, not an operation. Only layouts that reproduce exactly these bytes are listed. Fields the condition does not store remain wildcards, so some frame types or command fields cannot be offered.",
+                        )
+                        .size(13.5),
+                    );
+                    if !recognition.matched.is_empty() {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("Stored byte matches").strong());
+                        ui.label(
+                            RichText::new(&recognition.matched)
+                                .monospace()
+                                .size(13.5)
+                                .color(crate::theme::palette(theme).muted),
+                        );
+                    }
+                    ui.add_space(8.0);
+                    for (index, candidate) in recognition.candidates.iter().enumerate() {
+                        ui.radio_value(&mut recognition.selected, index, &candidate.summary);
+                        ui.label(
+                            RichText::new(&candidate.preview)
+                                .monospace()
+                                .size(12.5)
+                                .color(crate::theme::palette(theme).muted),
+                        );
+                        ui.add_space(5.0);
+                    }
+                    ui.add_space(4.0);
+                    ui.radio_value(
+                        &mut recognition.selected,
+                        recognition.candidates.len(),
+                        "Keep raw bytes",
+                    );
+                } else {
+                    match &mut current.draft {
+                        PayloadConditionDraft::Frame(spec) => {
+                            frame_condition_editor(app, ui, spec, &draft.services)
+                        }
+                        PayloadConditionDraft::Zigbee(spec) => {
+                            zigbee_condition_editor(app, ui, spec, &draft.services, theme)
+                        }
+                        PayloadConditionDraft::Raw(raw) => {
+                            raw_condition_editor(ui, raw, theme);
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new(
+                                    "Recognition only changes the editor; the saved match stays byte-based. Only layouts that reproduce these exact bytes are offered.",
+                                )
+                                .size(13.0)
+                                .color(crate::theme::palette(theme).muted),
+                            );
+                            if ui.button("Recognize as Z-Wave message...").clicked() {
+                                recognize_requested = true;
+                            }
+                        }
+                    }
                 }
-                PayloadConditionDraft::Zigbee(spec) => {
-                    zigbee_condition_editor(app, ui, spec, &draft.services, theme)
-                }
-                PayloadConditionDraft::Raw(raw) => raw_condition_editor(ui, raw, theme),
             });
             widgets::dialog_footer(ui, theme, current.error.as_deref(), |ui| {
-                if ui.button("Cancel").clicked() {
-                    close = true;
-                }
-                let label = if current.index.is_some() {
-                    "Save condition"
+                if recognizing {
+                    if ui.button("Keep raw bytes").clicked() {
+                        keep_raw = true;
+                    }
+                    if ui.button("Use selected").clicked() {
+                        use_selected = true;
+                    }
                 } else {
-                    "Add condition"
-                };
-                if ui.button(label).clicked() {
-                    save = true;
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                    let label = if current.index.is_some() {
+                        "Save condition"
+                    } else {
+                        "Add condition"
+                    };
+                    if ui.button(label).clicked() {
+                        save = true;
+                    }
                 }
             });
             false
         });
+    if recognize_requested {
+        start_recognition(&mut current);
+    } else if keep_raw {
+        current.recognition = None;
+    } else if use_selected
+        && let Some(recognition) = current.recognition.take()
+        && let Some(candidate) = recognition.candidates.get(recognition.selected)
+    {
+        current.draft = PayloadConditionDraft::Frame(candidate.spec.clone());
+    }
     if save {
         match current.draft.to_expr() {
             Ok(_) => {
@@ -1056,6 +1191,39 @@ pub(crate) fn payload_condition_modal(
         }
     } else if !(close || editor_modal.should_close()) {
         *editor = Some(current);
+    }
+}
+
+/// Tries to replace raw bytes with an editable Z-Wave frame. One equivalent
+/// interpretation switches immediately; several open the chooser.
+fn start_recognition(current: &mut ConditionEditor) {
+    current.error = None;
+    match current.draft.to_expr() {
+        Ok(expression) => {
+            let matched = super::recognize::matched_preview(&expression);
+            let candidates = super::recognize::recognize(&expression);
+            match candidates.len() {
+                0 => {
+                    current.error = Some(
+                        "No equivalent Z-Wave frame reproduces exactly these bytes. Keep raw bytes, or add a Z-Wave frame condition and select the fields manually."
+                            .to_string(),
+                    );
+                }
+                1 => {
+                    if let Some(candidate) = candidates.into_iter().next() {
+                        current.draft = PayloadConditionDraft::Frame(candidate.spec);
+                    }
+                }
+                _ => {
+                    current.recognition = Some(super::super::RecognitionDialog {
+                        candidates,
+                        matched,
+                        selected: 0,
+                    });
+                }
+            }
+        }
+        Err(error) => current.error = Some(error),
     }
 }
 
@@ -1213,9 +1381,12 @@ fn match_checkbox(ui: &mut Ui, include: &mut bool, enabled: bool) {
 }
 
 fn default_frame_condition() -> filter::FilterSpec {
+    // Message filters most often target incoming application frames. Leave the
+    // command class and command unset: selecting either one automatically
+    // enables its match switch, so no invisible pre-filled value can silently
+    // change the condition.
     filter::FilterSpec {
-        command_class: Some(hodeco_codec::builder::CC_BASIC),
-        command: Some(hodeco_codec::builder::BASIC_SET),
+        frame: FrameKind::ApplicationCommandHandler,
         ..filter::FilterSpec::default()
     }
 }
@@ -3266,6 +3437,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn message_table_renders_more_than_one_row() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let table_height = (ui.available_height() - 58.0).max(80.0);
+            let mut rendered = 0;
+            egui::ScrollArea::horizontal()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_min_width(940.0);
+                    ui.set_min_height(table_height + 28.0);
+                    TableBuilder::new(ui)
+                        .column(Column::remainder())
+                        .max_scroll_height(table_height)
+                        .header(28.0, |mut header| {
+                            header.col(|ui| {
+                                ui.label("Header");
+                            });
+                        })
+                        .body(|body| {
+                            body.rows(30.0, 1000, |mut row| {
+                                rendered += 1;
+                                let index = row.index();
+                                row.col(|ui| {
+                                    ui.label(format!("row {index}"));
+                                });
+                            });
+                        });
+                });
+            assert!(
+                rendered > 1,
+                "the message table collapsed to {rendered} rendered row(s)"
+            );
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
     fn navigation_targets_move_from_selection_or_visible_start() {
         let from = widgets::ListNav::apply_from;
         assert_eq!(
@@ -3287,12 +3502,98 @@ mod tests {
     }
 
     #[test]
-    fn new_frame_conditions_keep_the_basic_set_start() {
+    fn new_frame_conditions_start_with_an_incoming_application_frame() {
         let spec = default_frame_condition();
-        assert_eq!(spec.command_class, Some(hodeco_codec::builder::CC_BASIC));
-        assert_eq!(spec.command, Some(hodeco_codec::builder::BASIC_SET));
+        assert_eq!(spec.frame, FrameKind::ApplicationCommandHandler);
+        assert_eq!(spec.command_class, None);
+        assert_eq!(spec.command, None);
         assert!(!spec.includes.command_class);
         assert!(!spec.includes.command);
+    }
+
+    #[test]
+    fn raw_recognition_switches_editor_to_frame_or_chooser() {
+        let raw = |extra: bool| {
+            let mut leaves = vec![
+                RawLeafDraft {
+                    offset: "2".to_string(),
+                    bytes: "00 04".to_string(),
+                    ..RawLeafDraft::default()
+                },
+                RawLeafDraft {
+                    offset: "5".to_string(),
+                    bytes: "05".to_string(),
+                    ..RawLeafDraft::default()
+                },
+                RawLeafDraft {
+                    offset: "7".to_string(),
+                    bytes: "25 03".to_string(),
+                    ..RawLeafDraft::default()
+                },
+            ];
+            if extra {
+                leaves.push(RawLeafDraft {
+                    offset: "9".to_string(),
+                    bytes: "00".to_string(),
+                    ..RawLeafDraft::default()
+                });
+            }
+            RawConditionDraft { leaves }
+        };
+        let mut editor = ConditionEditor {
+            index: None,
+            draft: PayloadConditionDraft::Raw(raw(false)),
+            error: None,
+            recognition: None,
+        };
+        start_recognition(&mut editor);
+        assert!(matches!(editor.draft, PayloadConditionDraft::Frame(_)));
+        assert!(editor.recognition.is_none());
+
+        let mut editor = ConditionEditor {
+            index: None,
+            draft: PayloadConditionDraft::Raw(raw(true)),
+            error: None,
+            recognition: None,
+        };
+        start_recognition(&mut editor);
+        assert!(matches!(editor.draft, PayloadConditionDraft::Raw(_)));
+        assert_eq!(editor.recognition.unwrap().candidates.len(), 2);
+    }
+
+    #[test]
+    fn switch_binary_report_frame_filter_matches_the_serial_frame() {
+        let mut spec = filter::FilterSpec {
+            frame: FrameKind::ApplicationCommandHandler,
+            nodes: vec![5],
+            command_class: Some(hodeco_codec::builder::CC_SWITCH_BINARY),
+            command: Some(hodeco_codec::builder::SWITCH_BINARY_REPORT),
+            includes: Includes {
+                node: true,
+                command_class: true,
+                command: true,
+                command_data: true,
+                ..Includes::default()
+            },
+            ..filter::FilterSpec::default()
+        };
+        spec.command_fields.insert(
+            "state".to_string(),
+            filter::CommandFieldMatch {
+                enabled: true,
+                value: "0".to_string(),
+            },
+        );
+        let expression = model::to_payload_expr(&spec).unwrap();
+        let mut frame = vec![0x01, 0x09, 0x00, 0x04, 0x00, 5, 0x03, 0x25, 0x03, 0x00];
+        frame.push(hodeco_codec::zwave::checksum(&frame[1..]));
+        assert!(expression.matches(&frame), "{expression:?} vs {frame:02x?}");
+
+        let mut on = frame.clone();
+        on[9] = 0xff;
+        let last = on.len() - 1;
+        on[last] = hodeco_codec::zwave::checksum(&on[1..last]);
+        assert!(!expression.matches(&on), "{expression:?} vs {on:02x?}");
     }
 
     #[test]

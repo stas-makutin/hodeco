@@ -350,7 +350,7 @@ pub fn read_record_at(
 
 pub fn segment_time(kind: SegmentKind, body: &[u8]) -> Option<i64> {
     match kind {
-        SegmentKind::Messages => message_time(body),
+        SegmentKind::Messages => crate::history::messages::message_time(body),
         SegmentKind::Runs => run_time(body),
         SegmentKind::States => state_time(body),
     }
@@ -358,18 +358,6 @@ pub fn segment_time(kind: SegmentKind, body: &[u8]) -> Option<i64> {
 
 fn state_time(body: &[u8]) -> Option<i64> {
     Some(i64::from_le_bytes(body.get(..8)?.try_into().ok()?))
-}
-
-fn message_time(body: &[u8]) -> Option<i64> {
-    let mut offset = 0_usize;
-    for _ in 0..3 {
-        let length = u32::from_le_bytes(body.get(offset..offset + 4)?.try_into().ok()?) as usize;
-        offset = offset.checked_add(4 + length)?;
-    }
-    offset = offset.checked_add(16)?;
-    Some(i64::from_le_bytes(
-        body.get(offset..offset + 8)?.try_into().ok()?,
-    ))
 }
 
 fn run_time(body: &[u8]) -> Option<i64> {

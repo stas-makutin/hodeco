@@ -9,7 +9,6 @@ use crate::ui::widgets::{self, ComboOptions, ListNav, Tone};
 use egui::{RichText, Ui};
 use egui_extras::{Column, TableBuilder};
 use hodeco_codec::{definitions, entities};
-use hodeco_contract::api::payloads::MessageTimeRange;
 use hodeco_contract::domain::{
     Message, MessageState, ServiceInfo, ServiceRef, StateDefinition, StateInfo, StateLatestPoint,
     StateProbe, StateRecord, StateRequest, StateResponse, StateSource, StateTarget,
@@ -21,6 +20,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 const MAX_FIELD_WIDTH: f32 = 760.0;
+const NAV_WIDTH: f32 = 240.0;
 
 fn field_width(ui: &Ui) -> f32 {
     ui.available_width().clamp(240.0, MAX_FIELD_WIDTH)
@@ -40,14 +40,21 @@ pub struct StatesUi {
     pub latest_generation: u64,
     pub latest_state_filter: Option<String>,
     pub latest_selected: Option<usize>,
+    /// Body height of the latest table in the last frame.
+    pub latest_list_height: f32,
     pub log: Vec<StateRecord>,
-    pub log_next: Option<MessageTimeRange>,
+    pub log_total: u64,
     pub log_loading: bool,
+    pub log_window_offset: u64,
+    pub log_window_loading: bool,
     pub log_error: Option<String>,
     pub log_generation: u64,
     pub log_state_filter: Option<String>,
     pub log_source_filter: Option<StateSource>,
     pub log_selected: Option<usize>,
+    pub log_scroll_to_top: bool,
+    /// Body height of the log table in the last frame.
+    pub log_list_height: f32,
     pub confirm_purge_log: Option<String>,
     pub context: Option<StateRecord>,
     pub view: MessageView,
@@ -64,7 +71,9 @@ impl StatesUi {
 
     pub fn clear_log(&mut self) {
         self.log.clear();
-        self.log_next = None;
+        self.log_total = 0;
+        self.log_window_offset = 0;
+        self.log_window_loading = false;
         self.log_selected = None;
         self.context = None;
         self.log_loading = true;
@@ -89,6 +98,31 @@ impl StateSection {
             Self::History => "History",
         }
     }
+
+    const fn index(self) -> usize {
+        match self {
+            Self::General => 0,
+            Self::Targets => 1,
+            Self::History => 2,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StateNav {
+    Section(StateSection),
+    Target(usize),
+    Probe { target: usize, probe: usize },
+}
+
+impl StateNav {
+    const fn scroll_key(self) -> (u8, usize, usize) {
+        match self {
+            Self::Section(section) => (0, section.index(), 0),
+            Self::Target(index) => (1, index, 0),
+            Self::Probe { target, probe } => (2, target, probe),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -98,7 +132,10 @@ pub struct StateEditor {
     initial: StateDefinition,
     pub is_new: bool,
     pub id_auto: bool,
-    section: StateSection,
+    nav: StateNav,
+    targets_expanded: bool,
+    target_expanded: Vec<bool>,
+    reveal_nav: bool,
     pub saving: bool,
     pub error: Option<String>,
     pub confirm_delete: bool,
@@ -111,8 +148,6 @@ pub struct StateEditor {
     params: BTreeMap<String, String>,
     command_fields: BTreeMap<String, BTreeMap<String, builder::SerialFieldState>>,
     update_matcher: BTreeMap<String, UpdateMatcher>,
-    scroll_target: Option<usize>,
-    scroll_probe: Option<(usize, usize)>,
     scroll_update: Option<(usize, usize, usize)>,
     copy_probes: Option<CopyProbesDialog>,
 }
@@ -191,7 +226,10 @@ impl StateEditor {
             draft,
             is_new,
             id_auto: is_new,
-            section: StateSection::General,
+            nav: StateNav::Section(StateSection::General),
+            targets_expanded: true,
+            target_expanded: vec![true; target_count],
+            reveal_nav: false,
             saving: false,
             error: None,
             confirm_delete: false,
@@ -204,11 +242,230 @@ impl StateEditor {
             params: BTreeMap::new(),
             command_fields: BTreeMap::new(),
             update_matcher,
-            scroll_target: None,
-            scroll_probe: None,
             scroll_update: None,
             copy_probes: None,
         }
+    }
+
+    pub(crate) fn select_target(&mut self, index: usize) {
+        if index < self.draft.targets.len() {
+            self.nav = StateNav::Target(index);
+            self.targets_expanded = true;
+            self.reveal_nav = true;
+        }
+    }
+
+    pub(crate) fn select_probe(&mut self, target: usize, probe: usize) {
+        if self
+            .draft
+            .targets
+            .get(target)
+            .is_some_and(|target| probe < target.probes.len())
+        {
+            self.nav = StateNav::Probe { target, probe };
+            self.targets_expanded = true;
+            if let Some(expanded) = self.target_expanded.get_mut(target) {
+                *expanded = true;
+            }
+            self.reveal_nav = true;
+        }
+    }
+
+    fn push_target(&mut self, target: StateTarget) {
+        self.target_intervals.push(
+            target
+                .interval
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+        );
+        self.target_addresses.push(target.addresses.join(", "));
+        self.target_id_auto.push(true);
+        self.probe_id_auto.push(vec![true; target.probes.len()]);
+        self.target_expanded.push(true);
+        self.draft.targets.push(target);
+        let index = self.draft.targets.len() - 1;
+        self.select_target(index);
+    }
+
+    fn insert_target_after(&mut self, index: usize, target: StateTarget) {
+        let position = (index + 1).min(self.draft.targets.len());
+        self.target_intervals.insert(
+            position,
+            target
+                .interval
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+        );
+        self.target_addresses
+            .insert(position, target.addresses.join(", "));
+        self.target_id_auto.insert(position, true);
+        self.probe_id_auto
+            .insert(position, vec![true; target.probes.len()]);
+        self.target_expanded.insert(position, true);
+        self.draft.targets.insert(position, target);
+        self.select_target(position);
+    }
+
+    fn insert_probe_after(&mut self, target_index: usize, index: usize, probe: StateProbe) {
+        let Some(target) = self.draft.targets.get_mut(target_index) else {
+            return;
+        };
+        let position = (index + 1).min(target.probes.len());
+        target.probes.insert(position, probe);
+        if let Some(auto) = self.probe_id_auto.get_mut(target_index) {
+            auto.insert(position, true);
+        }
+        if let Some(expanded) = self.target_expanded.get_mut(target_index) {
+            *expanded = true;
+        }
+        self.select_probe(target_index, position);
+    }
+
+    fn remove_target_at(&mut self, index: usize) {
+        if index >= self.draft.targets.len() {
+            return;
+        }
+        self.draft.targets.remove(index);
+        if index < self.target_intervals.len() {
+            self.target_intervals.remove(index);
+        }
+        if index < self.target_addresses.len() {
+            self.target_addresses.remove(index);
+        }
+        if index < self.target_id_auto.len() {
+            self.target_id_auto.remove(index);
+        }
+        if index < self.probe_id_auto.len() {
+            self.probe_id_auto.remove(index);
+        }
+        if index < self.target_expanded.len() {
+            self.target_expanded.remove(index);
+        }
+        // Text and field caches are keyed by target/probe/update indices, so
+        // rebuild them from the draft after a structural removal.
+        self.params.clear();
+        self.command_fields.clear();
+        self.update_matcher.clear();
+        self.scroll_update = None;
+        self.after_remove_target(index);
+    }
+
+    fn remove_probe_at(&mut self, target_index: usize, probe_index: usize) {
+        let Some(target) = self.draft.targets.get_mut(target_index) else {
+            return;
+        };
+        if probe_index >= target.probes.len() {
+            return;
+        }
+        target.probes.remove(probe_index);
+        if let Some(auto) = self.probe_id_auto.get_mut(target_index)
+            && probe_index < auto.len()
+        {
+            auto.remove(probe_index);
+        }
+        self.params.clear();
+        self.command_fields.clear();
+        self.update_matcher.clear();
+        self.scroll_update = None;
+        self.after_remove_probe(target_index, probe_index);
+    }
+
+    fn select_nav_if_changed(&mut self, nav: StateNav) {
+        if self.nav != nav {
+            self.nav = nav;
+            self.reveal_nav = true;
+            match nav {
+                StateNav::Target(_) => self.targets_expanded = true,
+                StateNav::Probe { target, .. } => {
+                    self.targets_expanded = true;
+                    if let Some(expanded) = self.target_expanded.get_mut(target) {
+                        *expanded = true;
+                    }
+                }
+                StateNav::Section(_) => {}
+            }
+        }
+    }
+
+    fn after_remove_target(&mut self, index: usize) {
+        let len = self.draft.targets.len();
+        let nav = match self.nav {
+            StateNav::Target(selected) if selected == index => {
+                if index < len {
+                    StateNav::Target(index)
+                } else if index > 0 {
+                    StateNav::Target(index - 1)
+                } else {
+                    StateNav::Section(StateSection::Targets)
+                }
+            }
+            StateNav::Target(selected) if selected > index => StateNav::Target(selected - 1),
+            StateNav::Probe { target, .. } if target == index => {
+                if index < len {
+                    StateNav::Target(index)
+                } else if index > 0 {
+                    StateNav::Target(index - 1)
+                } else {
+                    StateNav::Section(StateSection::Targets)
+                }
+            }
+            StateNav::Probe { target, probe } if target > index => StateNav::Probe {
+                target: target - 1,
+                probe,
+            },
+            nav => nav,
+        };
+        self.select_nav_if_changed(nav);
+    }
+
+    fn after_remove_probe(&mut self, target_index: usize, probe_index: usize) {
+        let len = self
+            .draft
+            .targets
+            .get(target_index)
+            .map_or(0, |target| target.probes.len());
+        let nav = match self.nav {
+            StateNav::Probe { target, probe } if target == target_index && probe == probe_index => {
+                if probe_index < len {
+                    StateNav::Probe {
+                        target: target_index,
+                        probe: probe_index,
+                    }
+                } else if probe_index > 0 {
+                    StateNav::Probe {
+                        target: target_index,
+                        probe: probe_index - 1,
+                    }
+                } else {
+                    StateNav::Target(target_index)
+                }
+            }
+            StateNav::Probe { target, probe } if target == target_index && probe > probe_index => {
+                StateNav::Probe {
+                    target: target_index,
+                    probe: probe - 1,
+                }
+            }
+            nav => nav,
+        };
+        self.select_nav_if_changed(nav);
+    }
+
+    fn reconcile_nav(&mut self) {
+        let target_count = self.draft.targets.len();
+        self.nav = match self.nav {
+            StateNav::Target(index) if index < target_count => StateNav::Target(index),
+            StateNav::Target(_) => StateNav::Section(StateSection::Targets),
+            StateNav::Probe { target, probe } if target < target_count => {
+                if probe < self.draft.targets[target].probes.len() {
+                    StateNav::Probe { target, probe }
+                } else {
+                    StateNav::Target(target)
+                }
+            }
+            StateNav::Probe { .. } => StateNav::Section(StateSection::Targets),
+            nav => nav,
+        };
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -229,11 +486,13 @@ impl StateEditor {
             self.target_addresses.push(target.addresses.join(", "));
             self.target_id_auto.push(true);
             self.probe_id_auto.push(vec![true; target.probes.len()]);
+            self.target_expanded.push(true);
         }
         self.target_intervals.truncate(self.draft.targets.len());
         self.target_addresses.truncate(self.draft.targets.len());
         self.target_id_auto.truncate(self.draft.targets.len());
         self.probe_id_auto.truncate(self.draft.targets.len());
+        self.target_expanded.truncate(self.draft.targets.len());
         for (target_index, target) in self.draft.targets.iter().enumerate() {
             while self.probe_id_auto[target_index].len() < target.probes.len() {
                 self.probe_id_auto[target_index].push(true);
@@ -421,6 +680,7 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
 
     let theme = app.theme;
     let palette = app.palette();
+    let ready = app.gateway.phase() == crate::client::Phase::Ready;
     let total = app.states.states.len();
     let errors: u32 = app.states.states.iter().map(|info| info.error_count).sum();
     let points: u32 = app.states.states.iter().map(|info| info.point_count).sum();
@@ -471,6 +731,7 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
     let mut open_log = None;
     let mut poll_state = None;
     let mut delete_state = None;
+    let mut toggle_enabled = None;
 
     if len == 0 {
         if app.states.loading {
@@ -551,7 +812,14 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
                                 });
                             });
                             row.col(|ui| {
-                                ui.label(if state.enabled { "Yes" } else { "No" });
+                                let mut enabled = state.enabled;
+                                if ui
+                                    .add_enabled(ready, egui::Checkbox::without_text(&mut enabled))
+                                    .on_hover_text("Enable or disable this collector")
+                                    .changed()
+                                {
+                                    toggle_enabled = Some((state.clone(), enabled));
+                                }
                             });
                             row.col(|ui| {
                                 ui.label(state.targets.len().to_string());
@@ -645,6 +913,9 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
     } else {
         app.states.collectors_selected = selected;
     }
+    if let Some((state, enabled)) = toggle_enabled {
+        app.set_state_enabled(&state, enabled);
+    }
     if let Some(state) = activate {
         app.open_state_editor(Some(state));
     }
@@ -690,6 +961,7 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
         return;
     };
     editor.sync_text_fields();
+    editor.reconcile_nav();
     let theme = app.theme;
     let palette = app.palette();
     let ready = app.gateway.phase() == crate::client::Phase::Ready;
@@ -776,46 +1048,71 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
     });
     ui.separator();
 
+    let nav_key = editor.nav.scroll_key();
     ui.horizontal_top(|ui| {
         ui.set_min_width(ui.available_width());
-        ui.vertical(|ui| {
-            ui.set_width(210.0);
-            for section in StateSection::ALL {
-                if ui
-                    .add_sized(
-                        [ui.available_width(), 24.0],
-                        egui::Button::selectable(editor.section == section, section.label()),
-                    )
-                    .clicked()
-                {
-                    editor.section = section;
-                }
-            }
-        });
+        let nav_height = ui.available_height();
+        ui.allocate_ui_with_layout(
+            egui::vec2(NAV_WIDTH, nav_height),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("state-editor-nav")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        state_nav_tree(ui, &mut editor);
+                    });
+            },
+        );
         ui.separator();
-        if editor.section == StateSection::Targets {
-            ui.vertical(|ui| {
-                let width = ui.available_width();
-                ui.set_min_width(width);
-                ui.set_max_width(width);
-                targets_section(app, ui, &mut editor);
-            });
-        } else {
-            let content_width = ui.available_width();
-            egui::ScrollArea::vertical()
-                .id_salt("state-editor-scroll")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.set_min_width(content_width);
-                    ui.set_max_width(content_width);
-                    match editor.section {
-                        StateSection::General => general_section(app, ui, &mut editor),
-                        StateSection::History => history_section(app, ui, &mut editor),
-                        StateSection::Targets => {}
-                    }
-                });
-        }
+        let content_height = ui.available_height();
+        let content_width = ui.available_width();
+        ui.allocate_ui_with_layout(
+            egui::vec2(content_width, content_height),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                if state_nav_has_actions(editor.nav) {
+                    state_detail_actions(app, ui, &mut editor);
+                    ui.separator();
+                }
+                let scroll_height = ui.available_height();
+                egui::ScrollArea::vertical()
+                    .id_salt(("state-editor-scroll", nav_key))
+                    .max_height(scroll_height)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        match editor.nav {
+                            StateNav::Section(StateSection::General) => {
+                                general_section(app, ui, &mut editor)
+                            }
+                            StateNav::Section(StateSection::Targets) => {
+                                targets_overview(app, ui, &mut editor)
+                            }
+                            StateNav::Target(index) => target_detail(app, ui, &mut editor, index),
+                            StateNav::Probe { target, probe } => {
+                                probe_detail(app, ui, &mut editor, target, probe)
+                            }
+                            StateNav::Section(StateSection::History) => {
+                                history_section(app, ui, &mut editor)
+                            }
+                        }
+                    });
+            },
+        );
     });
+
+    if editor.copy_probes.is_some()
+        && let Some((target, probe)) = copy_probes_dialog(
+            app,
+            ui,
+            &mut editor.draft,
+            &mut editor.probe_id_auto,
+            &mut editor.copy_probes,
+        )
+    {
+        editor.select_probe(target, probe);
+    }
 
     if editor.confirm_delete {
         let detail = format!(
@@ -943,65 +1240,291 @@ fn general_section(app: &mut App, ui: &mut Ui, editor: &mut StateEditor) {
     });
 }
 
-fn targets_section(app: &mut App, ui: &mut Ui, editor: &mut StateEditor) {
+fn state_nav_tree(ui: &mut Ui, editor: &mut StateEditor) {
+    let targets: Vec<(String, Vec<(String, String)>)> = editor
+        .draft
+        .targets
+        .iter()
+        .enumerate()
+        .map(|(target_index, target)| {
+            let label = if target.name.trim().is_empty() {
+                format!("Target {}", target_index + 1)
+            } else {
+                target.name.trim().to_string()
+            };
+            let probes = target
+                .probes
+                .iter()
+                .enumerate()
+                .map(|(probe_index, probe)| {
+                    let label = if probe.name.trim().is_empty() {
+                        format!("Probe {}", probe_index + 1)
+                    } else {
+                        probe.name.trim().to_string()
+                    };
+                    let hint = if probe.request.is_some() {
+                        "polling"
+                    } else {
+                        "listen-only"
+                    };
+                    (label, hint.to_string())
+                })
+                .collect();
+            (label, probes)
+        })
+        .collect();
+    let target_count = targets.len();
+    let probe_count: usize = targets.iter().map(|(_, probes)| probes.len()).sum();
+
+    let mut clicked = None;
+    let mut reveal = editor.reveal_nav;
+    for section in StateSection::ALL {
+        let nav = StateNav::Section(section);
+        let (count, open, tooltip) = match section {
+            StateSection::Targets => (
+                Some(target_count),
+                editor.targets_expanded,
+                format!("{target_count} target(s), {probe_count} probe(s)"),
+            ),
+            StateSection::General | StateSection::History => {
+                (None, false, section.label().to_string())
+            }
+        };
+        let response = widgets::nav_section(
+            ui,
+            0,
+            section.label(),
+            count,
+            open,
+            editor.nav == nav,
+            &tooltip,
+        );
+        if response.selected {
+            clicked = Some(nav);
+        }
+        if response.toggled {
+            editor.targets_expanded = !editor.targets_expanded;
+        }
+        if reveal && editor.nav == nav {
+            response.response.scroll_to_me(Some(egui::Align::Center));
+            reveal = false;
+        }
+        if section != StateSection::Targets || !editor.targets_expanded {
+            continue;
+        }
+
+        for (target_index, (label, probes)) in targets.iter().enumerate() {
+            let target_nav = StateNav::Target(target_index);
+            let open = editor
+                .target_expanded
+                .get(target_index)
+                .copied()
+                .unwrap_or(true);
+            let target_tooltip = format!("{label} · {} probe(s)", probes.len());
+            let response = widgets::nav_section(
+                ui,
+                1,
+                label,
+                Some(probes.len()),
+                open,
+                editor.nav == target_nav,
+                &target_tooltip,
+            );
+            if response.selected {
+                clicked = Some(target_nav);
+            }
+            if response.toggled
+                && let Some(expanded) = editor.target_expanded.get_mut(target_index)
+            {
+                *expanded = !*expanded;
+            }
+            if reveal && editor.nav == target_nav {
+                response.response.scroll_to_me(Some(egui::Align::Center));
+                reveal = false;
+            }
+
+            let open_now = editor
+                .target_expanded
+                .get(target_index)
+                .copied()
+                .unwrap_or(false);
+            if !open_now {
+                continue;
+            }
+            for (probe_index, (probe_label, hint)) in probes.iter().enumerate() {
+                let probe_nav = StateNav::Probe {
+                    target: target_index,
+                    probe: probe_index,
+                };
+                let row = widgets::nav_item(
+                    ui,
+                    2,
+                    probe_label,
+                    Some(hint),
+                    editor.nav == probe_nav,
+                    &format!("{probe_label} · {hint}"),
+                );
+                if row.clicked() {
+                    clicked = Some(probe_nav);
+                }
+                if reveal && editor.nav == probe_nav {
+                    row.scroll_to_me(Some(egui::Align::Center));
+                    reveal = false;
+                }
+            }
+        }
+    }
+    if let Some(nav) = clicked {
+        editor.nav = nav;
+    }
+    editor.reveal_nav = false;
+}
+
+fn state_nav_has_actions(nav: StateNav) -> bool {
+    matches!(nav, StateNav::Target(_) | StateNav::Probe { .. })
+}
+
+fn state_detail_actions(app: &App, ui: &mut Ui, editor: &mut StateEditor) {
+    let (target_index, probe_index) = match editor.nav {
+        StateNav::Target(target) => (target, None),
+        StateNav::Probe { target, probe } => (target, Some(probe)),
+        StateNav::Section(_) => return,
+    };
+    ui.horizontal(|ui| {
+        if ui
+            .button("+ Add target")
+            .on_hover_text(if probe_index.is_some() {
+                "Insert a target after this target"
+            } else {
+                "Insert a target after this one"
+            })
+            .clicked()
+        {
+            let mut target = default_target(app);
+            target.name = unique_name(
+                "New target",
+                editor
+                    .draft
+                    .targets
+                    .iter()
+                    .map(|target| target.name.as_str()),
+            );
+            target.id = unique_target_id(&target.name, &editor.draft.targets);
+            editor.insert_target_after(target_index, target);
+        }
+        if ui
+            .button("+ Add probe")
+            .on_hover_text(if probe_index.is_some() {
+                "Insert a probe after this one"
+            } else {
+                "Add a probe to this target"
+            })
+            .clicked()
+        {
+            let after = probe_index.unwrap_or_else(|| {
+                editor
+                    .draft
+                    .targets
+                    .get(target_index)
+                    .map_or(0, |target| target.probes.len())
+            });
+            let Some(target) = editor.draft.targets.get(target_index) else {
+                return;
+            };
+            let mut probe = default_probe();
+            probe.name = unique_name(
+                "New probe",
+                target.probes.iter().map(|probe| probe.name.as_str()),
+            );
+            probe.id = unique_probe_id(&probe.name, &target.probes);
+            editor.insert_probe_after(target_index, after, probe);
+        }
+    });
+}
+
+fn targets_overview(app: &mut App, ui: &mut Ui, editor: &mut StateEditor) {
     let theme = app.theme;
     let palette = app.palette();
-    let StateEditor {
-        draft,
-        target_intervals,
-        target_addresses,
-        target_id_auto,
-        probe_id_auto,
-        params,
-        command_fields,
-        update_matcher,
-        scroll_target,
-        scroll_probe,
-        scroll_update,
-        copy_probes,
-        ..
-    } = editor;
+    let target_count = editor.draft.targets.len();
+    let probe_count: usize = editor
+        .draft
+        .targets
+        .iter()
+        .map(|target| target.probes.len())
+        .sum();
+    ui.label(
+        RichText::new(
+            "Targets group nodes that share a service and poll interval. Each probe defines one state value collected from every target address.",
+        )
+        .small()
+        .color(palette.muted),
+    );
+    ui.add_space(6.0);
     if ui.button("+ Add target").clicked() {
         let mut target = default_target(app);
         target.name = unique_name(
             "New target",
-            draft.targets.iter().map(|target| target.name.as_str()),
+            editor
+                .draft
+                .targets
+                .iter()
+                .map(|target| target.name.as_str()),
         );
-        target.id = unique_target_id(&target.name, &draft.targets);
-        target_intervals.push(
-            target
-                .interval
-                .map(|value| value.to_string())
-                .unwrap_or_default(),
-        );
-        target_addresses.push(target.addresses.join(", "));
-        target_id_auto.push(true);
-        probe_id_auto.push(vec![true; target.probes.len()]);
-        *scroll_target = Some(draft.targets.len());
-        draft.targets.push(target);
+        target.id = unique_target_id(&target.name, &editor.draft.targets);
+        editor.push_target(target);
     }
-    let current_state_id = draft.id.clone();
-    let mut remove_target = None;
-    egui::ScrollArea::vertical()
-        .id_salt("state-targets-scroll")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            for (target_index, target) in draft.targets.iter_mut().enumerate() {
-                let target_title = if target.name.trim().is_empty() {
-                    format!("Target {}", target_index + 1)
-                } else {
-                    format!("Target {}: {}", target_index + 1, target.name)
-                };
-                let target_response = ui
-                    .scope(|ui| {
-                        widgets::control_group_fill(ui, &target_title, |ui| {
-                    let mut add_probe = false;
-                    ui.horizontal(|ui| {
-                        if ui.button("Remove target").clicked() {
-                            remove_target = Some(target_index);
-                        }
-                    });
-            egui::Grid::new(("state-target-grid", target_index))
+    ui.add_space(4.0);
+    if target_count == 0 {
+        widgets::empty_state(
+            ui,
+            theme,
+            "No targets yet",
+            "Add a target to start collecting state from a service.",
+        );
+    } else {
+        ui.label(
+            RichText::new(format!(
+                "{target_count} target(s), {probe_count} probe(s) — select one in the tree to edit it."
+            ))
+            .small()
+            .color(palette.muted),
+        );
+    }
+}
+
+fn target_detail(app: &mut App, ui: &mut Ui, editor: &mut StateEditor, selected_index: usize) {
+    let theme = app.theme;
+    let palette = app.palette();
+    let current_state_id = editor.draft.id.clone();
+    let mut remove_target = false;
+    let mut open_copy = false;
+    {
+        let StateEditor {
+            draft,
+            target_intervals,
+            target_addresses,
+            target_id_auto,
+            ..
+        } = editor;
+        for (target_index, target) in draft
+            .targets
+            .iter_mut()
+            .enumerate()
+            .skip(selected_index)
+            .take(1)
+        {
+            let target_title = if target.name.trim().is_empty() {
+                format!("Target {}", target_index + 1)
+            } else {
+                format!("Target {}: {}", target_index + 1, target.name)
+            };
+            widgets::control_group_fill(ui, &target_title, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("Remove target").clicked() {
+                        remove_target = true;
+                    }
+                });
+                egui::Grid::new(("state-target-grid", target_index))
                 .num_columns(2)
                 .spacing([18.0, 4.0])
                 .show(ui, |ui| {
@@ -1073,7 +1596,8 @@ fn targets_section(app: &mut App, ui: &mut Ui, editor: &mut StateEditor) {
                         );
                         ui.label(
                             RichText::new(
-                                "Required when a probe has a request. Leave empty for listen-only targets.",
+                                "One node per interval. A target with N polling nodes refreshes \
+                                 each node about every N × interval. Leave empty for listen-only targets.",
                             )
                             .small()
                             .color(palette.muted),
@@ -1085,108 +1609,95 @@ fn targets_section(app: &mut App, ui: &mut Ui, editor: &mut StateEditor) {
                         };
                     });
                     ui.end_row();
+                    widgets::field_label(ui, theme, "Optimistic updates");
+                    ui.checkbox(
+                        &mut target.deprioritize_on_update,
+                        "Treat updates as expected responses",
+                    )
+                    .on_hover_text(
+                        "A matching outgoing command refreshes the probe and moves the node to \
+                         the end of the target's poll queue, just like an incoming report.",
+                    );
+                    ui.end_row();
                 });
 
-            ui.add_space(6.0);
-            let known_nodes =
-                messages::zwave_known_nodes(app, std::slice::from_ref(&target.service));
-            let mut remove_probe = None;
-            for (probe_index, probe) in target.probes.iter_mut().enumerate() {
-                let probe_response = ui
-                    .scope(|ui| {
-                        probe_editor(
-                            app,
-                            ui,
-                            target_index,
-                            probe_index,
-                            probe,
-                            &mut probe_id_auto[target_index][probe_index],
-                            &known_nodes,
-                            params,
-                            command_fields,
-                            update_matcher,
-                            scroll_update,
-                            &mut remove_probe,
-                        );
-                    })
-                    .response;
-                if *scroll_probe == Some((target_index, probe_index)) {
-                    probe_response.scroll_to_me(Some(egui::Align::Center));
-                    *scroll_probe = None;
-                }
-            }
-            if let Some(index) = remove_probe {
-                target.probes.remove(index);
-                probe_id_auto[target_index].remove(index);
-                // Text and field caches are keyed by target/probe/update
-                // indices, so rebuild them from the draft after a structural
-                // removal instead of remapping every key format.
-                params.clear();
-                command_fields.clear();
-                update_matcher.clear();
-                *scroll_probe = None;
-                *scroll_update = None;
-            }
-            ui.horizontal(|ui| {
-                if ui.button("+ Add probe").clicked() {
-                    add_probe = true;
-                }
-                let can_copy =
-                    has_copyable_probe_source(app, &current_state_id, &target.id);
-                if ui
-                    .add_enabled(can_copy, egui::Button::new("Copy probes…"))
-                    .on_hover_text("Append all probes from another collector target")
-                    .clicked()
-                {
-                    *copy_probes = Some(CopyProbesDialog {
-                        target_index,
-                        filter: String::new(),
-                    });
-                }
-            });
-            if add_probe {
-                *scroll_probe = Some((target_index, target.probes.len()));
-                let mut probe = default_probe();
-                probe.name = unique_name(
-                    "New probe",
-                    target.probes.iter().map(|probe| probe.name.as_str()),
+                ui.add_space(6.0);
+                let probe_count = target.probes.len();
+                ui.label(RichText::new(format!("Probes ({probe_count})")).strong());
+                ui.label(
+                    RichText::new("Select a probe in the tree to edit it.")
+                        .small()
+                        .color(palette.muted),
                 );
-                probe.id = unique_probe_id(&probe.name, &target.probes);
-                target.probes.push(probe);
-                probe_id_auto[target_index].push(true);
-            }
-                        });
-                    })
-                    .response;
-                if *scroll_target == Some(target_index) {
-                    target_response.scroll_to_me(Some(egui::Align::Center));
-                    *scroll_target = None;
-                }
-            }
+                ui.horizontal(|ui| {
+                    let can_copy = has_copyable_probe_source(app, &current_state_id, &target.id);
+                    if ui
+                        .add_enabled(can_copy, egui::Button::new("Copy probes…"))
+                        .on_hover_text("Append all probes from another collector target")
+                        .clicked()
+                    {
+                        open_copy = true;
+                    }
+                });
+            });
+        }
+    }
+    if open_copy {
+        editor.copy_probes = Some(CopyProbesDialog {
+            target_index: selected_index,
+            filter: String::new(),
         });
-    copy_probes_dialog(app, ui, draft, probe_id_auto, scroll_probe, copy_probes);
-    if let Some(index) = remove_target {
-        draft.targets.remove(index);
-        if index < target_intervals.len() {
-            target_intervals.remove(index);
-        }
-        if index < target_addresses.len() {
-            target_addresses.remove(index);
-        }
-        if index < target_id_auto.len() {
-            target_id_auto.remove(index);
-        }
-        if index < probe_id_auto.len() {
-            probe_id_auto.remove(index);
-        }
-        // See the probe-removal path: index-keyed editor caches must be
-        // rebuilt after the target list shifts.
-        params.clear();
-        command_fields.clear();
-        update_matcher.clear();
-        *scroll_target = None;
-        *scroll_probe = None;
-        *scroll_update = None;
+    }
+    if remove_target {
+        editor.remove_target_at(selected_index);
+    }
+}
+
+fn probe_detail(
+    app: &mut App,
+    ui: &mut Ui,
+    editor: &mut StateEditor,
+    target_index: usize,
+    probe_index: usize,
+) {
+    let mut remove_probe = None;
+    {
+        let StateEditor {
+            draft,
+            probe_id_auto,
+            params,
+            command_fields,
+            update_matcher,
+            scroll_update,
+            ..
+        } = editor;
+        let Some(target) = draft.targets.get(target_index) else {
+            return;
+        };
+        let known_nodes = messages::zwave_known_nodes(app, std::slice::from_ref(&target.service));
+        let Some(target) = draft.targets.get_mut(target_index) else {
+            return;
+        };
+        let Some(probe) = target.probes.get_mut(probe_index) else {
+            return;
+        };
+        probe_editor(
+            app,
+            ui,
+            target_index,
+            probe_index,
+            probe,
+            &mut probe_id_auto[target_index][probe_index],
+            &known_nodes,
+            params,
+            command_fields,
+            update_matcher,
+            scroll_update,
+            &mut remove_probe,
+        );
+    }
+    if remove_probe.is_some() {
+        editor.remove_probe_at(target_index, probe_index);
     }
 }
 
@@ -1203,15 +1714,10 @@ fn copy_probes_dialog(
     ui: &mut Ui,
     draft: &mut StateDefinition,
     probe_id_auto: &mut [Vec<bool>],
-    scroll_probe: &mut Option<(usize, usize)>,
     copy_probes: &mut Option<CopyProbesDialog>,
-) {
-    let Some(mut dialog) = copy_probes.take() else {
-        return;
-    };
-    let Some(destination) = draft.targets.get(dialog.target_index) else {
-        return;
-    };
+) -> Option<(usize, usize)> {
+    let mut dialog = copy_probes.take()?;
+    let destination = draft.targets.get(dialog.target_index)?;
     let theme = app.theme;
     let palette = app.palette();
     let current_state_id = draft.id.clone();
@@ -1303,6 +1809,7 @@ fn copy_probes_dialog(
     if response.should_close() {
         close = true;
     }
+    let mut appended = None;
     if let Some((state_index, target_index)) = chosen {
         if let Some(source) = app
             .states
@@ -1322,7 +1829,7 @@ fn copy_probes_dialog(
                 }
             }
             if destination.probes.len() > first {
-                *scroll_probe = Some((dialog.target_index, first));
+                appended = Some((dialog.target_index, first));
             }
         }
         close = true;
@@ -1330,6 +1837,7 @@ fn copy_probes_dialog(
     if !close {
         *copy_probes = Some(dialog);
     }
+    appended
 }
 
 fn unique_name<'a>(base: &str, existing: impl Iterator<Item = &'a str>) -> String {
@@ -1472,6 +1980,14 @@ fn probe_editor(
 
         ui.add_space(4.0);
         ui.label(RichText::new("Expected responses").strong());
+        ui.label(
+            RichText::new(
+                "Any matching report can answer a poll. With no request, this probe is \
+                 listen-only and only records unsolicited reports.",
+            )
+            .small()
+            .color(palette(theme).muted),
+        );
         let mut remove_response = None;
         for (response_index, response) in probe.responses.iter_mut().enumerate() {
             response_editor(
@@ -2294,6 +2810,9 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
         let mut clicked_selection = None;
         let mut poll_state = None;
         let mut selected_record = None;
+        let list_height = ui.available_height();
+        let height_changed = (app.states.latest_list_height - list_height).abs() > 0.5;
+        app.states.latest_list_height = list_height;
         let mut table = TableBuilder::new(ui)
             .id_salt("state-latest-table")
             .striped(true)
@@ -2309,7 +2828,7 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
             .column(Column::initial(170.0).at_least(140.0))
             .column(Column::remainder().at_least(240.0))
             .column(Column::initial(90.0).at_least(80.0));
-        if nav.is_some()
+        if (nav.is_some() || height_changed)
             && let Some(index) = selected
         {
             table = table.scroll_to_row(index, Some(egui::Align::Center));
@@ -2479,11 +2998,11 @@ fn latest_toolbar(app: &mut App, ui: &mut Ui) {
 pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
     let theme = app.theme;
     let palette = app.palette();
-    let total = app.states.log.len();
+    let total = usize::try_from(app.states.log_total).unwrap_or(usize::MAX);
     let subtitle = if total == 0 {
         "No records".to_string()
     } else {
-        format!("{total} loaded records")
+        format!("{total} records")
     };
     widgets::page_header(ui, theme, "State log", Some(&subtitle), |ui| {
         if ui.button("Refresh").clicked() {
@@ -2526,8 +3045,8 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
     }
     ui_context(app, ui);
 
-    if app.states.log.is_empty() {
-        if app.states.log_loading {
+    if app.states.log.is_empty() && total == 0 {
+        if app.states.log_loading || app.states.log_window_loading {
             widgets::loading_state(ui, theme, "Loading state records…");
         } else {
             widgets::empty_state(
@@ -2541,26 +3060,27 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
     }
 
     egui::CentralPanel::default().show(ui, |ui| {
-        if app.states.log_next.is_some()
-            && !app.states.log_loading
-            && ui.button("Load older").clicked()
-        {
-            app.refresh_states_log_older();
-        }
-
-        let rows = &app.states.log;
-        let len = rows.len();
         let (mut selected, nav) = list_selection(
             ui,
             theme,
             "state-log-list",
             app.states.log_selected,
-            len,
+            total,
             app.dialog.is_none(),
         );
         widgets::allow_text_selection(ui);
+        if let Some(index) = selected
+            && state_log_at(&app.states, index).is_none()
+        {
+            app.request_states_log_window(index as u64);
+        }
         let mut clicked_selection = None;
         let mut selected_record = None;
+        let mut first_visible = None;
+        let mut last_visible = None;
+        let list_height = ui.available_height();
+        let height_changed = (app.states.log_list_height - list_height).abs() > 0.5;
+        app.states.log_list_height = list_height;
         let mut table = TableBuilder::new(ui)
             .id_salt("state-log-table")
             .striped(true)
@@ -2575,11 +3095,14 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
             .column(Column::initial(100.0).at_least(80.0))
             .column(Column::initial(70.0).at_least(60.0))
             .column(Column::remainder().at_least(260.0));
-        if nav.is_some()
+        if app.states.log_scroll_to_top {
+            table = table.scroll_to_row(0, Some(egui::Align::TOP));
+        } else if (nav.is_some() || height_changed)
             && let Some(index) = selected
         {
             table = table.scroll_to_row(index, Some(egui::Align::Center));
         }
+        app.states.log_scroll_to_top = false;
         table
             .header(28.0, |mut header| {
                 for title in [
@@ -2591,9 +3114,21 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
                 }
             })
             .body(|body| {
-                body.rows(42.0, len, |mut row| {
+                body.rows(42.0, total, |mut row| {
                     let index = row.index();
-                    let record = &rows[index];
+                    if first_visible.is_none() {
+                        first_visible = Some(index);
+                    }
+                    last_visible = Some(index);
+                    let Some(record) = state_log_at(&app.states, index) else {
+                        row.col(|ui| {
+                            ui.label(RichText::new("Loading…").small().color(palette.muted));
+                        });
+                        for _ in 1..8 {
+                            row.col(|_| {});
+                        }
+                        return;
+                    };
                     row.set_selected(selected == Some(index));
                     row.col(|ui| {
                         ui.label(RichText::new(model::format_datetime(record.time)).small());
@@ -2639,6 +3174,17 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
                 });
             });
 
+        if let (Some(first), Some(last)) = (first_visible, last_visible) {
+            let window_start = app.states.log_window_offset;
+            let window_end = window_start + app.states.log.len() as u64;
+            let first = first as u64;
+            let last = last as u64;
+            if app.states.log.is_empty() || first < window_start || last >= window_end {
+                let target = if first < window_start { first } else { last };
+                app.request_states_log_window(target);
+            }
+        }
+
         if let Some(index) = clicked_selection {
             if app.states.log_selected == Some(index) {
                 app.states.log_selected = None;
@@ -2653,14 +3199,14 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
         if let Some(nav) = nav
             && nav == ListNav::Activate
             && let Some(index) = selected
-            && let Some(record) = rows.get(index)
+            && let Some(record) = state_log_at(&app.states, index)
         {
             selected_record = Some(record.clone());
         }
         if let Some(record) = selected_record {
             app.states.context = Some(record);
         } else if let Some(index) = app.states.log_selected
-            && let Some(record) = rows.get(index)
+            && let Some(record) = state_log_at(&app.states, index)
         {
             app.states.context = Some(record.clone());
         }
@@ -2748,10 +3294,12 @@ fn ui_context(app: &mut App, ui: &mut Ui) {
     let palette = app.palette();
     let mut close = false;
     let mut open_original = None;
+    let max_height = (ui.available_height() - 160.0).max(140.0);
     egui::Panel::bottom("hodeco-state-context")
         .resizable(true)
         .default_size(280.0)
         .min_size(140.0)
+        .max_size(max_height)
         .show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -2879,6 +3427,12 @@ fn list_selection(
     (selected, nav)
 }
 
+fn state_log_at(states: &StatesUi, index: usize) -> Option<&StateRecord> {
+    index
+        .checked_sub(states.log_window_offset as usize)
+        .and_then(|local| states.log.get(local))
+}
+
 fn state_device_label(
     services: &[ServiceInfo],
     service: &ServiceRef,
@@ -2939,6 +3493,7 @@ fn default_target(app: &App) -> StateTarget {
         service,
         addresses: vec!["1".to_string()],
         interval: Some(HumanDuration::from_std(Duration::from_secs(15))),
+        deprioritize_on_update: false,
         probes: Vec::new(),
     }
 }
@@ -3010,6 +3565,7 @@ mod tests {
                 },
                 addresses: vec!["5".to_string(), "6".to_string()],
                 interval: Some(HumanDuration::from_std(Duration::from_secs(15))),
+                deprioritize_on_update: false,
                 probes: vec![default_probe()],
             }],
             ..StateDefinition::default()
@@ -3034,6 +3590,14 @@ mod tests {
         let mut editor = StateEditor::new(definition(), true);
         assert!(!editor.is_dirty());
         editor.draft.name.push_str(" updated");
+        assert!(editor.is_dirty());
+    }
+
+    #[test]
+    fn target_update_as_response_toggle_marks_the_editor_dirty() {
+        let mut editor = StateEditor::new(definition(), true);
+        assert!(!editor.is_dirty());
+        editor.draft.targets[0].deprioritize_on_update = true;
         assert!(editor.is_dirty());
     }
 
@@ -3159,5 +3723,189 @@ mod tests {
         assert_eq!(map.get("update:0:0:1"), Some(&"third".to_string()));
         assert!(!map.contains_key("update:0:0:2"));
         assert_eq!(map.get("request:0:0"), Some(&"request".to_string()));
+    }
+
+    fn nav_definition() -> StateDefinition {
+        let mut definition = definition();
+        definition.targets[0].probes.push(StateProbe {
+            id: "power".to_string(),
+            name: "Power".to_string(),
+            ..default_probe()
+        });
+        definition.targets.push(StateTarget {
+            id: "sensors".to_string(),
+            name: "Sensors".to_string(),
+            service: ServiceRef::Alias {
+                alias: "ZW".to_string(),
+            },
+            addresses: vec!["7".to_string()],
+            interval: Some(HumanDuration::from_std(Duration::from_secs(30))),
+            deprioritize_on_update: false,
+            probes: vec![StateProbe {
+                id: "temperature".to_string(),
+                name: "Temperature".to_string(),
+                ..default_probe()
+            }],
+        });
+        definition
+    }
+
+    #[test]
+    fn state_nav_tracks_added_targets_and_probes() {
+        let mut editor = StateEditor::new(StateDefinition::default(), true);
+        let target = definition().targets.into_iter().next().expect("target");
+        editor.push_target(target);
+        assert_eq!(editor.nav, StateNav::Target(0));
+        assert_eq!(editor.target_expanded, vec![true]);
+        assert_eq!(editor.target_intervals.len(), 1);
+
+        let after = editor.draft.targets[0].probes.len();
+        editor.insert_probe_after(0, after, default_probe());
+        assert_eq!(
+            editor.nav,
+            StateNav::Probe {
+                target: 0,
+                probe: 1
+            }
+        );
+        assert_eq!(editor.draft.targets[0].probes.len(), 2);
+        assert_eq!(editor.probe_id_auto[0].len(), 2);
+    }
+
+    #[test]
+    fn state_nav_follows_target_removal() {
+        let mut editor = StateEditor::new(nav_definition(), false);
+        editor.nav = StateNav::Probe {
+            target: 0,
+            probe: 1,
+        };
+        editor.remove_target_at(0);
+        assert_eq!(editor.nav, StateNav::Target(0));
+        assert_eq!(editor.target_expanded.len(), editor.draft.targets.len());
+
+        let mut editor = StateEditor::new(nav_definition(), false);
+        editor.nav = StateNav::Probe {
+            target: 1,
+            probe: 0,
+        };
+        editor.remove_target_at(0);
+        assert_eq!(
+            editor.nav,
+            StateNav::Probe {
+                target: 0,
+                probe: 0
+            }
+        );
+
+        let mut editor = StateEditor::new(definition(), false);
+        editor.nav = StateNav::Target(0);
+        editor.remove_target_at(0);
+        assert_eq!(editor.nav, StateNav::Section(StateSection::Targets));
+    }
+
+    #[test]
+    fn state_nav_follows_probe_removal() {
+        let mut editor = StateEditor::new(nav_definition(), false);
+        editor.nav = StateNav::Probe {
+            target: 0,
+            probe: 0,
+        };
+        editor.remove_probe_at(0, 0);
+        assert_eq!(
+            editor.nav,
+            StateNav::Probe {
+                target: 0,
+                probe: 0
+            }
+        );
+
+        let mut editor = StateEditor::new(nav_definition(), false);
+        editor.nav = StateNav::Probe {
+            target: 0,
+            probe: 1,
+        };
+        editor.remove_probe_at(0, 1);
+        assert_eq!(
+            editor.nav,
+            StateNav::Probe {
+                target: 0,
+                probe: 0
+            }
+        );
+
+        let mut editor = StateEditor::new(definition(), false);
+        editor.nav = StateNav::Probe {
+            target: 0,
+            probe: 0,
+        };
+        editor.remove_probe_at(0, 0);
+        assert_eq!(editor.nav, StateNav::Target(0));
+    }
+
+    #[test]
+    fn state_navigation_does_not_dirty_the_editor() {
+        let mut editor = StateEditor::new(definition(), false);
+        assert!(!editor.is_dirty());
+        editor.targets_expanded = false;
+        editor.target_expanded[0] = false;
+        editor.nav = StateNav::Section(StateSection::Targets);
+        assert!(!editor.is_dirty());
+    }
+
+    #[test]
+    fn target_and_probe_insertion_keep_selection() {
+        let mut editor = StateEditor::new(nav_definition(), false);
+        let target = definition().targets.into_iter().next().expect("target");
+        editor.insert_target_after(0, target);
+        assert_eq!(editor.draft.targets.len(), 3);
+        assert_eq!(editor.target_expanded.len(), 3);
+        assert_eq!(editor.target_intervals.len(), 3);
+        assert_eq!(editor.nav, StateNav::Target(1));
+
+        editor.insert_probe_after(1, 0, default_probe());
+        assert_eq!(
+            editor.nav,
+            StateNav::Probe {
+                target: 1,
+                probe: 1
+            }
+        );
+        assert_eq!(editor.draft.targets[1].probes.len(), 2);
+        assert_eq!(editor.probe_id_auto[1].len(), 2);
+    }
+
+    #[test]
+    fn collapsing_the_tree_does_not_change_selection() {
+        let mut editor = StateEditor::new(nav_definition(), false);
+        editor.select_probe(0, 0);
+        assert!(editor.target_expanded[0]);
+        editor.target_expanded[0] = false;
+        editor.reconcile_nav();
+        assert_eq!(
+            editor.nav,
+            StateNav::Probe {
+                target: 0,
+                probe: 0
+            }
+        );
+        assert!(!editor.target_expanded[0]);
+    }
+
+    #[test]
+    fn state_nav_reconciles_stale_items() {
+        let mut editor = StateEditor::new(nav_definition(), false);
+        editor.nav = StateNav::Probe {
+            target: 9,
+            probe: 0,
+        };
+        editor.reconcile_nav();
+        assert_eq!(editor.nav, StateNav::Section(StateSection::Targets));
+
+        editor.nav = StateNav::Probe {
+            target: 0,
+            probe: 9,
+        };
+        editor.reconcile_nav();
+        assert_eq!(editor.nav, StateNav::Target(0));
     }
 }

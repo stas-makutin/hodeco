@@ -176,10 +176,15 @@ Then start the new binary with the same `--config` path. If the config uses
 relative paths, keep the same directory layout, or switch to absolute paths
 before moving.
 
+**From 0.5.x:** remove `stateEngine.requestGap` from `config.yaml`; unknown
+fields are rejected. Clients that read the `next` cursor from `messages.list`,
+`states.log`, or `tasks.history` must switch to `offset` windows and the returned
+`total`/`position`. The protocol version is now `1.1`.
+
 **From 0.3.x or older:** replace `messageLog` and `taskLog` with the `history`
 section. Old `messages.log` and `*.tlog` files are not migrated or read; keep
 them only for reference. See [Persistence](Persistence). Protocol compatibility
-is tracked separately through `server.info.protocolVersion`, currently `1.0`.
+is tracked separately through `server.info.protocolVersion`, currently `1.1`.
 
 ## Portable archive notes
 
@@ -222,9 +227,9 @@ Get-FileHash .\hodeco-<version>-windows-x86_64.zip -Algorithm SHA256
 
 Release tags are `v<version>` and must match both workspace versions
 (`Cargo.toml` and `hodeco-ui/Cargo.toml`). Pre-release tags such as
-`v0.5.2-rc.1` are marked as pre-releases on GitHub. The GitHub release notes are
+`v0.5.3-rc.1` are marked as pre-releases on GitHub. The GitHub release notes are
 the `CHANGELOG.md` section for the tag version. Protocol compatibility is
-tracked separately through `server.info.protocolVersion`, currently `1.0`.
+tracked separately through `server.info.protocolVersion`, currently `1.1`.
 
 ## Related pages
 

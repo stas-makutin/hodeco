@@ -132,9 +132,8 @@ taskEngine:
     maxSize: 4 MiB                # byte cap; oldest run evicted first
 
 stateEngine:
-  minPollInterval: 3 s            # one node slot per service
-  requestGap: 250 ms              # spacing between probes in a slot
-  responseTimeout: 5 s            # matching response wait
+  minPollInterval: 3 s            # minimum node attempt spacing per service
+  responseTimeout: 5 s            # expected response wait
 ```
 
 ### Paths and `workingDir`
@@ -255,12 +254,14 @@ feed/history split.
 
 | Field | What it controls |
 | --- | --- |
-| `minPollInterval` | Minimum spacing between state polls on one service. |
-| `requestGap` | Spacing between probes sent to one node in a slot. |
-| `responseTimeout` | How long a probe waits for a matching response. |
+| `minPollInterval` | Minimum spacing between node poll attempts on one service, across all targets. |
+| `responseTimeout` | How long a node attempt waits for an expected response. |
 
-State collectors are defined in [States](States). Their per-state history limits
-are in the state definition rather than in `config.yaml`.
+State collectors poll one node per target interval, rotating the target's address
+queue after each attempt. A target with N polling nodes refreshes each node about
+every N × interval. See [States](States) for the queue and deprioritization
+behavior. Per-state history limits live in the state definition rather than in
+`config.yaml`.
 
 ## Service catalog (`services.yaml`)
 
@@ -449,6 +450,8 @@ delete the catalog entry.
 - Task labels are optional. A task can have up to 32 labels, each up to 32
   characters. Labels are trimmed and must be unique within the task,
   case-insensitively.
+- A state target with a request probe needs a positive interval, and each
+  request probe needs at least one expected response.
 
 ## Troubleshooting configuration
 

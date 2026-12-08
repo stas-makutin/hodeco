@@ -516,6 +516,7 @@ history:
     fn rejects_unknown_fields() {
         assert!(parse_str("httpServer:\n  unknown: 1\n").is_err());
         assert!(parse_str("unknown: 1\n").is_err());
+        assert!(parse_str("stateEngine:\n  requestGap: 250 ms\n").is_err());
     }
 
     #[test]

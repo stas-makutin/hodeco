@@ -5,7 +5,7 @@
 
 use crate::theme::{UiTheme, palette};
 use egui::{
-    Align, Align2, Color32, ComboBox, Context, Frame, Id, Label, Layout, Margin, Popup,
+    Align, Align2, Atom, Color32, ComboBox, Context, Frame, Id, Label, Layout, Margin, Popup,
     PopupCloseBehavior, Response, RichText, ScrollArea, Stroke, TextEdit, TextStyle, Ui, Vec2,
 };
 use hodeco_contract::utils::HumanDuration;
@@ -898,6 +898,144 @@ fn duration_editor_impl(
         }
     });
     changed
+}
+
+const NAV_ROW_HEIGHT: f32 = 22.0;
+const NAV_ARROW_WIDTH: f32 = 10.0;
+const NAV_ARROW_HEIGHT: f32 = 12.0;
+const NAV_ARROW_GUTTER_WIDTH: f32 = 14.0;
+const NAV_ARROW_GUTTER_HEIGHT: f32 = 18.0;
+
+fn paint_nav_arrow(ui: &Ui, rect: egui::Rect, open: bool, response: &Response) {
+    let color = ui.style().interact(response).fg_stroke.color;
+    let points = if open {
+        vec![
+            rect.left_top(),
+            rect.right_top(),
+            egui::pos2(rect.center().x, rect.bottom()),
+        ]
+    } else {
+        vec![
+            rect.left_top(),
+            egui::pos2(rect.right(), rect.center().y),
+            rect.left_bottom(),
+        ]
+    };
+    ui.painter()
+        .add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+}
+
+/// Result of drawing a tree section row.
+pub(crate) struct NavSectionResponse {
+    /// The disclosure arrow was clicked.
+    pub toggled: bool,
+    /// The section label was clicked.
+    pub selected: bool,
+    /// The full row response for scrolling and hover handling.
+    pub response: Response,
+}
+
+/// A full-width tree section row with an optional disclosure arrow and count.
+///
+/// The arrow only toggles expansion; the label selects the section. Sections
+/// without children still show their count but no arrow.
+pub(crate) fn nav_section(
+    ui: &mut Ui,
+    depth: usize,
+    label: &str,
+    count: Option<usize>,
+    open: bool,
+    selected: bool,
+    tooltip: &str,
+) -> NavSectionResponse {
+    let mut toggled = false;
+    let mut selected_clicked = false;
+    let response = ui
+        .horizontal(|ui| {
+            ui.add_space(depth as f32 * 16.0);
+            let has_children = count.is_some_and(|count| count > 0);
+            let (gutter, arrow) = ui.allocate_exact_size(
+                Vec2::new(NAV_ARROW_GUTTER_WIDTH, NAV_ARROW_GUTTER_HEIGHT),
+                if has_children {
+                    egui::Sense::click()
+                } else {
+                    egui::Sense::hover()
+                },
+            );
+            if has_children {
+                if arrow.clicked() {
+                    toggled = true;
+                }
+                let icon_rect = egui::Rect::from_center_size(
+                    gutter.center(),
+                    Vec2::new(NAV_ARROW_WIDTH, NAV_ARROW_HEIGHT),
+                );
+                paint_nav_arrow(ui, icon_rect, open, &arrow);
+            }
+            let button = if let Some(count) = count {
+                egui::Button::selectable(
+                    selected,
+                    (
+                        RichText::new(label).strong(),
+                        Atom::grow(),
+                        RichText::new(format!("({count})")).small().weak(),
+                    ),
+                )
+            } else {
+                egui::Button::selectable(selected, (RichText::new(label).strong(), Atom::grow()))
+            };
+            let response = ui.add_sized(
+                [ui.available_width(), NAV_ROW_HEIGHT],
+                button.truncate().min_size(Vec2::new(0.0, NAV_ROW_HEIGHT)),
+            );
+            if response.clicked() {
+                selected_clicked = true;
+            }
+            response.on_hover_text(tooltip)
+        })
+        .inner;
+    NavSectionResponse {
+        toggled,
+        selected: selected_clicked,
+        response,
+    }
+}
+
+/// A full-width, indented tree item row.
+pub(crate) fn nav_item(
+    ui: &mut Ui,
+    depth: usize,
+    label: &str,
+    hint: Option<&str>,
+    selected: bool,
+    tooltip: &str,
+) -> Response {
+    ui.horizontal(|ui| {
+        ui.add_space(depth as f32 * 16.0);
+        // Reserve the disclosure gutter for every item so leaf labels line up
+        // under their parent labels instead of under the parent arrow.
+        ui.allocate_exact_size(
+            Vec2::new(NAV_ARROW_GUTTER_WIDTH, NAV_ARROW_GUTTER_HEIGHT),
+            egui::Sense::hover(),
+        );
+        let button = match hint.filter(|hint| !hint.is_empty()) {
+            Some(hint) => egui::Button::selectable(
+                selected,
+                (
+                    RichText::new(label),
+                    Atom::grow(),
+                    RichText::new(hint).small().weak(),
+                ),
+            ),
+            None => egui::Button::selectable(selected, (RichText::new(label), Atom::grow())),
+        };
+        ui.add_sized(
+            [ui.available_width(), NAV_ROW_HEIGHT],
+            button.truncate().min_size(Vec2::new(0.0, NAV_ROW_HEIGHT)),
+        )
+        .on_hover_text(tooltip)
+    })
+    .inner
 }
 
 /// A bordered group of related form controls with a section title.

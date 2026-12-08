@@ -221,6 +221,9 @@ pub struct MessagesListParams {
     pub order: MessageOrder,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Number of matching messages to skip in the requested order.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub offset: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub states: Vec<MessageState>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -231,6 +234,8 @@ pub struct MessagesListParams {
     pub transports: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<ServiceRef>,
+    /// Candidate IDs to resolve. `total` still counts all matching filters, so
+    /// notification batches can report the current list total.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ids: Vec<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -251,9 +256,55 @@ pub struct MessageTimeRange {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct MessagesListResult {
     pub messages: Vec<Message>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next: Option<MessageTimeRange>,
+    /// Matching message count after all filters and timestamp bounds.
+    pub total: u64,
+    /// Lowest oldest-first row index covered by the page among all matching
+    /// rows, ignoring timestamp bounds.
+    pub position: u64,
+    /// Number of retained messages and unwritten live rows in the store.
     pub store_total: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct MessagesFindParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "is_default_order")]
+    pub order: MessageOrder,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub states: Vec<MessageState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub directions: Vec<MessageDirection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protocols: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transports: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<ServiceRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ids: Vec<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<PayloadExpr>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct MessagesFindResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<Message>,
+    /// Oldest-first row index of the hit among all messages matching the
+    /// non-time filters and the search payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<u64>,
+    /// Total rows matching the non-time filters and the search payload.
+    pub total: u64,
+}
+
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
 }
 
 // ---------------------------------------------------------------------------
@@ -352,6 +403,9 @@ pub struct StatesLogParams {
     pub order: MessageOrder,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Number of matching records to skip in the requested order.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub offset: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload: Option<PayloadExpr>,
 }
@@ -368,8 +422,8 @@ pub struct StateStoreTotal {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct StatesLogResult {
     pub records: Vec<StateRecord>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next: Option<MessageTimeRange>,
+    /// Matching record count after all filters.
+    pub total: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub store_totals: Vec<StateStoreTotal>,
 }
@@ -508,6 +562,9 @@ pub struct TasksHistoryParams {
     pub order: MessageOrder,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Number of matching runs to skip in the requested order.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub offset: u64,
     /// Merge matching recent rows from the in-memory run feed into the result.
     #[serde(default)]
     pub include_feed: bool,
@@ -525,8 +582,8 @@ pub struct TaskStoreTotal {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct TasksHistoryResult {
     pub runs: Vec<RunSummary>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next: Option<MessageTimeRange>,
+    /// Matching run count after all filters and timestamp bounds.
+    pub total: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub store_totals: Vec<TaskStoreTotal>,
 }
@@ -815,6 +872,7 @@ mod tests {
             "until": "2026-11-13T19:00:00Z",
             "order": 1,
             "limit": 50,
+            "offset": 120,
             "states": [0, 2],
             "services": [{"alias": "ZW"}],
             "ids": ["3f1d2c9a-8f7e-4a5b-9c0d-1e2f3a4b5c6d"],
@@ -836,6 +894,7 @@ mod tests {
             )
         );
         assert_eq!(params.order, MessageOrder::OldestFirst);
+        assert_eq!(params.offset, 120);
         assert_eq!(
             params.states,
             vec![MessageState::Incoming, MessageState::OutgoingPending]
@@ -853,6 +912,26 @@ mod tests {
         let payload = params.payload.expect("payload expression");
         assert!(payload.matches(&[9, 9, 1, 2, 3, 4, 5, 6]));
         assert!(!payload.matches(&[9, 9, 1, 2, 3, 7, 5, 6]));
+    }
+
+    #[test]
+    fn deserializes_find_params_and_result() {
+        let params: MessagesFindParams = serde_json::from_value(serde_json::json!({
+            "order": 1,
+            "payload": {"offset": null, "bytes": "AQID"}
+        }))
+        .unwrap();
+        assert_eq!(params.order, MessageOrder::OldestFirst);
+        assert!(params.payload.is_some());
+
+        let result: MessagesFindResult = serde_json::from_value(serde_json::json!({
+            "message": null,
+            "total": 0
+        }))
+        .unwrap();
+        assert!(result.message.is_none());
+        assert_eq!(result.position, None);
+        assert_eq!(result.total, 0);
     }
 
     #[test]

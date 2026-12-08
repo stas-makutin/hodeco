@@ -171,25 +171,32 @@ impl AutomationStore {
 
     /// Replaces the shared `location` / `timezone` defaults in `schedules.yaml`.
     pub fn set_schedule_defaults(&self, location: Option<Location>, timezone: Option<String>) {
-        let mut data = self.data.write();
-        let data = Arc::make_mut(&mut data);
-        data.location = location;
-        data.timezone = timezone;
+        self.mutate(|data| {
+            data.location = location;
+            data.timezone = timezone;
+        });
     }
 
     pub fn update_tasks(&self, update: impl FnOnce(&mut BTreeMap<String, TaskDefinition>)) {
-        let mut data = self.data.write();
-        update(&mut Arc::make_mut(&mut data).tasks);
+        self.mutate(|data| update(&mut data.tasks));
     }
 
     pub fn update_schedules(&self, update: impl FnOnce(&mut BTreeMap<String, ScheduleDefinition>)) {
-        let mut data = self.data.write();
-        update(&mut Arc::make_mut(&mut data).schedules);
+        self.mutate(|data| update(&mut data.schedules));
     }
 
     pub fn update_commands(&self, update: impl FnOnce(&mut BTreeMap<String, CommandDefinition>)) {
-        let mut data = self.data.write();
-        update(&mut Arc::make_mut(&mut data).commands);
+        self.mutate(|data| update(&mut data.commands));
+    }
+
+    /// Builds the replacement snapshot before taking the write lock. Catalog
+    /// writers hold the async `mutation` lock for the whole API operation, so
+    /// this keeps readers (message-trigger evaluation, schedules, lists) from
+    /// waiting on a full catalog clone.
+    fn mutate(&self, update: impl FnOnce(&mut AutomationSnapshot)) {
+        let mut next = (*self.snapshot()).clone();
+        update(&mut next);
+        *self.data.write() = Arc::new(next);
     }
 
     pub async fn lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
@@ -197,58 +204,44 @@ impl AutomationStore {
     }
 
     pub async fn save_tasks(&self) -> Result<(), ConfigError> {
-        let path = self.paths.tasks.clone();
-        let snapshot = self.snapshot();
-        tokio::task::spawn_blocking(move || {
-            let file = TasksFile {
-                tasks: snapshot.tasks.values().cloned().collect(),
-            };
-            save_yaml(&path, &file)
-        })
-        .await
-        .map_err(|error| ConfigError::Task(error.to_string()))?
+        let file = TasksFile {
+            tasks: self.snapshot().tasks.values().cloned().collect(),
+        };
+        save_catalog(self.paths.tasks.clone(), file).await
     }
 
     pub async fn save_schedules(&self) -> Result<(), ConfigError> {
-        let path = self.paths.schedules.clone();
         let snapshot = self.snapshot();
-        tokio::task::spawn_blocking(move || {
-            let file = SchedulesFile {
-                location: snapshot.location,
-                timezone: snapshot.timezone.clone(),
-                schedules: snapshot.schedules.values().cloned().collect(),
-            };
-            save_yaml(&path, &file)
-        })
-        .await
-        .map_err(|error| ConfigError::Task(error.to_string()))?
+        let file = SchedulesFile {
+            location: snapshot.location,
+            timezone: snapshot.timezone.clone(),
+            schedules: snapshot.schedules.values().cloned().collect(),
+        };
+        save_catalog(self.paths.schedules.clone(), file).await
     }
 
     pub async fn save_commands(&self) -> Result<(), ConfigError> {
-        let path = self.paths.commands.clone();
-        let snapshot = self.snapshot();
-        tokio::task::spawn_blocking(move || {
-            let file = CommandsFile {
-                commands: snapshot.commands.values().cloned().collect(),
-            };
-            save_yaml(&path, &file)
-        })
-        .await
-        .map_err(|error| ConfigError::Task(error.to_string()))?
+        let file = CommandsFile {
+            commands: self.snapshot().commands.values().cloned().collect(),
+        };
+        save_catalog(self.paths.commands.clone(), file).await
     }
 
     pub async fn save_states(&self) -> Result<(), ConfigError> {
-        let path = self.paths.states.clone();
-        let snapshot = self.snapshot();
-        tokio::task::spawn_blocking(move || {
-            let file = StatesFile {
-                states: snapshot.states.values().cloned().collect(),
-            };
-            save_yaml(&path, &file)
-        })
+        let file = StatesFile {
+            states: self.snapshot().states.values().cloned().collect(),
+        };
+        save_catalog(self.paths.states.clone(), file).await
+    }
+}
+
+async fn save_catalog<T>(path: std::path::PathBuf, value: T) -> Result<(), ConfigError>
+where
+    T: serde::Serialize + Send + 'static,
+{
+    tokio::task::spawn_blocking(move || save_yaml(&path, &value))
         .await
         .map_err(|error| ConfigError::Task(error.to_string()))?
-    }
 }
 
 #[cfg(test)]

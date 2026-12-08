@@ -2,6 +2,7 @@ use crate::messages::MessageRecorder;
 #[cfg(test)]
 use crate::paging::{empty_range, next_bounds};
 use chrono::{DateTime, TimeDelta, Utc};
+#[cfg(test)]
 use hodeco_contract::api::payloads::MessageTimeRange;
 #[cfg(test)]
 use hodeco_contract::domain::MessageOrder;
@@ -41,10 +42,18 @@ pub struct MessageFilter {
 }
 
 impl MessageFilter {
+    #[cfg(test)]
     pub(crate) fn matches(&self, key: &ServiceKey, message: &Message) -> bool {
         if !self.ids.is_empty() && !self.ids.contains(&message.id) {
             return false;
         }
+        self.matches_metadata(key, message)
+    }
+
+    /// Matches all list filters except the candidate-ID restriction. `ids` is
+    /// used to resolve a known batch of rows; it does not narrow the reported
+    /// total of the filtered list.
+    pub(crate) fn matches_metadata(&self, key: &ServiceKey, message: &Message) -> bool {
         if !self.states.is_empty() && !self.states.contains(&message.state) {
             return false;
         }
@@ -69,11 +78,29 @@ impl MessageFilter {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone)]
-pub struct MessagePage {
+pub(crate) struct MessagePage {
+    pub(crate) messages: Vec<Message>,
+    pub(crate) next: Option<MessageTimeRange>,
+    pub(crate) store_total: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct MessageWindow {
     pub messages: Vec<Message>,
-    pub next: Option<MessageTimeRange>,
+    /// Matching rows after timestamp bounds.
+    pub total: u64,
+    /// Lowest oldest-first row index covered by the page.
+    pub position: u64,
     pub store_total: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct MessageFind {
+    pub message: Option<Message>,
+    pub position: Option<u64>,
+    pub total: u64,
 }
 
 #[derive(Debug)]
@@ -241,7 +268,7 @@ impl MessageStore {
     /// Production listing goes through the persistent history; this remains as
     /// a focused in-memory query for unit tests.
     #[cfg(test)]
-    pub fn list(
+    pub(crate) fn list(
         &self,
         from: Option<DateTime<Utc>>,
         until: Option<DateTime<Utc>>,

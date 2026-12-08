@@ -4,6 +4,60 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The JSON-RPC protocol version is listed
 separately because it can stay compatible across releases.
 
+## 0.5.3 - 2026-12-07
+
+Next release focused on large-history navigation, faster automation editing, and
+a cleaner paging API. It includes one breaking protocol change: paged history
+methods return offset windows instead of timestamp cursors.
+
+### Added
+
+- **Store-wide message find.** `messages.find` returns the first matching row
+  with its absolute oldest-first `position` and the matching `total`, so a client
+  can jump to a hit without downloading the history.
+- **Virtualized history tables.** The Messages, Run History, and State Log views
+  request 50-row windows around the visible row, keep the scrollbar over the full
+  filtered `total`, and show placeholders while a window loads.
+- **Task and collector editor trees.** Triggers, actions, next rules, targets,
+  and probes get a persistent navigation tree with per-section details, add,
+  move, and remove controls, and selection that survives edits.
+- **Recognize raw payload filters.** A raw byte condition can be turned back into
+  an editable Z-Wave frame condition. Equivalent interpretations are offered in
+  a chooser with the exact matched-byte preview.
+- **Per-target poll queues.** Each state target rotates its own node queue. An
+  expected report, or an optimistic update with `deprioritizeOnUpdate`, moves the
+  node to the end, and multiple probes on one node are spaced by a fixed 250 ms
+  gap.
+- **`deprioritizeOnUpdate`** on state targets completes the active poll attempt
+  when a matching optimistic update arrives.
+
+### Changed
+
+- **History paging API.** `messages.list`, `states.log`, and `tasks.history` take
+  `offset` and return a matching `total` (plus `position` for messages). The
+  `next` cursor is gone; `from` and `until` are time-range filters only.
+  `tasks.runFeed` keeps its timestamp cursor because it reads the bounded
+  in-memory feed.
+- **State collector configuration.** `stateEngine.requestGap` was removed; the
+  internal probe gap is fixed at 250 ms. Configs that still contain `requestGap`
+  are rejected as unknown fields.
+- **Request probes need a response.** A state probe with a `request` must also
+  define at least one expected `response`, so every poll can complete or time out
+  deterministically.
+- **Less work on Tokio workers.** State compilation and single-schedule
+  next-occurrence calculations now run on the blocking pool, message listing
+  scans history once instead of twice, and message, task, and state windows share
+  one paging helper. Catalog mutations build their replacement snapshot outside
+  the read lock, state-record batches avoid a full clone before the history hop,
+  and log timestamps are formatted on the writer thread instead of a Tokio
+  worker.
+
+### Protocol
+
+- Protocol version is now `1.1`. The paged history responses replace `next` with
+  `total`/`position`; clients that read `next` must switch to offset windows.
+  Other request and response shapes are unchanged.
+
 ## 0.5.2 - 2026-12-06
 
 Patch release focused on Z-Wave controller command coverage, direction-aware

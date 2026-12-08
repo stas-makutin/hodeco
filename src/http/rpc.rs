@@ -16,23 +16,23 @@ use hodeco_contract::api::payloads::{
     CommandsRemoveParams, CommandsUpdateParams, CommandsUpdateResult, ConfigUpdateParams,
     ConfigUpdateResult, DiscoveryCancelParams, DiscoveryGetParams, DiscoveryGetResult,
     DiscoveryStartParams, DiscoveryStartResult, Empty, EventTopic, EventsSubscribeParams,
-    EventsUnsubscribeParams, MessagesGetParams, MessagesGetResult, MessagesListParams,
-    MessagesListResult, ProtocolInfoParams, ProtocolInfoResult, ProtocolParamsParams,
-    ProtocolParamsResult, ProtocolsListResult, SchedulesAddParams, SchedulesAddResult,
-    SchedulesGetParams, SchedulesGetResult, SchedulesListResult, SchedulesPreviewParams,
-    SchedulesPreviewResult, SchedulesRemoveParams, SchedulesSetDefaultsParams,
-    SchedulesSetDefaultsResult, SchedulesSolarPreviewParams, SchedulesSolarPreviewResult,
-    SchedulesUpdateParams, SchedulesUpdateResult, ServerInfoResult, ServicesAddParams,
-    ServicesAddResult, ServicesAliasParams, ServicesAliasResult, ServicesListResult,
-    ServicesParamsParams, ServicesParamsResult, ServicesRemoveParams, ServicesSendParams,
-    ServicesSendResult, ServicesStatusParams, ServicesStatusResult, SolarPreviewEvent,
-    StatesAddParams, StatesAddResult, StatesGetParams, StatesGetResult, StatesLatestParams,
-    StatesLatestResult, StatesListResult, StatesLogParams, StatesPollParams, StatesPollResult,
-    StatesPurgeLogParams, StatesRemoveParams, StatesUpdateParams, StatesUpdateResult,
-    TasksAddParams, TasksAddResult, TasksCancelRunParams, TasksFireParams, TasksFireResult,
-    TasksGetParams, TasksGetResult, TasksGetRunParams, TasksGetRunResult, TasksHistoryParams,
-    TasksListResult, TasksPurgeHistoryParams, TasksRemoveParams, TasksRunFeedParams,
-    TasksUpdateParams, TasksUpdateResult, TransportsListResult,
+    EventsUnsubscribeParams, MessagesFindParams, MessagesFindResult, MessagesGetParams,
+    MessagesGetResult, MessagesListParams, MessagesListResult, ProtocolInfoParams,
+    ProtocolInfoResult, ProtocolParamsParams, ProtocolParamsResult, ProtocolsListResult,
+    SchedulesAddParams, SchedulesAddResult, SchedulesGetParams, SchedulesGetResult,
+    SchedulesListResult, SchedulesPreviewParams, SchedulesPreviewResult, SchedulesRemoveParams,
+    SchedulesSetDefaultsParams, SchedulesSetDefaultsResult, SchedulesSolarPreviewParams,
+    SchedulesSolarPreviewResult, SchedulesUpdateParams, SchedulesUpdateResult, ServerInfoResult,
+    ServicesAddParams, ServicesAddResult, ServicesAliasParams, ServicesAliasResult,
+    ServicesListResult, ServicesParamsParams, ServicesParamsResult, ServicesRemoveParams,
+    ServicesSendParams, ServicesSendResult, ServicesStatusParams, ServicesStatusResult,
+    SolarPreviewEvent, StatesAddParams, StatesAddResult, StatesGetParams, StatesGetResult,
+    StatesLatestParams, StatesLatestResult, StatesListResult, StatesLogParams, StatesPollParams,
+    StatesPollResult, StatesPurgeLogParams, StatesRemoveParams, StatesUpdateParams,
+    StatesUpdateResult, TasksAddParams, TasksAddResult, TasksCancelRunParams, TasksFireParams,
+    TasksFireResult, TasksGetParams, TasksGetResult, TasksGetRunParams, TasksGetRunResult,
+    TasksHistoryParams, TasksListResult, TasksPurgeHistoryParams, TasksRemoveParams,
+    TasksRunFeedParams, TasksUpdateParams, TasksUpdateResult, TransportsListResult,
 };
 use hodeco_contract::api::{ApiError, ErrorCode, Method, Response};
 use hodeco_contract::config::{SchedulesFile, ServiceConfig};
@@ -242,6 +242,7 @@ async fn dispatch(
                 }
                 return Err(config_write_error(error));
             }
+            drop(_guard);
             reconfigure_states(state).await;
             ok(ServicesAddResult { service })
         }
@@ -287,6 +288,7 @@ async fn dispatch(
                 }
                 return Err(config_write_error(error));
             }
+            drop(_guard);
             reconfigure_states(state).await;
             ok(Empty::default())
         }
@@ -350,6 +352,7 @@ async fn dispatch(
                 }
                 return Err(config_write_error(error));
             }
+            drop(_guard);
             reconfigure_states(state).await;
             ok(ServicesAliasResult { service })
         }
@@ -396,6 +399,7 @@ async fn dispatch(
                 }
                 return Err(config_write_error(error));
             }
+            drop(_guard);
             reconfigure_states(state).await;
             ok(ServicesParamsResult { service })
         }
@@ -462,11 +466,12 @@ async fn dispatch(
             let latest = history.latest_time();
             let page = tokio::task::spawn_blocking(move || {
                 let hot = store.snapshot_after(latest);
-                history.list_with_hot(
+                history.list_window(
                     params.from,
                     params.until,
                     params.order,
                     limit,
+                    params.offset,
                     &filter,
                     &hot,
                 )
@@ -481,8 +486,48 @@ async fn dispatch(
             .map_err(message_history_error)?;
             ok(MessagesListResult {
                 messages: page.messages,
-                next: page.next,
+                total: page.total,
+                position: page.position,
                 store_total: page.store_total,
+            })
+        }
+        Method::MessagesFind => {
+            let params: MessagesFindParams = parse_params(method, params)?;
+            if params.ids.len() > MAX_MESSAGE_IDS {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidParams,
+                    format!("ids may contain at most {MAX_MESSAGE_IDS} entries"),
+                ));
+            }
+            let filter = build_message_filter(
+                state,
+                params.states,
+                params.directions,
+                params.protocols,
+                params.transports,
+                params.services,
+                params.ids,
+                params.payload,
+            )?;
+            let history = state.message_history.clone();
+            let store = state.store.clone();
+            let latest = history.latest_time();
+            let found = tokio::task::spawn_blocking(move || {
+                let hot = store.snapshot_after(latest);
+                history.find(params.from, params.until, params.order, &filter, &hot)
+            })
+            .await
+            .map_err(|error| {
+                ApiError::new(
+                    ErrorCode::InternalError,
+                    format!("message find task failed: {error}"),
+                )
+            })?
+            .map_err(message_history_error)?;
+            ok(MessagesFindResult {
+                message: found.message,
+                position: found.position,
+                total: found.total,
             })
         }
         Method::StatesList => {
@@ -526,6 +571,7 @@ async fn dispatch(
                 state.automation.replace_snapshot(previous);
                 return Err(config_write_error(error));
             }
+            drop(_guard);
             reconfigure_states(state).await;
             ok(StatesAddResult {
                 state: state_info(state, &definition),
@@ -551,6 +597,7 @@ async fn dispatch(
                 state.automation.replace_snapshot(previous);
                 return Err(config_write_error(error));
             }
+            drop(_guard);
             reconfigure_states(state).await;
             ok(StatesUpdateResult {
                 state: state_info(state, &definition),
@@ -679,7 +726,7 @@ async fn dispatch(
         Method::TasksGetRun => {
             let params: TasksGetRunParams = parse_params(method, params)?;
             let run = match state.run_feed.get(&params.task_id, params.run_id) {
-                Some(run) => Some(run),
+                Some(run) => Some((*run).clone()),
                 None => state
                     .history
                     .get(&params.task_id, params.run_id)
@@ -727,6 +774,7 @@ async fn dispatch(
                 state.automation.replace_snapshot(snapshot);
                 return Err(catalog_write_error(error));
             }
+            drop(_guard);
             state.runtime.revive_task(&task.id);
             if let Err(error) = state
                 .history
@@ -774,6 +822,7 @@ async fn dispatch(
                 state.automation.replace_snapshot(snapshot);
                 return Err(catalog_write_error(error));
             }
+            drop(_guard);
             if !was_enabled && task.enabled {
                 state.runtime.reset_suppressed(&task.id);
                 state.runtime.reset_rate(&task.id);
@@ -904,6 +953,7 @@ async fn dispatch(
                     "the task is running; wait for it to finish before purging history",
                 ));
             }
+            drop(_guard);
             state
                 .history
                 .purge(&params.task_id)
@@ -956,9 +1006,8 @@ async fn dispatch(
                 return Err(schedule_not_found(&params.schedule_id));
             };
             let context = schedule_context(state, &snapshot);
-            let next = schedule::next_occurrence(schedule, context, chrono::Utc::now(), true)
-                .ok()
-                .flatten();
+            let next =
+                next_schedule_occurrence(schedule.clone(), context, chrono::Utc::now()).await;
             ok(SchedulesGetResult {
                 schedule: snapshot.schedule_info(schedule, next),
             })
@@ -987,15 +1036,11 @@ async fn dispatch(
                 state.automation.replace_snapshot(snapshot);
                 return Err(catalog_write_error(error));
             }
+            drop(_guard);
             state.runtime.wake_scheduler();
-            let next = schedule::next_occurrence(
-                &schedule,
-                schedule_context(state, &state.automation.snapshot()),
-                chrono::Utc::now(),
-                true,
-            )
-            .ok()
-            .flatten();
+            let context = schedule_context(state, &state.automation.snapshot());
+            let next =
+                next_schedule_occurrence(schedule.clone(), context, chrono::Utc::now()).await;
             let snapshot = state.automation.snapshot();
             ok(SchedulesAddResult {
                 schedule: snapshot.schedule_info(&schedule, next),
@@ -1025,16 +1070,12 @@ async fn dispatch(
                 state.automation.replace_snapshot(snapshot);
                 return Err(catalog_write_error(error));
             }
+            drop(_guard);
             state.runtime.wake_scheduler();
             let snapshot = state.automation.snapshot();
-            let next = schedule::next_occurrence(
-                &schedule,
-                schedule_context(state, &snapshot),
-                chrono::Utc::now(),
-                true,
-            )
-            .ok()
-            .flatten();
+            let context = schedule_context(state, &snapshot);
+            let next =
+                next_schedule_occurrence(schedule.clone(), context, chrono::Utc::now()).await;
             ok(SchedulesUpdateResult {
                 schedule: snapshot.schedule_info(&schedule, next),
             })
@@ -1412,6 +1453,24 @@ fn schedule_context(
     snapshot.schedule_context(state.system_timezone.as_deref())
 }
 
+/// Schedule search can walk a long horizon and uses a sizeable iteration
+/// budget, so keep it off the Tokio worker. `schedules.list` already batches
+/// its calculations the same way.
+async fn next_schedule_occurrence(
+    schedule: hodeco_contract::domain::ScheduleDefinition,
+    context: ScheduleContext,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<hodeco_contract::domain::ScheduleOccurrence> {
+    tokio::task::spawn_blocking(move || {
+        schedule::next_occurrence(&schedule, context, now, true)
+            .ok()
+            .flatten()
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 fn unique_id<'a>(prefix: &str, name: &str, existing: impl Iterator<Item = &'a String>) -> String {
     let existing: BTreeSet<&str> = existing.map(String::as_str).collect();
     let base = id_from_name(prefix, name);
@@ -1511,16 +1570,25 @@ fn validate_state_definition(
 
 async fn reconfigure_states(state: &AppState) {
     let snapshot = state.automation.snapshot();
-    let compiled = Arc::new(crate::states::CompiledStates::compile(
-        &snapshot,
-        &state.registry,
-    ));
-    state.state_runtime.reconfigure(compiled);
     let limits = snapshot
         .states
         .values()
         .map(|definition| (definition.id.clone(), definition.history.clone()))
         .collect();
+    let registry = state.registry.clone();
+    let compile_snapshot = snapshot.clone();
+    let compiled = match tokio::task::spawn_blocking(move || {
+        crate::states::CompiledStates::compile(&compile_snapshot, &registry)
+    })
+    .await
+    {
+        Ok(compiled) => Arc::new(compiled),
+        Err(error) => {
+            warn!(error = %error, "state compilation task failed");
+            return;
+        }
+    };
+    state.state_runtime.reconfigure(compiled);
     let history = state.state_history.clone();
     if let Err(error) = tokio::task::spawn_blocking(move || history.set_limits(limits)).await {
         warn!(error = %error, "state history limits task failed");

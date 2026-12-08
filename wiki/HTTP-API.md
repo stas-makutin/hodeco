@@ -39,15 +39,15 @@ A successful response looks like:
 {
   "id": "1",
   "result": {
-    "version": "0.5.2",
-    "protocolVersion": "1.0",
+    "version": "0.5.3",
+    "protocolVersion": "1.1",
     "startedAt": "2026-01-01T12:00:00Z"
   }
 }
 ```
 
 `server.info` returns the crate version (shown as `version`), the independent
-`protocolVersion` (currently `1.0`), and `startedAt`.
+`protocolVersion` (currently `1.1`), and `startedAt`.
 
 ## Responses and errors
 
@@ -84,7 +84,7 @@ UI and the documentation are organized.
 | Metadata | `protocols.list`, `transports.list`, `protocols.info`, `protocols.params` | [Configuration](Configuration) |
 | Discovery | `discovery.start`, `discovery.get`, `discovery.cancel` | [Getting Started](Getting-Started) |
 | Services | `services.list`, `services.add`, `services.remove`, `services.alias`, `services.status`, `services.params`, `services.send` | [Configuration](Configuration) |
-| Messages | `messages.get`, `messages.list` | [Logging](Logging), [Data-Files](Data-Files) |
+| Messages | `messages.get`, `messages.list`, `messages.find` | [Logging](Logging), [Data-Files](Data-Files) |
 | States | `states.list`, `states.get`, `states.add`, `states.update`, `states.remove`, `states.latest`, `states.log`, `states.poll`, `states.purgeLog` | [States](States) |
 | Tasks | `tasks.list`, `tasks.get`, `tasks.getRun`, `tasks.add`, `tasks.update`, `tasks.remove`, `tasks.fire`, `tasks.cancelRun`, `tasks.runFeed`, `tasks.history`, `tasks.purgeHistory` | [Tasks](Tasks) |
 | Schedules | `schedules.list`, `schedules.get`, `schedules.add`, `schedules.update`, `schedules.remove`, `schedules.preview`, `schedules.setDefaults`, `schedules.solarPreview` | [Schedules](Schedules) |
@@ -99,9 +99,10 @@ same process; the response does not wait for the new listener.
 ports with the selected protocol and reports which entries respond, so you can
 choose an `entry` for a service.
 
-`messages.list` is the workhorse: timestamp-bounded paging, metadata and ID
-filters, and protocol-neutral masked `PayloadExpr` trees evaluated by the
-gateway, not the browser. `messages.get` fetches one message by ID.
+`messages.list` is the workhorse: an offset window over a timestamp-bounded,
+filtered history, with metadata and ID filters, and protocol-neutral masked
+`PayloadExpr` trees evaluated by the gateway, not the browser. `messages.get`
+fetches one message by ID.
 
 ## Common recipes
 
@@ -129,12 +130,25 @@ string; ZigBee services use it for the negotiated EZSP version, for example
 }
 ```
 
-The result includes `messages`, a `storeTotal`, and a `next` object with
-absolute `from`/`until` bounds for the next page. `order` is `0` for
-newest-first (the default) and `1` for oldest-first. `storeTotal` counts retained
-history rows plus pending and live-store rows that are not written to history
-yet, not just the current page. Pending and live-store messages are merged into
-the page and deduplicated by ID.
+The result is `{ messages, total, position, storeTotal }`. `total` is the
+matching row count after filters and timestamp bounds. `position` is the lowest
+oldest-first row index covered by the page among all filter matches.
+`storeTotal` counts retained history rows plus pending and live-store rows that
+are not written to history yet, not just the current page. Pending and live-store
+messages are merged into the page and deduplicated by ID.
+
+`ids`, when present, restricts only the returned rows. It does not narrow
+`total`; this lets notification batches look up a handful of changed messages
+while still reporting the full filtered list size.
+
+`offset` skips that many matching rows in the requested `order`, and `limit`
+selects the window size. `order` is `0` for newest-first (the default) and `1`
+for oldest-first. There is no `next` cursor. `from` and `until` are time-range
+filters only, with `from` inclusive and `until` exclusive.
+
+`messages.find` performs a store-wide search with the same filters plus a
+payload query and returns `{ message, position, total }`. `position` is the
+matching hit's oldest-first row index.
 
 Message history is bounded on disk. After retention deletes old segments,
 subscribed clients receive `events.messageTrimmed` with the oldest retained
@@ -156,7 +170,10 @@ resolve a trimmed or evicted ID.
 
 The result contains `now` and a `points` array with one entry per runtime point,
 each with the latest raw `record`, `ageSeconds`, `intervalSeconds`, `nextPoll`,
-and `lastError`.
+and `lastError`. `intervalSeconds` is the effective per-node polling interval
+(target interval × polling node count), and `nextPoll` is an estimate from the
+node's queue position. Listen-only points report `intervalSeconds: 0` and no
+`nextPoll`.
 `record.source` is `polled`, `unsolicited`, or `optimistic`. Applications parse
 `record.payload` locally. This is a memory read and is the intended path for
 short response deadlines.
@@ -247,20 +264,19 @@ present. The body is stored as trigger payload bytes.
 
 ## Paging
 
-`messages.list`, `states.log`, `tasks.runFeed`, and `tasks.history` share the same paging
-shape:
+`messages.list`, `states.log`, and `tasks.history` use offset windows:
 
-- `from` is inclusive;
-- `until` is exclusive;
+- `from` is an inclusive time filter;
+- `until` is an exclusive time filter;
 - `order` selects the direction;
-- `limit` caps the page;
-- the response returns a complete `next` bound pair, or omits it at the end.
+- `offset` skips matching rows in that direction;
+- `limit` caps the window;
+- the response returns a matching `total`, not a `next` cursor.
 
-Requests do not take a `next` field. Use the returned `next.from` and
-`next.until` values for the following request.
-
-`tasks.runFeed` reads the volatile in-memory recent-run buffer and returns a
-`feed` object with `rows`, `bytes`, `maxRows`, and `maxSize`.
+`tasks.runFeed` still uses timestamp cursor paging because it reads the volatile
+in-memory recent-run buffer: `from`, `until`, `order`, `limit`, and a `next`
+bound pair. It also returns a `feed` object with `rows`, `bytes`, `maxRows`, and
+`maxSize`.
 `tasks.history` reads persistent per-task history files and returns `storeTotals`
 per task. Both accept `taskIds`, `triggerIds`, `types`, and `outcomes` filters;
 the service applies them before paging. Set `includeFeed: true` on

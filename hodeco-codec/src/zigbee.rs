@@ -233,12 +233,6 @@ pub fn decode(payload: &[u8]) -> DecodeResult {
     decode_ezsp(payload)
 }
 
-/// True when the payload is a complete, valid ASH link frame. This deliberately
-/// excludes DATA frames: those are represented as EZSP messages.
-pub fn is_link_frame(payload: &[u8]) -> bool {
-    decode_link_frame(payload).is_some()
-}
-
 fn decode_link_frame(payload: &[u8]) -> Option<DecodedFrame> {
     if payload.len() < 4 || payload.last() != Some(&ASH_FLAG) {
         return None;
@@ -1838,7 +1832,6 @@ mod tests {
         let frame = decode_link_frame(&ack).expect("ack");
         assert_eq!(frame.kind, FrameKind::Ack);
         assert_eq!(frame.summary, "ASH ACK · ack 1");
-        assert!(is_link_frame(&ack));
 
         let rst = encode_control_frame(0xc0, &[]);
         assert_eq!(rst, [0xc0, 0x38, 0xbc, 0x7e]);

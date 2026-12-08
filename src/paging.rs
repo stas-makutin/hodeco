@@ -45,6 +45,47 @@ pub fn next_bounds(
     }
 }
 
+/// A time-ordered window with the matching total and absolute row position.
+#[derive(Debug, Clone)]
+pub struct TimedWindow<T> {
+    pub items: Vec<T>,
+    pub total: u64,
+    /// Zero-based oldest-first index of the first item in `items`.
+    pub position: u64,
+}
+
+/// Sorts an already-filtered collection by timestamp and selects one offset
+/// window in the requested direction. Shared by message, task, and state
+/// history so their paging semantics cannot drift.
+pub fn window_by_time<T>(
+    mut items: Vec<T>,
+    order: MessageOrder,
+    offset: u64,
+    limit: usize,
+    time: impl Fn(&T) -> DateTime<Utc>,
+) -> TimedWindow<T> {
+    items.sort_by_key(|item| time(item));
+    let total = items.len();
+    let start = usize::try_from(offset).unwrap_or(usize::MAX).min(total);
+    let end = start.saturating_add(limit.max(1)).min(total);
+    let position = match order {
+        MessageOrder::OldestFirst => start,
+        MessageOrder::NewestFirst => total.saturating_sub(end),
+    };
+
+    if order == MessageOrder::NewestFirst {
+        items.reverse();
+    }
+    items.truncate(end);
+    items.drain(..start);
+
+    TimedWindow {
+        items,
+        total: total as u64,
+        position: position as u64,
+    }
+}
+
 /// Sorts, bounds, and pages an already-filtered collection by timestamp.
 pub fn page_by_time<T>(
     mut items: Vec<T>,
@@ -59,30 +100,17 @@ pub fn page_by_time<T>(
     }
 
     items.retain(|item| contains(time(item), from, until));
-    items.sort_by_key(|item| time(item));
-
     let limit = limit.max(1);
-    let has_more = items.len() > limit;
-    let page = match order {
-        MessageOrder::NewestFirst => {
-            let older = items.len().saturating_sub(limit);
-            items.drain(..older);
-            items.reverse();
-            items
-        }
-        MessageOrder::OldestFirst => {
-            items.truncate(limit);
-            items
-        }
-    };
-
-    let next = if has_more {
-        page.last()
-            .map(|item| next_bounds(order, from, until, time(item)))
-    } else {
-        None
-    };
-    (page, next)
+    let window = window_by_time(items, order, 0, limit, &time);
+    let next = (window.total > limit as u64)
+        .then(|| {
+            window
+                .items
+                .last()
+                .map(|item| next_bounds(order, from, until, time(item)))
+        })
+        .flatten();
+    (window.items, next)
 }
 
 #[cfg(test)]
@@ -146,5 +174,35 @@ mod tests {
         let next = next.unwrap();
         assert_eq!(next.from.unwrap().timestamp(), 1);
         assert_eq!(next.until, Some(until));
+    }
+
+    #[test]
+    fn windows_report_total_and_absolute_position_in_both_directions() {
+        let runs: Vec<_> = (0..5).map(run).collect();
+        let oldest = window_by_time(runs.clone(), MessageOrder::OldestFirst, 1, 2, |run| {
+            run.time
+        });
+        assert_eq!(oldest.total, 5);
+        assert_eq!(oldest.position, 1);
+        assert_eq!(
+            oldest
+                .items
+                .iter()
+                .map(|run| run.time.timestamp())
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+
+        let newest = window_by_time(runs, MessageOrder::NewestFirst, 1, 2, |run| run.time);
+        assert_eq!(newest.total, 5);
+        assert_eq!(newest.position, 2);
+        assert_eq!(
+            newest
+                .items
+                .iter()
+                .map(|run| run.time.timestamp())
+                .collect::<Vec<_>>(),
+            vec![3, 2]
+        );
     }
 }

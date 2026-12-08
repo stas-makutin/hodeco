@@ -11,6 +11,7 @@ pub(crate) mod console;
 pub(crate) mod dialogs;
 pub(crate) mod discovery;
 pub(crate) mod messages;
+pub(crate) mod recognize;
 pub(crate) mod runs;
 pub(crate) mod schedules;
 pub(crate) mod server;

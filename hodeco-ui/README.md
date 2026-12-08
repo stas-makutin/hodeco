@@ -25,15 +25,16 @@ the gateway over one WebSocket and covers:
 
 - Services and discovery, with parameter editors that use the same `ParamDef`
   metadata as the gateway.
-- Message history with a bounded local list, gateway-side filtering, and
-  older/newer paging.
+- Message history with a virtualized, gateway-filtered table and offset-window
+  paging over the full retained history.
 - A Send message builder driven by the protocol JSON definitions.
 - Tasks, schedules, commands, and runs, including command, message, delay, and
   task-toggle actions, labels, filtering, collapsible run details, skipped-next
-  reasons, the run feed, and per-task history.
-- State collectors with target/probe editors, optimistic-update matching driven
-  by per-field checkboxes from the Z-Wave layout, a fast latest-values view, and
-  a paged raw record log.
+  reasons, the run feed, per-task history, and a navigation tree for triggers,
+  actions, and next rules.
+- State collectors with target/probe editors, a navigation tree for large
+  collectors, optimistic-update matching driven by per-field checkboxes from the
+  Z-Wave layout, a fast latest-values view, and a paged raw record log.
 - Message links from run actions and message triggers back into the Messages
   list.
 - Configuration, server details, and a console.
@@ -107,8 +108,8 @@ cd hodeco-ui
 ./scripts/build-web.sh
 ```
 
-The scripts produce `hodeco-ui/dist/` with the normal assets plus Brotli and
-gzip sidecars:
+The scripts produce `hodeco-ui/dist/` with the normal assets and gzip sidecars,
+plus Brotli sidecars when a Brotli tool is available:
 
 ```text
 index.html
@@ -224,10 +225,12 @@ with an explicit badge.
 
 ### Messages and filters
 
-The Messages view keeps a bounded local list loaded through `messages.list` with
-timestamp-only paging. The list uses the gateway's returned `next` bounds for
-older/newer paging. Details for a message that is no longer loaded are fetched
-with `messages.get`.
+The Messages view virtualizes the filtered history. `messages.list` returns a
+50-row window selected by `order`, `offset`, and `limit`, plus the matching
+`total` and the window's absolute `position`; scrolling loads a new contiguous
+window around the visible row. `messages.find` locates one matching row for Find
+without loading the whole history. Details for a message outside the loaded
+window are fetched with `messages.get`.
 
 Table text and the inline message, run, and run-history detail panes are
 selectable; `Ctrl+C` copies the selection. Row clicks still select rows, and
@@ -248,8 +251,11 @@ retained history plus pending outgoing messages; the UI sends protocol-neutral
   offers known nodes from `entities.json`, and classes without named commands use
   a numeric command ID plus raw parameters.
 - The API schema has no protocol-specific fields, and the gateway does not
-  decode protocol frames for filtering.
-- Search is a store-wide Find (`limit: 1`) over the current Filters result set,
+  decode protocol frames for filtering. The editor also offers **Recognize
+  Z-Wave…** on a raw byte condition: it reconstructs an editable frame condition
+  when exactly one interpretation fits, or shows a chooser with the exact
+  matched-byte preview when several fit.
+- Search is a store-wide `messages.find` over the current Filters result set,
   not a list filter. WebSocket notifications are resolved by ID in debounced
   batches and merged into the local list.
 - The table scrolls horizontally when needed, supports keyboard row navigation,

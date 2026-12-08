@@ -1,8 +1,9 @@
-//! Compiled state definitions, freshness tracking, latest values, and the
-//! in-memory manual poll queue.
+//! Compiled state definitions, target poll queues, freshness tracking, latest
+//! values, and the in-memory manual poll queue.
 
 use crate::automation::AutomationSnapshot;
 use crate::services::registry::ServiceRegistry;
+use crate::states::PROBE_REQUEST_GAP;
 use crate::states::zwave;
 use chrono::{DateTime, TimeDelta, Utc};
 use hodeco_contract::config::StateEngineConfig;
@@ -49,10 +50,22 @@ impl PointKey {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct NodeKey {
+pub struct TargetKey {
     pub state_id: String,
     pub target_id: String,
-    pub device: String,
+}
+
+impl TargetKey {
+    pub fn new(state_id: &str, target_id: &str) -> Self {
+        Self {
+            state_id: state_id.to_string(),
+            target_id: target_id.to_string(),
+        }
+    }
+}
+
+fn target_key_for_point(key: &PointKey) -> TargetKey {
+    TargetKey::new(&key.state_id, &key.target_id)
 }
 
 #[derive(Debug, Clone)]
@@ -60,7 +73,6 @@ pub struct CompiledPoint {
     pub key: PointKey,
     pub node: u8,
     pub service: ServiceKey,
-    pub interval: Duration,
     pub enabled: bool,
     pub request: Option<StateRequest>,
     pub responses: Vec<StateResponse>,
@@ -69,12 +81,26 @@ pub struct CompiledPoint {
     pub update_masks: Vec<Vec<u8>>,
 }
 
+#[derive(Debug, Clone)]
+pub struct CompiledTarget {
+    pub key: TargetKey,
+    pub service: ServiceKey,
+    pub interval: Duration,
+    pub deprioritize_on_update: bool,
+    /// Configured address order for polling nodes.
+    pub addresses: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CompiledStates {
     pub points: BTreeMap<PointKey, CompiledPoint>,
+    pub targets: BTreeMap<TargetKey, CompiledTarget>,
     /// Point keys grouped by service so message handling only scans one
     /// controller's points.
     pub points_by_service: BTreeMap<ServiceKey, Vec<PointKey>>,
+    /// Target keys grouped by service so the scheduler only scans one
+    /// controller's poll queues.
+    pub targets_by_service: BTreeMap<ServiceKey, Vec<TargetKey>>,
     pub state_errors: BTreeMap<String, String>,
 }
 
@@ -142,6 +168,7 @@ fn compile_target(
         .interval
         .map(|interval| interval.as_std())
         .unwrap_or(Duration::from_secs(60));
+    let mut pollable_addresses = Vec::new();
     for address in &target.addresses {
         let Ok(node) = address.parse::<u8>() else {
             continue;
@@ -149,9 +176,13 @@ fn compile_target(
         if !(1..=232).contains(&node) {
             continue;
         }
+        let mut address_has_request = false;
         for probe in &target.probes {
             if probe.request.is_none() && probe.responses.is_empty() && probe.updates.is_empty() {
                 continue;
+            }
+            if probe.request.is_some() {
+                address_has_request = true;
             }
             let key = PointKey::new(&state.id, &target.id, &probe.id, address);
             compiled
@@ -165,7 +196,6 @@ fn compile_target(
                     key,
                     node,
                     service: service.clone(),
-                    interval,
                     enabled: state.enabled,
                     request: probe.request.clone(),
                     responses: probe.responses.clone(),
@@ -174,6 +204,27 @@ fn compile_target(
                 },
             );
         }
+        if address_has_request && !pollable_addresses.contains(address) {
+            pollable_addresses.push(address.clone());
+        }
+    }
+    if state.enabled && !pollable_addresses.is_empty() {
+        let key = TargetKey::new(&state.id, &target.id);
+        compiled
+            .targets_by_service
+            .entry(service.clone())
+            .or_default()
+            .push(key.clone());
+        compiled.targets.insert(
+            key.clone(),
+            CompiledTarget {
+                key,
+                service,
+                interval,
+                deprioritize_on_update: target.deprioritize_on_update,
+                addresses: pollable_addresses,
+            },
+        );
     }
 }
 
@@ -186,37 +237,29 @@ fn compile_update_mask(update: &StateUpdate) -> Vec<u8> {
     mask
 }
 
-#[derive(Debug, Clone)]
-struct InFlight {
-    deadline: DateTime<Utc>,
-    reason: StatePollReason,
-}
-
 #[derive(Debug, Clone, Default)]
 struct PointRuntime {
     last_observed: Option<DateTime<Utc>>,
     last_polled: Option<DateTime<Utc>>,
-    next_due: Option<DateTime<Utc>>,
-    in_flight: Option<InFlight>,
     last_error: Option<String>,
     timeout_count: u64,
     last_poll_reason: Option<StatePollReason>,
 }
 
-impl PointRuntime {
-    fn refresh_due(&mut self, interval: Duration) {
-        let base = match (self.last_observed, self.last_polled) {
-            (Some(observed), Some(polled)) => Some(observed.max(polled)),
-            (Some(observed), None) => Some(observed),
-            (None, Some(polled)) => Some(polled),
-            (None, None) => None,
-        };
-        // A newly configured point has no observation or poll timestamp yet.
-        // Keep the caller's initial due time instead of clearing it.
-        if let Some(base) = base {
-            self.next_due = Some(base + duration_delta(interval));
-        }
-    }
+#[derive(Debug, Clone, Default)]
+struct TargetRuntime {
+    order: Vec<String>,
+    next_slot: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone)]
+struct ActiveNodePoll {
+    target: TargetKey,
+    node: String,
+    sent_keys: BTreeSet<PointKey>,
+    last_request_sent: Option<DateTime<Utc>>,
+    deadline: Option<DateTime<Utc>>,
+    responded: bool,
 }
 
 fn duration_delta(duration: Duration) -> TimeDelta {
@@ -228,6 +271,8 @@ struct RuntimeInner {
     points: BTreeMap<PointKey, PointRuntime>,
     latest: BTreeMap<PointKey, StateRecord>,
     manual: BTreeSet<PointKey>,
+    targets: BTreeMap<TargetKey, TargetRuntime>,
+    active: BTreeMap<ServiceKey, ActiveNodePoll>,
     service_slots: BTreeMap<ServiceKey, DateTime<Utc>>,
     last_record_time: i64,
 }
@@ -235,7 +280,8 @@ struct RuntimeInner {
 #[derive(Debug, Clone)]
 pub struct StateSelection {
     pub service: ServiceKey,
-    pub node: NodeKey,
+    pub target: TargetKey,
+    pub node: String,
     pub keys: Vec<PointKey>,
     pub manual: bool,
 }
@@ -255,12 +301,17 @@ impl StateRuntime {
     ) -> Self {
         let mut inner = RuntimeInner::default();
         let now = Utc::now();
-        for (key, point) in &compiled.points {
-            let mut runtime = PointRuntime::default();
-            if point.request.is_some() {
-                runtime.next_due = Some(now);
-            }
-            inner.points.insert(key.clone(), runtime);
+        for key in compiled.points.keys() {
+            inner.points.insert(key.clone(), PointRuntime::default());
+        }
+        for (key, target) in &compiled.targets {
+            inner.targets.insert(
+                key.clone(),
+                TargetRuntime {
+                    order: target.addresses.clone(),
+                    next_slot: Some(now),
+                },
+            );
         }
         for record in latest {
             let key = PointKey::new(
@@ -271,9 +322,6 @@ impl StateRuntime {
             );
             if let Some(point) = inner.points.get_mut(&key) {
                 point.last_observed = Some(record.time);
-                if compiled.points[&key].request.is_some() {
-                    point.refresh_due(compiled.points[&key].interval);
-                }
                 inner.last_record_time = inner
                     .last_record_time
                     .max(record.time.timestamp_nanos_opt().unwrap_or_default());
@@ -306,30 +354,44 @@ impl StateRuntime {
         inner
             .points
             .retain(|key, _| compiled.points.contains_key(key));
+        for key in compiled.points.keys() {
+            inner.points.entry(key.clone()).or_default();
+        }
         inner
             .latest
             .retain(|key, _| compiled.points.contains_key(key));
-        inner.manual.retain(|key| compiled.points.contains_key(key));
+        inner
+            .manual
+            .retain(|key| compiled.targets.contains_key(&target_key_for_point(key)));
         inner
             .service_slots
             .retain(|service, _| compiled.points_by_service.contains_key(service));
-        for (key, point) in &compiled.points {
-            let runtime = inner.points.entry(key.clone()).or_insert_with(|| {
-                let mut runtime = PointRuntime::default();
-                if point.request.is_some() {
-                    runtime.next_due = Some(now);
+        // Reconfiguration can change services, probes, and node sets. Cancel
+        // active attempts rather than carrying a stale request across.
+        inner.active.clear();
+
+        let old_targets = std::mem::take(&mut inner.targets);
+        for (key, target) in &compiled.targets {
+            let mut order = Vec::new();
+            if let Some(old) = old_targets.get(key) {
+                for address in &old.order {
+                    if target.addresses.contains(address) && !order.contains(address) {
+                        order.push(address.clone());
+                    }
                 }
-                runtime
-            });
-            if point.request.is_some() {
-                if runtime.next_due.is_none() {
-                    runtime.next_due = Some(now);
-                }
-                runtime.refresh_due(point.interval);
-            } else {
-                runtime.next_due = None;
-                runtime.in_flight = None;
             }
+            for address in &target.addresses {
+                if !order.contains(address) {
+                    order.push(address.clone());
+                }
+            }
+            let next_slot = old_targets
+                .get(key)
+                .and_then(|target| target.next_slot)
+                .or(Some(now));
+            inner
+                .targets
+                .insert(key.clone(), TargetRuntime { order, next_slot });
         }
         drop(inner);
         *self.compiled.write() = compiled;
@@ -339,6 +401,11 @@ impl StateRuntime {
     /// Observe an incoming message. Returns the records to append and publish.
     pub fn observe_incoming(&self, key: &ServiceKey, message: &Message) -> Vec<StateRecord> {
         if message.state != MessageState::Incoming {
+            return Vec::new();
+        }
+        // Link-level bytes (for example a Z-Wave ACK) cannot match a state
+        // response. Skip the point scan before touching the compiled catalog.
+        if message.payload.as_slice().len() < crate::services::zwave::FRAME_MIN_LENGTH + 2 {
             return Vec::new();
         }
         let compiled = self.compiled.read().clone();
@@ -362,25 +429,43 @@ impl StateRuntime {
         if matched.is_empty() {
             return Vec::new();
         }
-        let mut records = Vec::with_capacity(matched.len());
         let mut inner = self.inner.lock();
+        let active = inner.active.get(key).cloned();
+        let mut records = Vec::with_capacity(matched.len());
+        let mut rotated = BTreeSet::new();
         for point in matched {
             if !inner.points.contains_key(&point.key) {
                 continue;
             }
-            let reason = inner
-                .points
-                .get(&point.key)
-                .and_then(|state| state.in_flight.as_ref())
-                .map(|flight| flight.reason);
-            let source = match reason {
-                Some(StatePollReason::Scheduled | StatePollReason::Manual) => StateSource::Polled,
-                None => StateSource::Unsolicited,
+            let target = target_key_for_point(&point.key);
+            let active_match = active
+                .as_ref()
+                .is_some_and(|active| active.target == target && active.node == point.key.device);
+            let source = if active_match
+                && active
+                    .as_ref()
+                    .is_some_and(|active| active.sent_keys.contains(&point.key))
+            {
+                StateSource::Polled
+            } else {
+                StateSource::Unsolicited
             };
             let record = self.make_record(&mut inner, point, message, source, message.time);
             self.observe_point(&mut inner, point, &record);
             records.push(record);
+            rotated.insert((target, point.key.device.clone()));
         }
+        for (target, node) in &rotated {
+            rotate_node(&mut inner, target, node);
+        }
+        if let Some(active) = &active
+            && rotated.contains(&(active.target.clone(), active.node.clone()))
+            && let Some(current) = inner.active.get_mut(key)
+        {
+            current.responded = true;
+        }
+        drop(inner);
+        self.wake();
         records
     }
 
@@ -388,6 +473,9 @@ impl StateRuntime {
     /// `Outgoing` state. Returns optimistic records.
     pub fn observe_outgoing(&self, key: &ServiceKey, message: &Message) -> Vec<StateRecord> {
         if message.state != MessageState::Outgoing {
+            return Vec::new();
+        }
+        if message.payload.as_slice().len() < crate::services::zwave::FRAME_MIN_LENGTH + 2 {
             return Vec::new();
         }
         let compiled = self.compiled.read().clone();
@@ -438,9 +526,11 @@ impl StateRuntime {
         if matched.is_empty() {
             return Vec::new();
         }
-        let mut records = Vec::with_capacity(matched.len());
         let mut inner = self.inner.lock();
-        for point in matched {
+        let active = inner.active.get(key).cloned();
+        let mut records = Vec::with_capacity(matched.len());
+        let mut rotated = BTreeSet::new();
+        for point in &matched {
             if !inner.points.contains_key(&point.key) {
                 continue;
             }
@@ -453,6 +543,29 @@ impl StateRuntime {
             );
             self.observe_point(&mut inner, point, &record);
             records.push(record);
+        }
+        for point in matched {
+            let target = target_key_for_point(&point.key);
+            if compiled
+                .targets
+                .get(&target)
+                .is_some_and(|target| target.deprioritize_on_update)
+            {
+                rotated.insert((target, point.key.device.clone()));
+            }
+        }
+        for (target, node) in &rotated {
+            rotate_node(&mut inner, target, node);
+        }
+        if let Some(active) = &active
+            && rotated.contains(&(active.target.clone(), active.node.clone()))
+            && let Some(current) = inner.active.get_mut(key)
+        {
+            current.responded = true;
+        }
+        drop(inner);
+        if !rotated.is_empty() {
+            self.wake();
         }
         records
     }
@@ -487,18 +600,13 @@ impl StateRuntime {
     }
 
     fn observe_point(&self, inner: &mut RuntimeInner, point: &CompiledPoint, record: &StateRecord) {
-        let interval = point.interval;
         let state = inner.points.entry(point.key.clone()).or_default();
         state.last_observed = Some(
             state
                 .last_observed
                 .map_or(record.time, |time| time.max(record.time)),
         );
-        state.in_flight = None;
         state.last_error = None;
-        if point.request.is_some() {
-            state.refresh_due(interval);
-        }
         inner
             .latest
             .entry(point.key.clone())
@@ -510,123 +618,207 @@ impl StateRuntime {
             .or_insert_with(|| record.clone());
     }
 
+    /// Finish responded attempts and expire attempts whose response deadline
+    /// has passed.
     pub fn expire(&self, now: DateTime<Utc>) {
-        let compiled = self.compiled.read().clone();
         let mut inner = self.inner.lock();
-        for (key, state) in &mut inner.points {
-            let Some(flight) = &state.in_flight else {
-                continue;
+        let services: Vec<ServiceKey> = inner.active.keys().cloned().collect();
+        for service in services {
+            let (responded, expired, sent_keys) = {
+                let Some(active) = inner.active.get(&service) else {
+                    continue;
+                };
+                (
+                    active.responded,
+                    active.deadline.is_some_and(|deadline| deadline <= now),
+                    active.sent_keys.clone(),
+                )
             };
-            if flight.deadline > now {
+            if !responded && !expired {
                 continue;
             }
-            state.in_flight = None;
-            state.last_error = Some("response timeout".to_string());
-            state.timeout_count += 1;
-            if let Some(point) = compiled.points.get(key) {
-                state.refresh_due(point.interval);
+            if expired && !responded {
+                for key in &sent_keys {
+                    if let Some(point) = inner.points.get_mut(key) {
+                        point.last_error = Some("response timeout".to_string());
+                        point.timeout_count += 1;
+                    }
+                }
             }
+            finish_active(&mut inner, &service, now);
         }
     }
 
-    pub fn mark_sent(
-        &self,
-        key: &PointKey,
-        reason: StatePollReason,
-        now: DateTime<Utc>,
-        timeout: Duration,
-    ) {
+    pub fn mark_sent(&self, key: &PointKey, reason: StatePollReason, now: DateTime<Utc>) {
         let compiled = self.compiled.read().clone();
         let Some(point) = compiled.points.get(key) else {
             return;
         };
-        let interval = point.interval;
         let mut inner = self.inner.lock();
+        if let Some(active) = inner.active.get_mut(&point.service)
+            && active.target == target_key_for_point(key)
+            && active.node == key.device
+        {
+            active.sent_keys.insert(key.clone());
+        }
         let state = inner.points.entry(key.clone()).or_default();
         state.last_polled = Some(now);
         state.last_poll_reason = Some(reason);
-        state.in_flight = Some(InFlight {
-            deadline: now + duration_delta(timeout),
-            reason,
-        });
         state.last_error = None;
-        state.refresh_due(interval);
     }
 
     pub fn mark_failed(&self, key: &PointKey, error: String, now: DateTime<Utc>) {
-        let compiled = self.compiled.read().clone();
-        let Some(point) = compiled.points.get(key) else {
-            return;
-        };
-        let interval = point.interval;
         let mut inner = self.inner.lock();
         let state = inner.points.entry(key.clone()).or_default();
         state.last_polled = Some(now);
-        state.in_flight = None;
         state.last_error = Some(error);
-        state.refresh_due(interval);
+    }
+
+    /// Mark the active attempt as waiting after all requests were sent.
+    pub fn mark_wait_started(&self, service: &ServiceKey, now: DateTime<Utc>, timeout: Duration) {
+        let mut inner = self.inner.lock();
+        if let Some(active) = inner.active.get_mut(service) {
+            active.last_request_sent = Some(now);
+            active.deadline = Some(now + duration_delta(timeout));
+        }
+    }
+
+    /// Finish the active attempt when no request could be sent.
+    pub fn finish_attempt(&self, service: &ServiceKey, now: DateTime<Utc>) {
+        let mut inner = self.inner.lock();
+        finish_active(&mut inner, service, now);
+    }
+
+    pub fn active_deadline(&self, service: &ServiceKey) -> Option<DateTime<Utc>> {
+        self.inner
+            .lock()
+            .active
+            .get(service)
+            .and_then(|active| active.deadline)
+    }
+
+    /// Earliest time this service can make progress, for scheduler wakeups.
+    pub fn poll_deadline(&self, now: DateTime<Utc>, service: &ServiceKey) -> Option<DateTime<Utc>> {
+        let compiled = self.compiled.read().clone();
+        let inner = self.inner.lock();
+        if let Some(active) = inner.active.get(service) {
+            return active
+                .deadline
+                .or(Some(now + duration_delta(PROBE_REQUEST_GAP)));
+        }
+        let service_ready = inner
+            .service_slots
+            .get(service)
+            .map(|last| *last + duration_delta(self.engine.min_poll_interval.as_std()))
+            .unwrap_or(now);
+        let target_slot = compiled
+            .targets_by_service
+            .get(service)
+            .into_iter()
+            .flatten()
+            .filter_map(|key| inner.targets.get(key))
+            .filter(|target| !target.order.is_empty())
+            .filter_map(|target| target.next_slot)
+            .min()?;
+        Some(target_slot.max(service_ready))
     }
 
     /// Selects one node slot for a service. Manual points take precedence;
-    /// otherwise the earliest due node wins.
+    /// otherwise the eligible target with the earliest next slot wins.
     pub fn select_node(&self, now: DateTime<Utc>, service: &ServiceKey) -> Option<StateSelection> {
         let compiled = self.compiled.read().clone();
         let mut inner = self.inner.lock();
+        if inner.active.contains_key(service) {
+            return None;
+        }
         if let Some(last) = inner.service_slots.get(service)
             && now - *last < duration_delta(self.engine.min_poll_interval.as_std())
         {
             return None;
         }
 
-        let mut candidates: BTreeMap<NodeKey, (bool, DateTime<Utc>, Vec<PointKey>)> =
-            BTreeMap::new();
-        for point in compiled.points_for_service(service) {
-            if !point.enabled || point.request.is_none() {
-                continue;
-            }
-            let key = &point.key;
-            let Some(runtime) = inner.points.get(key) else {
+        let target_keys = compiled.targets_by_service.get(service)?;
+        let mut choice: Option<(TargetKey, String, Vec<PointKey>, bool)> = None;
+
+        'manual: for target_key in target_keys {
+            let Some(target) = inner.targets.get(target_key) else {
                 continue;
             };
-            if runtime.in_flight.is_some() {
-                continue;
+            for node in &target.order {
+                let mut keys = request_keys_for_node(&compiled, service, target_key, node);
+                keys.retain(|key| inner.manual.contains(key));
+                if keys.is_empty() {
+                    continue;
+                }
+                keys.sort_by(|left, right| left.probe_id.cmp(&right.probe_id));
+                choice = Some((target_key.clone(), node.clone(), keys, true));
+                break 'manual;
             }
-            let manual = inner.manual.contains(key);
-            let due = runtime.next_due.is_some_and(|due| due <= now);
-            if !manual && !due {
-                continue;
-            }
-            let node = NodeKey {
-                state_id: key.state_id.clone(),
-                target_id: key.target_id.clone(),
-                device: key.device.clone(),
-            };
-            let entry = candidates.entry(node).or_insert((false, now, Vec::new()));
-            entry.0 |= manual;
-            if let Some(next_due) = runtime.next_due {
-                entry.1 = entry.1.min(next_due);
-            }
-            entry.2.push(key.clone());
         }
-        let (node, (manual, _, mut keys)) =
-            candidates
-                .into_iter()
-                .min_by_key(|(node, (manual, due, _))| {
-                    (
-                        !*manual,
-                        *due,
-                        node.state_id.clone(),
-                        node.target_id.clone(),
-                        node.device.clone(),
-                    )
-                })?;
+
+        if choice.is_none() {
+            let mut best: Option<(DateTime<Utc>, TargetKey, String, Vec<PointKey>)> = None;
+            for target_key in target_keys {
+                let Some(target) = inner.targets.get(target_key) else {
+                    continue;
+                };
+                let Some(next_slot) = target.next_slot else {
+                    continue;
+                };
+                if next_slot > now {
+                    continue;
+                }
+                let Some(node) = target.order.first() else {
+                    continue;
+                };
+                let keys = request_keys_for_node(&compiled, service, target_key, node);
+                if keys.is_empty() {
+                    continue;
+                }
+                let candidate = (next_slot, target_key.clone(), node.clone(), keys);
+                let replace = match &best {
+                    Some((slot, key, _, _)) => {
+                        candidate.0 < *slot || (candidate.0 == *slot && candidate.1 < *key)
+                    }
+                    None => true,
+                };
+                if replace {
+                    best = Some(candidate);
+                }
+            }
+            if let Some((_, target_key, node, keys)) = best {
+                choice = Some((target_key, node, keys, false));
+            }
+        }
+
+        let (target_key, node, mut keys, manual) = choice?;
+        if manual {
+            for key in &keys {
+                inner.manual.remove(key);
+            }
+        }
         keys.sort_by(|left, right| left.probe_id.cmp(&right.probe_id));
-        for key in &keys {
-            inner.manual.remove(key);
+        rotate_node(&mut inner, &target_key, &node);
+        if let Some(target) = compiled.targets.get(&target_key)
+            && let Some(runtime) = inner.targets.get_mut(&target_key)
+        {
+            runtime.next_slot = Some(now + duration_delta(target.interval));
         }
         inner.service_slots.insert(service.clone(), now);
+        inner.active.insert(
+            service.clone(),
+            ActiveNodePoll {
+                target: target_key.clone(),
+                node: node.clone(),
+                sent_keys: BTreeSet::new(),
+                last_request_sent: None,
+                deadline: None,
+                responded: false,
+            },
+        );
         Some(StateSelection {
             service: service.clone(),
+            target: target_key,
             node,
             keys,
             manual,
@@ -653,14 +845,15 @@ impl StateRuntime {
                 || (!probe_ids.is_empty() && !probe_ids.contains(&point.key.probe_id))
                 || (!devices.is_empty() && !devices.contains(&point.key.device))
                 || point.request.is_none()
+                || !compiled
+                    .targets
+                    .contains_key(&target_key_for_point(&point.key))
             {
                 continue;
             }
-            if inner
-                .points
-                .get(&point.key)
-                .is_some_and(|state| state.in_flight.is_some())
-            {
+            if inner.active.get(&point.service).is_some_and(|active| {
+                active.target == target_key_for_point(&point.key) && active.node == point.key.device
+            }) {
                 continue;
             }
             inner.manual.insert(point.key.clone());
@@ -708,6 +901,13 @@ impl StateRuntime {
                 .as_ref()
                 .map(|record| (now - record.time).num_seconds().max(0) as u64)
                 .unwrap_or(0);
+            let target_key = target_key_for_point(key);
+            let interval_seconds = compiled
+                .targets
+                .get(&target_key)
+                .zip(inner.targets.get(&target_key))
+                .map(|(target, runtime)| effective_interval_seconds(target, runtime, &key.device))
+                .unwrap_or(0);
             points.push(StateLatestPoint {
                 state_id: key.state_id.clone(),
                 target_id: key.target_id.clone(),
@@ -716,8 +916,12 @@ impl StateRuntime {
                 service: ServiceRef::from(&point.service),
                 record,
                 age_seconds,
-                interval_seconds: point.interval.as_secs(),
-                next_poll: runtime.and_then(|state| state.next_due),
+                interval_seconds,
+                next_poll: compiled
+                    .targets
+                    .get(&target_key)
+                    .zip(inner.targets.get(&target_key))
+                    .and_then(|(target, runtime)| next_poll_for(target, runtime, &key.device)),
                 last_error: runtime.and_then(|state| state.last_error.clone()),
             });
         }
@@ -741,14 +945,25 @@ impl StateRuntime {
                 continue;
             }
             let runtime = inner.points.get(key);
+            let point = compiled.points.get(key);
+            let target_key = target_key_for_point(key);
             points.push(StatePointInfo {
                 target_id: key.target_id.clone(),
                 probe_id: key.probe_id.clone(),
                 device: key.device.clone(),
                 last_observed: runtime.and_then(|state| state.last_observed),
                 last_polled: runtime.and_then(|state| state.last_polled),
-                next_poll: runtime.and_then(|state| state.next_due),
-                in_flight: runtime.and_then(|state| state.in_flight.as_ref()).is_some(),
+                next_poll: compiled
+                    .targets
+                    .get(&target_key)
+                    .zip(inner.targets.get(&target_key))
+                    .and_then(|(target, runtime)| next_poll_for(target, runtime, &key.device)),
+                in_flight: point.is_some_and(|point| {
+                    inner
+                        .active
+                        .get(&point.service)
+                        .is_some_and(|active| active.sent_keys.contains(key))
+                }),
                 timeout_count: runtime.map_or(0, |state| state.timeout_count),
                 last_error: runtime.and_then(|state| state.last_error.clone()),
                 last_poll_reason: runtime.and_then(|state| state.last_poll_reason),
@@ -759,6 +974,77 @@ impl StateRuntime {
             points,
         }
     }
+}
+
+fn finish_active(inner: &mut RuntimeInner, service: &ServiceKey, now: DateTime<Utc>) {
+    let Some(active) = inner.active.remove(service) else {
+        return;
+    };
+    let end = active.last_request_sent.map_or(now, |last| {
+        now.max(last + duration_delta(PROBE_REQUEST_GAP))
+    });
+    if let Some(target) = inner.targets.get_mut(&active.target) {
+        target.next_slot = Some(target.next_slot.map_or(end, |slot| slot.max(end)));
+    }
+}
+
+fn rotate_node(inner: &mut RuntimeInner, target_key: &TargetKey, node: &str) {
+    if let Some(target) = inner.targets.get_mut(target_key)
+        && let Some(index) = target.order.iter().position(|address| address == node)
+    {
+        let address = target.order.remove(index);
+        target.order.push(address);
+    }
+}
+
+fn request_keys_for_node(
+    compiled: &CompiledStates,
+    service: &ServiceKey,
+    target_key: &TargetKey,
+    node: &str,
+) -> Vec<PointKey> {
+    compiled
+        .points_for_service(service)
+        .filter(|point| {
+            point.enabled
+                && point.request.is_some()
+                && point.key.state_id == target_key.state_id
+                && point.key.target_id == target_key.target_id
+                && point.key.device == node
+        })
+        .map(|point| point.key.clone())
+        .collect()
+}
+
+fn queue_position(target: &CompiledTarget, runtime: &TargetRuntime, device: &str) -> Option<usize> {
+    if !target.addresses.iter().any(|address| address == device) {
+        return None;
+    }
+    runtime.order.iter().position(|address| address == device)
+}
+
+fn next_poll_for(
+    target: &CompiledTarget,
+    runtime: &TargetRuntime,
+    device: &str,
+) -> Option<DateTime<Utc>> {
+    let position = queue_position(target, runtime, device)?;
+    let offset = duration_delta(target.interval).checked_mul(i32::try_from(position).ok()?)?;
+    runtime.next_slot?.checked_add_signed(offset)
+}
+
+fn effective_interval_seconds(
+    target: &CompiledTarget,
+    runtime: &TargetRuntime,
+    device: &str,
+) -> u64 {
+    if queue_position(target, runtime, device).is_none() {
+        return 0;
+    }
+    target
+        .interval
+        .as_secs()
+        .saturating_mul(u64::try_from(runtime.order.len()).unwrap_or(u64::MAX))
 }
 
 fn state_info_for(
@@ -782,9 +1068,17 @@ fn state_info_for(
             if let Some(observed) = runtime.last_observed {
                 last_observed = Some(last_observed.map_or(observed, |time| time.max(observed)));
             }
-            if let Some(next) = runtime.next_due {
-                next_poll = Some(next_poll.map_or(next, |time| time.min(next)));
-            }
+        }
+    }
+    for key in compiled.targets.keys() {
+        if key.state_id != state.id {
+            continue;
+        }
+        if let Some(runtime) = inner.targets.get(key)
+            && !runtime.order.is_empty()
+            && let Some(slot) = runtime.next_slot
+        {
+            next_poll = Some(next_poll.map_or(slot, |time| time.min(slot)));
         }
     }
     StateInfo {
@@ -816,48 +1110,68 @@ mod tests {
         }
     }
 
-    fn compiled() -> CompiledStates {
+    fn compiled_for(addresses: &[&str], deprioritize: bool) -> CompiledStates {
         let service = service();
-        let point = CompiledPoint {
-            key: PointKey::new("dashboard", "switches", "switch", "5"),
-            node: 5,
-            service: service.clone(),
-            interval: Duration::from_secs(15),
-            enabled: true,
-            request: Some(StateRequest::ZWave(StateZWaveCommand {
-                endpoint: None,
-                command_class: 0x25,
-                command: 0x02,
-                params: Base64Bytes::default(),
-                mask: Base64Bytes::default(),
-            })),
-            responses: vec![StateResponse::ZWave(StateZWaveResponse {
-                endpoint: None,
-                command_class: 0x25,
-                command: 0x03,
-                params: None,
-            })],
-            updates: vec![StateRequest::ZWave(StateZWaveCommand {
-                endpoint: None,
-                command_class: 0x25,
-                command: 0x01,
-                params: Base64Bytes::default(),
-                mask: Base64Bytes::default(),
-            })],
-            update_masks: vec![Vec::new()],
-        };
-        let key = point.key.clone();
+        let mut points = BTreeMap::new();
+        let mut keys = Vec::new();
+        for address in addresses {
+            let point = CompiledPoint {
+                key: PointKey::new("dashboard", "switches", "switch", address),
+                node: address.parse().unwrap(),
+                service: service.clone(),
+                enabled: true,
+                request: Some(StateRequest::ZWave(StateZWaveCommand {
+                    endpoint: None,
+                    command_class: 0x25,
+                    command: 0x02,
+                    params: Base64Bytes::default(),
+                    mask: Base64Bytes::default(),
+                })),
+                responses: vec![StateResponse::ZWave(StateZWaveResponse {
+                    endpoint: None,
+                    command_class: 0x25,
+                    command: 0x03,
+                    params: None,
+                })],
+                updates: vec![StateRequest::ZWave(StateZWaveCommand {
+                    endpoint: None,
+                    command_class: 0x25,
+                    command: 0x01,
+                    params: Base64Bytes::default(),
+                    mask: Base64Bytes::default(),
+                })],
+                update_masks: vec![Vec::new()],
+            };
+            let key = point.key.clone();
+            keys.push(key.clone());
+            points.insert(key, point);
+        }
+        let target_key = TargetKey::new("dashboard", "switches");
         CompiledStates {
-            points: BTreeMap::from([(key.clone(), point)]),
-            points_by_service: BTreeMap::from([(service, vec![key])]),
+            points,
+            targets: BTreeMap::from([(
+                target_key.clone(),
+                CompiledTarget {
+                    key: target_key.clone(),
+                    service: service.clone(),
+                    interval: Duration::from_secs(15),
+                    deprioritize_on_update: deprioritize,
+                    addresses: addresses
+                        .iter()
+                        .map(|address| address.to_string())
+                        .collect(),
+                },
+            )]),
+            points_by_service: BTreeMap::from([(service.clone(), keys)]),
+            targets_by_service: BTreeMap::from([(service, vec![target_key])]),
             state_errors: BTreeMap::new(),
         }
     }
 
-    fn runtime() -> StateRuntime {
+    fn runtime_for(addresses: &[&str], deprioritize: bool) -> StateRuntime {
         StateRuntime::new(
             StateEngineConfig::default(),
-            Arc::new(compiled()),
+            Arc::new(compiled_for(addresses, deprioritize)),
             Vec::new(),
         )
     }
@@ -878,6 +1192,17 @@ mod tests {
         frame
     }
 
+    fn queue(runtime: &StateRuntime) -> Vec<String> {
+        runtime
+            .inner
+            .lock()
+            .targets
+            .get(&TargetKey::new("dashboard", "switches"))
+            .unwrap()
+            .order
+            .clone()
+    }
+
     #[test]
     fn reconfigure_keeps_new_polling_points_due() {
         let runtime = StateRuntime::new(
@@ -885,32 +1210,220 @@ mod tests {
             Arc::new(CompiledStates::default()),
             Vec::new(),
         );
-        runtime.reconfigure(Arc::new(compiled()));
+        runtime.reconfigure(Arc::new(compiled_for(&["5"], false)));
+        assert_eq!(queue(&runtime), vec!["5"]);
         let selection = runtime
             .select_node(Utc::now(), &service())
             .expect("new polling point should be due immediately");
-        assert_eq!(selection.node.device, "5");
+        assert_eq!(selection.node, "5");
     }
 
     #[test]
-    fn unsolicited_report_updates_latest() {
-        let runtime = runtime();
-        let message = incoming(switch_report(5, 0xff));
-        let records = runtime.observe_incoming(&service(), &message);
+    fn reconfigure_accepts_reports_for_new_points() {
+        let runtime = StateRuntime::new(
+            StateEngineConfig::default(),
+            Arc::new(CompiledStates::default()),
+            Vec::new(),
+        );
+        runtime.reconfigure(Arc::new(compiled_for(&["5"], false)));
+        let records = runtime.observe_incoming(&service(), &incoming(switch_report(5, 0xff)));
         assert_eq!(records.len(), 1);
+        assert_eq!(records[0].device, "5");
         assert_eq!(records[0].source, StateSource::Unsolicited);
+    }
+
+    #[test]
+    fn poll_queue_rotates_after_each_attempt() {
+        let runtime = runtime_for(&["5", "6", "7"], false);
+        let now = Utc::now();
+        assert_eq!(queue(&runtime), vec!["5", "6", "7"]);
+        let selection = runtime.select_node(now, &service()).unwrap();
+        assert_eq!(selection.node, "5");
+        assert_eq!(queue(&runtime), vec!["6", "7", "5"]);
+        runtime.finish_attempt(&service(), now);
+        let selection = runtime
+            .select_node(now + TimeDelta::seconds(15), &service())
+            .unwrap();
+        assert_eq!(selection.node, "6");
+        assert_eq!(queue(&runtime), vec!["7", "5", "6"]);
+    }
+
+    #[test]
+    fn target_interval_delays_the_next_attempt() {
+        let runtime = runtime_for(&["5", "6"], false);
+        let now = Utc::now();
+        runtime.select_node(now, &service()).unwrap();
+        runtime.finish_attempt(&service(), now);
+        assert!(
+            runtime
+                .select_node(now + TimeDelta::seconds(14), &service())
+                .is_none()
+        );
+        let selection = runtime
+            .select_node(now + TimeDelta::seconds(15), &service())
+            .unwrap();
+        assert_eq!(selection.node, "6");
+    }
+
+    #[test]
+    fn reconfigure_preserves_queue_tail_and_appends_new_nodes() {
+        let runtime = runtime_for(&["5", "6"], false);
+        let now = Utc::now();
+        runtime.select_node(now, &service()).unwrap();
+        runtime.finish_attempt(&service(), now);
+        assert_eq!(queue(&runtime), vec!["6", "5"]);
+        runtime.reconfigure(Arc::new(compiled_for(&["6", "5", "7"], false)));
+        assert_eq!(queue(&runtime), vec!["6", "5", "7"]);
+    }
+
+    #[test]
+    fn latest_reports_the_effective_node_interval() {
+        let runtime = runtime_for(&["5", "6"], false);
         let params = hodeco_contract::api::payloads::StatesLatestParams {
             state_ids: vec!["dashboard".to_string()],
             ..hodeco_contract::api::payloads::StatesLatestParams::default()
         };
         let latest = runtime.latest(&params);
-        assert_eq!(latest.len(), 1);
-        assert!(latest[0].record.is_some());
+        assert_eq!(latest.len(), 2);
+        assert!(latest.iter().all(|point| point.interval_seconds == 30));
+        let first = latest.iter().find(|point| point.device == "5").unwrap();
+        let second = latest.iter().find(|point| point.device == "6").unwrap();
+        assert!(first.next_poll < second.next_poll);
+    }
+
+    #[test]
+    fn unsolicited_report_moves_node_to_end() {
+        let runtime = runtime_for(&["5", "6", "7"], false);
+        let message = incoming(switch_report(6, 0xff));
+        let records = runtime.observe_incoming(&service(), &message);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].source, StateSource::Unsolicited);
+        assert_eq!(queue(&runtime), vec!["5", "7", "6"]);
+    }
+
+    #[test]
+    fn active_report_completes_the_attempt_and_is_polled() {
+        let runtime = runtime_for(&["5", "6"], false);
+        let now = Utc::now();
+        let selection = runtime.select_node(now, &service()).unwrap();
+        runtime.mark_sent(&selection.keys[0], StatePollReason::Scheduled, now);
+        runtime.mark_wait_started(&service(), now, Duration::from_secs(5));
+        let records = runtime.observe_incoming(&service(), &incoming(switch_report(5, 0xff)));
+        assert_eq!(records[0].source, StateSource::Polled);
+        assert_eq!(queue(&runtime), vec!["6", "5"]);
+        runtime.expire(now + TimeDelta::milliseconds(250));
+        assert!(runtime.active_deadline(&service()).is_none());
+    }
+
+    #[test]
+    fn optimistic_update_does_not_rotate_when_disabled() {
+        let runtime = runtime_for(&["5", "6"], false);
+        let set = crate::states::zwave::build_send_data(5, 0x25, 0x01, &[0xff], None, 2)
+            .expect("send data");
+        let outgoing = Message::from_key(
+            Uuid::new_v4(),
+            Utc::now(),
+            &service(),
+            MessageState::Outgoing,
+            set,
+        );
+        let records = runtime.observe_outgoing(&service(), &outgoing);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].source, StateSource::Optimistic);
+        assert_eq!(queue(&runtime), vec!["5", "6"]);
+    }
+
+    #[test]
+    fn optimistic_update_rotates_when_enabled() {
+        let runtime = runtime_for(&["5", "6"], true);
+        let set = crate::states::zwave::build_send_data(5, 0x25, 0x01, &[0xff], None, 2)
+            .expect("send data");
+        let outgoing = Message::from_key(
+            Uuid::new_v4(),
+            Utc::now(),
+            &service(),
+            MessageState::Outgoing,
+            set,
+        );
+        runtime.observe_outgoing(&service(), &outgoing);
+        assert_eq!(queue(&runtime), vec!["6", "5"]);
+    }
+
+    #[test]
+    fn service_min_interval_caps_short_target_intervals() {
+        let mut compiled = compiled_for(&["5", "6"], false);
+        compiled
+            .targets
+            .get_mut(&TargetKey::new("dashboard", "switches"))
+            .unwrap()
+            .interval = Duration::from_millis(100);
+        let runtime =
+            StateRuntime::new(StateEngineConfig::default(), Arc::new(compiled), Vec::new());
+        let now = Utc::now();
+        runtime.select_node(now, &service()).unwrap();
+        runtime.finish_attempt(&service(), now);
+        assert!(
+            runtime
+                .select_node(now + TimeDelta::milliseconds(500), &service())
+                .is_none()
+        );
+        assert!(
+            runtime
+                .select_node(now + TimeDelta::seconds(3), &service())
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn final_request_gap_delays_the_next_slot() {
+        let mut compiled = compiled_for(&["5", "6"], false);
+        compiled
+            .targets
+            .get_mut(&TargetKey::new("dashboard", "switches"))
+            .unwrap()
+            .interval = Duration::from_millis(100);
+        let runtime =
+            StateRuntime::new(StateEngineConfig::default(), Arc::new(compiled), Vec::new());
+        let now = Utc::now();
+        let selection = runtime.select_node(now, &service()).unwrap();
+        runtime.mark_sent(&selection.keys[0], StatePollReason::Scheduled, now);
+        runtime.mark_wait_started(&service(), now, Duration::from_secs(5));
+        runtime.observe_incoming(&service(), &incoming(switch_report(5, 0xff)));
+        runtime.expire(now + TimeDelta::milliseconds(10));
+        let target = runtime
+            .inner
+            .lock()
+            .targets
+            .get(&TargetKey::new("dashboard", "switches"))
+            .unwrap()
+            .next_slot
+            .unwrap();
+        assert_eq!(target, now + TimeDelta::milliseconds(250));
+    }
+
+    #[test]
+    fn timeout_marks_sent_probes_and_rotates_normally() {
+        let runtime = runtime_for(&["5", "6"], false);
+        let now = Utc::now();
+        let selection = runtime.select_node(now, &service()).unwrap();
+        runtime.mark_sent(&selection.keys[0], StatePollReason::Scheduled, now);
+        runtime.mark_wait_started(&service(), now, Duration::from_secs(5));
+        runtime.expire(now + TimeDelta::seconds(5));
+        let detail = runtime.state_detail(&StateDefinition {
+            id: "dashboard".to_string(),
+            ..StateDefinition::default()
+        });
+        assert_eq!(detail.points[0].timeout_count, 1);
+        assert_eq!(
+            detail.points[0].last_error.as_deref(),
+            Some("response timeout")
+        );
+        assert_eq!(queue(&runtime), vec!["6", "5"]);
     }
 
     #[test]
     fn state_detail_reports_points_without_reentering_the_lock() {
-        let runtime = runtime();
+        let runtime = runtime_for(&["5"], false);
         let detail = runtime.state_detail(&StateDefinition {
             id: "dashboard".to_string(),
             ..StateDefinition::default()
@@ -934,16 +1447,13 @@ mod tests {
 
     #[test]
     fn in_flight_report_is_polled_and_optimistic_set_updates_latest() {
-        let runtime = runtime();
+        let runtime = runtime_for(&["5"], false);
         let key = PointKey::new("dashboard", "switches", "switch", "5");
-        runtime.mark_sent(
-            &key,
-            StatePollReason::Scheduled,
-            Utc::now(),
-            Duration::from_secs(5),
-        );
-        let message = incoming(switch_report(5, 0xff));
-        let records = runtime.observe_incoming(&service(), &message);
+        let now = Utc::now();
+        let selection = runtime.select_node(now, &service()).unwrap();
+        runtime.mark_sent(&selection.keys[0], StatePollReason::Scheduled, now);
+        runtime.mark_wait_started(&service(), now, Duration::from_secs(5));
+        let records = runtime.observe_incoming(&service(), &incoming(switch_report(5, 0xff)));
         assert_eq!(records[0].source, StateSource::Polled);
 
         let set = crate::states::zwave::build_send_data(5, 0x25, 0x01, &[0xff], None, 2)
@@ -958,5 +1468,6 @@ mod tests {
         let records = runtime.observe_outgoing(&service(), &outgoing);
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].source, StateSource::Optimistic);
+        assert!(runtime.inner.lock().latest.contains_key(&key));
     }
 }

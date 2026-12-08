@@ -45,6 +45,8 @@ pub enum Method {
     MessagesGet,
     #[serde(rename = "messages.list")]
     MessagesList,
+    #[serde(rename = "messages.find")]
+    MessagesFind,
     #[serde(rename = "states.list")]
     StatesList,
     #[serde(rename = "states.get")]
@@ -118,7 +120,7 @@ pub enum Method {
 }
 
 impl Method {
-    pub const ALL: [Self; 55] = [
+    pub const ALL: [Self; 56] = [
         Self::SystemRestart,
         Self::ServerInfo,
         Self::ConfigGet,
@@ -139,6 +141,7 @@ impl Method {
         Self::ServicesSend,
         Self::MessagesGet,
         Self::MessagesList,
+        Self::MessagesFind,
         Self::StatesList,
         Self::StatesGet,
         Self::StatesAdd,
@@ -198,6 +201,7 @@ impl Method {
             Self::ServicesSend => "services.send",
             Self::MessagesGet => "messages.get",
             Self::MessagesList => "messages.list",
+            Self::MessagesFind => "messages.find",
             Self::StatesList => "states.list",
             Self::StatesGet => "states.get",
             Self::StatesAdd => "states.add",

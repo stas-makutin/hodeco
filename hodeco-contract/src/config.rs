@@ -88,7 +88,6 @@ pub struct RunFeedConfig {
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct StateEngineConfig {
     pub min_poll_interval: HumanDuration,
-    pub request_gap: HumanDuration,
     pub response_timeout: HumanDuration,
 }
 

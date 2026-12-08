@@ -116,7 +116,6 @@ impl Default for StateEngineConfig {
     fn default() -> Self {
         Self {
             min_poll_interval: HumanDuration::from_std(Duration::from_secs(3)),
-            request_gap: HumanDuration::from_std(Duration::from_millis(250)),
             response_timeout: HumanDuration::from_std(Duration::from_secs(5)),
         }
     }

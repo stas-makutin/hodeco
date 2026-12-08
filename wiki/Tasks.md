@@ -189,6 +189,24 @@ different fields are ANDed, and payload expressions use the shared evaluator.
 ignore raw ZigBee ASH link frames; only EZSP and other protocol data messages can
 start a task.
 
+In the task editor, a new Z-Wave payload condition starts on the incoming
+`ApplicationCommandHandler` frame with no command class or command selected.
+Selecting either one enables its match switch automatically. Incoming messages
+are registered once, so `stateChanged` cannot match them: use `settled` or `new`
+for device reports.
+
+Opening a payload filter keeps every stored condition raw; recognition is
+explicit. Use **Recognize Z-Wave…** on a raw condition card, or **Recognize as Z-Wave
+message** in the condition editor, to try the matcher. An exact single
+interpretation opens in the frame editor; when several frame layouts produce the
+same bytes, the editor asks which one to show and lists the matched byte offsets
+for each choice. Choosing an interpretation never changes the byte pattern, and
+nothing is applied until the condition is saved. Only exact equivalents are
+offered: fields that the stored trigger does not match remain wildcards, so some
+frame types or command fields cannot appear. Multiple byte ranges in one
+condition are ANDed and must all fit the same frame; separate OR conditions are
+recognized independently.
+
 ### HTTP trigger
 
 ```yaml
@@ -403,16 +421,18 @@ history is disabled.
 
 ### Reading runs through the API
 
-`tasks.runFeed` exposes the feed with the same paging semantics as
-`messages.list`: inclusive `from`, exclusive `until`, `order`, `limit`, and a
-complete `next` bound pair. It has no manual page count.
+`tasks.runFeed` keeps timestamp-cursor paging: inclusive `from`, exclusive
+`until`, `order`, `limit`, and a complete `next` bound pair. It has no manual
+page count. By contrast, `messages.list` and `tasks.history` use `offset` windows
+and return a matching `total`.
 
-`tasks.history` reads history partitions and uses the same paging semantics. It
-supports task, trigger, trigger type, outcome, time, and order filters. With
-`includeFeed: true`, matching rows from the live feed are merged in and
-deduplicated by run ID before paging. The full-page history view sets this flag
-and exposes trigger type, outcome, and period filters through these request
-fields rather than filtering a local copy of the file.
+`tasks.history` reads history partitions as an absolute window: `offset` and
+`limit` select rows in the requested `order`, and the response includes `total`
+instead of a `next` cursor. It supports task, trigger, trigger type, outcome,
+time, and order filters. With `includeFeed: true`, matching rows from the live
+feed are merged in and deduplicated by run ID before paging. The full-page
+history view sets this flag and exposes trigger type, outcome, and period filters
+through these request fields rather than filtering a local copy of the file.
 
 `tasks.get` returns one task and its runtime status, including `runningRunId`
 while a run is active. `tasks.getRun` checks the feed first, then the task's

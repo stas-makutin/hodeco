@@ -17,22 +17,23 @@ use hodeco_contract::api::payloads::{
     CommandsRemoveParams, CommandsUpdateParams, CommandsUpdateResult, ConfigUpdateParams,
     ConfigUpdateResult, DiscoveryCancelParams, DiscoveryGetParams, DiscoveryGetResult,
     DiscoveryStartParams, DiscoveryStartResult, Empty, EventTopic, EventsSubscribeParams,
-    EventsUnsubscribeParams, MessageTimeRange, MessagesGetParams, MessagesGetResult,
-    MessagesListParams, MessagesListResult, ProtocolInfoParams, ProtocolInfoResult,
-    ProtocolParamsParams, ProtocolParamsResult, ProtocolsListResult, RunFeedTotals,
-    SchedulesAddParams, SchedulesAddResult, SchedulesGetParams, SchedulesGetResult,
-    SchedulesListResult, SchedulesPreviewParams, SchedulesPreviewResult, SchedulesRemoveParams,
-    SchedulesSetDefaultsParams, SchedulesSetDefaultsResult, SchedulesSolarPreviewParams,
-    SchedulesSolarPreviewResult, SchedulesUpdateParams, SchedulesUpdateResult, ServerInfoResult,
-    ServicesAddParams, ServicesAddResult, ServicesAliasParams, ServicesAliasResult,
-    ServicesListResult, ServicesParamsParams, ServicesParamsResult, ServicesRemoveParams,
-    ServicesSendParams, ServicesSendResult, ServicesStatusParams, ServicesStatusResult,
-    SolarPreviewEvent, StateStoreTotal, StatesAddParams, StatesAddResult, StatesGetParams,
-    StatesGetResult, StatesLatestParams, StatesLatestResult, StatesListResult, StatesLogParams,
-    StatesLogResult, StatesPollParams, StatesPollResult, StatesPurgeLogParams, StatesRemoveParams,
-    StatesUpdateParams, StatesUpdateResult, TaskStoreTotal, TasksAddParams, TasksAddResult,
-    TasksCancelRunParams, TasksFireParams, TasksFireResult, TasksGetParams, TasksGetResult,
-    TasksGetRunParams, TasksGetRunResult, TasksHistoryParams, TasksHistoryResult, TasksListResult,
+    EventsUnsubscribeParams, MessageTimeRange, MessagesFindParams, MessagesFindResult,
+    MessagesGetParams, MessagesGetResult, MessagesListParams, MessagesListResult,
+    ProtocolInfoParams, ProtocolInfoResult, ProtocolParamsParams, ProtocolParamsResult,
+    ProtocolsListResult, RunFeedTotals, SchedulesAddParams, SchedulesAddResult, SchedulesGetParams,
+    SchedulesGetResult, SchedulesListResult, SchedulesPreviewParams, SchedulesPreviewResult,
+    SchedulesRemoveParams, SchedulesSetDefaultsParams, SchedulesSetDefaultsResult,
+    SchedulesSolarPreviewParams, SchedulesSolarPreviewResult, SchedulesUpdateParams,
+    SchedulesUpdateResult, ServerInfoResult, ServicesAddParams, ServicesAddResult,
+    ServicesAliasParams, ServicesAliasResult, ServicesListResult, ServicesParamsParams,
+    ServicesParamsResult, ServicesRemoveParams, ServicesSendParams, ServicesSendResult,
+    ServicesStatusParams, ServicesStatusResult, SolarPreviewEvent, StateStoreTotal,
+    StatesAddParams, StatesAddResult, StatesGetParams, StatesGetResult, StatesLatestParams,
+    StatesLatestResult, StatesListResult, StatesLogParams, StatesLogResult, StatesPollParams,
+    StatesPollResult, StatesPurgeLogParams, StatesRemoveParams, StatesUpdateParams,
+    StatesUpdateResult, TaskStoreTotal, TasksAddParams, TasksAddResult, TasksCancelRunParams,
+    TasksFireParams, TasksFireResult, TasksGetParams, TasksGetResult, TasksGetRunParams,
+    TasksGetRunResult, TasksHistoryParams, TasksHistoryResult, TasksListResult,
     TasksPurgeHistoryParams, TasksRemoveParams, TasksRunFeedParams, TasksRunFeedResult,
     TasksUpdateParams, TasksUpdateResult, TransportsListResult,
 };
@@ -42,13 +43,13 @@ use hodeco_contract::config::Config;
 use hodeco_contract::domain::{
     ActionKind, ActionOutcome, AtSpec, CommandAction, CommandDefinition, CommandInfo,
     DiscoveryEntry, DiscoveryInfo, DiscoveryState, Location, ManualRunTrigger, Message,
-    MessageAction, MessageActionPayload, MessageOrder, MessageState, OneOrMany, OutputMode,
-    ParamDef, ParamType, ProtocolInfo, RunAction, RunChain, RunCommandAction, RunMessageAction,
-    RunOutcome, RunSummary, RunTrigger, ScheduleDefinition, ScheduleInfo, ScheduleTrigger,
-    ServiceInfo, ServiceRef, ServiceState, ServiceStatus, SolarEvent, StateDefinition, StateDetail,
-    StateInfo, StateLatestPoint, StateProbe, StateRecord, StateSource, StateTarget,
-    StateZWaveCommand, StateZWaveResponse, TaskAction, TaskDefinition, TaskInfo, TaskRun,
-    TaskTrigger, TransportInfo, TriggerRef, TriggerType,
+    MessageAction, MessageActionPayload, MessageOrder, MessageState, MessageTrigger, OneOrMany,
+    OutputMode, ParamDef, ParamType, PayloadExpr, PayloadOffset, ProtocolInfo, RunAction, RunChain,
+    RunCommandAction, RunMessageAction, RunOutcome, RunSummary, RunTrigger, ScheduleDefinition,
+    ScheduleInfo, ScheduleTrigger, ServiceInfo, ServiceRef, ServiceState, ServiceStatus,
+    SolarEvent, StateDefinition, StateDetail, StateInfo, StateLatestPoint, StateProbe, StateRecord,
+    StateSource, StateTarget, StateZWaveCommand, StateZWaveResponse, TaskAction, TaskDefinition,
+    TaskInfo, TaskRun, TaskTrigger, TransportInfo, TriggerRef, TriggerType,
 };
 use hodeco_contract::utils::{Base64Bytes, HumanDuration, id_from_name};
 use hodeco_schedule::ScheduleContext;
@@ -531,6 +532,55 @@ impl DemoServer {
             }],
             ..TaskDefinition::default()
         };
+        let porch_switch = TaskDefinition {
+            id: "porch-switch".to_string(),
+            name: "Porch switch report".to_string(),
+            description:
+                "Example Z-Wave filter with three byte-range conditions: node 2/6 reports and a send callback"
+                    .to_string(),
+            labels: demo_labels("device", 1, 5, &["automated"]),
+            triggers: vec![TaskTrigger::Message(MessageTrigger {
+                id: "switch-report".to_string(),
+                states: vec![MessageState::Incoming],
+                protocols: vec!["zwave".to_string()],
+                // Two OR conditions, each with several disjoint byte ranges.
+                // Both should reopen as Z-Wave frame conditions.
+                payload: Some(PayloadExpr::or(vec![
+                    PayloadExpr::and(vec![
+                        PayloadExpr::leaf(PayloadOffset::At(2), vec![0x00, 0x04]),
+                        PayloadExpr::leaf(PayloadOffset::At(5), vec![0x02]),
+                        PayloadExpr::leaf(PayloadOffset::At(7), vec![0x25, 0x03]),
+                        PayloadExpr::leaf(PayloadOffset::At(9), vec![0xff]),
+                    ]),
+                    PayloadExpr::and(vec![
+                        PayloadExpr::leaf(PayloadOffset::At(2), vec![0x00, 0x04]),
+                        PayloadExpr::leaf(PayloadOffset::At(5), vec![0x06]),
+                        PayloadExpr::leaf(PayloadOffset::At(7), vec![0x25, 0x03]),
+                        PayloadExpr::leaf(PayloadOffset::At(9), vec![0x00]),
+                    ]),
+                    // Unambiguous: Recognize opens the frame editor directly.
+                    PayloadExpr::and(vec![
+                        PayloadExpr::leaf(PayloadOffset::At(2), vec![0x01, 0x13]),
+                        PayloadExpr::leaf(PayloadOffset::At(4), vec![0x07]),
+                        PayloadExpr::leaf(PayloadOffset::At(5), vec![0x00]),
+                    ]),
+                ])),
+                ..MessageTrigger::default()
+            })],
+            actions: vec![TaskAction {
+                id: "notify".to_string(),
+                kind: ActionKind::Message(MessageAction {
+                    message: MessageActionPayload {
+                        service: ServiceRef::Alias {
+                            alias: "ZW".to_string(),
+                        },
+                        payload: Base64Bytes::from(b"Switch report matched".to_vec()),
+                        ttl: None,
+                    },
+                }),
+            }],
+            ..TaskDefinition::default()
+        };
         let winter = TaskDefinition {
             id: "winter-lights".to_string(),
             name: "Winter lights".to_string(),
@@ -694,6 +744,15 @@ impl DemoServer {
                 last_suppressed_reason: Some("taskBusy".to_string()),
             },
             TaskInfo {
+                task: porch_switch,
+                running: false,
+                running_run_id: None,
+                last_run: None,
+                next: None,
+                suppressed_runs: 0,
+                last_suppressed_reason: None,
+            },
+            TaskInfo {
                 task: winter,
                 running: false,
                 running_run_id: None,
@@ -725,6 +784,7 @@ impl DemoServer {
                 },
                 addresses: vec!["5".to_string(), "6".to_string()],
                 interval: Some(HumanDuration::from_std(std::time::Duration::from_secs(15))),
+                deprioritize_on_update: true,
                 probes: vec![StateProbe {
                     id: "switch".to_string(),
                     name: "Switch".to_string(),
@@ -1137,55 +1197,104 @@ impl DemoServer {
             Method::MessagesList => {
                 let params: MessagesListParams = parse(&request.params)?;
                 let limit = params.limit.unwrap_or(100).clamp(1, 10_000) as usize;
-                if params
-                    .from
-                    .is_some_and(|from| params.until.is_some_and(|until| from >= until))
-                {
-                    return to_value(MessagesListResult {
-                        messages: Vec::new(),
-                        next: None,
-                        store_total: self.messages.len() as u64,
-                    });
-                }
                 let ids: HashSet<Uuid> = params.ids.iter().copied().collect();
-                let mut selected: Vec<Message> = self
+                // `ids` restrict returned rows, not the matching total.
+                let mut all: Vec<Message> = self
                     .messages
                     .iter()
-                    .filter(|message| {
-                        params.from.is_none_or(|from| message.time >= from)
-                            && params.until.is_none_or(|until| message.time < until)
-                            && (ids.is_empty() || ids.contains(&message.id))
-                            && self.message_matches(message, &params)
-                    })
+                    .filter(|message| self.message_matches(message, &params))
                     .cloned()
                     .collect();
-                selected.sort_by_key(|message| message.time);
-                if params.order == MessageOrder::NewestFirst {
-                    selected.reverse();
-                }
-                let has_more = selected.len() > limit;
-                selected.truncate(limit);
-                let next = if has_more {
-                    selected.last().map(|message| match params.order {
-                        MessageOrder::NewestFirst => MessageTimeRange {
-                            from: params.from,
-                            until: Some(message.time),
-                        },
-                        MessageOrder::OldestFirst => MessageTimeRange {
-                            from: message
-                                .time
-                                .checked_add_signed(TimeDelta::nanoseconds(1))
-                                .or(params.from),
-                            until: params.until,
-                        },
-                    })
+                all.sort_by_key(|message| message.time);
+                let lower = params
+                    .from
+                    .map_or(0, |from| all.partition_point(|message| message.time < from));
+                let upper = params.until.map_or(all.len(), |until| {
+                    all.partition_point(|message| message.time < until)
+                });
+                let bounded = &all[lower..upper];
+                let total = bounded.len() as u64;
+                let candidates: Vec<&Message> = if ids.is_empty() {
+                    bounded.iter().collect()
                 } else {
-                    None
+                    bounded
+                        .iter()
+                        .filter(|message| ids.contains(&message.id))
+                        .collect()
+                };
+                let start = usize::try_from(params.offset)
+                    .unwrap_or(usize::MAX)
+                    .min(candidates.len());
+                let end = start.saturating_add(limit).min(candidates.len());
+                let (position, messages) = match params.order {
+                    MessageOrder::OldestFirst => (
+                        lower + start,
+                        candidates[start..end]
+                            .iter()
+                            .map(|message| (*message).clone())
+                            .collect(),
+                    ),
+                    MessageOrder::NewestFirst => {
+                        let newest_start = candidates.len().saturating_sub(end);
+                        let newest_end = candidates.len().saturating_sub(start);
+                        (
+                            lower + newest_start,
+                            candidates[newest_start..newest_end]
+                                .iter()
+                                .rev()
+                                .map(|message| (*message).clone())
+                                .collect(),
+                        )
+                    }
                 };
                 to_value(MessagesListResult {
-                    messages: selected,
-                    next,
+                    messages,
+                    total,
+                    position: position as u64,
                     store_total: self.messages.len() as u64,
+                })
+            }
+            Method::MessagesFind => {
+                let params: MessagesFindParams = parse(&request.params)?;
+                let ids: HashSet<Uuid> = params.ids.iter().copied().collect();
+                let list_params = MessagesListParams {
+                    states: params.states.clone(),
+                    directions: params.directions.clone(),
+                    protocols: params.protocols.clone(),
+                    transports: params.transports.clone(),
+                    services: params.services.clone(),
+                    ids: params.ids.clone(),
+                    payload: params.payload.clone(),
+                    ..MessagesListParams::default()
+                };
+                let mut matching: Vec<Message> = self
+                    .messages
+                    .iter()
+                    .filter(|message| self.message_matches(message, &list_params))
+                    .cloned()
+                    .collect();
+                matching.sort_by_key(|message| message.time);
+                let total = matching.len() as u64;
+                let start = params.from.map_or(0, |from| {
+                    matching.partition_point(|message| message.time < from)
+                });
+                let end = params.until.map_or(matching.len(), |until| {
+                    matching.partition_point(|message| message.time < until)
+                });
+                let index = match params.order {
+                    MessageOrder::OldestFirst => (start..end)
+                        .find(|index| ids.is_empty() || ids.contains(&matching[*index].id)),
+                    MessageOrder::NewestFirst => (start..end)
+                        .rev()
+                        .find(|index| ids.is_empty() || ids.contains(&matching[*index].id)),
+                };
+                let (message, position) = index.map_or((None, None), |index| {
+                    (Some(matching[index].clone()), Some(index as u64))
+                });
+                to_value(MessagesFindResult {
+                    message,
+                    position,
+                    total,
                 })
             }
             Method::StatesList => to_value(StatesListResult {
@@ -1362,10 +1471,23 @@ impl DemoServer {
                     .cloned()
                     .collect();
                 records.sort_by_key(|record| record.time);
-                if params.order == MessageOrder::NewestFirst {
-                    records.reverse();
-                }
-                records.truncate(limit);
+                let total = records.len() as u64;
+                let start = usize::try_from(params.offset)
+                    .unwrap_or(usize::MAX)
+                    .min(records.len());
+                let end = start.saturating_add(limit).min(records.len());
+                let records = match params.order {
+                    MessageOrder::OldestFirst => records[start..end].to_vec(),
+                    MessageOrder::NewestFirst => {
+                        let newest_start = records.len().saturating_sub(end);
+                        let newest_end = records.len().saturating_sub(start);
+                        records[newest_start..newest_end]
+                            .iter()
+                            .rev()
+                            .cloned()
+                            .collect()
+                    }
+                };
                 let store_totals = self
                     .states
                     .iter()
@@ -1381,7 +1503,7 @@ impl DemoServer {
                     .collect();
                 to_value(StatesLogResult {
                     records,
-                    next: None,
+                    total,
                     store_totals,
                 })
             }
@@ -1591,13 +1713,29 @@ impl DemoServer {
                                 || params.outcomes.contains(&run.outcome))
                     })
                     .collect();
-                let (runs, next) = demo_run_page(
-                    &mut runs,
-                    params.from,
-                    params.until,
-                    params.order,
-                    params.limit,
-                );
+                runs.sort_by_key(|run| run.time);
+                runs.retain(|run| {
+                    params.from.is_none_or(|from| run.time >= from)
+                        && params.until.is_none_or(|until| run.time < until)
+                });
+                let total = runs.len() as u64;
+                let limit = params.limit.unwrap_or(100).clamp(1, 10_000) as usize;
+                let start = usize::try_from(params.offset)
+                    .unwrap_or(usize::MAX)
+                    .min(runs.len());
+                let end = start.saturating_add(limit).min(runs.len());
+                let runs = match params.order {
+                    MessageOrder::OldestFirst => runs[start..end].to_vec(),
+                    MessageOrder::NewestFirst => {
+                        let newest_start = runs.len().saturating_sub(end);
+                        let newest_end = runs.len().saturating_sub(start);
+                        runs[newest_start..newest_end]
+                            .iter()
+                            .rev()
+                            .cloned()
+                            .collect()
+                    }
+                };
                 let store_totals = self
                     .tasks
                     .iter()
@@ -1616,7 +1754,7 @@ impl DemoServer {
                     .collect();
                 to_value(TasksHistoryResult {
                     runs,
-                    next,
+                    total,
                     store_totals,
                 })
             }
@@ -2364,6 +2502,9 @@ fn demo_restart_required(previous: &Config, next: &Config) -> Vec<String> {
     if previous.task_engine != next.task_engine {
         fields.push("taskEngine".to_string());
     }
+    if previous.state_engine != next.state_engine {
+        fields.push("stateEngine".to_string());
+    }
     fields
 }
 
@@ -2897,7 +3038,21 @@ mod tests {
             ))[0],
         );
         assert_eq!(response["result"]["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            response["result"]["total"],
+            serde_json::json!(server.messages.len()),
+            "ids must not narrow the reported total"
+        );
         assert!(response["result"]["storeTotal"].as_u64().unwrap() >= 1);
+
+        let response =
+            parse_response(&server.handle(&request("3", "messages.find", json!({"ids": [id]})))[0]);
+        assert_eq!(response["result"]["message"]["id"], id);
+        assert_eq!(
+            response["result"]["total"],
+            serde_json::json!(server.messages.len()),
+            "find ids must not narrow the reported total"
+        );
     }
 
     #[test]

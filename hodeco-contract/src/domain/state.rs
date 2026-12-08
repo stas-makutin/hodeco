@@ -64,8 +64,16 @@ pub struct StateTarget {
     /// Required when any probe has a request. Ignored for listen-only targets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interval: Option<HumanDuration>,
+    /// Treat a matching optimistic update as an expected response for poll
+    /// ordering and completion.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub deprioritize_on_update: bool,
     #[serde(default)]
     pub probes: Vec<StateProbe>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -267,6 +275,7 @@ mod tests {
                 },
                 addresses: vec!["5".to_string()],
                 interval: Some(HumanDuration::from_std(Duration::from_secs(15))),
+                deprioritize_on_update: false,
                 probes: vec![StateProbe {
                     id: "switch".to_string(),
                     name: "Switch".to_string(),
@@ -297,6 +306,20 @@ mod tests {
         assert!(yaml.contains("interval: 15s") || yaml.contains("interval: 15 s"));
         let parsed: StateDefinition = serde_yaml_ng::from_str(&yaml).unwrap();
         assert_eq!(parsed, state());
+    }
+
+    #[test]
+    fn deprioritize_on_update_is_optional_and_round_trips() {
+        let mut state = state();
+        assert!(!state.targets[0].deprioritize_on_update);
+        let yaml = serde_yaml_ng::to_string(&state).unwrap();
+        assert!(!yaml.contains("deprioritizeOnUpdate"));
+
+        state.targets[0].deprioritize_on_update = true;
+        let yaml = serde_yaml_ng::to_string(&state).unwrap();
+        assert!(yaml.contains("deprioritizeOnUpdate: true"));
+        let parsed: StateDefinition = serde_yaml_ng::from_str(&yaml).unwrap();
+        assert_eq!(parsed, state);
     }
 
     #[test]

@@ -721,20 +721,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                         note_row(
                             ui,
                             theme,
-                            "Minimum spacing between state polls on one service.",
-                        );
-                        duration_row(
-                            ui,
-                            theme,
-                            "Request gap",
-                            &mut draft.state_engine.request_gap,
-                            config.state_engine.request_gap,
-                            &mut changed,
-                        );
-                        note_row(
-                            ui,
-                            theme,
-                            "Spacing between probes sent to one node in a slot.",
+                            "Minimum spacing between node poll attempts on one service.",
                         );
                         duration_row(
                             ui,
@@ -747,7 +734,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                         note_row(
                             ui,
                             theme,
-                            "How long a probe waits for a matching response.",
+                            "How long a node poll waits for an expected response.",
                         );
                     });
                 });

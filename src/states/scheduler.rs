@@ -2,16 +2,13 @@
 
 use crate::app::AppState;
 use crate::states::runtime::StateSelection;
-use crate::states::zwave;
-use chrono::Utc;
+use crate::states::{PROBE_REQUEST_GAP, zwave};
+use chrono::{DateTime, TimeDelta, Utc};
 use hodeco_contract::domain::{ServiceRef, ServiceState, StatePollReason};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 pub async fn run(state: AppState, cancel: CancellationToken) {
-    let interval = state.config.state_engine.min_poll_interval.as_std();
-    let mut ticker = tokio::time::interval(interval.max(Duration::from_millis(10)));
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut callback_id = 0_u8;
 
     loop {
@@ -20,7 +17,7 @@ pub async fn run(state: AppState, cancel: CancellationToken) {
         }
         state.state_runtime.expire(Utc::now());
         let compiled = state.state_runtime.compiled();
-        for service in compiled.points_by_service.keys() {
+        for service in compiled.targets_by_service.keys() {
             let service_ref = ServiceRef::from(service);
             if !state
                 .registry
@@ -33,17 +30,46 @@ pub async fn run(state: AppState, cancel: CancellationToken) {
                 continue;
             };
             send_selection(&state, selection, &mut callback_id, &cancel).await;
+            state.state_runtime.expire(Utc::now());
             if cancel.is_cancelled() {
                 break;
             }
         }
 
+        let wait = next_wait(&state, &compiled, Utc::now());
         tokio::select! {
             _ = cancel.cancelled() => break,
             _ = state.state_runtime.wait_for_wake() => {}
-            _ = ticker.tick() => {}
+            _ = tokio::time::sleep(wait) => {}
         }
     }
+}
+
+fn next_wait(
+    state: &AppState,
+    compiled: &crate::states::runtime::CompiledStates,
+    now: DateTime<Utc>,
+) -> Duration {
+    let mut next = now + TimeDelta::seconds(5);
+    for service in compiled.targets_by_service.keys() {
+        let service_ref = ServiceRef::from(service);
+        if !state
+            .registry
+            .status(&service_ref)
+            .is_ok_and(|status| status.state == ServiceState::Running)
+        {
+            continue;
+        }
+        if let Some(deadline) = state.state_runtime.poll_deadline(now, service) {
+            next = next.min(deadline);
+        }
+    }
+    // Avoid a zero-length sleep if a deadline is already in the past because
+    // the service is still blocked by another condition.
+    let earliest = next.max(now + TimeDelta::milliseconds(10));
+    (earliest - now)
+        .to_std()
+        .unwrap_or(Duration::from_millis(10))
 }
 
 async fn send_selection(
@@ -53,12 +79,14 @@ async fn send_selection(
     cancel: &CancellationToken,
 ) {
     let state_engine = &state.config.state_engine;
-    let Some(node) = selection.node.device.parse::<u8>().ok() else {
+    let Some(node) = selection.node.parse::<u8>().ok() else {
+        let now = Utc::now();
         for key in &selection.keys {
             state
                 .state_runtime
-                .mark_failed(key, "invalid Z-Wave node ID".to_string(), Utc::now());
+                .mark_failed(key, "invalid Z-Wave node ID".to_string(), now);
         }
+        state.state_runtime.finish_attempt(&selection.service, now);
         return;
     };
     let service_ref = ServiceRef::from(&selection.service);
@@ -67,10 +95,17 @@ async fn send_selection(
     } else {
         StatePollReason::Scheduled
     };
+    let mut sent_any = false;
 
     for (index, key) in selection.keys.iter().enumerate() {
         if cancel.is_cancelled() {
             break;
+        }
+        if index > 0 {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = tokio::time::sleep(PROBE_REQUEST_GAP) => {}
+            }
         }
         let Some(request) = state.state_runtime.point_request(key) else {
             continue;
@@ -98,12 +133,8 @@ async fn send_selection(
         };
         match state.registry.send(&service_ref, frame, None) {
             Ok(_) => {
-                state.state_runtime.mark_sent(
-                    key,
-                    reason,
-                    Utc::now(),
-                    state_engine.response_timeout.as_std(),
-                );
+                state.state_runtime.mark_sent(key, reason, Utc::now());
+                sent_any = true;
             }
             Err(error) => {
                 state
@@ -111,11 +142,16 @@ async fn send_selection(
                     .mark_failed(key, error.to_string(), Utc::now());
             }
         }
-        if index + 1 < selection.keys.len() {
-            tokio::select! {
-                _ = cancel.cancelled() => break,
-                _ = tokio::time::sleep(state_engine.request_gap.as_std()) => {}
-            }
-        }
+    }
+
+    let now = Utc::now();
+    if sent_any {
+        state.state_runtime.mark_wait_started(
+            &selection.service,
+            now,
+            state_engine.response_timeout.as_std(),
+        );
+    } else {
+        state.state_runtime.finish_attempt(&selection.service, now);
     }
 }

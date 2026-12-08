@@ -4,7 +4,7 @@ use crate::history::format::SegmentKind;
 use crate::history::partition::Partition;
 use crate::history::wire::{read_i64, read_string, read_u8, read_u32, timestamp, write_string};
 use crate::history::{HistoryError, HistoryLoadReport};
-use crate::paging::{page_by_time, page_limit};
+use crate::paging::{page_limit, window_by_time};
 use chrono::{DateTime, Utc};
 use hodeco_contract::api::payloads::{StateStoreTotal, StatesLogParams, StatesLogResult};
 use hodeco_contract::domain::{
@@ -134,31 +134,7 @@ impl StateHistory {
     }
 
     pub fn cleanup_orphans(&self, states: &BTreeMap<String, StateHistoryConfig>) -> Vec<PathBuf> {
-        let mut removed = Vec::new();
-        let Ok(entries) = std::fs::read_dir(&self.root) else {
-            return removed;
-        };
-        for path in entries.filter_map(Result::ok).map(|entry| entry.path()) {
-            if !path.is_dir() {
-                continue;
-            }
-            let Some(state_id) = path.file_name().and_then(|name| name.to_str()) else {
-                continue;
-            };
-            if states.contains_key(state_id) {
-                continue;
-            }
-            match std::fs::remove_dir_all(&path) {
-                Ok(()) => removed.push(path),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => crate::logging::warn!(
-                    path = %path.display(),
-                    error = %error,
-                    "unable to remove orphan state history directory"
-                ),
-            }
-        }
-        removed
+        crate::history::cleanup_orphan_directories(&self.root, states, "state")
     }
 
     pub fn append(&self, record: &StateRecord) -> Result<(), HistoryError> {
@@ -206,12 +182,12 @@ impl StateHistory {
 
     pub async fn append_many_async(
         self: &Arc<Self>,
-        records: Vec<StateRecord>,
+        records: Arc<[StateRecord]>,
     ) -> Result<(), HistoryError> {
         let history = self.clone();
         tokio::task::spawn_blocking(move || {
             let mut first_error = None;
-            for record in &records {
+            for record in records.iter() {
                 if let Err(error) = history.append(record) {
                     first_error.get_or_insert(error);
                 }
@@ -338,17 +314,16 @@ impl StateHistory {
                 })?;
             }
         }
-        let (records, next) = page_by_time(
+        let window = window_by_time(
             records,
-            from,
-            until,
             params.order,
+            params.offset,
             page_limit(params.limit),
             |record| record.time,
         );
         Ok(StatesLogResult {
-            records,
-            next,
+            records: window.items,
+            total: window.total,
             store_totals,
         })
     }
@@ -627,6 +602,53 @@ mod tests {
         history.remove(&id).unwrap();
         let _ = std::fs::remove_dir_all(root);
         let _ = limits;
+    }
+
+    #[test]
+    fn offset_windows_report_the_matching_total() {
+        let (history, root, _limits, id) = history("offset", 1_000);
+        let base = Utc::now();
+        for index in 0..120 {
+            history
+                .append(&record(
+                    &id,
+                    base + TimeDelta::milliseconds(index),
+                    &(index + 1).to_string(),
+                ))
+                .unwrap();
+        }
+        let newest = history
+            .list(
+                &StatesLogParams {
+                    state_ids: vec![id.clone()],
+                    limit: Some(50),
+                    ..StatesLogParams::default()
+                },
+                &StateRecordFilter::default(),
+            )
+            .unwrap();
+        assert_eq!(newest.total, 120);
+        assert_eq!(newest.records.len(), 50);
+        assert_eq!(newest.records[0].device, "120");
+
+        let oldest = history
+            .list(
+                &StatesLogParams {
+                    state_ids: vec![id.clone()],
+                    order: MessageOrder::OldestFirst,
+                    offset: 100,
+                    limit: Some(50),
+                    ..StatesLogParams::default()
+                },
+                &StateRecordFilter::default(),
+            )
+            .unwrap();
+        assert_eq!(oldest.total, 120);
+        assert_eq!(oldest.records.len(), 20);
+        assert_eq!(oldest.records[0].device, "101");
+
+        history.remove(&id).unwrap();
+        let _ = std::fs::remove_dir_all(root);
     }
 
     fn key(id: &str, device: &str) -> StateRecordKey {

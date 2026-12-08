@@ -16,10 +16,8 @@ use hodeco_contract::domain::{
 /// Protocol version this UI was built against; the gateway reports the same
 /// value through `server.info`.
 pub const EXPECTED_PROTOCOL_VERSION: &str = hodeco_contract::api::PROTOCOL_VERSION;
-/// Normal page size for the bounded local message list.
+/// Normal window size for the virtualized message list.
 pub const MESSAGE_PAGE_LIMIT: u32 = 50;
-/// Maximum number of messages kept in the local list.
-pub const MESSAGE_LIST_CAP: usize = 1_000;
 /// Maximum number of IDs resolved in one notification batch.
 pub const MESSAGE_NOTIFICATION_BATCH: u32 = 1_000;
 
@@ -49,22 +47,6 @@ impl TextEncoding {
             Self::Utf8 => "UTF-8",
             Self::Utf16Le => "UTF-16 LE",
             Self::Utf16Be => "UTF-16 BE",
-        }
-    }
-
-    /// Decodes one row chunk for the Hex view text column.
-    pub fn decode(self, bytes: &[u8]) -> String {
-        match self {
-            Self::Ascii => bytes
-                .iter()
-                .map(|byte| printable_ascii(*byte))
-                .collect::<String>(),
-            Self::Utf8 => String::from_utf8_lossy(bytes)
-                .chars()
-                .map(printable_char)
-                .collect(),
-            Self::Utf16Le => decode_utf16(bytes, true),
-            Self::Utf16Be => decode_utf16(bytes, false),
         }
     }
 
@@ -221,32 +203,6 @@ fn utf16_chars_lossy(bytes: &[u8], little_endian: bool) -> Vec<(usize, char)> {
         result.push((index, '.'));
     }
     result
-}
-
-fn decode_utf16(bytes: &[u8], little_endian: bool) -> String {
-    let (bytes, little_endian) = if bytes.starts_with(&[0xff, 0xfe]) {
-        (&bytes[2..], true)
-    } else if bytes.starts_with(&[0xfe, 0xff]) {
-        (&bytes[2..], false)
-    } else {
-        (bytes, little_endian)
-    };
-
-    let (chunks, remainder) = bytes.as_chunks::<2>();
-    let units = chunks.iter().map(|chunk| {
-        if little_endian {
-            u16::from_le_bytes(*chunk)
-        } else {
-            u16::from_be_bytes(*chunk)
-        }
-    });
-    let mut text: String = char::decode_utf16(units)
-        .map(|result| result.map(printable_char).unwrap_or('.'))
-        .collect();
-    if !remainder.is_empty() {
-        text.push('.');
-    }
-    text
 }
 
 /// Payload filter mode. The first four modes mirror [`TextEncoding`]; Binary
@@ -813,14 +769,16 @@ mod tests {
 
     #[test]
     fn text_encodings_decode_hex_view_rows() {
-        assert_eq!(TextEncoding::Ascii.decode(b"Hi\x00"), "Hi.");
-        assert_eq!(TextEncoding::Utf8.decode("hé".as_bytes()), "hé");
+        let decode =
+            |encoding: TextEncoding, bytes: &[u8]| encoding.decode_row(bytes, 0, bytes.len());
+        assert_eq!(decode(TextEncoding::Ascii, b"Hi\x00"), "Hi.");
+        assert_eq!(decode(TextEncoding::Utf8, "hé".as_bytes()), "hé");
         assert_eq!(
-            TextEncoding::Utf16Le.decode(&[0x41, 0x00, 0x42, 0x00]),
+            decode(TextEncoding::Utf16Le, &[0x41, 0x00, 0x42, 0x00]),
             "AB"
         );
         assert_eq!(
-            TextEncoding::Utf16Be.decode(&[0x00, 0x41, 0x00, 0x42]),
+            decode(TextEncoding::Utf16Be, &[0x00, 0x41, 0x00, 0x42]),
             "AB"
         );
     }

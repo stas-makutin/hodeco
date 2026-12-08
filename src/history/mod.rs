@@ -18,6 +18,7 @@ pub use states::{StateHistory, StateRecordFilter, StateRecordKey};
 pub use tasks::TaskHistory;
 
 use hodeco_contract::utils::FileMode;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Partitions opened at startup and any segments that could not be read.
@@ -40,6 +41,40 @@ pub enum HistoryError {
 pub(crate) fn apply_file_mode(path: &Path, mode: FileMode) -> Result<(), HistoryError> {
     crate::utils::set_file_mode(path, mode)?;
     Ok(())
+}
+
+/// Removes history directories whose key is no longer in `known`. Shared by the
+/// task and state stores so orphan cleanup keeps identical error handling.
+pub(crate) fn cleanup_orphan_directories<T>(
+    root: &Path,
+    known: &BTreeMap<String, T>,
+    kind: &str,
+) -> Vec<PathBuf> {
+    let mut removed = Vec::new();
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return removed;
+    };
+    for path in entries.filter_map(Result::ok).map(|entry| entry.path()) {
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(id) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if known.contains_key(id) {
+            continue;
+        }
+        match std::fs::remove_dir_all(&path) {
+            Ok(()) => removed.push(path),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => crate::logging::warn!(
+                path = %path.display(),
+                error = %error,
+                "unable to remove orphan {kind} history directory"
+            ),
+        }
+    }
+    removed
 }
 
 pub(crate) use segment::segment_time;
