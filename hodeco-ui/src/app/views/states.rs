@@ -1,7 +1,7 @@
 //! States tab: collector list/editor, latest values, record log, and a
 //! message-like context pane for raw state records.
 
-use super::super::{App, MessageView, StatesTab};
+use super::super::{App, MessageView};
 use super::{builder, configuration, messages};
 use crate::model;
 use crate::theme::palette;
@@ -33,6 +33,35 @@ fn field_width(ui: &Ui) -> f32 {
     ui.available_width().clamp(240.0, MAX_FIELD_WIDTH)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateLogFilters {
+    pub devices: Vec<String>,
+    pub source: Option<StateSource>,
+    pub period_hours: u32,
+}
+
+impl Default for StateLogFilters {
+    fn default() -> Self {
+        Self {
+            devices: Vec::new(),
+            source: None,
+            period_hours: 24,
+        }
+    }
+}
+
+impl StateLogFilters {
+    pub fn matches(
+        &self,
+        record: &StateRecord,
+        from: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> bool {
+        (self.devices.is_empty() || self.devices.contains(&record.device))
+            && self.source.is_none_or(|source| source == record.source)
+            && from.is_none_or(|from| record.time >= from)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct StatesUi {
     pub states: Vec<StateInfo>,
@@ -49,6 +78,7 @@ pub struct StatesUi {
     pub latest_selected: Option<usize>,
     /// Body height of the latest table in the last frame.
     pub latest_list_height: f32,
+    pub log_open: bool,
     pub log: Vec<StateRecord>,
     pub log_total: u64,
     pub log_loading: bool,
@@ -57,7 +87,9 @@ pub struct StatesUi {
     pub log_error: Option<String>,
     pub log_generation: u64,
     pub log_state_filter: Option<String>,
-    pub log_source_filter: Option<StateSource>,
+    pub log_filters: StateLogFilters,
+    /// Period lower bound frozen until the next explicit refresh/filter change.
+    pub log_from: Option<chrono::DateTime<chrono::Utc>>,
     pub log_selected: Option<usize>,
     pub log_scroll_to_top: bool,
     /// Body height of the log table in the last frame.
@@ -89,6 +121,14 @@ impl StatesUi {
         self.context = None;
         self.log_loading = true;
         self.log_error = None;
+    }
+
+    pub fn close_log(&mut self) {
+        self.log_open = false;
+        self.log_loading = false;
+        self.log_window_loading = false;
+        self.log_selected = None;
+        self.context = None;
     }
 }
 
@@ -982,14 +1022,10 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
         app.open_state_editor(Some(state));
     }
     if let Some(id) = open_latest {
-        app.states.latest_state_filter = Some(id);
-        app.states_tab = StatesTab::Latest;
-        app.refresh_states_latest();
+        app.open_states_latest(&id);
     }
     if let Some(id) = open_log {
-        app.states.log_state_filter = Some(id);
-        app.states_tab = StatesTab::Log;
-        app.refresh_states_log();
+        app.open_state_log(&id);
     }
     if let Some(id) = poll_state {
         app.poll_state(&id);
@@ -2852,7 +2888,7 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
         );
         widgets::allow_text_selection(ui);
         let mut clicked_selection = None;
-        let mut poll_state = None;
+        let mut poll_point: Option<(String, String, String, String)> = None;
         let mut selected_record = None;
         let list_height = ui.available_height();
         let height_changed = (app.states.latest_list_height - list_height).abs() > 0.5;
@@ -2931,8 +2967,9 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
                                 );
                             });
                             row.col(|ui| {
-                                if point.record.is_some() {
-                                    ui.label(model::format_age_seconds(point.age_seconds));
+                                if let Some(record) = &point.record {
+                                    let age = (app.now - record.time).num_seconds().max(0) as u64;
+                                    ui.label(model::format_age_seconds(age));
                                 } else {
                                     ui.label(RichText::new("—").color(palette.muted));
                                 }
@@ -2957,10 +2994,15 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
                             row.col(|ui| {
                                 if ui
                                     .add(egui::Button::new("Poll").small())
-                                    .on_hover_text("Queue an immediate refresh")
+                                    .on_hover_text("Queue an immediate poll for this point")
                                     .clicked()
                                 {
-                                    poll_state = Some(point.state_id.clone());
+                                    poll_point = Some((
+                                        point.state_id.clone(),
+                                        point.target_id.clone(),
+                                        point.probe_id.clone(),
+                                        point.device.clone(),
+                                    ));
                                 }
                             });
                             let response = row.response();
@@ -2996,8 +3038,8 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
         {
             app.states.context = point.record.clone();
         }
-        if let Some(state_id) = poll_state {
-            app.poll_state(&state_id);
+        if let Some((state_id, target_id, probe_id, device)) = poll_point {
+            app.poll_state_point(&state_id, &target_id, &probe_id, &device);
         }
     });
 }
@@ -3045,19 +3087,63 @@ fn latest_toolbar(app: &mut App, ui: &mut Ui) {
 }
 
 pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
+    let Some(state_id) = app.states.log_state_filter.clone() else {
+        app.close_state_log();
+        return;
+    };
+    let Some(state_name) = app
+        .states
+        .states
+        .iter()
+        .find(|info| info.state.id == state_id)
+        .map(|info| info.state.name.clone())
+    else {
+        app.close_state_log();
+        return;
+    };
     let theme = app.theme;
     let palette = app.palette();
     let total = usize::try_from(app.states.log_total).unwrap_or(usize::MAX);
-    let subtitle = if total == 0 {
-        "No records".to_string()
-    } else {
-        format!("{total} records")
-    };
-    widgets::page_header(ui, theme, "State log", Some(&subtitle), |ui| {
-        if ui.button("Refresh").clicked() {
-            app.refresh_states_log();
+    let mut back = false;
+    ui.horizontal(|ui| {
+        if ui
+            .add(egui::Button::new("← Collectors"))
+            .on_hover_text("Back to collectors")
+            .clicked()
+        {
+            back = true;
         }
+        ui.add_space(8.0);
+        ui.label(RichText::new("State log").size(18.0).strong());
+        ui.label(RichText::new(&state_name).color(palette.muted));
+        ui.label(RichText::new(&state_id).small().color(palette.muted));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("Close").clicked() {
+                back = true;
+            }
+            ui.add_space(18.0);
+            if ui
+                .add_enabled(!app.states.log_loading, egui::Button::new("Refresh"))
+                .clicked()
+            {
+                app.refresh_states_log();
+            }
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new(if total == 0 {
+                    "No records".to_string()
+                } else {
+                    format!("{total} records")
+                })
+                .small()
+                .color(palette.muted),
+            );
+        });
     });
+    if back {
+        app.close_state_log();
+        return;
+    }
 
     if let Some(error) = &app.states.log_error {
         let message = error.clone();
@@ -3285,40 +3371,61 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
     });
 }
 
-fn log_toolbar(app: &mut App, ui: &mut Ui) {
-    ui.horizontal(|ui| {
-        ui.label("State");
-        let current = app.states.log_state_filter.clone();
-        let choices: Vec<(String, String)> = app
-            .states
-            .states
-            .iter()
-            .map(|info| (info.state.id.clone(), info.state.name.clone()))
-            .collect();
-        let selected_text = current
-            .as_ref()
-            .and_then(|id| choices.iter().find(|(value, _)| value == id))
-            .map(|(_, label)| label.clone())
-            .unwrap_or_else(|| "All states".to_string());
-        let mut choice = current.clone();
-        widgets::searchable_combo(
-            ui,
-            "state-log-filter",
-            selected_text,
-            240.0,
-            &mut choice,
-            ComboOptions {
-                any_label: Some("All states"),
-                emphasize: &[],
-            },
-            &choices,
-        );
-        if choice != current {
-            app.states.log_state_filter = choice;
-            app.refresh_states_log();
+fn log_device_choices(app: &App, state_id: &str) -> Vec<(String, String)> {
+    let Some(info) = app
+        .states
+        .states
+        .iter()
+        .find(|info| info.state.id == state_id)
+    else {
+        return Vec::new();
+    };
+    let mut choices = BTreeMap::new();
+    for target in &info.state.targets {
+        let service = model::service_ref_label(&target.service);
+        for address in &target.addresses {
+            choices
+                .entry(address.clone())
+                .or_insert_with(|| format!("{address} · {service}"));
         }
+    }
+    choices.into_iter().collect()
+}
+
+fn log_toolbar(app: &mut App, ui: &mut Ui) {
+    let state_id = app.states.log_state_filter.clone().unwrap_or_default();
+    let device_items = log_device_choices(app, &state_id);
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Device");
+        let before_devices = app.states.log_filters.devices.clone();
+        let selected_text = match app.states.log_filters.devices.as_slice() {
+            [] => "Any".to_string(),
+            [device] => device_items
+                .iter()
+                .find(|(value, _)| value == device)
+                .map(|(_, label)| label.clone())
+                .unwrap_or_else(|| device.clone()),
+            devices => format!("{} devices", devices.len()),
+        };
+        widgets::searchable_multi_combo(
+            ui,
+            "state-log-device",
+            selected_text,
+            220.0,
+            &mut app.states.log_filters.devices,
+            &device_items,
+        );
+        let devices_changed = app.states.log_filters.devices != before_devices;
+
+        ui.label("Period");
+        let period_changed = widgets::period_combo(
+            ui,
+            "state-log-period",
+            &mut app.states.log_filters.period_hours,
+        );
+
         ui.label("Source");
-        let current_source = app.states.log_source_filter;
+        let current_source = app.states.log_filters.source;
         let mut source = current_source;
         egui::ComboBox::from_id_salt("state-log-source")
             .selected_text(if current_source.is_some() {
@@ -3339,20 +3446,21 @@ fn log_toolbar(app: &mut App, ui: &mut Ui) {
                     }
                 }
             });
-        if source != current_source {
-            app.states.log_source_filter = source;
-            app.refresh_states_log();
-        }
-        if let Some(state_id) = app.states.log_state_filter.clone()
-            && ui
-                .button("Purge log")
-                .on_hover_text("Delete saved records for the selected state")
-                .clicked()
+        let source_changed = source != current_source;
+        app.states.log_filters.source = source;
+
+        if ui
+            .button("Purge log")
+            .on_hover_text("Delete saved records for this collector")
+            .clicked()
         {
-            app.states.confirm_purge_log = Some(state_id);
+            app.states.confirm_purge_log = Some(state_id.clone());
         }
         if app.states.log_loading {
             ui.spinner();
+        }
+        if devices_changed || period_changed || source_changed {
+            app.refresh_states_log();
         }
     });
 }
@@ -3632,6 +3740,45 @@ fn default_response() -> StateResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::{TimeDelta, Utc};
+    use uuid::Uuid;
+
+    fn record(device: &str, source: StateSource, time: chrono::DateTime<Utc>) -> StateRecord {
+        StateRecord {
+            id: Uuid::new_v4(),
+            time,
+            state_id: "dashboard".to_string(),
+            target_id: "switches".to_string(),
+            probe_id: "switch".to_string(),
+            device: device.to_string(),
+            service: ServiceRef::Alias {
+                alias: "ZW".to_string(),
+            },
+            source,
+            message_id: None,
+            payload: vec![1, 2, 3].into(),
+        }
+    }
+
+    #[test]
+    fn log_filters_match_devices_sources_and_period() {
+        let now = Utc::now();
+        let mut filters = StateLogFilters::default();
+        assert_eq!(filters.period_hours, 24);
+        let polled = record("5", StateSource::Polled, now);
+        assert!(filters.matches(&polled, Some(now - TimeDelta::hours(1))));
+        assert!(!filters.matches(&polled, Some(now + TimeDelta::hours(1))));
+
+        filters.devices = vec!["6".to_string()];
+        assert!(!filters.matches(&polled, None));
+        filters.devices = vec!["5".to_string(), "6".to_string()];
+        assert!(filters.matches(&polled, None));
+
+        filters.source = Some(StateSource::Unsolicited);
+        assert!(!filters.matches(&polled, None));
+        let unsolicited = record("5", StateSource::Unsolicited, now);
+        assert!(filters.matches(&unsolicited, None));
+    }
 
     fn definition() -> StateDefinition {
         StateDefinition {

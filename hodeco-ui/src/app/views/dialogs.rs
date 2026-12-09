@@ -74,6 +74,29 @@ fn show_connect(app: &mut App, ctx: &Context, dialog: &mut ConnectDialog, keep_o
             Some("Connect to a hodeco gateway or use the bundled fixtures."),
         );
         widgets::dialog_body(ui, 360.0, |ui| {
+            let phase = app.gateway.phase();
+            let color = crate::theme::phase_color(theme, phase);
+            let mut status = if app.gateway.is_demo() {
+                format!("Demo | {}", phase.label())
+            } else {
+                phase.label().to_string()
+            };
+            if let Some(last_loaded) = app.last_loaded {
+                let prefix = if phase == Phase::Ready {
+                    "loaded"
+                } else {
+                    "last loaded"
+                };
+                status.push_str(&format!(" · {prefix} {}", model::format_time(last_loaded)));
+            }
+            ui.horizontal(|ui| {
+                widgets::status_dot(ui, color);
+                ui.label(RichText::new(status).color(color)).on_hover_text(
+                    "The loaded time is when the initial gateway data finished loading. \
+                     Live events keep it current; it is not a periodic sync.",
+                );
+            });
+            ui.add_space(8.0);
             ui.label(RichText::new("Gateway endpoint").strong());
             ui.add(
                 TextEdit::singleline(&mut dialog.endpoint)
@@ -287,7 +310,7 @@ fn show_add_service(
             && !dialog.entry.trim().is_empty()
             && (definitions.is_some() || definition_error.is_some());
         let submit_hint = if !ready {
-            "The gateway must be synced before adding a service."
+            "Wait for the gateway to finish loading."
         } else if dialog.pending {
             "Waiting for the gateway to add the service."
         } else if dialog.protocol.is_empty() || dialog.transport.is_empty() {

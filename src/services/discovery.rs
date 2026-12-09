@@ -241,7 +241,7 @@ pub struct DiscoveryRegistry {
 
 impl DiscoveryRegistry {
     pub fn new(backend: Arc<dyn DiscoveryBackend>, parent_cancel: &CancellationToken) -> Self {
-        let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        let events = broadcast::channel(EVENT_CHANNEL_CAPACITY).0;
         Self {
             backend,
             events,

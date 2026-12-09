@@ -50,7 +50,9 @@ pub fn next_bounds(
 pub struct TimedWindow<T> {
     pub items: Vec<T>,
     pub total: u64,
-    /// Zero-based oldest-first index of the first item in `items`.
+    /// Zero-based oldest-first index of the lowest row covered by the window.
+    /// This is the first item in oldest-first order and the last item in
+    /// newest-first order.
     pub position: u64,
 }
 
@@ -65,6 +67,17 @@ pub fn window_by_time<T>(
     time: impl Fn(&T) -> DateTime<Utc>,
 ) -> TimedWindow<T> {
     items.sort_by_key(|item| time(item));
+    window_sorted_by_time(items, order, offset, limit)
+}
+
+/// Selects one offset window from items that are already in ascending time
+/// order. This avoids a redundant sort for per-partition history scans.
+pub fn window_sorted_by_time<T>(
+    mut items: Vec<T>,
+    order: MessageOrder,
+    offset: u64,
+    limit: usize,
+) -> TimedWindow<T> {
     let total = items.len();
     let start = usize::try_from(offset).unwrap_or(usize::MAX).min(total);
     let end = start.saturating_add(limit.max(1)).min(total);
@@ -174,6 +187,26 @@ mod tests {
         let next = next.unwrap();
         assert_eq!(next.from.unwrap().timestamp(), 1);
         assert_eq!(next.until, Some(until));
+    }
+
+    #[test]
+    fn sorted_windows_match_sorting_windows() {
+        let runs: Vec<_> = (0..7).map(run).collect();
+        for order in [MessageOrder::OldestFirst, MessageOrder::NewestFirst] {
+            for offset in 0..10 {
+                for limit in 1..5 {
+                    let sorted = window_sorted_by_time(runs.clone(), order, offset, limit);
+                    let expected =
+                        window_by_time(runs.clone(), order, offset, limit, |run| run.time);
+                    assert_eq!(sorted.total, expected.total);
+                    assert_eq!(sorted.position, expected.position);
+                    assert_eq!(
+                        sorted.items.iter().map(|run| run.id).collect::<Vec<_>>(),
+                        expected.items.iter().map(|run| run.id).collect::<Vec<_>>()
+                    );
+                }
+            }
+        }
     }
 
     #[test]

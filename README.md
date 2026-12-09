@@ -368,7 +368,10 @@ per-state log, and exposes the newest value through `states.latest`. A target
 with N polling nodes refreshes each node about every N × its interval.
 Applications with a short response deadline read `states.latest` once and parse
 the raw payload locally. Successful outgoing commands matched by a probe's
-`updates` rules can also update the cache as `optimistic` values.
+`updates` rules can also update the cache as `optimistic` values. In the UI, the
+**Log** action opens a log scoped to one collector with device, source, and time
+window filters, and the Latest table can poll one exact target/probe/device
+point.
 
 State collectors are Z-Wave-only today. Secure Z-Wave devices such as locks
 and garage openers are not supported yet. See [States](wiki/States.md) for the

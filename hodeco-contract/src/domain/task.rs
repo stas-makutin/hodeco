@@ -186,6 +186,14 @@ pub enum TriggerType {
 }
 
 impl TriggerType {
+    pub const ALL: [Self; 5] = [
+        Self::Message,
+        Self::Schedule,
+        Self::Http,
+        Self::Manual,
+        Self::Task,
+    ];
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::Message => "Message",

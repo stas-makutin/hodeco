@@ -4,7 +4,7 @@ use crate::history::format::SegmentKind;
 use crate::history::partition::Partition;
 use crate::history::wire::{read_i64, read_string, read_u8, read_u32, timestamp, write_string};
 use crate::history::{HistoryError, HistoryLoadReport};
-use crate::paging::{page_limit, window_by_time};
+use crate::paging::{page_limit, window_by_time, window_sorted_by_time};
 use chrono::{DateTime, Utc};
 use hodeco_contract::api::payloads::{StateStoreTotal, StatesLogParams, StatesLogResult};
 use hodeco_contract::domain::{
@@ -169,7 +169,7 @@ impl StateHistory {
             HistoryError::Corrupt("state record time is out of range".to_string())
         })?;
         partition.append(&body, time)?;
-        if self.over_limit(&partition, &limits) {
+        if Self::over_limit(&partition, &limits) {
             let target_rows = (u64::from(limits.max_rows) * 9 / 10).max(1);
             let target_bytes = (limits.max_size.as_bytes().saturating_mul(9) / 10).max(1);
             if partition.prune_exact(Some(target_bytes), Some(target_rows))? {
@@ -309,6 +309,7 @@ impl StateHistory {
             params.state_ids.clone()
         };
 
+        let single_state = state_ids.len() == 1;
         let mut records = Vec::new();
         let mut seen = HashSet::new();
         let mut store_totals = Vec::new();
@@ -337,13 +338,25 @@ impl StateHistory {
                 })?;
             }
         }
-        let window = window_by_time(
-            records,
-            params.order,
-            params.offset,
-            page_limit(params.limit),
-            |record| record.time,
-        );
+        let ascending = records.windows(2).all(|pair| pair[0].time <= pair[1].time);
+        let window = if single_state && ascending {
+            // Per-collector logs read one partition, whose records are already
+            // appended in ascending time order.
+            window_sorted_by_time(
+                records,
+                params.order,
+                params.offset,
+                page_limit(params.limit),
+            )
+        } else {
+            window_by_time(
+                records,
+                params.order,
+                params.offset,
+                page_limit(params.limit),
+                |record| record.time,
+            )
+        };
         Ok(StatesLogResult {
             records: window.items,
             total: window.total,
@@ -448,7 +461,7 @@ impl StateHistory {
         .map(Arc::new)
     }
 
-    fn over_limit(&self, partition: &Partition, limits: &StateHistoryConfig) -> bool {
+    fn over_limit(partition: &Partition, limits: &StateHistoryConfig) -> bool {
         let (rows, bytes) = partition.stats();
         rows > u64::from(limits.max_rows) || bytes > limits.max_size.as_bytes()
     }
@@ -682,6 +695,83 @@ mod tests {
         assert_eq!(oldest.total, 120);
         assert_eq!(oldest.records.len(), 20);
         assert_eq!(oldest.records[0].device, "101");
+
+        let recent = history
+            .list(
+                &StatesLogParams {
+                    state_ids: vec![id.clone()],
+                    from: Some(base + TimeDelta::milliseconds(100)),
+                    limit: Some(500),
+                    ..StatesLogParams::default()
+                },
+                &StateRecordFilter::default(),
+            )
+            .unwrap();
+        assert_eq!(recent.total, 20);
+        assert!(
+            recent
+                .records
+                .iter()
+                .all(|record| record.time >= base + TimeDelta::milliseconds(100))
+        );
+
+        history.remove(&id).unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn list_filters_by_one_or_more_devices() {
+        let (history, root, _limits, id) = history("devices", 100);
+        let base = Utc::now();
+        for (index, device) in ["5", "6", "5", "7"].into_iter().enumerate() {
+            history
+                .append(&record(
+                    &id,
+                    base + TimeDelta::seconds(index as i64),
+                    device,
+                ))
+                .unwrap();
+        }
+
+        let params = StatesLogParams {
+            state_ids: vec![id.clone()],
+            devices: vec!["5".to_string(), "6".to_string()],
+            limit: Some(100),
+            ..StatesLogParams::default()
+        };
+        let result = history
+            .list(
+                &params,
+                &StateRecordFilter {
+                    devices: params.devices.clone(),
+                    ..StateRecordFilter::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(result.total, 3);
+        assert!(
+            result
+                .records
+                .iter()
+                .all(|record| record.device == "5" || record.device == "6")
+        );
+
+        let params = StatesLogParams {
+            state_ids: vec![id.clone()],
+            devices: vec!["6".to_string()],
+            ..StatesLogParams::default()
+        };
+        let result = history
+            .list(
+                &params,
+                &StateRecordFilter {
+                    devices: params.devices.clone(),
+                    ..StateRecordFilter::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(result.total, 1);
+        assert_eq!(result.records[0].device, "6");
 
         history.remove(&id).unwrap();
         let _ = std::fs::remove_dir_all(root);

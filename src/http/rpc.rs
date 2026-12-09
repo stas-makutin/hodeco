@@ -1502,7 +1502,7 @@ fn unique_id<'a>(prefix: &str, name: &str, existing: impl Iterator<Item = &'a St
 
 fn validation_error(message: String) -> ApiError {
     let errors: Vec<String> = message.split("; ").map(str::to_string).collect();
-    ApiError::new(ErrorCode::ConfigInvalid, message.clone()).with_details(json!({"errors": errors}))
+    ApiError::new(ErrorCode::ConfigInvalid, message).with_details(json!({"errors": errors}))
 }
 
 fn state_not_found(state_id: &str) -> ApiError {
@@ -1584,6 +1584,9 @@ fn validate_state_definition(
 }
 
 async fn reconfigure_states(state: &AppState) {
+    // A catalog change can overlap an earlier, slower compile. Serialize the
+    // whole read-compile-install sequence so the newest snapshot always wins.
+    let _guard = state.state_runtime.begin_reconfigure().await;
     let snapshot = state.automation.snapshot();
     let limits = snapshot
         .states
@@ -1591,9 +1594,8 @@ async fn reconfigure_states(state: &AppState) {
         .map(|definition| (definition.id.clone(), definition.history.clone()))
         .collect();
     let registry = state.registry.clone();
-    let compile_snapshot = snapshot.clone();
     let compiled = match tokio::task::spawn_blocking(move || {
-        crate::states::CompiledStates::compile(&compile_snapshot, &registry)
+        crate::states::CompiledStates::compile(&snapshot, &registry)
     })
     .await
     {

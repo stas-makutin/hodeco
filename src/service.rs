@@ -24,6 +24,9 @@ pub const SERVICE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// - `Some(true)`: the target state was reached.
 /// - `Some(false)`: a terminal result; stop polling.
 /// - `None`: still in a transitional state; keep polling until the deadline.
+///
+/// This runs on the synchronous service-management CLI, before or beside the
+/// Tokio runtime, so a thread sleep is intentional here.
 pub fn poll_for_state(deadline: Instant, mut probe: impl FnMut() -> Option<bool>) -> bool {
     loop {
         match probe() {

@@ -36,7 +36,7 @@ impl Phase {
         match self {
             Self::Disconnected => "Disconnected",
             Self::Connecting => "Connecting",
-            Self::Syncing => "Syncing",
+            Self::Syncing => "Loading",
             Self::Ready => "Connected",
             Self::Backoff => "Reconnecting",
         }

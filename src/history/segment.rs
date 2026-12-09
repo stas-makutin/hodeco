@@ -159,7 +159,17 @@ impl SegmentWriter {
         let offset = self.bytes;
         let frame = encode_frame(body);
         let file = self.file.as_mut().ok_or(HistoryError::Closed)?;
-        file.write_all(&frame)?;
+        if let Err(error) = file.write_all(&frame) {
+            // Roll back a partial frame so a later append cannot write after a
+            // torn record and make the whole segment unreadable. If the rollback
+            // itself fails, stop this writer instead of risking corruption.
+            let rolled_back =
+                file.set_len(offset).is_ok() && file.seek(SeekFrom::Start(offset)).is_ok();
+            if !rolled_back {
+                self.file = None;
+            }
+            return Err(error.into());
+        }
         self.bytes += frame.len() as u64;
         self.rows += 1;
         self.min_time = if self.rows == 1 {

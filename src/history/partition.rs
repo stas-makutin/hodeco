@@ -266,6 +266,10 @@ impl Partition {
                 self.file_mode,
             )? {
                 Some(meta) => {
+                    // The rewrite shifted every frame offset, so an old sidecar
+                    // cannot be reused even if it happens to point at bytes that
+                    // look like a frame header.
+                    index::remove_index(&meta.path);
                     let index =
                         load_index_or_default(&meta.path, self.kind, meta.rows, self.file_mode);
                     inner.rows = inner.rows.saturating_sub(oldest.rows - meta.rows);
@@ -864,10 +868,8 @@ fn rewrite_segment_suffix(
     let mut rows = 0_u64;
     let mut min_time = i64::MAX;
     let mut max_time = i64::MIN;
-    let mut last_record_offset = 0_u64;
     for &(start, end) in kept {
         rows += 1;
-        last_record_offset = start as u64;
         let body = data
             .get(start + format::FRAME_OVERHEAD..end)
             .ok_or_else(|| HistoryError::Corrupt("history frame is truncated".to_string()))?;
@@ -885,8 +887,10 @@ fn rewrite_segment_suffix(
     let header = encode_header(kind, chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0));
     let mut file = fs::File::create(&temporary)?;
     let mut bytes = header.len() as u64;
+    let mut last_record_offset = 0_u64;
     file.write_all(&header)?;
     for &(start, end) in kept {
+        last_record_offset = bytes;
         let frame = &data[start..end];
         file.write_all(frame)?;
         bytes += frame.len() as u64;
@@ -904,9 +908,9 @@ fn rewrite_segment_suffix(
     if let Some(mode) = file_mode {
         crate::utils::set_file_mode(&temporary, mode)?;
     }
-    // Windows cannot rename over an existing file. The old sealed segment has
-    // already been read into memory and is no longer needed.
-    let _ = fs::remove_file(&meta.path);
+    // Replace the segment atomically. `std::fs::rename` replaces an existing
+    // file on both Unix and Windows, so a failed rename leaves the original
+    // segment intact instead of deleting it first.
     fs::rename(&temporary, &meta.path).inspect_err(|_| {
         let _ = fs::remove_file(&temporary);
     })?;
@@ -972,6 +976,12 @@ mod tests {
         assert_eq!(
             records.iter().map(|(time, _)| *time).collect::<Vec<_>>(),
             vec![3, 4, 5]
+        );
+        let last = partition.last_record().unwrap().expect("last record");
+        assert_eq!(
+            crate::history::messages::message_time(&last),
+            Some(5),
+            "a rewritten segment must report its new last-record offset"
         );
         drop(partition);
         let _ = std::fs::remove_dir_all(dir);

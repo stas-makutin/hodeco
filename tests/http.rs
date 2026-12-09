@@ -77,8 +77,8 @@ fn app_with_state_in(
     let store = Arc::new(MessageStore::new(1024 * 1024));
     let registry = Arc::new(ServiceRegistry::with_defaults(store.clone(), &cancel));
     let discovery = Arc::new(DiscoveryRegistry::new(Arc::new(EmptyDiscovery), &cancel));
-    let (events, _) = events::channel();
-    let (resync, _) = tokio::sync::broadcast::channel(1);
+    let events = events::channel();
+    let resync = tokio::sync::broadcast::channel(1).0;
     let config = config_store.snapshot();
     let services_store = Arc::new(ServicesStore::new(services_path, Vec::new()));
     let automation_snapshot = AutomationSnapshot {

@@ -15,11 +15,9 @@ pub const CC_MULTI_CHANNEL: u8 = 0x60;
 pub const MULTI_CHANNEL_ENCAPSULATION: u8 = 0x0D;
 pub const TX_OPTION_ACK: u8 = 0x01;
 pub const TX_OPTION_AUTO_ROUTE: u8 = 0x04;
-pub const TX_OPTION_EXPLORE: u8 = 0x20;
-/// ACK with automatic routing and explorer fallback. This is the Z-Wave Plus
-/// default for application frames and is required for nodes outside direct
-/// range.
-pub const TX_OPTIONS: u8 = TX_OPTION_ACK | TX_OPTION_AUTO_ROUTE | TX_OPTION_EXPLORE;
+/// ACK with automatic routing. Explorer fallback is deliberately omitted:
+/// explore frames are broadcast-like and can overload a busy controller.
+pub const TX_OPTIONS: u8 = TX_OPTION_ACK | TX_OPTION_AUTO_ROUTE;
 /// The collector never consumes `SendData` callbacks. Zero disables them.
 pub const CALLBACK_ID: u8 = 0;
 
@@ -99,6 +97,29 @@ fn params_match(data: &[u8], expected: &[u8], mask: Option<&[u8]>) -> bool {
     }
 }
 
+/// True when `payload` is at least `min_len` bytes and is a Serial API request
+/// for `command`. Link-level bytes and responses fail this check.
+fn serial_request(payload: &[u8], min_len: usize, command: u8) -> bool {
+    payload.len() >= min_len
+        && payload[0] == FRAME_SOF
+        && payload[2] == FRAME_REQUEST
+        && payload[3] == command
+}
+
+/// Node addressed by an incoming `ApplicationCommandHandler` frame. Returns
+/// `None` for link frames and other Serial API commands that cannot carry a
+/// state response. This is the shared precondition for `matches_incoming` and
+/// the collector's fast path.
+pub fn incoming_node(payload: &[u8]) -> Option<u8> {
+    serial_request(payload, 10, SERIAL_APPLICATION_COMMAND_HANDLER).then(|| payload[5])
+}
+
+/// Node addressed by an outgoing single-node `SendData` request. This is the
+/// shared precondition for `matches_outgoing` and the collector's fast path.
+pub fn send_data_node(payload: &[u8]) -> Option<u8> {
+    serial_request(payload, 8, SERIAL_SEND_DATA).then(|| payload[4])
+}
+
 /// True when an incoming `ApplicationCommandHandler` matches the probe.
 pub fn matches_incoming(
     payload: &[u8],
@@ -108,12 +129,7 @@ pub fn matches_incoming(
     params: Option<&[u8]>,
     endpoint: Option<u8>,
 ) -> bool {
-    if payload.len() < 10
-        || payload[0] != FRAME_SOF
-        || payload[2] != FRAME_REQUEST
-        || payload[3] != SERIAL_APPLICATION_COMMAND_HANDLER
-        || payload[5] != node
-    {
+    if incoming_node(payload) != Some(node) {
         return false;
     }
     match endpoint {
@@ -148,12 +164,7 @@ pub fn matches_outgoing(
     mask: Option<&[u8]>,
     endpoint: Option<u8>,
 ) -> bool {
-    if payload.len() < 8
-        || payload[0] != FRAME_SOF
-        || payload[2] != FRAME_REQUEST
-        || payload[3] != SERIAL_SEND_DATA
-        || payload[4] != node
-    {
+    if send_data_node(payload) != Some(node) {
         return false;
     }
     match endpoint {
@@ -188,11 +199,7 @@ pub struct SendDataMulti<'a> {
 }
 
 pub fn parse_send_data_multi(payload: &[u8]) -> Option<SendDataMulti<'_>> {
-    if payload.len() < 8
-        || payload[0] != FRAME_SOF
-        || payload[2] != FRAME_REQUEST
-        || payload[3] != SERIAL_SEND_DATA_MULTI
-    {
+    if !serial_request(payload, 8, SERIAL_SEND_DATA_MULTI) {
         return None;
     }
     let count = payload[4] as usize;
@@ -285,7 +292,7 @@ mod tests {
         assert_eq!(frame[4], 5);
         assert_eq!(frame[5], 2);
         assert_eq!(&frame[6..8], &[0x25, 0x02]);
-        assert_eq!(TX_OPTIONS, 0x25);
+        assert_eq!(TX_OPTIONS, 0x05);
         assert_eq!(frame[frame.len() - 3], TX_OPTIONS);
         assert_eq!(frame[frame.len() - 2], CALLBACK_ID);
         assert_eq!(frame[frame.len() - 1], checksum(&frame[1..frame.len() - 1]));
@@ -302,6 +309,17 @@ mod tests {
         let mut params = vec![0, node, data.len() as u8];
         params.extend_from_slice(data);
         build_request(SERIAL_APPLICATION_COMMAND_HANDLER, &params).unwrap()
+    }
+
+    #[test]
+    fn identifies_nodes_for_state_matching() {
+        let direct = ach(5, &[0x25, 0x03, 0xff]);
+        assert_eq!(incoming_node(&direct), Some(5));
+        assert_eq!(incoming_node(&[FRAME_SOF, 0x03, FRAME_REQUEST, 0]), None);
+
+        let set = build_send_data(7, 0x25, 0x01, &[0xff], None).unwrap();
+        assert_eq!(send_data_node(&set), Some(7));
+        assert_eq!(send_data_node(&direct), None);
     }
 
     #[test]

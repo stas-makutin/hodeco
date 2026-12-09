@@ -78,9 +78,9 @@ impl App {
         });
         ui.separator();
         match self.states_tab {
+            super::StatesTab::Collectors if self.states.log_open => states::ui_log(self, ui),
             super::StatesTab::Collectors => states::ui_collectors(self, ui),
             super::StatesTab::Latest => states::ui_latest(self, ui),
-            super::StatesTab::Log => states::ui_log(self, ui),
         }
     }
 

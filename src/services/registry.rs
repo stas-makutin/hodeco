@@ -114,7 +114,7 @@ impl ServiceRegistry {
         opener: Arc<dyn PortOpener>,
         parent_cancel: &CancellationToken,
     ) -> Self {
-        let (status_events, _) = broadcast::channel(STATUS_EVENT_CHANNEL_CAPACITY);
+        let status_events = broadcast::channel(STATUS_EVENT_CHANNEL_CAPACITY).0;
         Self {
             recorder,
             opener,

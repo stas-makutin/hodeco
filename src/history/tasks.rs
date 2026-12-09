@@ -3,12 +3,13 @@
 use crate::history::format::SegmentKind;
 use crate::history::partition::Partition;
 use crate::history::{HistoryError, HistoryLoadReport};
-use crate::paging::{page_limit, window_by_time};
+use crate::paging::{page_limit, window_sorted_by_time};
 use hodeco_contract::api::payloads::{TaskStoreTotal, TasksHistoryParams, TasksHistoryResult};
 use hodeco_contract::domain::{RunSummary, TaskHistoryConfig, TaskRun};
 use hodeco_contract::utils::FileMode;
 use parking_lot::RwLock;
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -250,11 +251,10 @@ impl TaskHistory {
         } else {
             params.task_ids.clone()
         };
-        let from = params.from;
-        let until = params.until;
-        let from_nanos = from.and_then(|time| time.timestamp_nanos_opt());
-        let until_nanos = until.and_then(|time| time.timestamp_nanos_opt());
-        let mut runs: BTreeMap<Uuid, RunSummary> = BTreeMap::new();
+        let from_nanos = params.from.and_then(|time| time.timestamp_nanos_opt());
+        let until_nanos = params.until.and_then(|time| time.timestamp_nanos_opt());
+        let mut history_ids = HashSet::new();
+        let mut sorted_runs = Vec::new();
         let mut store_totals = Vec::new();
         for task_id in &task_ids {
             let Some(partition) = self.partition_if_exists(task_id) else {
@@ -271,31 +271,27 @@ impl TaskHistory {
                 rows,
                 bytes,
             });
-            for (_, summary) in partition.read_run_summaries(from_nanos, until_nanos)? {
-                if summary_matches(&summary, params) {
-                    runs.insert(summary.id, summary);
-                }
+            let summaries = partition
+                .read_run_summaries(from_nanos, until_nanos)?
+                .into_iter()
+                .map(|(_, summary)| summary)
+                .filter(|summary| summary_matches(summary, params))
+                .collect::<Vec<_>>();
+            history_ids.extend(summaries.iter().map(|summary| summary.id));
+            if !summaries.is_empty() {
+                sorted_runs.push(summaries);
             }
         }
-        for run in feed_runs {
-            if summary_matches(&run, params) {
-                runs.entry(run.id).or_insert(run);
-            }
+        let feed = feed_runs
+            .into_iter()
+            .filter(|run| !history_ids.contains(&run.id) && summary_matches(run, params))
+            .collect::<Vec<_>>();
+        if !feed.is_empty() {
+            sorted_runs.push(feed);
         }
-        let runs: Vec<RunSummary> = runs
-            .into_values()
-            .filter(|run| {
-                from.is_none_or(|from| run.time >= from)
-                    && until.is_none_or(|until| run.time < until)
-            })
-            .collect();
-        let window = window_by_time(
-            runs,
-            params.order,
-            params.offset,
-            page_limit(params.limit),
-            |run| run.time,
-        );
+        let runs = merge_run_summaries(sorted_runs);
+        let window =
+            window_sorted_by_time(runs, params.order, params.offset, page_limit(params.limit));
         Ok(TasksHistoryResult {
             runs: window.items,
             total: window.total,
@@ -445,6 +441,38 @@ fn load_meta(partition: &Partition) -> TaskMeta {
     }
 }
 
+/// Merges ascending run-summary streams, de-duplicating by run ID. A stream
+/// that is not ascending is sorted on its own first, so a concurrent append
+/// cannot make the whole result wrong.
+fn merge_run_summaries(mut runs: Vec<Vec<RunSummary>>) -> Vec<RunSummary> {
+    for run in &mut runs {
+        if !run.windows(2).all(|pair| pair[0].time <= pair[1].time) {
+            run.sort_by_key(|summary| summary.time);
+        }
+    }
+
+    let mut heap = BinaryHeap::new();
+    for (run_index, run) in runs.iter().enumerate() {
+        if let Some(summary) = run.first() {
+            heap.push(Reverse((summary.time, summary.id, run_index, 0)));
+        }
+    }
+
+    let mut seen = HashSet::new();
+    let mut merged = Vec::new();
+    while let Some(Reverse((_, _, run_index, item_index))) = heap.pop() {
+        let summary = &runs[run_index][item_index];
+        if seen.insert(summary.id) {
+            merged.push(summary.clone());
+        }
+        let next = item_index + 1;
+        if let Some(summary) = runs[run_index].get(next) {
+            heap.push(Reverse((summary.time, summary.id, run_index, next)));
+        }
+    }
+    merged
+}
+
 fn summary_matches(run: &RunSummary, params: &TasksHistoryParams) -> bool {
     if !params.task_ids.is_empty() && !params.task_ids.contains(&run.task_id) {
         return false;
@@ -542,6 +570,15 @@ mod tests {
             .unwrap();
     }
 
+    fn run_with_trigger(task_id: &str, time: chrono::DateTime<Utc>, trigger_id: &str) -> TaskRun {
+        let mut run = run(task_id, time);
+        run.summary.trigger.id = trigger_id.to_string();
+        if let RunTrigger::Manual(trigger) = &mut run.trigger {
+            trigger.id = trigger_id.to_string();
+        }
+        run
+    }
+
     #[test]
     fn history_survives_reopen_and_exposes_last_run() {
         let (history, tasks, root) = open("reopen", config());
@@ -605,6 +642,54 @@ mod tests {
         );
         assert_eq!(result.store_totals[0].rows, 3);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn merges_history_and_feed_with_trigger_filters() {
+        let (history, tasks, root) = open("merge", config());
+        let limits = tasks.get("task").unwrap();
+        let base = Utc::now();
+        let first = run_with_trigger("task", base, "main");
+        let second = run_with_trigger("task", base + TimeDelta::seconds(1), "other");
+        append(&history, &first, &encode_run(&first).unwrap(), limits);
+        append(&history, &second, &encode_run(&second).unwrap(), limits);
+
+        let duplicate = first.summary.clone();
+        let mut feed_run = run_with_trigger("task", base + TimeDelta::seconds(2), "feed");
+        let feed_summary = feed_run.summary.clone();
+        feed_run.summary.trigger.id = "feed".to_string();
+
+        let params = TasksHistoryParams {
+            task_ids: vec!["task".to_string()],
+            trigger_ids: vec!["main".to_string(), "feed".to_string()],
+            include_feed: true,
+            ..Default::default()
+        };
+        let result = history
+            .list_with_feed_sync(&params, vec![duplicate, feed_summary])
+            .unwrap();
+        assert_eq!(result.total, 2);
+        assert_eq!(
+            result.runs.iter().map(|run| run.id).collect::<Vec<_>>(),
+            vec![feed_run.summary.id, first.summary.id]
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn merge_sorts_unsorted_runs_and_drops_duplicate_ids() {
+        let base = Utc::now();
+        let older = run("task", base).summary;
+        let newer = run("task", base + TimeDelta::seconds(1)).summary;
+        let merged = merge_run_summaries(vec![
+            vec![newer.clone(), older.clone()],
+            vec![older.clone(), newer.clone()],
+        ]);
+        assert_eq!(
+            merged.iter().map(|run| run.id).collect::<Vec<_>>(),
+            vec![older.id, newer.id]
+        );
     }
 
     #[test]

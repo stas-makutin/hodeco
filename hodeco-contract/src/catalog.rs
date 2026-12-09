@@ -68,7 +68,7 @@ pub fn serial_params() -> Vec<ParamDef> {
             SERIAL_PARAM_READ_TIMEOUT,
             ParamType::Duration,
             json!("0 s"),
-            "Maximum wait for a serial reply; zero uses the protocol default",
+            "Maximum wait for a Z-Wave serial reply; zero uses the protocol default",
         ),
         ParamDef::with_default(
             SERIAL_PARAM_WRITE_TIMEOUT,

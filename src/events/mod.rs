@@ -6,6 +6,8 @@ use tokio::sync::broadcast;
 
 const EVENT_CHANNEL_CAPACITY: usize = 1024;
 
-pub fn channel() -> (broadcast::Sender<Event>, broadcast::Receiver<Event>) {
-    broadcast::channel(EVENT_CHANNEL_CAPACITY)
+/// Creates the gateway event bus. There is no bootstrap receiver; WebSocket
+/// clients subscribe through their own connections.
+pub fn channel() -> broadcast::Sender<Event> {
+    broadcast::channel(EVENT_CHANNEL_CAPACITY).0
 }

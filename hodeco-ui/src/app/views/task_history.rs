@@ -49,16 +49,34 @@ pub struct TaskHistoryUi {
     pub visible_rows: usize,
     pub window_offset: u64,
     pub window_loading: bool,
+    pub triggers: Vec<(String, TriggerType)>,
     pub filter_type: Option<TriggerType>,
+    pub filter_trigger: Option<String>,
     pub filter_outcome: Option<RunOutcome>,
     pub period_hours: u32,
 }
 
 impl TaskHistoryUi {
-    pub fn new(task_id: String, task_name: String) -> Self {
+    /// Keeps the trigger-ID filter consistent with the trigger-type filter.
+    fn sync_trigger_filter(&mut self) {
+        let Some(filter_type) = self.filter_type else {
+            return;
+        };
+        if self.filter_trigger.as_ref().is_some_and(|id| {
+            !self
+                .triggers
+                .iter()
+                .any(|(trigger_id, kind)| trigger_id == id && *kind == filter_type)
+        }) {
+            self.filter_trigger = None;
+        }
+    }
+
+    pub fn new(task_id: String, task_name: String, triggers: Vec<(String, TriggerType)>) -> Self {
         Self {
             task_id,
             task_name,
+            triggers,
             runs: Vec::new(),
             total: 0,
             loading: false,
@@ -77,6 +95,7 @@ impl TaskHistoryUi {
             window_offset: 0,
             window_loading: false,
             filter_type: None,
+            filter_trigger: None,
             filter_outcome: None,
             period_hours: 0,
         }
@@ -118,7 +137,7 @@ fn page_params(dialog: &TaskHistoryUi, kind: TaskHistoryPageKind) -> TasksHistor
     };
     TasksHistoryParams {
         task_ids: vec![dialog.task_id.clone()],
-        trigger_ids: Vec::new(),
+        trigger_ids: dialog.filter_trigger.iter().cloned().collect(),
         types: dialog.filter_type.into_iter().collect(),
         outcomes: dialog.filter_outcome.into_iter().collect(),
         from,
@@ -248,7 +267,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         });
     });
     ui.horizontal_wrapped(|ui| {
-        ui.label("Trigger");
+        ui.label("Trigger type");
         egui::ComboBox::from_id_salt("task-history-type-filter")
             .selected_text(
                 history
@@ -262,20 +281,43 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                     .clicked()
                 {
                     history.filter_type = None;
+                    history.sync_trigger_filter();
                     refresh = true;
                 }
-                for kind in [
-                    TriggerType::Message,
-                    TriggerType::Schedule,
-                    TriggerType::Http,
-                    TriggerType::Manual,
-                    TriggerType::Task,
-                ] {
+                for kind in TriggerType::ALL {
                     if ui
                         .selectable_label(history.filter_type == Some(kind), kind.label())
                         .clicked()
                     {
                         history.filter_type = Some(kind);
+                        history.sync_trigger_filter();
+                        refresh = true;
+                    }
+                }
+            });
+        ui.label("Trigger ID");
+        let filter_type = history.filter_type;
+        let triggers = history.triggers.clone();
+        egui::ComboBox::from_id_salt("task-history-trigger-filter")
+            .selected_text(history.filter_trigger.as_deref().unwrap_or("Any"))
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(history.filter_trigger.is_none(), "Any")
+                    .clicked()
+                {
+                    history.filter_trigger = None;
+                    refresh = true;
+                }
+                for (id, kind) in triggers
+                    .iter()
+                    .filter(|(_, kind)| filter_type.is_none_or(|filter_type| *kind == filter_type))
+                {
+                    let label = format!("{} · {id}", kind.label());
+                    if ui
+                        .selectable_label(history.filter_trigger.as_deref() == Some(id), label)
+                        .clicked()
+                    {
+                        history.filter_trigger = Some(id.clone());
                         refresh = true;
                     }
                 }
@@ -307,32 +349,9 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 }
             });
         ui.label("Period");
-        egui::ComboBox::from_id_salt("task-history-period")
-            .selected_text(match history.period_hours {
-                0 => "All time".to_string(),
-                1 => "Last hour".to_string(),
-                24 => "Last 24 hours".to_string(),
-                168 => "Last 7 days".to_string(),
-                720 => "Last 30 days".to_string(),
-                hours => format!("Last {hours} h"),
-            })
-            .show_ui(ui, |ui| {
-                for (hours, label) in [
-                    (0, "All time"),
-                    (1, "Last hour"),
-                    (24, "Last 24 hours"),
-                    (168, "Last 7 days"),
-                    (720, "Last 30 days"),
-                ] {
-                    if ui
-                        .selectable_label(history.period_hours == hours, label)
-                        .clicked()
-                    {
-                        history.period_hours = hours;
-                        refresh = true;
-                    }
-                }
-            });
+        if widgets::period_combo(ui, "task-history-period", &mut history.period_hours) {
+            refresh = true;
+        }
     });
     if let Some(error) = &history.error {
         ui.label(RichText::new(error).color(palette.red));
@@ -704,7 +723,7 @@ mod tests {
 
     #[test]
     fn offsets_are_sent_to_api() {
-        let dialog = TaskHistoryUi::new("task".to_string(), "Task".to_string());
+        let dialog = TaskHistoryUi::new("task".to_string(), "Task".to_string(), Vec::new());
         let params = page_params(&dialog, TaskHistoryPageKind::Window(150));
         assert_eq!(params.order, MessageOrder::OldestFirst);
         assert_eq!(params.offset, 150);
@@ -737,7 +756,7 @@ mod tests {
 
     #[test]
     fn cursor_row_resolves_only_when_its_window_loaded() {
-        let mut dialog = TaskHistoryUi::new("task".to_string(), "Task".to_string());
+        let mut dialog = TaskHistoryUi::new("task".to_string(), "Task".to_string(), Vec::new());
         dialog.total = 200;
         dialog.window_offset = 100;
         dialog.runs = vec![run(1), run(2)];
@@ -769,17 +788,37 @@ mod tests {
 
     #[test]
     fn filters_are_sent_to_api() {
-        let mut dialog = TaskHistoryUi::new("task".to_string(), "Task".to_string());
+        let mut dialog = TaskHistoryUi::new("task".to_string(), "Task".to_string(), Vec::new());
         dialog.filter_type = Some(TriggerType::Schedule);
+        dialog.filter_trigger = Some("evening".to_string());
         dialog.filter_outcome = Some(RunOutcome::Failed);
         dialog.period_hours = 1;
 
         let params = page_params(&dialog, TaskHistoryPageKind::Refresh);
         assert_eq!(params.task_ids, vec!["task".to_string()]);
+        assert_eq!(params.trigger_ids, vec!["evening".to_string()]);
         assert_eq!(params.types, vec![TriggerType::Schedule]);
         assert_eq!(params.outcomes, vec![RunOutcome::Failed]);
         assert!(params.from.is_some());
         assert!(params.until.is_none());
         assert!(params.include_feed);
+    }
+
+    #[test]
+    fn trigger_filter_is_cleared_when_it_does_not_match_the_type() {
+        let mut dialog = TaskHistoryUi::new(
+            "task".to_string(),
+            "Task".to_string(),
+            vec![("evening".to_string(), TriggerType::Schedule)],
+        );
+        dialog.filter_trigger = Some("evening".to_string());
+        dialog.filter_type = Some(TriggerType::Manual);
+        dialog.sync_trigger_filter();
+        assert_eq!(dialog.filter_trigger, None);
+
+        dialog.filter_trigger = Some("evening".to_string());
+        dialog.filter_type = Some(TriggerType::Schedule);
+        dialog.sync_trigger_filter();
+        assert_eq!(dialog.filter_trigger.as_deref(), Some("evening"));
     }
 }

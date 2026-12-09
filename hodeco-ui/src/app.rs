@@ -151,17 +151,15 @@ impl TasksTab {
 pub enum StatesTab {
     Collectors,
     Latest,
-    Log,
 }
 
 impl StatesTab {
-    pub const ALL: [Self; 3] = [Self::Collectors, Self::Latest, Self::Log];
+    pub const ALL: [Self; 2] = [Self::Collectors, Self::Latest];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Collectors => "Collectors",
             Self::Latest => "Latest",
-            Self::Log => "Log",
         }
     }
 }
@@ -1832,13 +1830,14 @@ pub struct App {
     pub(crate) toasts: Vec<ToastEntry>,
 
     pub(crate) last_error: Option<String>,
-    pub(crate) last_sync: Option<DateTime<Utc>>,
+    pub(crate) last_loaded: Option<DateTime<Utc>>,
     pub(crate) protocol_mismatch: bool,
     pub(crate) stale: bool,
     pub(crate) restarting: bool,
 
     pub(crate) now: DateTime<Utc>,
     discovery_poll_at: Option<Instant>,
+    latest_poll_at: Option<Instant>,
 }
 
 impl App {
@@ -1884,12 +1883,13 @@ impl App {
             pending_tab: None,
             toasts: Vec::new(),
             last_error: None,
-            last_sync: None,
+            last_loaded: None,
             protocol_mismatch: false,
             stale: false,
             restarting: false,
             now: Utc::now(),
             discovery_poll_at: None,
+            latest_poll_at: None,
         }
     }
 
@@ -2303,14 +2303,39 @@ impl App {
             }
             return;
         }
+        if self.states_tab == StatesTab::Collectors && tab != StatesTab::Collectors {
+            self.states.close_log();
+        }
         self.states.editor = None;
         self.states_tab = tab;
         if tab == StatesTab::Latest {
             self.refresh_states_latest();
+            self.latest_poll_at = Some(Instant::now() + Duration::from_secs(1));
+        } else {
+            self.latest_poll_at = None;
         }
-        if tab == StatesTab::Log {
-            self.refresh_states_log();
+    }
+
+    pub(crate) fn open_states_latest(&mut self, state_id: &str) {
+        self.states.latest_state_filter = Some(state_id.to_string());
+        self.states_tab = StatesTab::Latest;
+        self.refresh_states_latest();
+        self.latest_poll_at = Some(Instant::now() + Duration::from_secs(1));
+    }
+
+    pub(crate) fn open_state_log(&mut self, state_id: &str) {
+        if self.states.log_state_filter.as_deref() != Some(state_id) {
+            self.states.log_filters.devices.clear();
         }
+        self.states_tab = StatesTab::Collectors;
+        self.states.log_state_filter = Some(state_id.to_string());
+        self.states.log_open = true;
+        self.states.clear_log();
+        self.refresh_states_log();
+    }
+
+    pub(crate) fn close_state_log(&mut self) {
+        self.states.close_log();
     }
 
     pub(crate) fn refresh_states(&mut self) {
@@ -2376,6 +2401,25 @@ impl App {
         );
     }
 
+    pub(crate) fn poll_state_point(
+        &mut self,
+        state_id: &str,
+        target_id: &str,
+        probe_id: &str,
+        device: &str,
+    ) {
+        self.rpc(
+            RequestTag::StatePoll,
+            Method::StatesPoll,
+            json!({
+                "stateId": state_id,
+                "targetIds": [target_id],
+                "probeIds": [probe_id],
+                "devices": [device],
+            }),
+        );
+    }
+
     pub(crate) fn purge_state_log(&mut self, state_id: &str) {
         if self.rpc(
             RequestTag::StatePurgeLog {
@@ -2389,6 +2433,14 @@ impl App {
     }
 
     pub(crate) fn refresh_states_latest(&mut self) {
+        self.request_states_latest(true);
+    }
+
+    fn refresh_states_latest_silent(&mut self) {
+        self.request_states_latest(false);
+    }
+
+    fn request_states_latest(&mut self, clear: bool) {
         self.states.latest_generation = self.states.latest_generation.wrapping_add(1);
         let generation = self.states.latest_generation;
         let mut params = json!({});
@@ -2399,18 +2451,33 @@ impl App {
             RequestTag::StateLatest { generation },
             Method::StatesLatest,
             params,
-        ) {
+        ) && clear
+        {
             self.states.clear_latest();
         }
     }
 
     pub(crate) fn refresh_states_log(&mut self) {
-        self.request_states_log_page(StateLogPageKind::Refresh);
+        if self.states.log_open {
+            self.request_states_log_page(StateLogPageKind::Refresh);
+        }
+    }
+
+    fn state_log_from(&self) -> Option<DateTime<Utc>> {
+        let hours = self.states.log_filters.period_hours;
+        (hours > 0).then(|| Utc::now() - chrono::TimeDelta::hours(i64::from(hours)))
     }
 
     fn request_states_log_page(&mut self, kind: StateLogPageKind) {
+        let Some(state_id) = self.states.log_state_filter.clone() else {
+            return;
+        };
+        if !self.states.log_open {
+            return;
+        }
         if kind == StateLogPageKind::Refresh {
             self.states.log_generation = self.states.log_generation.wrapping_add(1);
+            self.states.log_from = self.state_log_from();
             self.states.clear_log();
             self.states.log_scroll_to_top = true;
         } else {
@@ -2424,12 +2491,14 @@ impl App {
             StateLogPageKind::Refresh => (MessageOrder::NewestFirst, 0),
             StateLogPageKind::Window(offset) => (MessageOrder::NewestFirst, offset),
         };
-        let mut params =
-            json!({ "limit": STATE_LOG_WINDOW_ROWS, "order": order, "offset": offset });
-        if let Some(state_id) = &self.states.log_state_filter {
-            params["stateIds"] = json!([state_id]);
+        let mut params = json!({ "limit": STATE_LOG_WINDOW_ROWS, "order": order, "offset": offset, "stateIds": [state_id] });
+        if let Some(from) = self.states.log_from {
+            params["from"] = json!(from);
         }
-        if let Some(source) = self.states.log_source_filter {
+        if !self.states.log_filters.devices.is_empty() {
+            params["devices"] = json!(self.states.log_filters.devices);
+        }
+        if let Some(source) = self.states.log_filters.source {
             params["sources"] = json!([source]);
         }
         if !self.rpc(
@@ -2444,7 +2513,7 @@ impl App {
     }
 
     pub(crate) fn request_states_log_window(&mut self, row: u64) {
-        if self.states.log_loading || self.states.log_window_loading {
+        if !self.states.log_open || self.states.log_loading || self.states.log_window_loading {
             return;
         }
         let total = self.states.log_total;
@@ -2965,14 +3034,24 @@ impl App {
     }
 
     pub(crate) fn open_task_history(&mut self, task_id: &str) {
-        let name = self
+        let (name, triggers) = self
             .tasks
             .tasks
             .iter()
             .find(|info| info.task.id == task_id)
-            .map(|info| info.task.name.clone())
-            .unwrap_or_else(|| task_id.to_string());
-        let mut history = views::task_history::TaskHistoryUi::new(task_id.to_string(), name);
+            .map(|info| {
+                (
+                    info.task.name.clone(),
+                    info.task
+                        .triggers
+                        .iter()
+                        .map(|trigger| (trigger.id().to_string(), trigger.kind()))
+                        .collect(),
+                )
+            })
+            .unwrap_or_else(|| (task_id.to_string(), Vec::new()));
+        let mut history =
+            views::task_history::TaskHistoryUi::new(task_id.to_string(), name, triggers);
         views::task_history::request_page(self, &mut history, TaskHistoryPageKind::Refresh);
         self.tasks.history = Some(history);
     }
@@ -3905,7 +3984,7 @@ impl App {
         self.console.pending = false;
         self.console.expand_id = None;
         self.last_error = None;
-        self.last_sync = None;
+        self.last_loaded = None;
         self.protocol_mismatch = false;
         self.stale = false;
         self.restarting = false;
@@ -3987,7 +4066,7 @@ impl App {
                 self.messages.reset();
             }
             GatewayEvent::Synced => {
-                self.last_sync = Some(Utc::now());
+                self.last_loaded = Some(Utc::now());
                 self.stale = false;
                 if self.restarting {
                     self.restarting = false;
@@ -4013,7 +4092,7 @@ impl App {
                 unknown_mutations,
             } => {
                 self.last_error = Some(reason.clone());
-                self.stale = self.last_sync.is_some();
+                self.stale = self.last_loaded.is_some();
                 self.messages.reset();
                 self.messages.loading = false;
                 self.tasks.tasks.clear();
@@ -4228,6 +4307,7 @@ impl App {
                 }
                 if self.states.log_state_filter.as_deref() == Some(state_id.as_str()) {
                     self.states.log_state_filter = None;
+                    self.states.close_log();
                 }
                 if self.states.confirm_purge_log.as_deref() == Some(state_id.as_str()) {
                     self.states.confirm_purge_log = None;
@@ -4241,7 +4321,10 @@ impl App {
                             self.states.latest_loading = false;
                             self.states.latest_error = None;
                             self.states.latest = latest.points;
-                            self.states.latest_selected = None;
+                            self.states.latest_selected = self
+                                .states
+                                .latest_selected
+                                .filter(|index| *index < self.states.latest.len());
                         }
                         Err(error) => {
                             self.states.latest_loading = false;
@@ -4301,7 +4384,9 @@ impl App {
                     info.bytes = 0;
                 }
                 self.toast(Tone::Success, "State log purged.");
-                self.refresh_states_log();
+                if self.states.log_state_filter.as_deref() == Some(state_id.as_str()) {
+                    self.refresh_states_log();
+                }
             }
             RequestTag::TasksList => match parse_result::<TasksListResult>(result) {
                 Ok(list) => {
@@ -5429,8 +5514,6 @@ impl App {
                         && point.device == record.device
                 }) {
                     point.record = Some(record.clone());
-                    point.age_seconds = 0;
-                    point.next_poll = None;
                     point.last_error = None;
                 }
                 let history_enabled = self
@@ -5439,16 +5522,13 @@ impl App {
                     .iter()
                     .find(|info| info.state.id == record.state_id)
                     .is_some_and(|info| info.state.history.max_rows > 0);
-                let log_matches = history_enabled
+                let log_matches = self.states.log_open
+                    && history_enabled
+                    && self.states.log_state_filter.as_deref() == Some(record.state_id.as_str())
                     && self
                         .states
-                        .log_state_filter
-                        .as_deref()
-                        .is_none_or(|state_id| state_id == record.state_id)
-                    && self
-                        .states
-                        .log_source_filter
-                        .is_none_or(|source| source == record.source);
+                        .log_filters
+                        .matches(&record, self.states.log_from);
                 if log_matches {
                     self.states.log_total = self.states.log_total.saturating_add(1);
                     if self.states.log_window_offset == 0 {
@@ -5463,19 +5543,23 @@ impl App {
                 }
             }
             Notification::StateTrimmed(update) => {
-                self.states.log.retain(|record| {
-                    record.state_id != update.state_id || record.time >= update.before
-                });
-                if self.states.context.as_ref().is_some_and(|record| {
-                    record.state_id == update.state_id && record.time < update.before
-                }) {
-                    self.states.context = None;
-                    self.states.log_selected = None;
-                    self.states.latest_selected = None;
+                let log_matches = self.states.log_open
+                    && self.states.log_state_filter.as_deref() == Some(update.state_id.as_str());
+                if log_matches {
+                    self.states.log.retain(|record| {
+                        record.state_id != update.state_id || record.time >= update.before
+                    });
+                    if self.states.context.as_ref().is_some_and(|record| {
+                        record.state_id == update.state_id && record.time < update.before
+                    }) {
+                        self.states.context = None;
+                        self.states.log_selected = None;
+                        self.states.latest_selected = None;
+                    }
+                    self.states.log_window_loading = false;
+                    let row = self.states.log_window_offset;
+                    self.request_states_log_window(row);
                 }
-                self.states.log_window_loading = false;
-                let row = self.states.log_window_offset;
-                self.request_states_log_window(row);
             }
             Notification::ServiceStateChanged(update) => {
                 if let Some(service) = model::find_service_mut(&mut self.services, &update.service)
@@ -5731,45 +5815,6 @@ impl App {
             });
     }
 
-    fn ui_status_bar(&mut self, ui: &mut Ui) {
-        let palette = self.palette();
-        egui::Frame::new()
-            .fill(palette.panel)
-            .inner_margin(Margin::symmetric(12, 4))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let item = |ui: &mut Ui, text: String| {
-                        ui.label(RichText::new(text).size(13.5).color(palette.muted));
-                        ui.label(RichText::new("·").size(13.5).color(palette.border));
-                    };
-                    if self.gateway.is_demo() {
-                        item(ui, "demo (in-process)".to_string());
-                    } else {
-                        item(ui, self.gateway.endpoint().to_string());
-                    }
-                    item(ui, self.gateway.phase().label().to_string());
-                    item(ui, format!("{} services", self.services.len()));
-                    item(ui, format!("{} messages", self.messages.store_total));
-                    if let Some(server) = &self.server {
-                        let version =
-                            if server.version == format!("{}-demo", env!("CARGO_PKG_VERSION")) {
-                                "hodeco (demo)".to_string()
-                            } else {
-                                format!("hodeco {}", server.version)
-                            };
-                        item(ui, version);
-                    }
-                    if let Some(last_sync) = self.last_sync {
-                        ui.label(
-                            RichText::new(format!("synced {}", model::format_time(last_sync)))
-                                .size(13.5)
-                                .color(palette.muted),
-                        );
-                    }
-                });
-            });
-    }
-
     fn ui_banners(&mut self, ui: &mut Ui) {
         let theme = self.theme;
         if self.restarting {
@@ -5798,7 +5843,7 @@ impl App {
                     ui,
                     theme,
                     Tone::Info,
-                    "Syncing",
+                    "Loading",
                     Some(
                         "Subscribed to updates; loading catalogs, services, configuration, and messages.",
                     ),
@@ -5871,7 +5916,7 @@ impl App {
                 Tone::Warning,
                 "Stale data",
                 Some(
-                    "The last sync failed or the connection changed. Refresh when the gateway is ready.",
+                    "The connection was lost or changed. Data shown may be stale until loading finishes.",
                 ),
                 |ui| {
                     if ui.button("Refresh all").clicked() {
@@ -5927,6 +5972,20 @@ impl eframe::App for App {
             }
         }
 
+        if self.gateway.phase() == Phase::Ready && self.states_tab == StatesTab::Latest {
+            if self.latest_poll_at.is_none() {
+                self.latest_poll_at = Some(now + Duration::from_secs(1));
+            }
+            if self.latest_poll_at.is_some_and(|at| now >= at) {
+                self.latest_poll_at = Some(now + Duration::from_secs(1));
+                if !self.states.latest_loading {
+                    self.refresh_states_latest_silent();
+                }
+            }
+        } else {
+            self.latest_poll_at = None;
+        }
+
         self.toasts
             .retain(|entry| now.saturating_duration_since(entry.created) < Duration::from_secs(7));
 
@@ -5952,7 +6011,6 @@ impl eframe::App for App {
         self.poll_message_requests(Instant::now());
 
         egui::Panel::top("hodeco-topbar").show(ui, |ui| self.ui_top_bar(ui));
-        egui::Panel::bottom("hodeco-statusbar").show(ui, |ui| self.ui_status_bar(ui));
         egui::CentralPanel::default().show(ui, |ui| {
             self.ui_banners(ui);
             match self.tab {
@@ -6906,6 +6964,14 @@ mod tests {
             loading.len() > 1,
             "only {} virtualized loading row(s) were painted",
             loading.len()
+        );
+        let bottom = loading
+            .iter()
+            .map(|rect| rect.max.y)
+            .fold(0.0_f32, f32::max);
+        assert!(
+            bottom > 760.0,
+            "message table stops at y={bottom}, leaving the bottom of the 800 px window empty"
         );
     }
 

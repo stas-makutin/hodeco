@@ -109,10 +109,11 @@ gap. The gap is not configurable. The collector then waits for any expected
 response up to `responseTimeout`. A target with N polling nodes refreshes each
 node roughly every N × interval.
 
-Z-Wave polls use `ACK | AUTO_ROUTE | EXPLORE` (`0x25`) transmit options and
-callback ID `0`. Automatic routing and explorer fallback are required for nodes
-outside direct range. The collector matches incoming `ApplicationCommandHandler`
-reports and does not consume `SendData` callbacks.
+Z-Wave polls use `ACK | AUTO_ROUTE` (`0x05`) transmit options and callback ID
+`0`. Explorer fallback is intentionally not used because explore frames are
+broadcast-like and can overload a busy controller. The collector matches
+incoming `ApplicationCommandHandler` reports and does not consume `SendData`
+callbacks.
 
 `stateEngine` in `config.yaml` controls the service floor and response wait:
 
@@ -128,10 +129,13 @@ for an expected response.
 
 ## UI
 
-The **States** tab has three sub-tabs:
+The **States** tab has two sub-tabs, **Collectors** and **Latest**. Each
+collector also has its own full-page **Log** view:
 
 - **Collectors** — a table with keyboard selection, collector status, and
   Edit/Latest/Log/Poll/Delete actions that stay visible in the default layout.
+  The **Log** action opens that collector's log page; it is not a combined
+  all-states view.
   The full-page editor uses typed command
   class/command pickers, known-node dropdowns, duration and size controls, and
   grouped target/probe cards. **Copy probes…** appends every probe from another
@@ -147,13 +151,20 @@ The **States** tab has three sub-tabs:
   definition). A searchable state filter narrows the
   table. The Age column uses compact units such as `13h 3m` or `1d 7h`. The
   Action column is visible in the default layout, and the table scrolls
-  horizontally when the window is too narrow for all columns. Selecting a row
-  opens a resizable context pane with the same Summary, Hex, Parsed, and JSON
-  views as Messages.
-- **Log** — a keyboard-selectable table of saved records with searchable
-  state/source filters, offset-window loading around the visible row in both
-  directions, the same context pane, and a confirmed **Purge log** action for the
-  selected state.
+  horizontally when the window is too narrow for all columns. The row **Poll**
+  action queues an immediate poll for that exact state/target/probe/device
+  point, not for the whole collector. While the view is open it refreshes
+  silently once per second so age and next-poll estimates stay current.
+  Selecting a row opens a resizable context pane with the same Summary, Hex,
+  Parsed, and JSON views as Messages.
+- **Log** — opened from a collector row and scoped to that collector. The page
+  has a keyboard-selectable table of saved records. The device filter accepts
+  multiple addresses, and there are source and fixed time-window filters.
+  Records load in offset windows around the visible row in both directions, and
+  the same context pane is available. The default window is the last 24 hours;
+  All time is available. The Back button returns to the collector list, and
+  clicking the selected row again clears it. **Purge log** deletes the
+  collector's saved records after confirmation.
 
 ## API
 

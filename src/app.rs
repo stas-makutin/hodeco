@@ -373,8 +373,8 @@ pub async fn run(
     }
     let state_history = Arc::new(state_history);
 
-    let (events, _) = events::channel();
-    let (resync, _) = broadcast::channel(1);
+    let events = events::channel();
+    let resync = broadcast::channel(1).0;
     let registry = Arc::new(ServiceRegistry::with_defaults(store.clone(), &cancel_token));
     let status_events = registry.subscribe_status();
     let discovery = Arc::new(DiscoveryRegistry::with_defaults(&cancel_token));

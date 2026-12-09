@@ -203,8 +203,8 @@ pub fn validate_bundle(bundle: &ConfigBundle) -> Result<(), ConfigError> {
     for (index, command) in bundle.commands.commands.iter().enumerate() {
         validate_command_at(command, index, &mut errors);
     }
+    let all_tasks: Vec<&TaskDefinition> = bundle.tasks.tasks.iter().collect();
     for (index, task) in bundle.tasks.tasks.iter().enumerate() {
-        let all_tasks: Vec<&TaskDefinition> = bundle.tasks.tasks.iter().collect();
         validate_task_at(
             task,
             &all_tasks,

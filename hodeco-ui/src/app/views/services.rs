@@ -33,7 +33,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 .on_disabled_hover_text(if ready {
                     "Waiting for the protocol and transport catalogs."
                 } else {
-                    "The gateway must be synced before adding a service."
+                    "Wait for the gateway to finish loading."
                 })
                 .clicked()
             {

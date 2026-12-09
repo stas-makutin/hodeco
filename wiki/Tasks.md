@@ -525,9 +525,10 @@ even when the task has no persistent history. It uses a 500-row window with an
 absolute row cursor, the same chronology, keyboard navigation, selection, and
 bottom autoscroll as Runs, and scrolls horizontally when the window is too
 narrow for all columns.
-Trigger type, outcome, and period filters are sent to `tasks.history`; history
-rows are never loaded wholesale to filter them in the UI. Selecting a row fetches
-the full run with `tasks.getRun` and shows it in the bottom detail pane. Run
+Trigger, trigger ID, trigger type, outcome, and period filters are sent to
+`tasks.history`; history rows are never loaded wholesale to filter them in the
+UI. Selecting a row fetches the full run with `tasks.getRun` and shows it in the
+bottom detail pane. Run
 details are grouped into General, Trigger, Actions, Selector, Next tasks, Error,
 and Raw JSON sections; all sections are collapsible.
 

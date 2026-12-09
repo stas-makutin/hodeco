@@ -19,6 +19,16 @@ use hodeco_codec::parsed::{DecodeResult, FieldKind};
 use hodeco_codec::zigbee;
 use hodeco_contract::domain::{Message, MessageDirection, MessageState, ServiceInfo, ServiceRef};
 
+const MESSAGE_TABLE_HEADER: f32 = 28.0;
+
+/// Body height that lets the message table reach the bottom of the panel. The
+/// table header and the floating horizontal scroll bar are both inside the
+/// same scroll area, so reserve that chrome instead of leaving a dead strip.
+fn message_table_height(ui: &Ui) -> f32 {
+    let scroll_bar = ui.spacing().scroll.bar_width;
+    (ui.available_height() - MESSAGE_TABLE_HEADER - scroll_bar).max(80.0)
+}
+
 pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     let theme = app.theme;
     let palette = app.palette();
@@ -318,7 +328,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
 
         let services = app.services.clone();
         let compact = ui.available_width() < 1200.0;
-        let table_height = (ui.available_height() - 58.0).max(80.0);
+        let table_height = message_table_height(ui);
         let height_changed = (app.messages.list_height - table_height).abs() > 0.5;
         app.messages.list_height = table_height;
         if height_changed && app.messages.selected.is_some() {
@@ -416,7 +426,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_min_width(if compact { 640.0 } else { 940.0 });
-                ui.set_min_height(table_height + 28.0);
+                ui.set_min_height(table_height + MESSAGE_TABLE_HEADER);
                 let mut table = TableBuilder::new(ui)
                     .id_salt("messages-table")
                     .striped(true)
@@ -441,7 +451,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 }
                 table
                     .max_scroll_height(table_height)
-                    .header(28.0, |mut header| {
+                    .header(MESSAGE_TABLE_HEADER, |mut header| {
                         let mut titles = vec!["Time", "Service", "State", "Bytes", "Summary"];
                         if !compact {
                             titles.push("Payload");
@@ -3432,17 +3442,17 @@ mod tests {
             ..Default::default()
         };
         let mut output = ctx.run_ui(input, |ui| {
-            let table_height = (ui.available_height() - 58.0).max(80.0);
+            let table_height = message_table_height(ui);
             let mut rendered = 0;
             egui::ScrollArea::horizontal()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.set_min_width(940.0);
-                    ui.set_min_height(table_height + 28.0);
+                    ui.set_min_height(table_height + MESSAGE_TABLE_HEADER);
                     TableBuilder::new(ui)
                         .column(Column::remainder())
                         .max_scroll_height(table_height)
-                        .header(28.0, |mut header| {
+                        .header(MESSAGE_TABLE_HEADER, |mut header| {
                             header.col(|ui| {
                                 ui.label("Header");
                             });

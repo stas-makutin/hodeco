@@ -17,7 +17,7 @@ use parking_lot::{Mutex, RwLock};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Notify;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -121,6 +121,38 @@ impl CompiledStates {
             .into_iter()
             .flatten()
             .filter_map(|key| self.points.get(key))
+    }
+
+    /// Iterates one collector's points without scanning unrelated states.
+    fn points_for_state<'a>(
+        &'a self,
+        state_id: &'a str,
+    ) -> impl Iterator<Item = &'a CompiledPoint> + 'a {
+        let start = PointKey {
+            state_id: state_id.to_string(),
+            target_id: String::new(),
+            probe_id: String::new(),
+            device: String::new(),
+        };
+        self.points
+            .range(start..)
+            .take_while(move |(key, _)| key.state_id == state_id)
+            .map(|(_, point)| point)
+    }
+
+    /// Iterates one collector's poll targets without scanning unrelated states.
+    fn targets_for_state<'a>(
+        &'a self,
+        state_id: &'a str,
+    ) -> impl Iterator<Item = &'a CompiledTarget> + 'a {
+        let start = TargetKey {
+            state_id: state_id.to_string(),
+            target_id: String::new(),
+        };
+        self.targets
+            .range(start..)
+            .take_while(move |(key, _)| key.state_id == state_id)
+            .map(|(_, target)| target)
     }
 }
 
@@ -291,6 +323,9 @@ pub struct StateRuntime {
     compiled: RwLock<Arc<CompiledStates>>,
     inner: Mutex<RuntimeInner>,
     wake: Notify,
+    /// Serializes full recompiles so a slower compile cannot install an older
+    /// catalog snapshot after a newer one.
+    reconfigure: AsyncMutex<()>,
 }
 
 impl StateRuntime {
@@ -333,11 +368,18 @@ impl StateRuntime {
             compiled: RwLock::new(compiled),
             inner: Mutex::new(inner),
             wake: Notify::new(),
+            reconfigure: AsyncMutex::new(()),
         }
     }
 
     pub fn compiled(&self) -> Arc<CompiledStates> {
         self.compiled.read().clone()
+    }
+
+    /// Starts one full catalog recompile. The guard serializes callers so each
+    /// compile reads a snapshot only after the previous one was installed.
+    pub async fn begin_reconfigure(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.reconfigure.lock().await
     }
 
     pub fn wake(&self) {
@@ -360,9 +402,10 @@ impl StateRuntime {
         inner
             .latest
             .retain(|key, _| compiled.points.contains_key(key));
-        inner
-            .manual
-            .retain(|key| compiled.targets.contains_key(&target_key_for_point(key)));
+        inner.manual.retain(|key| {
+            compiled.points.contains_key(key)
+                && compiled.targets.contains_key(&target_key_for_point(key))
+        });
         inner
             .service_slots
             .retain(|service, _| compiled.points_by_service.contains_key(service));
@@ -403,16 +446,17 @@ impl StateRuntime {
         if message.state != MessageState::Incoming {
             return Vec::new();
         }
-        // Link-level bytes (for example a Z-Wave ACK) cannot match a state
-        // response. Skip the point scan before touching the compiled catalog.
-        if message.payload.as_slice().len() < crate::services::zwave::FRAME_MIN_LENGTH + 2 {
+        // Only an ApplicationCommandHandler can carry a state response. Link
+        // bytes and unrelated Serial API commands can skip the point scan.
+        let Some(node) = zwave::incoming_node(message.payload.as_slice()) else {
             return Vec::new();
-        }
+        };
         let compiled = self.compiled.read().clone();
         let matched: Vec<&CompiledPoint> = compiled
             .points_for_service(key)
             .filter(|point| {
-                point.enabled
+                point.node == node
+                    && point.enabled
                     && point.responses.iter().any(|response| {
                         let (class, command, params, endpoint) = zwave::response_parts(response);
                         zwave::matches_incoming(
@@ -450,8 +494,8 @@ impl StateRuntime {
             } else {
                 StateSource::Unsolicited
             };
-            let record = self.make_record(&mut inner, point, message, source, message.time);
-            self.observe_point(&mut inner, point, &record);
+            let record = Self::make_record(&mut inner, point, message, source, message.time);
+            Self::observe_point(&mut inner, point, &record);
             records.push(record);
             rotated.insert((target, point.key.device.clone()));
         }
@@ -475,16 +519,21 @@ impl StateRuntime {
         if message.state != MessageState::Outgoing {
             return Vec::new();
         }
-        if message.payload.as_slice().len() < crate::services::zwave::FRAME_MIN_LENGTH + 2 {
+        let payload = message.payload.as_slice();
+        let multi = zwave::parse_send_data_multi(payload);
+        let direct_node = zwave::send_data_node(payload);
+        if multi.is_none() && direct_node.is_none() {
             return Vec::new();
         }
         let compiled = self.compiled.read().clone();
-        let multi = zwave::parse_send_data_multi(message.payload.as_slice());
         let matched: Vec<&CompiledPoint> =
             compiled
                 .points_for_service(key)
                 .filter(|point| {
-                    point.enabled
+                    let addressed = multi.is_some_and(|multi| multi.nodes.contains(&point.node))
+                        || direct_node == Some(point.node);
+                    addressed
+                        && point.enabled
                         && !point.updates.is_empty()
                         && point.updates.iter().zip(point.update_masks.iter()).any(
                             |(update, mask)| {
@@ -499,18 +548,17 @@ impl StateRuntime {
                                     None => params,
                                 };
                                 if let Some(multi) = multi {
-                                    multi.nodes.contains(&point.node)
-                                        && zwave::matches_multi_update(
-                                            multi.command_data,
-                                            class,
-                                            command,
-                                            Some(params),
-                                            mask,
-                                            endpoint,
-                                        )
+                                    zwave::matches_multi_update(
+                                        multi.command_data,
+                                        class,
+                                        command,
+                                        Some(params),
+                                        mask,
+                                        endpoint,
+                                    )
                                 } else {
                                     zwave::matches_outgoing(
-                                        message.payload.as_slice(),
+                                        payload,
                                         point.node,
                                         class,
                                         command,
@@ -534,14 +582,14 @@ impl StateRuntime {
             if !inner.points.contains_key(&point.key) {
                 continue;
             }
-            let record = self.make_record(
+            let record = Self::make_record(
                 &mut inner,
                 point,
                 message,
                 StateSource::Optimistic,
                 Utc::now(),
             );
-            self.observe_point(&mut inner, point, &record);
+            Self::observe_point(&mut inner, point, &record);
             records.push(record);
         }
         for point in matched {
@@ -571,7 +619,6 @@ impl StateRuntime {
     }
 
     fn make_record(
-        &self,
         inner: &mut RuntimeInner,
         point: &CompiledPoint,
         message: &Message,
@@ -599,7 +646,7 @@ impl StateRuntime {
         }
     }
 
-    fn observe_point(&self, inner: &mut RuntimeInner, point: &CompiledPoint, record: &StateRecord) {
+    fn observe_point(inner: &mut RuntimeInner, point: &CompiledPoint, record: &StateRecord) {
         let state = inner.points.entry(point.key.clone()).or_default();
         state.last_observed = Some(
             state
@@ -831,9 +878,8 @@ impl StateRuntime {
         let compiled = self.compiled.read().clone();
         let mut inner = self.inner.lock();
         let mut queued = 0;
-        for point in compiled.points.values() {
-            if point.key.state_id != state_id
-                || (!target_ids.is_empty() && !target_ids.contains(&point.key.target_id))
+        for point in compiled.points_for_state(state_id) {
+            if (!target_ids.is_empty() && !target_ids.contains(&point.key.target_id))
                 || (!probe_ids.is_empty() && !probe_ids.contains(&point.key.probe_id))
                 || (!devices.is_empty() && !devices.contains(&point.key.device))
                 || point.request.is_none()
@@ -872,7 +918,14 @@ impl StateRuntime {
         let inner = self.inner.lock();
         let now = Utc::now();
         let mut points = Vec::new();
-        for (key, point) in &compiled.points {
+        let matching: Box<dyn Iterator<Item = &CompiledPoint> + '_> =
+            if let [state_id] = params.state_ids.as_slice() {
+                Box::new(compiled.points_for_state(state_id))
+            } else {
+                Box::new(compiled.points.values())
+            };
+        for point in matching {
+            let key = &point.key;
             if (!params.state_ids.is_empty() && !params.state_ids.contains(&key.state_id))
                 || (!params.target_ids.is_empty() && !params.target_ids.contains(&key.target_id))
                 || (!params.probe_ids.is_empty() && !params.probe_ids.contains(&key.probe_id))
@@ -932,12 +985,9 @@ impl StateRuntime {
         let compiled = self.compiled.read().clone();
         let inner = self.inner.lock();
         let mut points = Vec::new();
-        for key in compiled.points.keys() {
-            if key.state_id != state.id {
-                continue;
-            }
+        for point in compiled.points_for_state(&state.id) {
+            let key = &point.key;
             let runtime = inner.points.get(key);
-            let point = compiled.points.get(key);
             let target_key = target_key_for_point(key);
             points.push(StatePointInfo {
                 target_id: key.target_id.clone(),
@@ -950,12 +1000,10 @@ impl StateRuntime {
                     .get(&target_key)
                     .zip(inner.targets.get(&target_key))
                     .and_then(|(target, runtime)| next_poll_for(target, runtime, &key.device)),
-                in_flight: point.is_some_and(|point| {
-                    inner
-                        .active
-                        .get(&point.service)
-                        .is_some_and(|active| active.sent_keys.contains(key))
-                }),
+                in_flight: inner
+                    .active
+                    .get(&point.service)
+                    .is_some_and(|active| active.sent_keys.contains(key)),
                 timeout_count: runtime.map_or(0, |state| state.timeout_count),
                 last_error: runtime.and_then(|state| state.last_error.clone()),
                 last_poll_reason: runtime.and_then(|state| state.last_poll_reason),
@@ -1048,12 +1096,9 @@ fn state_info_for(
     let mut error_count = u32::from(compiled.state_errors.contains_key(&state.id));
     let mut last_observed: Option<DateTime<Utc>> = None;
     let mut next_poll: Option<DateTime<Utc>> = None;
-    for key in compiled.points.keys() {
-        if key.state_id != state.id {
-            continue;
-        }
+    for point in compiled.points_for_state(&state.id) {
         point_count += 1;
-        if let Some(runtime) = inner.points.get(key) {
+        if let Some(runtime) = inner.points.get(&point.key) {
             if runtime.last_error.is_some() {
                 error_count += 1;
             }
@@ -1062,11 +1107,8 @@ fn state_info_for(
             }
         }
     }
-    for key in compiled.targets.keys() {
-        if key.state_id != state.id {
-            continue;
-        }
-        if let Some(runtime) = inner.targets.get(key)
+    for target in compiled.targets_for_state(&state.id) {
+        if let Some(runtime) = inner.targets.get(&target.key)
             && !runtime.order.is_empty()
             && let Some(slot) = runtime.next_slot
         {
@@ -1222,6 +1264,44 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].device, "5");
         assert_eq!(records[0].source, StateSource::Unsolicited);
+    }
+
+    #[test]
+    fn manual_poll_can_target_one_point() {
+        let runtime = runtime_for(&["5", "6"], false);
+        let queued = runtime.poll(
+            "dashboard",
+            &["switches".to_string()],
+            &["switch".to_string()],
+            &["6".to_string()],
+        );
+        assert_eq!(queued, 1);
+
+        let now = Utc::now();
+        let selection = runtime.select_node(now, &service()).unwrap();
+        assert!(selection.manual);
+        assert_eq!(selection.node, "6");
+        assert_eq!(selection.keys.len(), 1);
+        assert_eq!(selection.keys[0].device, "6");
+    }
+
+    #[test]
+    fn reconfigure_drops_manual_polls_for_removed_probes() {
+        let runtime = runtime_for(&["5"], false);
+        runtime.poll(
+            "dashboard",
+            &["switches".to_string()],
+            &["switch".to_string()],
+            &["5".to_string()],
+        );
+        assert!(!runtime.inner.lock().manual.is_empty());
+
+        let mut compiled = compiled_for(&["5"], false);
+        compiled.points.clear();
+        compiled.points_by_service.clear();
+        runtime.reconfigure(Arc::new(compiled));
+
+        assert!(runtime.inner.lock().manual.is_empty());
     }
 
     #[test]

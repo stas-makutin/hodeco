@@ -30,11 +30,12 @@ the gateway over one WebSocket and covers:
 - A Send message builder driven by the protocol JSON definitions.
 - Tasks, schedules, commands, and runs, including command, message, delay, and
   task-toggle actions, labels, filtering, collapsible run details, skipped-next
-  reasons, the run feed, per-task history, and a navigation tree for triggers,
-  actions, and next rules.
+  reasons, the run feed, per-task history with trigger ID/type/outcome/period
+  filters, and a navigation tree for triggers, actions, and next rules.
 - State collectors with target/probe editors, a navigation tree for large
   collectors, optimistic-update matching driven by per-field checkboxes from the
-  Z-Wave layout, a fast latest-values view, and a paged raw record log.
+  Z-Wave layout, a fast latest-values view with per-point polls, and a
+  per-collector raw record log with device, source, and time-window filters.
 - Message links from run actions and message triggers back into the Messages
   list.
 - Configuration, server details, and a console.

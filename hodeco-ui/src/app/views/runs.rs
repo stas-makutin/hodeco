@@ -19,7 +19,8 @@ pub(crate) const RUN_LIST_CAP: usize = 1_000;
 
 pub(crate) fn sorted_runs(mut runs: Vec<RunSummary>) -> Vec<RunSummary> {
     runs.sort_by_key(|run| (run.time, run.id));
-    runs.dedup_by_key(|run| run.id);
+    let mut seen = BTreeSet::new();
+    runs.retain(|run| seen.insert(run.id));
     runs
 }
 
@@ -438,13 +439,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                     app.runs.filter_type = None;
                     app.refresh_runs();
                 }
-                for kind in [
-                    TriggerType::Message,
-                    TriggerType::Schedule,
-                    TriggerType::Http,
-                    TriggerType::Manual,
-                    TriggerType::Task,
-                ] {
+                for kind in TriggerType::ALL {
                     if ui
                         .selectable_label(app.runs.filter_type == Some(kind), kind.label())
                         .clicked()
@@ -481,32 +476,9 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 }
             });
         ui.label("Period");
-        egui::ComboBox::from_id_salt("runs-period")
-            .selected_text(match app.runs.period_hours {
-                0 => "All time".to_string(),
-                1 => "Last hour".to_string(),
-                24 => "Last 24 hours".to_string(),
-                168 => "Last 7 days".to_string(),
-                720 => "Last 30 days".to_string(),
-                hours => format!("Last {hours} h"),
-            })
-            .show_ui(ui, |ui| {
-                for (hours, label) in [
-                    (0, "All time"),
-                    (1, "Last hour"),
-                    (24, "Last 24 hours"),
-                    (168, "Last 7 days"),
-                    (720, "Last 30 days"),
-                ] {
-                    if ui
-                        .selectable_label(app.runs.period_hours == hours, label)
-                        .clicked()
-                    {
-                        app.runs.period_hours = hours;
-                        app.refresh_runs();
-                    }
-                }
-            });
+        if widgets::period_combo(ui, "runs-period", &mut app.runs.period_hours) {
+            app.refresh_runs();
+        }
         if app.runs.loading {
             ui.spinner();
         }
@@ -1965,11 +1937,12 @@ mod tests {
         let runs = sorted_runs(vec![
             run(id, 3),
             run(uuid::Uuid::new_v4(), 1),
-            run(id, 3),
+            run(id, 4),
             run(uuid::Uuid::new_v4(), 2),
         ]);
         assert_eq!(runs.len(), 3);
         assert_eq!(runs[0].time.timestamp(), 1);
         assert_eq!(runs[2].time.timestamp(), 3);
+        assert_eq!(runs[2].id, id);
     }
 }

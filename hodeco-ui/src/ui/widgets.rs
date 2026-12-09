@@ -767,6 +767,37 @@ pub fn field_with_note(ui: &mut Ui, theme: UiTheme, note: &str, add: impl FnOnce
     });
 }
 
+const PERIOD_CHOICES: &[(u32, &str)] = &[
+    (0, "All time"),
+    (1, "Last hour"),
+    (24, "Last 24 hours"),
+    (168, "Last 7 days"),
+    (720, "Last 30 days"),
+];
+
+/// Time-window picker shared by runs, task history, and state logs. Returns
+/// `true` when the selection changed.
+pub fn period_combo(ui: &mut Ui, id_salt: &str, hours: &mut u32) -> bool {
+    let previous = *hours;
+    ComboBox::from_id_salt(id_salt)
+        .selected_text(match previous {
+            0 => "All time".to_string(),
+            1 => "Last hour".to_string(),
+            24 => "Last 24 hours".to_string(),
+            168 => "Last 7 days".to_string(),
+            720 => "Last 30 days".to_string(),
+            hours => format!("Last {hours} h"),
+        })
+        .show_ui(ui, |ui| {
+            for &(value, label) in PERIOD_CHOICES {
+                if ui.selectable_label(previous == value, label).clicked() {
+                    *hours = value;
+                }
+            }
+        });
+    *hours != previous
+}
+
 /// Number-plus-unit duration editor shared by task and schedule forms.
 pub fn duration_editor(ui: &mut Ui, value: &mut String, minimum: std::time::Duration) -> bool {
     duration_editor_impl(ui, value, minimum, false)

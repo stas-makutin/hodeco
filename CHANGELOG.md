@@ -4,6 +4,46 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The JSON-RPC protocol version is listed
 separately because it can stay compatible across releases.
 
+## 0.6.1 - 2026-12-09
+
+0.6.1 makes state logs collector-focused, adds exact-point polling, and removes
+misleading connection and window chrome.
+
+### Added
+
+- **Per-collector state logs.** The Log action on a collector opens a focused
+  page for that collector instead of a combined all-states view. It filters by
+  device, source, and a fixed time window (last hour, 24 hours, 7 days, 30 days,
+  or all time). The Latest view refreshes silently once per second while open.
+- **Per-point manual polls.** The Latest row action now queues one exact
+  state/target/probe/device point instead of the whole collector.
+- **Trigger ID filter in task history.** The per-task History view can narrow
+  runs by a specific trigger ID in addition to trigger type, outcome, and time
+  period.
+
+### Changed
+
+- **Z-Wave state polls use `ACK | AUTO_ROUTE` (`0x05`).** Explorer fallback is
+  omitted because explore frames are broadcast-like and can overload a busy
+  controller.
+- **Catalog recompiles apply in order.** State runtime reconfiguration is
+  serialized, so a slow compile cannot install an older catalog snapshot after a
+  newer one.
+- **Cheaper state matching.** Incoming Z-Wave frames are matched against the
+  addressed node first, and link or unrelated frames skip the collector scan.
+- **Simpler window chrome.** The bottom status bar is gone. Connection state
+  stays in the top bar, the connection dialog shows when the initial data load
+  completed, and the startup phase is labeled "Loading" instead of "Syncing".
+
+### Fixed
+
+- **Last-run metadata after retention.** Rewriting a task-history boundary
+  segment now records the new frame offset, so the cached last run survives a
+  restart after pruning.
+- **Wasted space below the message list.** The table now reserves only its
+  header and horizontal scroll bar, so it fills the window height instead of
+  stopping short.
+
 ## 0.6.0 - 2026-12-08
 
 0.6.0 focuses on large-history navigation and reliability: message history gains

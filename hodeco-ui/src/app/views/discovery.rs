@@ -176,7 +176,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         );
     } else if !ready {
         ui.label(
-            RichText::new("Start is disabled until the session is synced.")
+            RichText::new("Start is disabled until the gateway finishes loading.")
                 .size(13.5)
                 .color(palette.amber),
         );
@@ -368,7 +368,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                                                     "Only available entries can be added.",
                                                 )
                                             } else {
-                                                "The gateway must be synced before adding a service."
+                                                "Wait for the gateway to finish loading."
                                             })
                                         };
                                         if index == action_row {
