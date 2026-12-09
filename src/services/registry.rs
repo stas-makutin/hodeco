@@ -4,7 +4,7 @@ use super::zigbee::ZigBeeHandle;
 use super::zwave::ZWaveHandle;
 use super::{ServiceError, StatusEvent};
 use crate::logging::warn;
-use crate::messages::MessageRecorder;
+use crate::messages::MessageStore;
 use hodeco_contract::domain::{
     Message, ParamValues, ServiceInfo, ServiceKey, ServiceRef, ServiceStatus,
 };
@@ -31,10 +31,10 @@ impl ProtocolHandle {
         }
     }
 
-    fn send(&self, payload: Vec<u8>, ttl: Option<Duration>) -> Result<Message, ServiceError> {
+    async fn send(&self, payload: Vec<u8>, ttl: Option<Duration>) -> Result<Message, ServiceError> {
         match self {
-            Self::ZWave(handle) => handle.send(payload, ttl),
-            Self::ZigBee(handle) => handle.send(payload, ttl),
+            Self::ZWave(handle) => handle.send(payload, ttl).await,
+            Self::ZigBee(handle) => handle.send(payload, ttl).await,
         }
     }
 
@@ -101,7 +101,7 @@ impl RegistryInner {
 }
 
 pub struct ServiceRegistry {
-    recorder: Arc<dyn MessageRecorder>,
+    recorder: Arc<MessageStore>,
     opener: Arc<dyn PortOpener>,
     cancel: CancellationToken,
     status_events: broadcast::Sender<StatusEvent>,
@@ -110,7 +110,7 @@ pub struct ServiceRegistry {
 
 impl ServiceRegistry {
     pub fn new(
-        recorder: Arc<dyn MessageRecorder>,
+        recorder: Arc<MessageStore>,
         opener: Arc<dyn PortOpener>,
         parent_cancel: &CancellationToken,
     ) -> Self {
@@ -128,10 +128,7 @@ impl ServiceRegistry {
         self.status_events.subscribe()
     }
 
-    pub fn with_defaults(
-        recorder: Arc<dyn MessageRecorder>,
-        parent_cancel: &CancellationToken,
-    ) -> Self {
+    pub fn with_defaults(recorder: Arc<MessageStore>, parent_cancel: &CancellationToken) -> Self {
         Self::new(recorder, Arc::new(SystemPortOpener), parent_cancel)
     }
 
@@ -335,7 +332,7 @@ impl ServiceRegistry {
             .ok_or(ServiceError::NotFound)
     }
 
-    pub fn send(
+    pub async fn send(
         &self,
         service: &ServiceRef,
         payload: Vec<u8>,
@@ -351,7 +348,7 @@ impl ServiceRegistry {
                 .handle
                 .clone()
         };
-        handle.send(payload, ttl)
+        handle.send(payload, ttl).await
     }
 
     pub fn list(&self) -> Vec<ServiceInfo> {
@@ -507,6 +504,7 @@ mod tests {
 
         let message = registry
             .send(&alias_ref("ZW"), vec![1, 2, 3], None)
+            .await
             .unwrap();
         assert_eq!(
             message.state,
@@ -705,7 +703,7 @@ mod tests {
             Err(ServiceError::NotFound)
         ));
         assert!(matches!(
-            registry.send(&alias_ref("MISSING"), vec![1], None),
+            registry.send(&alias_ref("MISSING"), vec![1], None).await,
             Err(ServiceError::NotFound)
         ));
         assert!(matches!(

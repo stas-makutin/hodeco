@@ -5,7 +5,7 @@ hodeco writes two different things, for two different questions:
 | File | Question it answers |
 | --- | --- |
 | `hodeco.log` | What did the service do? Startup, configuration, HTTP, serial, and error events. |
-| `messages/*.hseg` | What did the devices say? The segmented frame history that powers the message views. |
+| `messages/*.hseg` | What did the devices say? The segmented frame history (with `.hidx` row checkpoints) that powers the message views. |
 
 They have separate retention and rotation settings because they grow at very
 different rates. If you are troubleshooting, start with the table below.
@@ -43,6 +43,9 @@ log:
 - Rotation is enabled only when retention is configured as well.
 - `archive: zip` compresses rotated files and is the default; set `archive: none`
   to keep plain rotated files.
+- The `.deb` and `.rpm` packages install a stricter `config.yaml` with
+  `dirMode: "0750"` and `fileMode: "0640"`. The values above are the built-in
+  defaults used when no config file overrides them.
 
 Log records are queued to a dedicated writer thread, so file I/O, rotation, and
 archiving never block Tokio request or serial tasks. The queue is bounded: if

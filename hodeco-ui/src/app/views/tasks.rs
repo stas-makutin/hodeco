@@ -346,7 +346,7 @@ impl TaskEditor {
                 original.history.max_size = Size::from_bytes(0);
             }
         }
-        Self {
+        let mut editor = Self {
             draft,
             original,
             initial,
@@ -368,7 +368,15 @@ impl TaskEditor {
             payload_filter: None,
             label_search: String::new(),
             label_picker_was_open: false,
+        };
+        // Compare against the same trimmed/sorted form the Save action would
+        // write. Otherwise a task loaded with padded names, arguments, or
+        // protocol lists appears dirty as soon as the editor opens.
+        if !is_new && let Ok(task) = editor.build() {
+            editor.draft = task.clone();
+            editor.original = Some(task);
         }
+        editor
     }
 
     pub(crate) fn select_trigger(&mut self, index: usize) {
@@ -951,7 +959,8 @@ fn list_ui(app: &mut App, ui: &mut Ui) {
     let mut action_focus_id = None;
     let mut activate = None;
     if let Some(nav) = nav {
-        let next = nav.apply(selected, rows.len());
+        let page = widgets::visible_page_rows(ui, 42.0, 28.0);
+        let next = nav.apply(selected, rows.len(), page);
         selected = Some(next);
         if nav == widgets::ListNav::Activate {
             activate = rows.get(next).map(|info| info.task.clone());
@@ -4560,6 +4569,36 @@ mod tests {
         move_item(&mut editor.draft.actions, 1, 1);
         editor.after_move_action(1, 1);
         assert_eq!(editor.nav, TaskNav::Action(1));
+    }
+
+    #[test]
+    fn opening_a_task_uses_its_canonical_form() {
+        let task = TaskDefinition {
+            name: "  Padded  ".to_string(),
+            triggers: vec![TaskTrigger::Message(MessageTrigger {
+                id: "message".to_string(),
+                protocols: vec![" zwave ".to_string()],
+                ..MessageTrigger::default()
+            })],
+            actions: vec![TaskAction {
+                id: "run".to_string(),
+                kind: ActionKind::Command(CommandAction {
+                    command: "cmd".to_string(),
+                    args: vec!["  --flag  ".to_string(), String::new()],
+                    output: OutputMode::Ignore,
+                }),
+            }],
+            ..TaskDefinition::default()
+        };
+
+        let editor = TaskEditor::new(task, false);
+
+        assert!(!editor.is_dirty());
+        assert_eq!(editor.draft.name, "Padded");
+        assert_eq!(
+            editor.draft.actions[0].command().unwrap().args,
+            vec!["--flag"]
+        );
     }
 
     #[test]

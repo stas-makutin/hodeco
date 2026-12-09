@@ -4,6 +4,7 @@
 //! window. The UI layer owns colours and layout.
 
 use chrono::{DateTime, Local, Utc};
+use hodeco_codec::definitions;
 use hodeco_codec::entities;
 use hodeco_codec::hex::spaced_hex;
 use hodeco_codec::parsed::FrameOrigin;
@@ -16,8 +17,12 @@ use hodeco_contract::domain::{
 /// Protocol version this UI was built against; the gateway reports the same
 /// value through `server.info`.
 pub const EXPECTED_PROTOCOL_VERSION: &str = hodeco_contract::api::PROTOCOL_VERSION;
-/// Normal window size for the virtualized message list.
-pub const MESSAGE_PAGE_LIMIT: u32 = 50;
+/// Rows fetched per window for the virtualized message list. The window is a
+/// data cache only; list navigation and the scrollbar use the absolute total.
+pub const MESSAGE_WINDOW_ROWS: u32 = 500;
+/// Rows fetched per window for the virtualized state log. The window is a data
+/// cache only; navigation uses the absolute record total.
+pub const STATE_LOG_WINDOW_ROWS: u32 = 500;
 /// Maximum number of IDs resolved in one notification batch.
 pub const MESSAGE_NOTIFICATION_BATCH: u32 = 1_000;
 
@@ -558,6 +563,104 @@ pub fn entity_service_keys(services: &[ServiceInfo], reference: &ServiceRef) -> 
     keys
 }
 
+/// Human label for a Z-Wave command class.
+pub fn command_class_label(class: &definitions::CommandClassDef) -> String {
+    if class.commands.is_empty() {
+        format!("{} (0x{:02x}) · raw only", class.name, class.id)
+    } else {
+        format!("{} (0x{:02x})", class.name, class.id)
+    }
+}
+
+/// Command-class choices for a picker, optionally followed by the raw-bytes
+/// escape hatch.
+pub fn command_class_items(include_raw: bool) -> Vec<(Option<u8>, String)> {
+    let mut items: Vec<(Option<u8>, String)> = definitions::current()
+        .command_classes
+        .iter()
+        .map(|class| (Some(class.id), command_class_label(class)))
+        .collect();
+    if include_raw {
+        items.push((None, "Raw command class bytes".to_string()));
+    }
+    items
+}
+
+/// Command-class choices that always name a class (no raw-bytes entry).
+pub fn command_class_choices() -> Vec<(u8, String)> {
+    definitions::current()
+        .command_classes
+        .iter()
+        .map(|class| (class.id, command_class_label(class)))
+        .collect()
+}
+
+/// Commands in one command class, formatted for a picker.
+pub fn command_items_for(class_id: u8) -> Vec<(u8, String)> {
+    definitions::current()
+        .command_class(class_id)
+        .map(|class| {
+            class
+                .commands
+                .iter()
+                .map(|command| {
+                    (
+                        command.id,
+                        format!("{} (0x{class_id:02x}/0x{:02x})", command.name, command.id),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Known Z-Wave nodes for the given entity service keys, labelled for pickers.
+pub fn known_zwave_nodes(keys: &[String]) -> Vec<(u8, String)> {
+    let mut nodes: Vec<(u8, String)> = entities::current()
+        .service_devices(keys)
+        .into_iter()
+        .filter_map(|(service_device, device)| {
+            service_device
+                .service_id
+                .as_node_id()
+                .map(|node| (node, format!("{node:>3}  {}", device.display())))
+        })
+        .collect();
+    nodes.sort_by_key(|(node, _)| *node);
+    nodes.dedup_by_key(|(node, _)| *node);
+    nodes
+}
+
+/// Known ZigBee devices for the given entity service keys. `profile` limits the
+/// result to one ZDO profile when the builder knows the target profile.
+pub fn known_zigbee_devices(
+    keys: &[String],
+    profile: Option<u16>,
+) -> Vec<(u16, Option<u8>, String)> {
+    let mut devices: Vec<(u16, Option<u8>, String)> = entities::current()
+        .service_devices(keys)
+        .into_iter()
+        .filter_map(|(service_device, device)| {
+            if let Some(profile) = profile
+                && service_device
+                    .profile
+                    .is_some_and(|device_profile| device_profile != profile)
+            {
+                return None;
+            }
+            let nwk = service_device.network_address()?;
+            Some((
+                nwk,
+                service_device.endpoint,
+                format!("0x{nwk:04x}  {}", device.display()),
+            ))
+        })
+        .collect();
+    devices.sort_by_key(|(nwk, endpoint, _)| (*nwk, *endpoint));
+    devices.dedup_by_key(|(nwk, endpoint, _)| (*nwk, *endpoint));
+    devices
+}
+
 pub fn message_summary(services: &[ServiceInfo], message: &Message) -> String {
     let payload = message.payload.as_slice();
     if payload.is_empty() {
@@ -709,6 +812,52 @@ pub fn format_duration(duration: chrono::TimeDelta) -> String {
     }
 }
 
+/// Formats an age with at most two units and omits zero lower units.
+pub fn format_age_seconds(seconds: u64) -> String {
+    const MINUTE: u64 = 60;
+    const HOUR: u64 = 60 * MINUTE;
+    const DAY: u64 = 24 * HOUR;
+    const YEAR: u64 = 365 * DAY;
+
+    if seconds < MINUTE {
+        return format!("{seconds}s");
+    }
+    if seconds < HOUR {
+        let minutes = seconds / MINUTE;
+        let seconds = seconds % MINUTE;
+        return if seconds == 0 {
+            format!("{minutes}m")
+        } else {
+            format!("{minutes}m {seconds}s")
+        };
+    }
+    if seconds < DAY {
+        let hours = seconds / HOUR;
+        let minutes = (seconds % HOUR) / MINUTE;
+        return if minutes == 0 {
+            format!("{hours}h")
+        } else {
+            format!("{hours}h {minutes}m")
+        };
+    }
+    if seconds < YEAR {
+        let days = seconds / DAY;
+        let hours = (seconds % DAY) / HOUR;
+        return if hours == 0 {
+            format!("{days}d")
+        } else {
+            format!("{days}d {hours}h")
+        };
+    }
+    let years = seconds / YEAR;
+    let days = (seconds % YEAR) / DAY;
+    if days == 0 {
+        format!("{years}y")
+    } else {
+        format!("{years}y {days}d")
+    }
+}
+
 pub fn short_id(id: uuid::Uuid) -> String {
     id.to_string().chars().take(8).collect()
 }
@@ -744,6 +893,25 @@ mod tests {
             state: MessageState::Incoming,
             payload: Base64Bytes::from(payload),
         }
+    }
+
+    #[test]
+    fn state_age_uses_compact_units() {
+        assert_eq!(format_age_seconds(0), "0s");
+        assert_eq!(format_age_seconds(59), "59s");
+        assert_eq!(format_age_seconds(60), "1m");
+        assert_eq!(format_age_seconds(90), "1m 30s");
+        assert_eq!(format_age_seconds(600), "10m");
+        assert_eq!(format_age_seconds(3_599), "59m 59s");
+        assert_eq!(format_age_seconds(3_600), "1h");
+        assert_eq!(format_age_seconds(3_660), "1h 1m");
+        assert_eq!(format_age_seconds(47_020), "13h 3m");
+        assert_eq!(format_age_seconds(86_399), "23h 59m");
+        assert_eq!(format_age_seconds(86_400), "1d");
+        assert_eq!(format_age_seconds(90_000), "1d 1h");
+        assert_eq!(format_age_seconds(604_800), "7d");
+        assert_eq!(format_age_seconds(31_536_000), "1y");
+        assert_eq!(format_age_seconds(34_560_000), "1y 35d");
     }
 
     #[test]

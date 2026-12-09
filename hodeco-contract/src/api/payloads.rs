@@ -259,7 +259,8 @@ pub struct MessagesListResult {
     /// Matching message count after all filters and timestamp bounds.
     pub total: u64,
     /// Lowest oldest-first row index covered by the page among all matching
-    /// rows, ignoring timestamp bounds.
+    /// rows, ignoring timestamp bounds. When `ids` is non-empty, the page is a
+    /// sparse ID lookup and the position is relative to the resolved ID rows.
     pub position: u64,
     /// Number of retained messages and unwritten live rows in the store.
     pub store_total: u64,
@@ -296,10 +297,10 @@ pub struct MessagesFindResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<Message>,
     /// Oldest-first row index of the hit among all messages matching the
-    /// non-time filters and the search payload.
+    /// non-time, non-ID filters and the search payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<u64>,
-    /// Total rows matching the non-time filters and the search payload.
+    /// Total rows matching the non-time, non-ID filters and the search payload.
     pub total: u64,
 }
 

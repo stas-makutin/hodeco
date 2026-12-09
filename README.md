@@ -21,9 +21,11 @@ database, no cloud account.
 > provides both.
 
 **On this page:** [What hodeco does](#what-hodeco-does) ·
-[Quick start](#quick-start) · [Connect a controller](#connect-a-controller) ·
+[Supported controllers](#supported-controllers) · [Quick start](#quick-start) ·
+[Connect a controller](#connect-a-controller) ·
 [How it fits together](#how-it-fits-together) · [Use the API](#use-the-api) ·
 [Send and inspect messages](#send-and-inspect-messages) ·
+[Collect device state in the background](#collect-device-state-in-the-background) ·
 [Configuration](#configuration) · [Running as a service](#running-as-a-service) ·
 [Build and test](#build-and-test) · [Releases](#releases) ·
 [Documentation](#documentation) · [License](#license)
@@ -124,9 +126,10 @@ Then:
 3. Add your controller in the UI, or put it in `services.yaml` and restart.
 
 The Windows archive works with the platform defaults. The Linux archive includes
-a portable `config.yaml` so the working directory, logs, and `site/` assets stay
-next to the binary. The `.deb`/`.rpm` packages install a systemd service and are
-covered in [Running as a service](#running-as-a-service).
+a portable `config.yaml` so the working directory, logs, message/task/state
+history, and `site/` assets stay next to the binary. The `.deb`/`.rpm` packages
+install a systemd service and are covered in
+[Running as a service](#running-as-a-service).
 
 ### Build from source
 
@@ -367,7 +370,7 @@ Applications with a short response deadline read `states.latest` once and parse
 the raw payload locally. Successful outgoing commands matched by a probe's
 `updates` rules can also update the cache as `optimistic` values.
 
-State collectors are Z-Wave-only in 0.5.3. Secure Z-Wave devices such as locks
+State collectors are Z-Wave-only today. Secure Z-Wave devices such as locks
 and garage openers are not supported yet. See [States](wiki/States.md) for the
 full definition format, API, and limitations.
 
@@ -426,9 +429,9 @@ The `.deb` and `.rpm` packages install the systemd unit and manage the account
 and permissions:
 
 ```sh
-sudo apt install ./hodeco_0.5.3_amd64.deb
+sudo apt install ./hodeco_<version>_amd64.deb
 # or
-sudo dnf install ./hodeco-0.5.3-1.x86_64.rpm
+sudo dnf install ./hodeco-<version>-1.x86_64.rpm
 ```
 
 Installation creates the `hodeco` system user and group, adds the account to

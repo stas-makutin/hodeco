@@ -81,7 +81,8 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     }
     let mut activate = None;
     if let Some(nav) = nav {
-        let next = nav.apply(selected, services.len());
+        let page = widgets::visible_page_rows(ui, 32.0, 28.0);
+        let next = nav.apply(selected, services.len(), page);
         selected = Some(next);
         if nav == widgets::ListNav::Activate
             && let Some(service) = services.get(next)

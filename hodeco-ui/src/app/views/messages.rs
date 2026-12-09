@@ -22,6 +22,7 @@ use hodeco_contract::domain::{Message, MessageDirection, MessageState, ServiceIn
 pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     let theme = app.theme;
     let palette = app.palette();
+    app.messages.resolve_cursor_selection();
     let live = app.gateway.phase().is_live();
     let filter_count = app.messages.filters.count();
     let store_total = app.messages.store_total;
@@ -356,7 +357,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 selected_row,
                 app.messages.visible_start.min(last_index as u64) as usize,
                 last_index,
-                10,
+                app.messages.visible_rows.max(1),
             );
             if let Some(message) = app.messages.message_at_global(target).cloned() {
                 if nav == widgets::ListNav::Activate {
@@ -364,12 +365,20 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 } else {
                     app.messages.selected = Some(message.id);
                     app.messages.selected_message = Some(message);
+                    app.messages.cursor_row = Some(target as u64);
                     app.messages.scroll_to_selected = true;
                     app.messages.invalidate_search();
                     selected_row = Some(target);
                 }
             } else {
+                // The cursor is absolute and independent of the loaded window:
+                // scroll there now and let the selection resolve when the
+                // requested rows arrive.
+                app.messages.cursor_row = Some(target as u64);
+                app.messages.scroll_to_selected = true;
+                app.messages.invalidate_search();
                 app.request_message_window(target as u64);
+                selected_row = Some(target);
             }
         }
 
@@ -450,8 +459,12 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                                 first_visible_index = Some(index);
                             }
                             last_visible_index = Some(index);
+                            let is_cursor = app.messages.cursor_row == Some(index as u64);
                             let Some(message) = app.messages.message_at_global(index).cloned()
                             else {
+                                if is_cursor {
+                                    row.set_selected(true);
+                                }
                                 let columns = if compact { 5 } else { 6 };
                                 for column in 0..columns {
                                     row.col(|ui| {
@@ -468,7 +481,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                             };
                             let is_current = selected_row == Some(index);
                             let is_selected = app.messages.selected == Some(message.id);
-                            row.set_selected(is_selected);
+                            row.set_selected(is_selected || is_cursor);
                             row.col(|ui| {
                                 ui.label(
                                     RichText::new(model::format_datetime(message.time)).monospace(),
@@ -517,6 +530,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                             if response.double_clicked() || widgets::row_double_clicked(&response) {
                                 app.messages.selected = Some(message.id);
                                 app.messages.selected_message = Some(message.clone());
+                                app.messages.cursor_row = Some(index as u64);
                                 app.messages.invalidate_search();
                                 reset_view_for_message(app, &services);
                                 app.open_message(message.id);
@@ -526,6 +540,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                                 } else {
                                     app.messages.selected = Some(message.id);
                                     app.messages.selected_message = Some(message.clone());
+                                    app.messages.cursor_row = Some(index as u64);
                                 }
                                 app.messages.invalidate_search();
                             }
@@ -545,6 +560,11 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             });
 
         app.messages.visible_start = first_visible_index.unwrap_or(0) as u64;
+        app.messages.visible_rows = first_visible_index
+            .zip(last_visible_index)
+            .map_or(0, |(first, last)| {
+                last.saturating_sub(first).saturating_add(1)
+            });
         app.messages.at_bottom =
             total == 0 || last_visible_index.is_some_and(|last| last.saturating_add(1) >= total);
         if let (Some(first), Some(last)) = (first_visible_index, last_visible_index) {
@@ -1492,13 +1512,13 @@ fn frame_condition_editor(
             let class_items: Vec<(u8, String)> = definitions
                 .command_classes
                 .iter()
-                .map(|class| (class.id, command_class_label(class)))
+                .map(|class| (class.id, model::command_class_label(class)))
                 .collect();
             let selected_class = spec
                 .command_class
                 .and_then(|id| definitions.command_class(id));
             let selected_text = match selected_class {
-                Some(class) => command_class_label(class),
+                Some(class) => model::command_class_label(class),
                 None => "Select a command class".to_string(),
             };
             let mut class_choice = spec.command_class;
@@ -2519,19 +2539,7 @@ pub(crate) fn zwave_known_nodes(app: &App, selected: &[ServiceRef]) -> Vec<(u8, 
         .iter()
         .flat_map(|reference| model::entity_service_keys(&app.services, reference))
         .collect();
-    let mut nodes: Vec<(u8, String)> = entities::current()
-        .service_devices(&keys)
-        .into_iter()
-        .filter_map(|(service_device, device)| {
-            service_device
-                .service_id
-                .as_node_id()
-                .map(|node| (node, format!("{node:>3}  {}", device.display())))
-        })
-        .collect();
-    nodes.sort_by_key(|(node, _)| *node);
-    nodes.dedup_by_key(|(node, _)| *node);
-    nodes
+    model::known_zwave_nodes(&keys)
 }
 
 fn known_node_picker(
@@ -2593,30 +2601,7 @@ fn service_is_zigbee(app: &App, reference: &ServiceRef) -> bool {
 }
 
 pub(crate) fn zigbee_known_devices(keys: &[String]) -> Vec<(u16, Option<u8>, String)> {
-    let catalog = entities::current();
-    let mut devices: Vec<(u16, Option<u8>, String)> = catalog
-        .service_devices(keys)
-        .into_iter()
-        .filter_map(|(service_device, device)| {
-            let nwk = service_device.network_address()?;
-            Some((
-                nwk,
-                service_device.endpoint,
-                format!("0x{nwk:04x}  {}", device.display()),
-            ))
-        })
-        .collect();
-    devices.sort_by_key(|(nwk, endpoint, _)| (*nwk, *endpoint));
-    devices.dedup_by_key(|(nwk, endpoint, _)| (*nwk, *endpoint));
-    devices
-}
-
-fn command_class_label(class: &definitions::CommandClassDef) -> String {
-    if class.commands.is_empty() {
-        format!("{} (0x{:02x}) · raw only", class.name, class.id)
-    } else {
-        format!("{} (0x{:02x})", class.name, class.id)
-    }
+    model::known_zigbee_devices(keys, None)
 }
 
 fn default_command_field_match(field: &definitions::FieldDef) -> filter::CommandFieldMatch {
@@ -3180,12 +3165,12 @@ fn summary_row(ui: &mut Ui, palette: &crate::theme::Palette, label: &str, value:
 }
 
 fn payload_preview(payload: &[u8], limit: usize) -> String {
+    let preview = model::hex_preview(payload, limit);
     if payload.len() <= limit {
-        hex::spaced_hex(payload)
+        preview
     } else {
         format!(
-            "{} … ({} bytes; use Hex for the full payload)",
-            hex::spaced_hex(&payload[..limit]),
+            "{preview} ({} bytes; use Hex for the full payload)",
             payload.len()
         )
     }
@@ -3492,6 +3477,8 @@ mod tests {
         assert_eq!(from(widgets::ListNav::Up, Some(0), 0, 9, 10), 0);
         assert_eq!(from(widgets::ListNav::PageDown, Some(1), 0, 30, 10), 11);
         assert_eq!(from(widgets::ListNav::PageUp, Some(21), 0, 30, 10), 11);
+        assert_eq!(from(widgets::ListNav::PageDown, None, 50, 99, 20), 70);
+        assert_eq!(from(widgets::ListNav::PageDown, Some(1), 0, 30, 20), 21);
         assert_eq!(from(widgets::ListNav::Home, Some(7), 0, 9, 10), 0);
         assert_eq!(from(widgets::ListNav::End, Some(7), 0, 9, 10), 9);
         assert_eq!(

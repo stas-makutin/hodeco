@@ -1296,7 +1296,7 @@ impl BuilderDialog {
         match self.command_class {
             Some(class_id) => definitions::current()
                 .command_class(class_id)
-                .map(command_class_display)
+                .map(model::command_class_label)
                 .unwrap_or_else(|| format!("0x{class_id:02x}")),
             None => "Raw command class bytes".to_string(),
         }
@@ -1524,28 +1524,7 @@ impl BuilderDialog {
             }
             _ => None,
         };
-        let mut devices: Vec<(u16, Option<u8>, String)> = entities::current()
-            .service_devices(&keys)
-            .into_iter()
-            .filter_map(|(service_device, device)| {
-                if let Some(profile) = profile
-                    && service_device
-                        .profile
-                        .is_some_and(|device_profile| device_profile != profile)
-                {
-                    return None;
-                }
-                let nwk = service_device.network_address()?;
-                Some((
-                    nwk,
-                    service_device.endpoint,
-                    format!("0x{nwk:04x}  {}", device.display()),
-                ))
-            })
-            .collect();
-        devices.sort_by_key(|(nwk, endpoint, _)| (*nwk, *endpoint));
-        devices.dedup_by_key(|(nwk, endpoint, _)| (*nwk, *endpoint));
-        devices
+        model::known_zigbee_devices(&keys, profile)
     }
 
     fn zigbee_direct_destination(&self) -> bool {
@@ -1600,19 +1579,7 @@ impl BuilderDialog {
             .as_ref()
             .map(|reference| model::entity_service_keys(services, reference))
             .unwrap_or_default();
-        let mut nodes: Vec<(u8, String)> = entities::current()
-            .service_devices(&keys)
-            .into_iter()
-            .filter_map(|(service_device, device)| {
-                service_device
-                    .service_id
-                    .as_node_id()
-                    .map(|node| (node, format!("{node:>3}  {}", device.display())))
-            })
-            .collect();
-        nodes.sort_by_key(|(node, _)| *node);
-        nodes.dedup_by_key(|(node, _)| *node);
-        nodes
+        model::known_zwave_nodes(&keys)
     }
 }
 
@@ -1671,41 +1638,12 @@ fn operation_items_for(protocol: &str) -> Vec<(BuilderOperation, String)> {
         .collect()
 }
 
-fn command_class_display(class: &definitions::CommandClassDef) -> String {
-    if class.commands.is_empty() {
-        format!("{} (0x{:02x}) · raw only", class.name, class.id)
-    } else {
-        format!("{} (0x{:02x})", class.name, class.id)
-    }
-}
-
 fn command_class_items() -> Vec<(Option<u8>, String)> {
-    let definitions = definitions::current();
-    let mut items: Vec<(Option<u8>, String)> = definitions
-        .command_classes
-        .iter()
-        .map(|class| (Some(class.id), command_class_display(class)))
-        .collect();
-    items.push((None, "Raw command class bytes".to_string()));
-    items
+    model::command_class_items(true)
 }
 
 fn command_items_for(class_id: u8) -> Vec<(u8, String)> {
-    definitions::current()
-        .command_class(class_id)
-        .map(|class| {
-            class
-                .commands
-                .iter()
-                .map(|command| {
-                    (
-                        command.id,
-                        format!("{} (0x{class_id:02x}/0x{:02x})", command.name, command.id),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    model::command_items_for(class_id)
 }
 
 fn default_operation_for(protocol: &str) -> BuilderOperation {

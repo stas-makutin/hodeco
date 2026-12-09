@@ -73,7 +73,7 @@ At runtime hodeco also writes:
 | Path | What it is |
 | --- | --- |
 | `log/hodeco.log` | The operational log: startup, configuration, HTTP, serial, and errors. Platform defaults can place `log/` elsewhere; see [Configuration](Configuration). |
-| `messages/` | Segmented message history (`.hseg` files). |
+| `messages/` | Segmented message history (`.hseg` files with `.hidx` row checkpoints). |
 | `tasks/` | Per-task run history partitions, only for tasks that enable it. |
 | `states/` | Per-state collector record partitions. |
 | `site/` | The compiled web UI served by the gateway. |

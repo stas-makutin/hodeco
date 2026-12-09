@@ -8,8 +8,10 @@ pub mod zigbee;
 pub mod zwave;
 
 use crate::logging::warn;
-use crate::messages::MessageRecorder;
-use hodeco_contract::domain::{MessageState, ParamError, ServiceKey, ServiceStatus};
+use crate::messages::MessageStore;
+use hodeco_contract::domain::{
+    Message, MessageState, ParamError, ServiceKey, ServiceState, ServiceStatus,
+};
 use std::io;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
@@ -31,10 +33,56 @@ pub(crate) struct Outgoing {
     pub(crate) created: Instant,
 }
 
+/// Records and enqueues one outgoing frame. Both protocol services share the
+/// same admission order: record a pending message first so it shows up in the
+/// live store, then reject it in history if the service or queue cannot take it.
+pub(crate) async fn send_outgoing(
+    recorder: &MessageStore,
+    sender: &mpsc::Sender<Outgoing>,
+    status: &watch::Receiver<ServiceStatus>,
+    key: &ServiceKey,
+    payload: Vec<u8>,
+    ttl: Option<Duration>,
+) -> Result<Message, ServiceError> {
+    let message = recorder
+        .record(key, &payload, MessageState::OutgoingPending)
+        .await;
+
+    if status.borrow().state != ServiceState::Running {
+        recorder
+            .record_state(message.id, MessageState::OutgoingRejected)
+            .await;
+        return Err(ServiceError::NotReady);
+    }
+
+    match sender.try_send(Outgoing {
+        id: message.id,
+        payload,
+        ttl,
+        created: Instant::now(),
+    }) {
+        Ok(()) => Ok(message),
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            recorder
+                .record_state(message.id, MessageState::OutgoingRejected)
+                .await;
+            Err(ServiceError::SendFailed)
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => {
+            recorder
+                .record_state(message.id, MessageState::OutgoingRejected)
+                .await;
+            Err(ServiceError::NotReady)
+        }
+    }
+}
+
 /// Rejects every queued send after the service loop stops or reopens its port.
-pub(crate) fn purge(receiver: &mut mpsc::Receiver<Outgoing>, recorder: &dyn MessageRecorder) {
+pub(crate) async fn purge(receiver: &mut mpsc::Receiver<Outgoing>, recorder: &MessageStore) {
     while let Ok(outgoing) = receiver.try_recv() {
-        recorder.update_state(outgoing.id, MessageState::OutgoingRejected);
+        recorder
+            .record_state(outgoing.id, MessageState::OutgoingRejected)
+            .await;
     }
 }
 

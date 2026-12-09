@@ -109,6 +109,11 @@ gap. The gap is not configurable. The collector then waits for any expected
 response up to `responseTimeout`. A target with N polling nodes refreshes each
 node roughly every N × interval.
 
+Z-Wave polls use `ACK | AUTO_ROUTE | EXPLORE` (`0x25`) transmit options and
+callback ID `0`. Automatic routing and explorer fallback are required for nodes
+outside direct range. The collector matches incoming `ApplicationCommandHandler`
+reports and does not consume `SendData` callbacks.
+
 `stateEngine` in `config.yaml` controls the service floor and response wait:
 
 ```yaml
@@ -126,7 +131,8 @@ for an expected response.
 The **States** tab has three sub-tabs:
 
 - **Collectors** — a table with keyboard selection, collector status, and
-  Edit/Latest/Log/Poll/Delete actions. The full-page editor uses typed command
+  Edit/Latest/Log/Poll/Delete actions that stay visible in the default layout.
+  The full-page editor uses typed command
   class/command pickers, known-node dropdowns, duration and size controls, and
   grouped target/probe cards. **Copy probes…** appends every probe from another
   saved collector target, generating unique names and IDs; existing probes are
@@ -135,10 +141,15 @@ The **States** tab has three sub-tabs:
   tick individual fields from the Z-Wave JSON layout.
   No ticks means any value; selected packed fields and combined fields such as
   Meter scale are matched at bit level. Commands without a field layout fall
-  back to an exact byte prefix.
-- **Latest** — one row per runtime point. A searchable state filter narrows the
-  table. Selecting a row opens a resizable context pane with the same Summary,
-  Hex, Parsed, and JSON views as Messages.
+  back to an exact byte prefix. Saving an existing collector keeps the editor
+  open; creating a new collector returns to the list.
+- **Latest** — one row per runtime probe (a target address plus a probe
+  definition). A searchable state filter narrows the
+  table. The Age column uses compact units such as `13h 3m` or `1d 7h`. The
+  Action column is visible in the default layout, and the table scrolls
+  horizontally when the window is too narrow for all columns. Selecting a row
+  opens a resizable context pane with the same Summary, Hex, Parsed, and JSON
+  views as Messages.
 - **Log** — a keyboard-selectable table of saved records with searchable
   state/source filters, offset-window loading around the visible row in both
   directions, the same context pane, and a confirmed **Purge log** action for the
@@ -161,8 +172,9 @@ states.purgeLog
 `states.latest` is the fast read path. It returns `now` and a `points` array with
 one entry per runtime point, and never reads the log files. It accepts the same
 `stateIds`, `targetIds`, `probeIds`, `devices`, and `sources` filters. Each entry
-has the latest raw `record`, `ageSeconds`, `intervalSeconds`, `nextPoll`, and
-`lastError`; the record carries its own `source`. `intervalSeconds` is the
+has the latest raw `record` (`null` before the first observation),
+`ageSeconds`, `intervalSeconds`, `nextPoll`, and `lastError`; the record carries
+its own `source`. `intervalSeconds` is the
 effective per-node interval for polling points (target interval × polling node
 count), and `nextPoll` is an estimate from the node's queue position.
 
@@ -192,7 +204,7 @@ Topic: `states`.
 
 ## Limitations
 
-- Z-Wave only in 0.5.3. ZigBee state targets are rejected.
+- Z-Wave only for now. ZigBee state targets are rejected.
 - No Z-Wave S0/S2 security, secure inclusion, or decryption.
 - No CRC16 or Security/S2 encapsulation matching.
 - No Z-Wave Long Range.

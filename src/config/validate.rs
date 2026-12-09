@@ -16,37 +16,6 @@ const MIN_STATE_HISTORY_SIZE: Size = Size::from_bytes(1024);
 const MIN_RUN_FEED_SIZE: Size = Size::from_bytes(1024 * 1024);
 const MIN_PAYLOAD_SIZE: Size = Size::from_bytes(1);
 
-/// Top-level configuration sections that only apply after a restart.
-///
-/// Services, tasks, schedules, and commands have their own live APIs. Comparing
-/// them against the startup snapshot would produce a false restart warning
-/// after any live change.
-pub fn restart_required(previous: &Config, next: &Config) -> Vec<&'static str> {
-    let mut fields = Vec::new();
-    if previous.working_dir != next.working_dir {
-        fields.push("workingDir");
-    }
-    if previous.log != next.log {
-        fields.push("log");
-    }
-    if previous.http_server != next.http_server {
-        fields.push("httpServer");
-    }
-    if previous.history != next.history {
-        fields.push("history");
-    }
-    if previous.files != next.files {
-        fields.push("files");
-    }
-    if previous.task_engine != next.task_engine {
-        fields.push("taskEngine");
-    }
-    if previous.state_engine != next.state_engine {
-        fields.push("stateEngine");
-    }
-    fields
-}
-
 pub fn validate(config: &Config) -> Result<(), ConfigError> {
     let mut errors = Vec::new();
 

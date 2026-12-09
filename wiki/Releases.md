@@ -99,8 +99,8 @@ The backend's default static directory is `./site` (resolved under
 `workingDir`) on Windows and `/usr/share/hodeco/site` on Linux. The Windows
 archive therefore works with the default working directory (the executable
 directory). Linux archives include a `config.yaml` that sets the working
-directory, logs, message history, and static directory relative to the extracted
-folder. Run from that folder with `--config config.yaml`.
+directory, logs, message/task/state history, and static directory relative to
+the extracted folder. Run from that folder with `--config config.yaml`.
 
 ## Packages
 
@@ -176,15 +176,22 @@ Then start the new binary with the same `--config` path. If the config uses
 relative paths, keep the same directory layout, or switch to absolute paths
 before moving.
 
-**From 0.5.x:** remove `stateEngine.requestGap` from `config.yaml`; unknown
-fields are rejected. Clients that read the `next` cursor from `messages.list`,
-`states.log`, or `tasks.history` must switch to `offset` windows and the returned
-`total`/`position`. The protocol version is now `1.1`.
+**From 0.5.0, 0.5.1, or 0.5.2:** remove `stateEngine.requestGap` from
+`config.yaml`; unknown fields are rejected. Clients that read the `next` cursor
+from `messages.list`, `states.log`, or `tasks.history` must switch to `offset`
+windows and the returned `total`/`position`. The protocol version stays `1.0`.
+
+**From 0.5.3:** history segments move to format version 3 with no migration.
+With the default `history.onCorrupt: ignore`, old segments are skipped and new
+history starts empty; delete the old message, task, and state history directories
+to reclaim the space. Use `history.onCorrupt: fail` if you would rather stop on
+old files and remove them intentionally. Task and state history no longer create
+`.hidx` sidecars; message history rebuilds missing ones automatically.
 
 **From 0.3.x or older:** replace `messageLog` and `taskLog` with the `history`
 section. Old `messages.log` and `*.tlog` files are not migrated or read; keep
 them only for reference. See [Persistence](Persistence). Protocol compatibility
-is tracked separately through `server.info.protocolVersion`, currently `1.1`.
+is tracked separately through `server.info.protocolVersion`, currently `1.0`.
 
 ## Portable archive notes
 
@@ -227,9 +234,15 @@ Get-FileHash .\hodeco-<version>-windows-x86_64.zip -Algorithm SHA256
 
 Release tags are `v<version>` and must match both workspace versions
 (`Cargo.toml` and `hodeco-ui/Cargo.toml`). Pre-release tags such as
-`v0.5.3-rc.1` are marked as pre-releases on GitHub. The GitHub release notes are
+`v0.6.0-rc.1` are marked as pre-releases on GitHub. The GitHub release notes are
 the `CHANGELOG.md` section for the tag version. Protocol compatibility is
-tracked separately through `server.info.protocolVersion`, currently `1.1`.
+tracked separately through `server.info.protocolVersion`, currently `1.0`.
+
+## Release history
+
+The full dated history, including breaking changes and protocol notes, lives in
+[`CHANGELOG.md`](../blob/HEAD/CHANGELOG.md). Each tagged release uses the matching
+changelog section as its GitHub release notes.
 
 ## Related pages
 

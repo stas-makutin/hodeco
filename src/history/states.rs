@@ -52,6 +52,7 @@ pub struct StateHistory {
     meta: RwLock<BTreeMap<String, StateMeta>>,
     limits: RwLock<BTreeMap<String, StateHistoryConfig>>,
     trim: Mutex<Vec<StateTrim>>,
+    purging: RwLock<BTreeSet<String>>,
     closed: RwLock<bool>,
 }
 
@@ -97,6 +98,7 @@ impl StateHistory {
             meta: RwLock::new(BTreeMap::new()),
             limits: RwLock::new(states.clone()),
             trim: Mutex::new(Vec::new()),
+            purging: RwLock::new(BTreeSet::new()),
             closed: RwLock::new(false),
         };
         if let Err(error) = std::fs::create_dir_all(&root) {
@@ -145,14 +147,23 @@ impl StateHistory {
         if *closed {
             return Ok(());
         }
-        let limits_guard = self.limits.read();
-        let Some(limits) = limits_guard.get(&record.state_id).cloned() else {
+        if self.purging.read().contains(&record.state_id) {
+            return Ok(());
+        }
+        // Do not hold the limits read guard across the append or retention
+        // rewrite. `set_limits` runs from an API request and must not wait for
+        // disk work in progress.
+        let Some(limits) = self.limits.read().get(&record.state_id).cloned() else {
             return Ok(());
         };
         if limits.max_rows == 0 {
             return Ok(());
         }
-        let partition = self.partition(&record.state_id, &limits)?;
+        let partition = match self.partition(&record.state_id, &limits) {
+            Ok(partition) => partition,
+            Err(HistoryError::Closed) => return Ok(()),
+            Err(error) => return Err(error),
+        };
         let body = encode_record(record)?;
         let time = record.time.timestamp_nanos_opt().ok_or_else(|| {
             HistoryError::Corrupt("state record time is out of range".to_string())
@@ -160,7 +171,7 @@ impl StateHistory {
         partition.append(&body, time)?;
         if self.over_limit(&partition, &limits) {
             let target_rows = (u64::from(limits.max_rows) * 9 / 10).max(1);
-            let target_bytes = (limits.max_size.as_bytes() * 9 / 10).max(1);
+            let target_bytes = (limits.max_size.as_bytes().saturating_mul(9) / 10).max(1);
             if partition.prune_exact(Some(target_bytes), Some(target_rows))? {
                 let before = partition
                     .oldest_retained_time()
@@ -174,6 +185,12 @@ impl StateHistory {
             }
         }
         let (rows, bytes) = partition.stats();
+        let partitions = self.partitions.read();
+        if !partitions.contains_key(&record.state_id)
+            || self.purging.read().contains(&record.state_id)
+        {
+            return Ok(());
+        }
         self.meta
             .write()
             .insert(record.state_id.clone(), StateMeta { rows, bytes });
@@ -231,7 +248,13 @@ impl StateHistory {
             }
             by_state
         });
-        for (state_id, partition) in self.partitions.read().clone() {
+        let partitions: Vec<(String, Arc<Partition>)> = self
+            .partitions
+            .read()
+            .iter()
+            .map(|(state_id, partition)| (state_id.clone(), partition.clone()))
+            .collect();
+        for (state_id, partition) in partitions {
             let mut remaining = match &expected_by_state {
                 Some(by_state) => {
                     let Some(keys) = by_state.get(&state_id) else {
@@ -348,17 +371,27 @@ impl StateHistory {
 
     /// Deletes a state's partition while keeping its configured limits.
     pub fn purge(&self, state_id: &str) -> Result<(), HistoryError> {
-        // Serialize with `append`, so a record already in flight cannot
-        // recreate the directory while it is being removed.
-        let _limits_guard = self.limits.write();
-        self.partitions.write().remove(state_id);
+        let partition = {
+            let mut partitions = self.partitions.write();
+            self.purging.write().insert(state_id.to_string());
+            let partition = partitions.remove(state_id);
+            drop(partitions);
+            partition
+        };
         self.meta.write().remove(state_id);
-        let path = self.root.join(state_id);
-        match std::fs::remove_dir_all(&path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(HistoryError::Io(error)),
-        }
+        let result = match partition {
+            Some(partition) => partition.delete(),
+            None => {
+                let path = self.root.join(state_id);
+                match std::fs::remove_dir_all(&path) {
+                    Ok(()) => Ok(()),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(error) => Err(HistoryError::Io(error)),
+                }
+            }
+        };
+        self.purging.write().remove(state_id);
+        result
     }
 
     pub fn flush(&self) -> Result<(), HistoryError> {
@@ -386,6 +419,9 @@ impl StateHistory {
         let mut partitions = self.partitions.write();
         if let Some(partition) = partitions.get(state_id) {
             return Ok(partition.clone());
+        }
+        if self.purging.read().contains(state_id) {
+            return Err(HistoryError::Closed);
         }
         let partition = self.open_partition(state_id, limits)?;
         partitions.insert(state_id.to_string(), partition.clone());

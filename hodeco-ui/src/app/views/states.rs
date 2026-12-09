@@ -21,6 +21,13 @@ use std::time::Duration;
 
 const MAX_FIELD_WIDTH: f32 = 760.0;
 const NAV_WIDTH: f32 = 240.0;
+/// Enough width for every Latest column, including the final Action column.
+const STATE_LATEST_MIN_WIDTH: f32 = 930.0;
+/// Keeps the collector Actions column visible at the default window width.
+const STATE_COLLECTORS_MIN_WIDTH: f32 = 1190.0;
+/// The State log keeps a wide, resizable Summary column and scrolls on narrow
+/// windows instead of hiding the last column.
+const STATE_LOG_MIN_WIDTH: f32 = 1160.0;
 
 fn field_width(ui: &Ui) -> f32 {
     ui.available_width().clamp(240.0, MAX_FIELD_WIDTH)
@@ -55,6 +62,10 @@ pub struct StatesUi {
     pub log_scroll_to_top: bool,
     /// Body height of the log table in the last frame.
     pub log_list_height: f32,
+    /// First row rendered in the log table in the last frame.
+    pub log_visible_start: u64,
+    /// Rows visible in the log table in the last frame.
+    pub log_visible_rows: usize,
     pub confirm_purge_log: Option<String>,
     pub context: Option<StateRecord>,
     pub view: MessageView,
@@ -473,6 +484,44 @@ impl StateEditor {
         original != &self.draft
     }
 
+    /// Applies the server-normalized definition after a successful update and
+    /// keeps the editor open, matching the task editor.
+    pub fn apply_saved(&mut self, saved: StateDefinition) {
+        self.draft = saved;
+        self.original = Some(self.draft.clone());
+        self.is_new = false;
+        self.id_auto = false;
+        self.saving = false;
+        self.error = None;
+        self.history_enabled = self.draft.history.max_rows > 0;
+        self.history_size = self.draft.history.max_size.to_string();
+        self.target_intervals = self
+            .draft
+            .targets
+            .iter()
+            .map(|target| {
+                target
+                    .interval
+                    .map(|value| value.to_string())
+                    .unwrap_or_default()
+            })
+            .collect();
+        self.target_addresses = self
+            .draft
+            .targets
+            .iter()
+            .map(|target| target.addresses.join(", "))
+            .collect();
+        self.target_id_auto.resize(self.draft.targets.len(), false);
+        self.probe_id_auto
+            .resize_with(self.draft.targets.len(), Vec::new);
+        self.target_expanded.resize(self.draft.targets.len(), true);
+        for (index, target) in self.draft.targets.iter().enumerate() {
+            self.probe_id_auto[index].resize(target.probes.len(), false);
+        }
+        self.reconcile_nav();
+    }
+
     fn sync_text_fields(&mut self) {
         while self.target_intervals.len() < self.draft.targets.len() {
             let index = self.target_intervals.len();
@@ -683,11 +732,11 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
     let ready = app.gateway.phase() == crate::client::Phase::Ready;
     let total = app.states.states.len();
     let errors: u32 = app.states.states.iter().map(|info| info.error_count).sum();
-    let points: u32 = app.states.states.iter().map(|info| info.point_count).sum();
+    let probes: u32 = app.states.states.iter().map(|info| info.point_count).sum();
     let subtitle = if total == 0 {
         "No collectors".to_string()
     } else {
-        format!("{total} collectors · {points} points · {errors} errors")
+        format!("{total} collectors · {probes} probes · {errors} errors")
     };
     widgets::page_header(ui, theme, "State collectors", Some(&subtitle), |ui| {
         if ui.button("Add state").clicked() {
@@ -716,12 +765,15 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
 
     let rows = &app.states.states;
     let len = rows.len();
+    let page = widgets::visible_page_rows(ui, 44.0, 28.0);
     let (mut selected, nav) = list_selection(
         ui,
         theme,
         "state-collectors-list",
         app.states.collectors_selected,
         len,
+        0,
+        page,
         app.dialog.is_none(),
     );
     let mut clicked_selection = None;
@@ -750,22 +802,22 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
             .id_salt("state-collectors-horizontal")
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                ui.set_min_width(1180.0);
+                ui.set_min_width(STATE_COLLECTORS_MIN_WIDTH);
                 let mut table = TableBuilder::new(ui)
                     .id_salt("state-collectors-table")
                     .striped(true)
                     .resizable(true)
                     .sense(egui::Sense::hover())
                     .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                    .column(Column::initial(190.0).at_least(150.0))
+                    .column(Column::initial(170.0).at_least(140.0).clip(true))
+                    .column(Column::initial(70.0).at_least(60.0))
                     .column(Column::initial(80.0).at_least(70.0))
-                    .column(Column::initial(90.0).at_least(80.0))
-                    .column(Column::initial(90.0).at_least(80.0))
-                    .column(Column::initial(90.0).at_least(80.0))
-                    .column(Column::initial(170.0).at_least(140.0))
-                    .column(Column::initial(170.0).at_least(140.0))
-                    .column(Column::initial(90.0).at_least(80.0))
-                    .column(Column::remainder().at_least(300.0));
+                    .column(Column::initial(80.0).at_least(70.0))
+                    .column(Column::initial(80.0).at_least(70.0))
+                    .column(Column::initial(150.0).at_least(120.0))
+                    .column(Column::initial(150.0).at_least(120.0))
+                    .column(Column::initial(80.0).at_least(70.0))
+                    .column(Column::remainder().at_least(260.0));
                 if nav.is_some()
                     && let Some(index) = selected
                 {
@@ -777,7 +829,7 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
                             "Name / ID",
                             "Enabled",
                             "Targets",
-                            "Points",
+                            "Probes",
                             "Errors",
                             "Last observed",
                             "Next poll",
@@ -786,9 +838,9 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
                         ] {
                             header.col(|ui| {
                                 let response = ui.label(RichText::new(title).strong());
-                                if title == "Points" {
+                                if title == "Probes" {
                                     response.on_hover_text(
-                                        "Runtime points: each target address × probe is one point.",
+                                        "Runtime probes: each target address × probe definition is one probe.",
                                     );
                                 }
                             });
@@ -807,8 +859,15 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
                                     } else {
                                         RichText::new(&state.name).strong().color(palette.muted)
                                     };
-                                    ui.label(name);
-                                    ui.label(RichText::new(&state.id).small().color(palette.muted));
+                                    ui.add(egui::Label::new(name).truncate())
+                                        .on_hover_text(&state.name);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&state.id).small().color(palette.muted),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(&state.id);
                                 });
                             });
                             row.col(|ui| {
@@ -2705,29 +2764,11 @@ fn command_picker(ui: &mut Ui, id: &str, class: u8, command: &mut u8) {
 }
 
 fn command_class_items() -> Vec<(u8, String)> {
-    definitions::current()
-        .command_classes
-        .iter()
-        .map(|class| (class.id, format!("{} (0x{:02x})", class.name, class.id)))
-        .collect()
+    model::command_class_choices()
 }
 
 fn command_items_for(class: u8) -> Vec<(u8, String)> {
-    definitions::current()
-        .command_class(class)
-        .map(|class| {
-            class
-                .commands
-                .iter()
-                .map(|command| {
-                    (
-                        command.id,
-                        format!("{} (0x{:02x}/0x{:02x})", command.name, class.id, command.id),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    model::command_items_for(class)
 }
 
 pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
@@ -2743,7 +2784,7 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
     let subtitle = if total == 0 {
         "No values".to_string()
     } else {
-        format!("{total} points · {errors} errors")
+        format!("{total} probes · {errors} errors")
     };
     let poll_ids: Vec<String> = app
         .states
@@ -2798,12 +2839,15 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
     egui::CentralPanel::default().show(ui, |ui| {
         let rows = &app.states.latest;
         let len = rows.len();
+        let page = widgets::visible_page_rows(ui, 42.0, 28.0);
         let (mut selected, nav) = list_selection(
             ui,
             theme,
             "state-latest-list",
             app.states.latest_selected,
             len,
+            0,
+            page,
             app.dialog.is_none(),
         );
         widgets::allow_text_selection(ui);
@@ -2813,113 +2857,118 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
         let list_height = ui.available_height();
         let height_changed = (app.states.latest_list_height - list_height).abs() > 0.5;
         app.states.latest_list_height = list_height;
-        let mut table = TableBuilder::new(ui)
-            .id_salt("state-latest-table")
-            .striped(true)
-            .resizable(true)
-            .sense(egui::Sense::hover())
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::initial(130.0).at_least(100.0))
-            .column(Column::initial(120.0).at_least(90.0))
-            .column(Column::initial(130.0).at_least(100.0))
-            .column(Column::initial(150.0).at_least(100.0))
-            .column(Column::initial(100.0).at_least(80.0))
-            .column(Column::initial(90.0).at_least(70.0))
-            .column(Column::initial(170.0).at_least(140.0))
-            .column(Column::remainder().at_least(240.0))
-            .column(Column::initial(90.0).at_least(80.0));
-        if (nav.is_some() || height_changed)
-            && let Some(index) = selected
-        {
-            table = table.scroll_to_row(index, Some(egui::Align::Center));
-        }
-        table
-            .header(28.0, |mut header| {
-                for title in [
-                    "State",
-                    "Target",
-                    "Probe",
-                    "Device",
-                    "Source",
-                    "Age",
-                    "Next poll",
-                    "Value",
-                    "Action",
-                ] {
-                    header.col(|ui| {
-                        ui.label(RichText::new(title).strong());
-                    });
+        egui::ScrollArea::horizontal()
+            .id_salt("state-latest-horizontal")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.set_min_width(STATE_LATEST_MIN_WIDTH);
+                let mut table = TableBuilder::new(ui)
+                    .id_salt("state-latest-table")
+                    .striped(true)
+                    .resizable(true)
+                    .sense(egui::Sense::hover())
+                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                    .column(Column::initial(100.0).at_least(80.0).clip(true))
+                    .column(Column::initial(100.0).at_least(80.0).clip(true))
+                    .column(Column::initial(100.0).at_least(80.0).clip(true))
+                    .column(Column::initial(105.0).at_least(90.0))
+                    .column(Column::initial(85.0).at_least(70.0))
+                    .column(Column::initial(70.0).at_least(60.0))
+                    .column(Column::initial(125.0).at_least(110.0))
+                    .column(Column::remainder().at_least(115.0).clip(true))
+                    .column(Column::initial(65.0).at_least(60.0));
+                if (nav.is_some() || height_changed)
+                    && let Some(index) = selected
+                {
+                    table = table.scroll_to_row(index, Some(egui::Align::Center));
                 }
-            })
-            .body(|body| {
-                body.rows(42.0, len, |mut row| {
-                    let index = row.index();
-                    let point = &rows[index];
-                    row.set_selected(selected == Some(index));
-                    row.col(|ui| {
-                        ui.label(&point.state_id);
-                    });
-                    row.col(|ui| {
-                        ui.label(&point.target_id);
-                    });
-                    row.col(|ui| {
-                        ui.label(&point.probe_id);
-                    });
-                    row.col(|ui| {
-                        state_device_cell(
-                            ui,
-                            &palette,
-                            &app.services,
-                            &point.service,
-                            &point.device,
-                        );
-                    });
-                    row.col(|ui| {
-                        let source = point.record.as_ref().map(|record| record.source);
-                        ui.label(
-                            RichText::new(source_label(source))
-                                .color(source_color(source, &palette)),
-                        );
-                    });
-                    row.col(|ui| {
-                        if point.record.is_some() {
-                            ui.label(format!("{}s", point.age_seconds));
-                        } else {
-                            ui.label(RichText::new("—").color(palette.muted));
+                table
+                    .header(28.0, |mut header| {
+                        for title in [
+                            "State",
+                            "Target",
+                            "Probe",
+                            "Device",
+                            "Source",
+                            "Age",
+                            "Next poll",
+                            "Value",
+                            "Action",
+                        ] {
+                            header.col(|ui| {
+                                ui.label(RichText::new(title).strong());
+                            });
                         }
+                    })
+                    .body(|body| {
+                        body.rows(42.0, len, |mut row| {
+                            let index = row.index();
+                            let point = &rows[index];
+                            row.set_selected(selected == Some(index));
+                            row.col(|ui| {
+                                compact_label(ui, &point.state_id);
+                            });
+                            row.col(|ui| {
+                                compact_label(ui, &point.target_id);
+                            });
+                            row.col(|ui| {
+                                compact_label(ui, &point.probe_id);
+                            });
+                            row.col(|ui| {
+                                state_device_cell(
+                                    ui,
+                                    &palette,
+                                    &app.services,
+                                    &point.service,
+                                    &point.device,
+                                );
+                            });
+                            row.col(|ui| {
+                                let source = point.record.as_ref().map(|record| record.source);
+                                ui.label(
+                                    RichText::new(source_label(source))
+                                        .color(source_color(source, &palette)),
+                                );
+                            });
+                            row.col(|ui| {
+                                if point.record.is_some() {
+                                    ui.label(model::format_age_seconds(point.age_seconds));
+                                } else {
+                                    ui.label(RichText::new("—").color(palette.muted));
+                                }
+                            });
+                            row.col(|ui| {
+                                if let Some(next) = point.next_poll {
+                                    ui.label(RichText::new(model::format_datetime(next)).small());
+                                } else {
+                                    ui.label(RichText::new("—").color(palette.muted));
+                                }
+                            });
+                            row.col(|ui| {
+                                if let Some(record) = &point.record {
+                                    let message = record_message(record);
+                                    let summary = model::message_summary(&app.services, &message);
+                                    ui.add(egui::Label::new(summary.clone()).truncate())
+                                        .on_hover_text(summary);
+                                } else {
+                                    ui.label(RichText::new("No value").color(palette.muted));
+                                }
+                            });
+                            row.col(|ui| {
+                                if ui
+                                    .add(egui::Button::new("Poll").small())
+                                    .on_hover_text("Queue an immediate refresh")
+                                    .clicked()
+                                {
+                                    poll_state = Some(point.state_id.clone());
+                                }
+                            });
+                            let response = row.response();
+                            if response.clicked() || widgets::row_clicked(&response) {
+                                clicked_selection = Some(index);
+                            }
+                        });
                     });
-                    row.col(|ui| {
-                        if let Some(next) = point.next_poll {
-                            ui.label(RichText::new(model::format_datetime(next)).small());
-                        } else {
-                            ui.label(RichText::new("—").color(palette.muted));
-                        }
-                    });
-                    row.col(|ui| {
-                        if let Some(record) = &point.record {
-                            let message = record_message(record);
-                            ui.label(RichText::new(model::message_summary(
-                                &app.services,
-                                &message,
-                            )));
-                        } else {
-                            ui.label(RichText::new("No value").color(palette.muted));
-                        }
-                    });
-                    row.col(|ui| {
-                        if ui
-                            .add(egui::Button::new("Poll").small())
-                            .on_hover_text("Queue an immediate refresh")
-                            .clicked()
-                        {
-                            poll_state = Some(point.state_id.clone());
-                        }
-                    });
-                    let response = row.response();
-                    if response.clicked() || widgets::row_clicked(&response) {
-                        clicked_selection = Some(index);
-                    }
-                });
             });
 
         if let Some(index) = clicked_selection {
@@ -3060,12 +3109,19 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
     }
 
     egui::CentralPanel::default().show(ui, |ui| {
+        let page = if app.states.log_visible_rows > 0 {
+            app.states.log_visible_rows
+        } else {
+            widgets::visible_page_rows(ui, 42.0, 28.0)
+        };
         let (mut selected, nav) = list_selection(
             ui,
             theme,
             "state-log-list",
             app.states.log_selected,
             total,
+            app.states.log_visible_start as usize,
+            page,
             app.dialog.is_none(),
         );
         widgets::allow_text_selection(ui);
@@ -3081,97 +3137,107 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
         let list_height = ui.available_height();
         let height_changed = (app.states.log_list_height - list_height).abs() > 0.5;
         app.states.log_list_height = list_height;
-        let mut table = TableBuilder::new(ui)
-            .id_salt("state-log-table")
-            .striped(true)
-            .resizable(true)
-            .sense(egui::Sense::hover())
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::initial(160.0).at_least(130.0))
-            .column(Column::initial(120.0).at_least(90.0))
-            .column(Column::initial(120.0).at_least(90.0))
-            .column(Column::initial(120.0).at_least(90.0))
-            .column(Column::initial(150.0).at_least(100.0))
-            .column(Column::initial(100.0).at_least(80.0))
-            .column(Column::initial(70.0).at_least(60.0))
-            .column(Column::remainder().at_least(260.0));
-        if app.states.log_scroll_to_top {
-            table = table.scroll_to_row(0, Some(egui::Align::TOP));
-        } else if (nav.is_some() || height_changed)
-            && let Some(index) = selected
-        {
-            table = table.scroll_to_row(index, Some(egui::Align::Center));
-        }
-        app.states.log_scroll_to_top = false;
-        table
-            .header(28.0, |mut header| {
-                for title in [
-                    "Time", "State", "Target", "Probe", "Device", "Source", "Bytes", "Summary",
-                ] {
-                    header.col(|ui| {
-                        ui.label(RichText::new(title).strong());
-                    });
+        egui::ScrollArea::horizontal()
+            .id_salt("state-log-horizontal")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.set_min_width(STATE_LOG_MIN_WIDTH);
+                let mut table = TableBuilder::new(ui)
+                    .id_salt("state-log-table")
+                    .striped(true)
+                    .resizable(true)
+                    .sense(egui::Sense::hover())
+                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                    .column(Column::initial(160.0).at_least(130.0))
+                    .column(Column::initial(120.0).at_least(90.0))
+                    .column(Column::initial(120.0).at_least(90.0))
+                    .column(Column::initial(120.0).at_least(90.0))
+                    .column(Column::initial(150.0).at_least(100.0))
+                    .column(Column::initial(100.0).at_least(80.0))
+                    .column(Column::initial(70.0).at_least(60.0))
+                    .column(Column::remainder().at_least(260.0).clip(true));
+                if app.states.log_scroll_to_top {
+                    table = table.scroll_to_row(0, Some(egui::Align::TOP));
+                } else if (nav.is_some() || height_changed)
+                    && let Some(index) = selected
+                {
+                    table = table.scroll_to_row(index, Some(egui::Align::Center));
                 }
-            })
-            .body(|body| {
-                body.rows(42.0, total, |mut row| {
-                    let index = row.index();
-                    if first_visible.is_none() {
-                        first_visible = Some(index);
-                    }
-                    last_visible = Some(index);
-                    let Some(record) = state_log_at(&app.states, index) else {
-                        row.col(|ui| {
-                            ui.label(RichText::new("Loading…").small().color(palette.muted));
-                        });
-                        for _ in 1..8 {
-                            row.col(|_| {});
+                app.states.log_scroll_to_top = false;
+                table
+                    .header(28.0, |mut header| {
+                        for title in [
+                            "Time", "State", "Target", "Probe", "Device", "Source", "Bytes",
+                            "Summary",
+                        ] {
+                            header.col(|ui| {
+                                ui.label(RichText::new(title).strong());
+                            });
                         }
-                        return;
-                    };
-                    row.set_selected(selected == Some(index));
-                    row.col(|ui| {
-                        ui.label(RichText::new(model::format_datetime(record.time)).small());
+                    })
+                    .body(|body| {
+                        body.rows(42.0, total, |mut row| {
+                            let index = row.index();
+                            if first_visible.is_none() {
+                                first_visible = Some(index);
+                            }
+                            last_visible = Some(index);
+                            let Some(record) = state_log_at(&app.states, index) else {
+                                row.col(|ui| {
+                                    ui.label(
+                                        RichText::new("Loading…").small().color(palette.muted),
+                                    );
+                                });
+                                for _ in 1..8 {
+                                    row.col(|_| {});
+                                }
+                                return;
+                            };
+                            row.set_selected(selected == Some(index));
+                            row.col(|ui| {
+                                ui.label(
+                                    RichText::new(model::format_datetime(record.time)).small(),
+                                );
+                            });
+                            row.col(|ui| {
+                                ui.label(&record.state_id);
+                            });
+                            row.col(|ui| {
+                                ui.label(&record.target_id);
+                            });
+                            row.col(|ui| {
+                                ui.label(&record.probe_id);
+                            });
+                            row.col(|ui| {
+                                state_device_cell(
+                                    ui,
+                                    &palette,
+                                    &app.services,
+                                    &record.service,
+                                    &record.device,
+                                );
+                            });
+                            row.col(|ui| {
+                                ui.label(
+                                    RichText::new(source_label(Some(record.source)))
+                                        .color(source_color(Some(record.source), &palette)),
+                                );
+                            });
+                            row.col(|ui| {
+                                ui.label(record.payload.len().to_string());
+                            });
+                            row.col(|ui| {
+                                let message = record_message(record);
+                                let summary = model::message_summary(&app.services, &message);
+                                ui.add(egui::Label::new(summary.clone()).truncate())
+                                    .on_hover_text(summary);
+                            });
+                            let response = row.response();
+                            if response.clicked() || widgets::row_clicked(&response) {
+                                clicked_selection = Some(index);
+                            }
+                        });
                     });
-                    row.col(|ui| {
-                        ui.label(&record.state_id);
-                    });
-                    row.col(|ui| {
-                        ui.label(&record.target_id);
-                    });
-                    row.col(|ui| {
-                        ui.label(&record.probe_id);
-                    });
-                    row.col(|ui| {
-                        state_device_cell(
-                            ui,
-                            &palette,
-                            &app.services,
-                            &record.service,
-                            &record.device,
-                        );
-                    });
-                    row.col(|ui| {
-                        ui.label(
-                            RichText::new(source_label(Some(record.source)))
-                                .color(source_color(Some(record.source), &palette)),
-                        );
-                    });
-                    row.col(|ui| {
-                        ui.label(record.payload.len().to_string());
-                    });
-                    row.col(|ui| {
-                        let message = record_message(record);
-                        ui.label(RichText::new(model::message_summary(
-                            &app.services,
-                            &message,
-                        )));
-                    });
-                    let response = row.response();
-                    if response.clicked() || widgets::row_clicked(&response) {
-                        clicked_selection = Some(index);
-                    }
-                });
             });
 
         if let (Some(first), Some(last)) = (first_visible, last_visible) {
@@ -3184,6 +3250,12 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
                 app.request_states_log_window(target);
             }
         }
+
+        app.states.log_visible_start = first_visible.unwrap_or(0) as u64;
+        app.states.log_visible_rows = match (first_visible, last_visible) {
+            (Some(first), Some(last)) => last.saturating_sub(first).saturating_add(1),
+            _ => 0,
+        };
 
         if let Some(index) = clicked_selection {
             if app.states.log_selected == Some(index) {
@@ -3400,12 +3472,15 @@ fn record_message(record: &StateRecord) -> Message {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn list_selection(
     ui: &mut Ui,
     theme: crate::theme::UiTheme,
     salt: &str,
     selected: Option<usize>,
     len: usize,
+    fallback: usize,
+    page_step: usize,
     no_dialog: bool,
 ) -> (Option<usize>, Option<ListNav>) {
     let nav = if no_dialog && len > 0 {
@@ -3416,7 +3491,7 @@ fn list_selection(
     let focus = widgets::list_focus(ui, theme, salt, nav.is_some(), false);
     let mut selected = selected.filter(|index| *index < len);
     if let Some(nav) = nav {
-        selected = Some(nav.apply(selected, len));
+        selected = Some(nav.apply_from(selected, fallback, len.saturating_sub(1), page_step));
     }
     if focus.focused
         && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
@@ -3443,6 +3518,11 @@ fn state_device_label(
     entities::current()
         .node_label(&keys, node)
         .map(entities::Device::display)
+}
+
+fn compact_label(ui: &mut Ui, text: &str) {
+    ui.add(egui::Label::new(text).truncate())
+        .on_hover_text(text);
 }
 
 fn state_device_cell(
@@ -3591,6 +3671,30 @@ mod tests {
         assert!(!editor.is_dirty());
         editor.draft.name.push_str(" updated");
         assert!(editor.is_dirty());
+    }
+
+    #[test]
+    fn apply_saved_updates_the_open_editor() {
+        let mut editor = StateEditor::new(definition(), false);
+        let mut saved = definition();
+        saved.name = "Saved".to_string();
+        saved.targets[0].interval = Some(HumanDuration::from_std(Duration::from_secs(30)));
+        saved.targets[0].probes.push(default_probe());
+        editor.draft.name = "unsaved".to_string();
+        editor.saving = true;
+        editor.error = Some("pending".to_string());
+
+        editor.apply_saved(saved.clone());
+
+        assert_eq!(editor.draft, saved);
+        assert_eq!(editor.original.as_ref(), Some(&saved));
+        assert!(!editor.is_dirty());
+        assert!(!editor.saving);
+        assert!(editor.error.is_none());
+        assert!(!editor.is_new);
+        assert_eq!(editor.target_intervals, vec!["30 s".to_string()]);
+        assert_eq!(editor.target_id_auto, vec![false]);
+        assert_eq!(editor.probe_id_auto, vec![vec![false, false]]);
     }
 
     #[test]

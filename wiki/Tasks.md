@@ -104,7 +104,8 @@ into the Messages list.
 
 A minimal task needs an ID and a name. In practice you will also add at least
 one action; a task with no actions finishes without doing anything. Triggers are
-optional if you only start it with `tasks.fire` or an HTTP hook.
+optional if you only start it with `tasks.fire`. HTTP hooks need an `http`
+trigger entry of their own.
 
 ```yaml
 tasks:
@@ -421,10 +422,11 @@ history is disabled.
 
 ### Reading runs through the API
 
-`tasks.runFeed` keeps timestamp-cursor paging: inclusive `from`, exclusive
-`until`, `order`, `limit`, and a complete `next` bound pair. It has no manual
-page count. By contrast, `messages.list` and `tasks.history` use `offset` windows
-and return a matching `total`.
+`tasks.runFeed` keeps timestamp-cursor paging. The request takes inclusive
+`from`, exclusive `until`, `order`, and `limit`; the response returns an optional
+complete `next` bound pair. It has no manual page count. By contrast,
+`messages.list` and `tasks.history` use `offset` windows and return a matching
+`total`.
 
 `tasks.history` reads history partitions as an absolute window: `offset` and
 `limit` select rows in the requested `order`, and the response includes `total`
@@ -505,7 +507,7 @@ The task editor is a full-page view with **General**, **Triggers**, **Actions**,
 controls rather than JSON textareas. **Limits & History** can reset defaults.
 
 The **Runs** view is a windowed chronological feed: oldest first, newest last.
-It shows 50 rows at a time and keeps at most 1,000 local rows. Scrolling to the
+It shows 200 rows at a time and keeps at most 1,000 local rows. Scrolling to the
 top loads older rows; scrolling to the bottom loads newer rows. New runs
 autoscroll only while you are at the bottom; otherwise the pending-run counter
 stays visible.
@@ -519,8 +521,10 @@ to that row's **Cancel** action. Running detail also offers **Cancel run**.
 
 The task row's **History** action opens a full-page per-task history backed by
 `tasks.history` with `includeFeed: true`, so recent in-memory runs are visible
-even when the task has no persistent history. It uses the same 50-row window,
-chronology, keyboard navigation, selection, and bottom autoscroll as Runs.
+even when the task has no persistent history. It uses a 500-row window with an
+absolute row cursor, the same chronology, keyboard navigation, selection, and
+bottom autoscroll as Runs, and scrolls horizontally when the window is too
+narrow for all columns.
 Trigger type, outcome, and period filters are sent to `tasks.history`; history
 rows are never loaded wholesale to filter them in the UI. Selecting a row fetches
 the full run with `tasks.getRun` and shows it in the bottom detail pane. Run

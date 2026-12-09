@@ -2,13 +2,18 @@
 
 use crate::history::HistoryError;
 use crate::history::format::{self, SegmentKind, encode_footer, encode_header, read_frame};
-use crate::history::segment::{SegmentMeta, SegmentWriter, scan_segment, segment_number};
+use crate::history::index::{self, CHECKPOINT_ROWS, Checkpoint, SegmentIndex};
+use crate::history::segment::{
+    SegmentMeta, SegmentWriter, read_frame_header, read_frame_streaming, scan_segment,
+    segment_number,
+};
 use hodeco_contract::domain::RunSummary;
 use hodeco_contract::utils::FileMode;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub struct Partition {
     dir: PathBuf,
@@ -16,14 +21,27 @@ pub struct Partition {
     segment_size: u64,
     file_mode: Option<FileMode>,
     inner: Mutex<PartitionInner>,
+    /// Serializes file readers against deletion and segment rewrite.
+    io_gate: RwLock<()>,
 }
 
 struct PartitionInner {
     segments: Vec<SegmentMeta>,
+    indexes: Vec<SegmentIndex>,
     active: SegmentWriter,
+    active_index: SegmentIndex,
     next_number: u64,
     rows: u64,
     bytes: u64,
+    closed: bool,
+}
+
+#[derive(Clone)]
+struct SegmentSnapshot {
+    path: PathBuf,
+    first_row: u64,
+    rows: u64,
+    checkpoints: Arc<Vec<Checkpoint>>,
 }
 
 impl Partition {
@@ -49,16 +67,26 @@ impl Partition {
 
         let max_number = files.last().map(|(number, _)| *number);
         let mut segments = Vec::new();
+        let mut indexes = Vec::new();
         let mut active = None;
         for (number, path) in files {
             match scan_segment(&path, kind) {
-                Ok(meta) if meta.sealed => segments.push(meta),
+                Ok(meta) if meta.sealed => {
+                    indexes.push(load_index_or_default(
+                        &meta.path, kind, meta.rows, file_mode,
+                    ));
+                    segments.push(meta);
+                }
                 Ok(_meta) if Some(number) == max_number => {
                     active = Some((number, path));
                 }
                 Ok(_) => {
                     let mut writer = SegmentWriter::open(&path, kind, file_mode, on_corrupt)?;
-                    segments.push(writer.seal()?);
+                    let meta = writer.seal()?;
+                    indexes.push(load_index_or_default(
+                        &meta.path, kind, meta.rows, file_mode,
+                    ));
+                    segments.push(meta);
                 }
                 Err(error) => match on_corrupt {
                     hodeco_contract::config::CorruptPolicy::Ignore => {
@@ -74,24 +102,32 @@ impl Partition {
         }
 
         let next_number = max_number.map_or(0, |number| number.saturating_add(1));
-        let (active, next_number) = match active {
-            Some((number, path)) => (
-                SegmentWriter::open(&path, kind, file_mode, on_corrupt)?,
-                next_number.max(number + 1),
-            ),
+        let (active, active_index, next_number) = match active {
+            Some((number, path)) => {
+                let writer = SegmentWriter::open(&path, kind, file_mode, on_corrupt)?;
+                let index = load_index_or_default(&path, kind, writer.rows(), file_mode);
+                (writer, index, next_number.max(number + 1))
+            }
             None => {
                 let number = next_number.max(1);
                 let path = segment_path(dir, number);
-                (SegmentWriter::create(&path, kind, file_mode)?, number + 1)
+                (
+                    SegmentWriter::create(&path, kind, file_mode)?,
+                    SegmentIndex::default(),
+                    number + 1,
+                )
             }
         };
 
         let mut inner = PartitionInner {
             segments,
+            indexes,
             active,
+            active_index,
             next_number,
             rows: 0,
             bytes: 0,
+            closed: false,
         };
         inner.recount();
 
@@ -101,27 +137,64 @@ impl Partition {
             segment_size: segment_size.max(1),
             file_mode,
             inner: Mutex::new(inner),
+            io_gate: RwLock::new(()),
         })
     }
 
     pub fn append(&self, body: &[u8], time: i64) -> Result<(), HistoryError> {
         let mut inner = self.inner.lock();
+        if inner.closed {
+            return Err(HistoryError::Closed);
+        }
         if inner.active.rows() > 0 && inner.active.bytes() >= self.segment_size {
             self.rotate_locked(&mut inner)?;
         }
-        inner.active.append(body, time)?;
-        inner.recount();
+        let row = inner.active.rows();
+        let offset = inner.active.append(body, time)?;
+        inner.rows = inner.rows.saturating_add(1);
+        inner.bytes = inner
+            .bytes
+            .saturating_add((format::FRAME_OVERHEAD + body.len()) as u64);
+        if self.kind == SegmentKind::Messages && row.is_multiple_of(CHECKPOINT_ROWS) {
+            let checkpoint = Checkpoint { row, offset };
+            inner.active_index.push(checkpoint);
+            let path = inner.active.path().to_path_buf();
+            if let Err(error) =
+                index::append_checkpoint(&path, self.kind, checkpoint, self.file_mode)
+            {
+                crate::logging::warn!(
+                    path = %path.display(),
+                    error = %error,
+                    "unable to append history index checkpoint"
+                );
+            }
+        }
         Ok(())
     }
 
     #[cfg(test)]
     pub fn seal_active(&self) -> Result<(), HistoryError> {
         let inner = &mut *self.inner.lock();
-        if inner.active.rows() == 0 {
+        if inner.closed || inner.active.rows() == 0 {
             return Ok(());
         }
         self.rotate_locked(inner)?;
         Ok(())
+    }
+
+    /// Cheap retention check used before taking the write gate. The prune
+    /// itself re-checks under both locks, so a false positive is harmless.
+    pub fn needs_prune(&self, max_bytes: Option<u64>, max_rows: Option<u64>) -> bool {
+        let inner = self.inner.lock();
+        !inner.closed && over_limits(&inner, max_bytes, max_rows)
+    }
+
+    /// Same as [`needs_prune`](Self::needs_prune), but only when a sealed
+    /// segment can be removed. Message retention never rewrites the active
+    /// segment, so this avoids taking the write gate for it.
+    pub fn needs_segment_prune(&self, max_bytes: Option<u64>, max_rows: Option<u64>) -> bool {
+        let inner = self.inner.lock();
+        !inner.closed && !inner.segments.is_empty() && over_limits(&inner, max_bytes, max_rows)
     }
 
     /// Removes whole sealed segments while the partition exceeds the limits.
@@ -130,22 +203,23 @@ impl Partition {
         &self,
         max_bytes: Option<u64>,
         max_rows: Option<u64>,
-    ) -> Result<bool, HistoryError> {
+    ) -> Result<u64, HistoryError> {
+        let _gate = self.io_gate.write();
         let mut inner = self.inner.lock();
-        let mut removed = false;
+        if inner.closed {
+            return Ok(0);
+        }
+        let mut removed_rows = 0_u64;
         loop {
-            let over = max_bytes.is_some_and(|max| inner.bytes > max)
-                || max_rows.is_some_and(|max| inner.rows > max);
-            if !over || inner.segments.is_empty() {
+            if !over_limits(&inner, max_bytes, max_rows) {
                 break;
             }
-            let oldest = inner.segments.remove(0);
-            fs::remove_file(&oldest.path)?;
-            inner.rows = inner.rows.saturating_sub(oldest.rows);
-            inner.bytes = inner.bytes.saturating_sub(oldest.bytes);
-            removed = true;
+            let Some(rows) = inner.drop_oldest_segment()? else {
+                break;
+            };
+            removed_rows = removed_rows.saturating_add(rows);
         }
-        Ok(removed)
+        Ok(removed_rows)
     }
 
     /// Trims the oldest records until both limits fit. A boundary segment is
@@ -156,8 +230,12 @@ impl Partition {
         max_bytes: Option<u64>,
         max_rows: Option<u64>,
     ) -> Result<bool, HistoryError> {
+        let _gate = self.io_gate.write();
         let mut inner = self.inner.lock();
-        if !is_over(&inner, max_bytes, max_rows) {
+        if inner.closed {
+            return Ok(false);
+        }
+        if !over_limits(&inner, max_bytes, max_rows) {
             return Ok(false);
         }
         if inner.active.rows() > 0 {
@@ -166,7 +244,7 @@ impl Partition {
 
         let mut removed_any = false;
         loop {
-            if !is_over(&inner, max_bytes, max_rows) {
+            if !over_limits(&inner, max_bytes, max_rows) {
                 break;
             }
             if inner.segments.is_empty() {
@@ -176,10 +254,7 @@ impl Partition {
             let bytes_to_drop = max_bytes.map_or(0, |max| inner.bytes.saturating_sub(max));
             let oldest = inner.segments[0].clone();
             if rows_to_drop >= oldest.rows && bytes_to_drop >= oldest.bytes {
-                fs::remove_file(&oldest.path)?;
-                inner.segments.remove(0);
-                inner.rows = inner.rows.saturating_sub(oldest.rows);
-                inner.bytes = inner.bytes.saturating_sub(oldest.bytes);
+                inner.drop_oldest_segment()?;
                 removed_any = true;
                 continue;
             }
@@ -191,11 +266,16 @@ impl Partition {
                 self.file_mode,
             )? {
                 Some(meta) => {
+                    let index =
+                        load_index_or_default(&meta.path, self.kind, meta.rows, self.file_mode);
                     inner.rows = inner.rows.saturating_sub(oldest.rows - meta.rows);
                     inner.bytes = inner.bytes.saturating_sub(oldest.bytes - meta.bytes);
                     inner.segments[0] = meta;
+                    inner.indexes[0] = index;
                 }
                 None => {
+                    index::remove_index(&oldest.path);
+                    inner.indexes.remove(0);
                     inner.segments.remove(0);
                     inner.rows = inner.rows.saturating_sub(oldest.rows);
                     inner.bytes = inner.bytes.saturating_sub(oldest.bytes);
@@ -208,26 +288,63 @@ impl Partition {
         Ok(removed_any)
     }
 
+    /// Closes the active writer and deletes this partition's directory. The
+    /// partition mutex serializes the delete with any in-flight append, so the
+    /// store can remove it from its map without holding a global lock.
+    pub fn delete(&self) -> Result<(), HistoryError> {
+        let _gate = self.io_gate.write();
+        let mut inner = self.inner.lock();
+        if inner.closed {
+            return Ok(());
+        }
+        inner.closed = true;
+        inner.active.close()?;
+        inner.segments.clear();
+        inner.indexes.clear();
+        inner.rows = 0;
+        inner.bytes = 0;
+        match fs::remove_dir_all(&self.dir) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub fn flush(&self) -> Result<(), HistoryError> {
-        self.inner.lock().active.flush()
+        let file = {
+            let inner = self.inner.lock();
+            if inner.closed {
+                return Ok(());
+            }
+            inner.active.file_handle()?
+        };
+        if let Some(file) = file {
+            file.sync_data()?;
+        }
+        Ok(())
     }
 
     pub fn rows(&self) -> u64 {
-        self.inner.lock().rows
+        let inner = self.inner.lock();
+        if inner.closed { 0 } else { inner.rows }
     }
 
     pub fn stats(&self) -> (u64, u64) {
         let inner = self.inner.lock();
-        (inner.rows, inner.bytes)
-    }
-
-    pub fn dir(&self) -> &Path {
-        &self.dir
+        if inner.closed {
+            (0, 0)
+        } else {
+            (inner.rows, inner.bytes)
+        }
     }
 
     pub fn last_record(&self) -> Result<Option<Vec<u8>>, HistoryError> {
+        let _gate = self.io_gate.read();
         let (meta, active_path, active_offset, active_rows) = {
             let inner = self.inner.lock();
+            if inner.closed {
+                return Ok(None);
+            }
             (
                 inner.segments.last().cloned(),
                 inner.active.path().to_path_buf(),
@@ -247,11 +364,113 @@ impl Partition {
     /// Returns sealed segments plus the active segment when it has rows.
     pub fn segment_metas(&self) -> Vec<SegmentMeta> {
         let inner = self.inner.lock();
+        if inner.closed {
+            return Vec::new();
+        }
         let mut metas = inner.segments.clone();
         if inner.active.rows() > 0 {
             metas.push(inner.active.meta());
         }
         metas
+    }
+
+    /// Reads a contiguous row window in oldest-first order.
+    pub fn read_window_rows(
+        &self,
+        offset: u64,
+        limit: usize,
+    ) -> Result<Vec<(u64, Vec<u8>)>, HistoryError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let _gate = self.io_gate.read();
+        let mut records = Vec::with_capacity(limit);
+        let mut row = offset;
+        for segment in self.snapshots() {
+            if records.len() >= limit {
+                break;
+            }
+            let segment_end = segment.first_row.saturating_add(segment.rows);
+            if row >= segment_end {
+                continue;
+            }
+            if row < segment.first_row {
+                row = segment.first_row;
+            }
+            let local = row - segment.first_row;
+            let take = limit
+                .saturating_sub(records.len())
+                .min(usize::try_from(segment.rows - local).unwrap_or(usize::MAX));
+            if take == 0 {
+                continue;
+            }
+            let mut chunk = read_segment_rows(&segment, local, take, self.kind)?;
+            if chunk.is_empty() {
+                break;
+            }
+            row = row.saturating_add(chunk.len() as u64);
+            records.append(&mut chunk);
+        }
+        Ok(records)
+    }
+
+    /// Reads the requested oldest-first rows. `rows` must be sorted and free of
+    /// duplicates. Used to materialize sparse filtered windows.
+    pub fn read_selected_rows(&self, rows: &[u64]) -> Result<Vec<(u64, Vec<u8>)>, HistoryError> {
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let _gate = self.io_gate.read();
+        let mut records = Vec::with_capacity(rows.len());
+        let mut requested = 0_usize;
+        for segment in self.snapshots() {
+            if requested >= rows.len() {
+                break;
+            }
+            let segment_end = segment.first_row.saturating_add(segment.rows);
+            while requested < rows.len() && rows[requested] < segment.first_row {
+                requested += 1;
+            }
+            if requested >= rows.len() || rows[requested] >= segment_end {
+                continue;
+            }
+            let segment_rows: Vec<u64> = rows[requested..]
+                .iter()
+                .copied()
+                .take_while(|row| *row < segment_end)
+                .collect();
+            requested += segment_rows.len();
+            let mut chunk = read_selected_segment_rows(&segment, &segment_rows, self.kind)?;
+            records.append(&mut chunk);
+        }
+        Ok(records)
+    }
+
+    fn snapshots(&self) -> Vec<SegmentSnapshot> {
+        let inner = self.inner.lock();
+        if inner.closed {
+            return Vec::new();
+        }
+        let mut snapshots = Vec::with_capacity(inner.segments.len() + 1);
+        let mut first_row = 0_u64;
+        for (meta, index) in inner.segments.iter().zip(&inner.indexes) {
+            snapshots.push(SegmentSnapshot {
+                path: meta.path.clone(),
+                first_row,
+                rows: meta.rows,
+                checkpoints: index.shared(),
+            });
+            first_row = first_row.saturating_add(meta.rows);
+        }
+        if inner.active.rows() > 0 {
+            snapshots.push(SegmentSnapshot {
+                path: inner.active.path().to_path_buf(),
+                first_row,
+                rows: inner.active.rows(),
+                checkpoints: inner.active_index.shared(),
+            });
+        }
+        snapshots
     }
 
     /// Streams matching records from one segment. Returning `false` from
@@ -264,6 +483,10 @@ impl Partition {
         until: Option<i64>,
         mut visit: impl FnMut(i64, &[u8]) -> Result<bool, HistoryError>,
     ) -> Result<(), HistoryError> {
+        let _gate = self.io_gate.read();
+        if self.inner.lock().closed {
+            return Ok(());
+        }
         if !meta.overlaps(from, until) {
             return Ok(());
         }
@@ -320,8 +543,12 @@ impl Partition {
                 "run summaries require a runs partition".to_string(),
             ));
         }
+        let _gate = self.io_gate.read();
         let (segments, active_meta, active_path) = {
             let inner = self.inner.lock();
+            if inner.closed {
+                return Ok(Vec::new());
+            }
             (
                 inner
                     .segments
@@ -344,7 +571,7 @@ impl Partition {
     }
 
     fn rotate_locked(&self, inner: &mut PartitionInner) -> Result<(), HistoryError> {
-        if inner.active.rows() == 0 {
+        if inner.closed || inner.active.rows() == 0 {
             return Ok(());
         }
         let next_number = inner.next_number;
@@ -356,6 +583,7 @@ impl Partition {
         )?;
         let mut old = std::mem::replace(&mut inner.active, replacement);
         inner.segments.push(old.seal()?);
+        inner.indexes.push(std::mem::take(&mut inner.active_index));
         inner.recount();
         Ok(())
     }
@@ -363,6 +591,9 @@ impl Partition {
     /// Oldest record time still retained by this partition.
     pub fn oldest_retained_time(&self) -> Option<i64> {
         let inner = self.inner.lock();
+        if inner.closed {
+            return None;
+        }
         inner
             .segments
             .iter()
@@ -374,6 +605,9 @@ impl Partition {
     /// Newest record time currently retained by this partition.
     pub fn latest_time(&self) -> Option<i64> {
         let inner = self.inner.lock();
+        if inner.closed {
+            return None;
+        }
         inner
             .segments
             .iter()
@@ -384,6 +618,22 @@ impl Partition {
 }
 
 impl PartitionInner {
+    /// Drops the oldest sealed segment and returns its row count.
+    ///
+    /// The caller holds the partition lock and the I/O gate.
+    fn drop_oldest_segment(&mut self) -> Result<Option<u64>, HistoryError> {
+        let Some(oldest) = self.segments.first().cloned() else {
+            return Ok(None);
+        };
+        fs::remove_file(&oldest.path)?;
+        self.segments.remove(0);
+        self.indexes.remove(0);
+        index::remove_index(&oldest.path);
+        self.rows = self.rows.saturating_sub(oldest.rows);
+        self.bytes = self.bytes.saturating_sub(oldest.bytes);
+        Ok(Some(oldest.rows))
+    }
+
     fn recount(&mut self) {
         self.rows = self
             .segments
@@ -400,6 +650,11 @@ impl PartitionInner {
     }
 }
 
+/// Reads only the `RUN_CORE` block from each run record. Action and trigger
+/// bodies are skipped without reading, which is intentional: list pages must not
+/// pay for command output, and a corrupt action block does not hide an otherwise
+/// readable summary. The whole-record CRC is checked when the full run is
+/// decoded by `tasks.getRun`.
 fn read_summaries_file(
     path: &Path,
     from: Option<i64>,
@@ -457,7 +712,110 @@ fn read_summary_body(
     Ok(None)
 }
 
-fn is_over(inner: &PartitionInner, max_bytes: Option<u64>, max_rows: Option<u64>) -> bool {
+fn read_segment_rows(
+    segment: &SegmentSnapshot,
+    local_start: u64,
+    take: usize,
+    kind: SegmentKind,
+) -> Result<Vec<(u64, Vec<u8>)>, HistoryError> {
+    let (mut file, mut row) = open_segment_at(segment, local_start)?;
+    let mut records = Vec::with_capacity(take);
+    while records.len() < take && row < segment.rows {
+        let Some(body) = read_frame_streaming(&mut file, kind.max_record_len())? else {
+            break;
+        };
+        let global_row = segment.first_row.saturating_add(row);
+        records.push((global_row, body));
+        row += 1;
+    }
+    Ok(records)
+}
+
+fn read_selected_segment_rows(
+    segment: &SegmentSnapshot,
+    rows: &[u64],
+    kind: SegmentKind,
+) -> Result<Vec<(u64, Vec<u8>)>, HistoryError> {
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let first_local = rows[0].saturating_sub(segment.first_row);
+    let (mut file, mut row) = open_segment_at(segment, first_local)?;
+    let mut records = Vec::with_capacity(rows.len());
+    let mut wanted = 0_usize;
+    while wanted < rows.len() && row < segment.rows {
+        let wanted_local = rows[wanted].saturating_sub(segment.first_row);
+        if row == wanted_local {
+            let Some(body) = read_frame_streaming(&mut file, kind.max_record_len())? else {
+                break;
+            };
+            records.push((rows[wanted], body));
+            wanted += 1;
+            row += 1;
+        } else {
+            let Some((length, _)) = read_frame_header(&mut file)? else {
+                break;
+            };
+            file.seek(SeekFrom::Current(length as i64))?;
+            row += 1;
+        }
+    }
+    Ok(records)
+}
+
+fn open_segment_at(
+    segment: &SegmentSnapshot,
+    local_row: u64,
+) -> Result<(fs::File, u64), HistoryError> {
+    let position = segment
+        .checkpoints
+        .partition_point(|checkpoint| checkpoint.row <= local_row);
+    let checkpoint = position
+        .checked_sub(1)
+        .map(|index| segment.checkpoints[index])
+        .unwrap_or(Checkpoint {
+            row: 0,
+            offset: format::HEADER_LEN as u64,
+        });
+    let mut file = fs::File::open(&segment.path)?;
+    file.seek(SeekFrom::Start(checkpoint.offset))?;
+    let mut row = checkpoint.row;
+    while row < local_row {
+        let Some((length, _)) = read_frame_header(&mut file)? else {
+            break;
+        };
+        file.seek(SeekFrom::Current(length as i64))?;
+        row += 1;
+    }
+    Ok((file, row))
+}
+
+fn load_index_or_default(
+    segment: &Path,
+    kind: SegmentKind,
+    rows: u64,
+    file_mode: Option<FileMode>,
+) -> SegmentIndex {
+    if kind != SegmentKind::Messages {
+        // Task and state history never reads row windows; drop sidecars left by
+        // an earlier build instead of paying to scan and rewrite them.
+        index::remove_index(segment);
+        return SegmentIndex::default();
+    }
+    match index::ensure_index(segment, kind, rows, file_mode) {
+        Ok(index) => index,
+        Err(error) => {
+            crate::logging::warn!(
+                path = %segment.display(),
+                error = %error,
+                "unable to load or rebuild history index; using a full scan fallback"
+            );
+            SegmentIndex::default()
+        }
+    }
+}
+
+fn over_limits(inner: &PartitionInner, max_bytes: Option<u64>, max_rows: Option<u64>) -> bool {
     max_bytes.is_some_and(|max| inner.bytes > max) || max_rows.is_some_and(|max| inner.rows > max)
 }
 
@@ -544,7 +902,7 @@ fn rewrite_segment_suffix(
     file.sync_all()?;
     drop(file);
     if let Some(mode) = file_mode {
-        crate::history::apply_file_mode(&temporary, mode)?;
+        crate::utils::set_file_mode(&temporary, mode)?;
     }
     // Windows cannot rename over an existing file. The old sealed segment has
     // already been read into memory and is no longer needed.
@@ -617,6 +975,149 @@ mod tests {
         );
         drop(partition);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn row_windows_and_selected_rows_use_checkpoints_across_segments() {
+        let dir = std::env::temp_dir().join(format!(
+            "hodeco-partition-row-window-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let partition = Partition::open(
+            &dir,
+            SegmentKind::Messages,
+            16 * 1024,
+            None,
+            hodeco_contract::config::CorruptPolicy::Ignore,
+        )
+        .unwrap();
+        for time in 0..600 {
+            partition.append(&record(time), time).unwrap();
+        }
+        let window = partition.read_window_rows(120, 5).unwrap();
+        assert_eq!(
+            window
+                .iter()
+                .map(|(row, body)| (*row, crate::history::messages::message_time(body)))
+                .collect::<Vec<_>>(),
+            vec![
+                (120, Some(120)),
+                (121, Some(121)),
+                (122, Some(122)),
+                (123, Some(123)),
+                (124, Some(124)),
+            ]
+        );
+        let selected = partition.read_selected_rows(&[0, 255, 256, 599]).unwrap();
+        assert_eq!(
+            selected
+                .iter()
+                .map(|(row, body)| (*row, crate::history::messages::message_time(body)))
+                .collect::<Vec<_>>(),
+            vec![
+                (0, Some(0)),
+                (255, Some(255)),
+                (256, Some(256)),
+                (599, Some(599))
+            ]
+        );
+        drop(partition);
+
+        let reopened = Partition::open(
+            &dir,
+            SegmentKind::Messages,
+            1024,
+            None,
+            hodeco_contract::config::CorruptPolicy::Ignore,
+        )
+        .unwrap();
+        let window = reopened.read_window_rows(256, 2).unwrap();
+        assert_eq!(
+            window
+                .iter()
+                .map(|(row, body)| (*row, crate::history::messages::message_time(body)))
+                .collect::<Vec<_>>(),
+            vec![(256, Some(256)), (257, Some(257))]
+        );
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_old_segment_version_is_skipped_and_a_new_segment_is_created() {
+        let dir = std::env::temp_dir().join(format!(
+            "hodeco-partition-old-version-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old_path = segment_path(&dir, 1);
+        let mut header = encode_header(SegmentKind::Messages, 0);
+        header[4] = 2;
+        std::fs::write(&old_path, header).unwrap();
+
+        let partition = Partition::open(
+            &dir,
+            SegmentKind::Messages,
+            16 * 1024,
+            None,
+            hodeco_contract::config::CorruptPolicy::Ignore,
+        )
+        .unwrap();
+        assert_eq!(partition.rows(), 0);
+        partition.append(&record(1), 1).unwrap();
+        assert_eq!(partition.rows(), 1);
+        assert!(old_path.is_file());
+        drop(partition);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_missing_sidecar_is_rebuilt_without_losing_rows() {
+        let (partition, dir) = partition("missing-hidx");
+        for time in 0..300 {
+            partition.append(&record(time), time).unwrap();
+        }
+        drop(partition);
+        let mut segments: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("hseg"))
+            .collect();
+        segments.sort();
+        let segment = segments.into_iter().next().expect("segment");
+        std::fs::remove_file(segment.with_extension("hidx")).unwrap();
+
+        let reopened = Partition::open(
+            &dir,
+            SegmentKind::Messages,
+            1024,
+            None,
+            hodeco_contract::config::CorruptPolicy::Ignore,
+        )
+        .unwrap();
+        assert_eq!(reopened.rows(), 300);
+        let window = reopened.read_window_rows(1, 1).unwrap();
+        assert_eq!(
+            crate::history::messages::message_time(&window[0].1),
+            Some(1)
+        );
+        assert!(segment.with_extension("hidx").is_file());
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn delete_closes_and_removes_the_partition() {
+        let (partition, dir) = partition("delete");
+        partition.append(&record(1), 1).unwrap();
+        partition.delete().unwrap();
+        assert!(!dir.exists());
+        assert_eq!(partition.rows(), 0);
+        assert!(matches!(
+            partition.append(&record(2), 2),
+            Err(HistoryError::Closed)
+        ));
     }
 
     #[test]

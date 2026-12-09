@@ -223,7 +223,7 @@ async fn app_restarts_in_place_with_a_new_port_and_started_at() {
     ));
     tokio::select! {
         info = wait_for_rpc(second_port, "server.info") => {
-            assert_eq!(info["result"]["protocolVersion"], "1.1");
+            assert_eq!(info["result"]["protocolVersion"], "1.0");
         }
         result = &mut third => panic!("third run stopped early: {result:?}"),
     }

@@ -27,6 +27,7 @@ pub struct TaskHistory {
     partitions: RwLock<BTreeMap<String, Arc<Partition>>>,
     meta: RwLock<BTreeMap<String, TaskMeta>>,
     retired: RwLock<BTreeSet<String>>,
+    purging: RwLock<BTreeSet<String>>,
     closed: RwLock<bool>,
 }
 
@@ -39,23 +40,6 @@ impl TaskHistory {
         tasks: &BTreeMap<String, TaskHistoryConfig>,
     ) -> (Self, HistoryLoadReport) {
         let mut report = HistoryLoadReport::default();
-        if let Err(error) = std::fs::create_dir_all(&root) {
-            report.corrupt.push((root.clone(), error.to_string()));
-            return (
-                Self {
-                    root,
-                    segment_size,
-                    file_mode,
-                    on_corrupt,
-                    partitions: RwLock::new(BTreeMap::new()),
-                    meta: RwLock::new(BTreeMap::new()),
-                    retired: RwLock::new(BTreeSet::new()),
-                    closed: RwLock::new(false),
-                },
-                report,
-            );
-        }
-
         let store = Self {
             root: root.clone(),
             segment_size,
@@ -64,8 +48,13 @@ impl TaskHistory {
             partitions: RwLock::new(BTreeMap::new()),
             meta: RwLock::new(BTreeMap::new()),
             retired: RwLock::new(BTreeSet::new()),
+            purging: RwLock::new(BTreeSet::new()),
             closed: RwLock::new(false),
         };
+        if let Err(error) = std::fs::create_dir_all(&root) {
+            report.corrupt.push((root, error.to_string()));
+            return (store, report);
+        }
         for (task_id, limits) in tasks {
             if limits.max_rows == 0 {
                 continue;
@@ -91,13 +80,26 @@ impl TaskHistory {
     /// Loads an existing partition after a task enables history. A task with no
     /// on-disk runs stays lazy and gets its partition on the first append.
     pub fn load_task(&self, task_id: &str, limits: &TaskHistoryConfig) -> Result<(), HistoryError> {
-        let _closed = self.closed.read();
+        if *self.closed.read() || self.purging.read().contains(task_id) {
+            return Ok(());
+        }
         self.retired.write().remove(task_id);
         if limits.max_rows == 0 || !self.root.join(task_id).is_dir() {
             return Ok(());
         }
-        let partition = self.partition(task_id, limits)?;
+        let partition = match self.partition(task_id, limits) {
+            Ok(partition) => partition,
+            Err(HistoryError::Closed) => return Ok(()),
+            Err(error) => return Err(error),
+        };
         let loaded = load_meta(&partition);
+        // Keep the map read guard across the metadata insert so a concurrent
+        // purge cannot remove the partition and then be overwritten by stale
+        // metadata.
+        let partitions = self.partitions.read();
+        if !partitions.contains_key(task_id) || self.purging.read().contains(task_id) {
+            return Ok(());
+        }
         let mut meta = self.meta.write();
         let entry = meta.entry(task_id.to_string()).or_default();
         // A run may have completed while the partition was being scanned.
@@ -149,20 +151,37 @@ impl TaskHistory {
         limits: &TaskHistoryConfig,
     ) -> Result<(), HistoryError> {
         let closed = self.closed.read();
-        if *closed || self.retired.read().contains(task_id) || limits.max_rows == 0 {
+        if *closed
+            || self.retired.read().contains(task_id)
+            || self.purging.read().contains(task_id)
+            || limits.max_rows == 0
+        {
             return Ok(());
         }
-        let partition = self.partition(task_id, limits)?;
+        let partition = match self.partition(task_id, limits) {
+            Ok(partition) => partition,
+            Err(HistoryError::Closed) => return Ok(()),
+            Err(error) => return Err(error),
+        };
         let time = run
             .summary
             .time
             .timestamp_nanos_opt()
             .ok_or_else(|| HistoryError::Corrupt("run time is out of range".to_string()))?;
         partition.append(encoded, time)?;
-        partition.prune_exact(
+        if partition.needs_prune(
             Some(limits.max_size.as_bytes()),
             Some(u64::from(limits.max_rows)),
-        )?;
+        ) {
+            partition.prune_exact(
+                Some(limits.max_size.as_bytes()),
+                Some(u64::from(limits.max_rows)),
+            )?;
+        }
+        let partitions = self.partitions.read();
+        if !partitions.contains_key(task_id) || self.purging.read().contains(task_id) {
+            return Ok(());
+        }
         let mut meta_guard = self.meta.write();
         let meta = meta_guard.entry(task_id.to_string()).or_default();
         meta.last_run = Some(run.summary.clone());
@@ -299,28 +318,31 @@ impl TaskHistory {
     }
 
     fn purge_sync(&self, task_id: &str) -> Result<(), HistoryError> {
-        // Serialize with appends. A run that was admitted just before the
-        // remove check must not recreate the partition while it is deleted.
-        let _closed = self.closed.write();
-        let partition = self.partitions.write().remove(task_id);
-        if let Some(partition) = partition {
-            let path = partition.dir().to_path_buf();
-            drop(partition);
-            match std::fs::remove_dir_all(&path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(HistoryError::Io(error)),
-            }
-        } else {
-            let path = self.root.join(task_id);
-            match std::fs::remove_dir_all(&path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(HistoryError::Io(error)),
-            }
-        }
+        // Mark the task as purging before removing its partition. New appends
+        // return early while the directory is deleted, but unrelated tasks are
+        // never blocked by that deletion.
+        let partition = {
+            let mut partitions = self.partitions.write();
+            self.purging.write().insert(task_id.to_string());
+            let partition = partitions.remove(task_id);
+            drop(partitions);
+            partition
+        };
         self.meta.write().remove(task_id);
-        Ok(())
+
+        let result = match partition {
+            Some(partition) => partition.delete(),
+            None => {
+                let path = self.root.join(task_id);
+                match std::fs::remove_dir_all(&path) {
+                    Ok(()) => Ok(()),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(error) => Err(HistoryError::Io(error)),
+                }
+            }
+        };
+        self.purging.write().remove(task_id);
+        result
     }
 
     pub fn last_run(&self, task_id: &str) -> Option<RunSummary> {
@@ -381,6 +403,9 @@ impl TaskHistory {
         let mut partitions = self.partitions.write();
         if let Some(partition) = partitions.get(task_id) {
             return Ok(partition.clone());
+        }
+        if self.purging.read().contains(task_id) {
+            return Err(HistoryError::Closed);
         }
         let partition = self.open_partition(task_id, limits)?;
         partitions.insert(task_id.to_string(), partition.clone());

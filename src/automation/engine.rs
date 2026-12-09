@@ -272,9 +272,16 @@ async fn run_task(
 
     let run = Arc::new(run);
     // Encode the record once: the feed accounts its byte size and the history
-    // store writes the same bytes to disk. A failed encoding records nothing
-    // on either side.
-    let record = crate::history::codec::encode_run(&run);
+    // store writes the same bytes to disk. Encoding can walk large command
+    // output and payloads, so keep it on the blocking pool.
+    let encoded_run = run.clone();
+    let record =
+        match tokio::task::spawn_blocking(move || crate::history::codec::encode_run(&encoded_run))
+            .await
+        {
+            Ok(record) => record,
+            Err(error) => Err(crate::history::HistoryError::Task(error.to_string())),
+        };
     let encoded_size = record.as_ref().map_or(0, |record| record.len() as u64);
     let dropped = state.run_feed.push_run(run.clone(), encoded_size);
     if !dropped.is_empty() {
@@ -758,7 +765,8 @@ async fn execute_action(
             let ttl = message_action.message.ttl.map(HumanDuration::as_std);
             let sent = state
                 .registry
-                .send(&message_action.message.service, payload.clone(), ttl);
+                .send(&message_action.message.service, payload.clone(), ttl)
+                .await;
             let (status, message_id, error) = match sent {
                 Ok(message) => (ActionOutcome::Succeeded, Some(message.id), None),
                 Err(error) => (ActionOutcome::Failed, None, Some(error.to_string())),

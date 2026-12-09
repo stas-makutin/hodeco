@@ -224,11 +224,17 @@ fn load_config(command_line: &CommandLine, logger: ServiceLogger) -> Option<Load
                     }
                 }
             } else {
-                Some(LoadedConfig {
-                    bundle: default_bundle(logger)?,
-                    config_path: path.clone(),
-                    default_config_missing: Some(path),
-                })
+                match config::load_default_bundle(&path) {
+                    Ok(bundle) => Some(LoadedConfig {
+                        bundle,
+                        config_path: path.clone(),
+                        default_config_missing: Some(path),
+                    }),
+                    Err(error) => {
+                        logger(ServiceLogLevel::Error, &format!("{error}"));
+                        None
+                    }
+                }
             }
         }
     }
@@ -240,7 +246,13 @@ fn reload_config(
     logger: ServiceLogger,
 ) -> Option<ConfigBundle> {
     if default_config_missing.is_some_and(|path| path == config_path) && !config_path.exists() {
-        return default_bundle(logger);
+        return match config::load_default_bundle(config_path) {
+            Ok(bundle) => Some(bundle),
+            Err(error) => {
+                logger(ServiceLogLevel::Error, &format!("{error}"));
+                None
+            }
+        };
     }
     match config::load_bundle(config_path) {
         Ok(bundle) => Some(bundle),
@@ -249,22 +261,6 @@ fn reload_config(
             None
         }
     }
-}
-
-fn default_bundle(logger: ServiceLogger) -> Option<ConfigBundle> {
-    let config = hodeco_contract::config::Config::default();
-    if let Err(error) = config::validate(&config) {
-        logger(ServiceLogLevel::Error, &format!("{error}"));
-        return None;
-    }
-    Some(ConfigBundle {
-        config,
-        services: hodeco_contract::config::ServicesFile::default(),
-        tasks: hodeco_contract::config::TasksFile::default(),
-        schedules: hodeco_contract::config::SchedulesFile::default(),
-        commands: hodeco_contract::config::CommandsFile::default(),
-        states: hodeco_contract::config::StatesFile::default(),
-    })
 }
 
 #[cfg(test)]
@@ -291,8 +287,13 @@ mod tests {
 
     #[test]
     fn default_bundle_is_valid() {
-        let bundle = default_bundle(logger).expect("defaults validate");
+        let dir =
+            std::env::temp_dir().join(format!("hodeco-default-bundle-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.yaml");
+        let bundle = config::load_default_bundle(&path).expect("defaults validate");
         assert_eq!(bundle.tasks.tasks.len(), 0);
         assert_eq!(bundle.services.services.len(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

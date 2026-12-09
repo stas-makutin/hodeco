@@ -4,7 +4,7 @@ default-members = [".", "hodeco-contract", "hodeco-schedule"]
 resolver = "3"
 
 [workspace.package]
-version = "0.5.3"
+version = "0.6.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.95"
@@ -19,6 +19,9 @@ name = "hodeco"
 version.workspace = true
 edition = "2024"
 license.workspace = true
+description = "Local gateway for Z-Wave and ZigBee serial controllers"
+readme = "README.md"
+publish = false
 
 [dependencies]
 hodeco-contract = { path = "hodeco-contract", features = ["server-defaults"] }
@@ -27,6 +30,7 @@ axum = { version = "0.8", features = ["ws"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 chrono-tz = "0.10"
 crc32fast = "1"
+erased-serde = "0.4"
 futures-util = "0.3"
 hyper = { version = "1", features = ["http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }

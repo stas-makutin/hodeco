@@ -27,7 +27,6 @@ use hodeco_contract::utils::{Base64Bytes, HumanDuration};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_util::sync::CancellationToken;
@@ -81,7 +80,6 @@ fn app_with_state_in(
     let (events, _) = events::channel();
     let (resync, _) = tokio::sync::broadcast::channel(1);
     let config = config_store.snapshot();
-    let ws_limit = config.http_server.max_connections.max(1) as usize;
     let services_store = Arc::new(ServicesStore::new(services_path, Vec::new()));
     let automation_snapshot = AutomationSnapshot {
         tasks: Default::default(),
@@ -152,7 +150,6 @@ fn app_with_state_in(
         cancel: cancel.clone(),
         shutting_down: Arc::new(AtomicBool::new(false)),
         restart_requested: Arc::new(AtomicBool::new(false)),
-        ws_limits: Arc::new(tokio::sync::Semaphore::new(ws_limit)),
         started_at: Utc::now(),
         system_timezone: None,
     };
@@ -209,6 +206,17 @@ async fn poll_feed(state: &AppState, expected: usize) -> Vec<Value> {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     runs
+}
+
+async fn poll_task_idle(state: &AppState, task_id: &str) {
+    for _ in 0..80 {
+        let result = rpc_json(state, "tasks.get", json!({ "taskId": task_id })).await;
+        if result["task"]["runningRunId"].is_null() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("task '{task_id}' stayed busy");
 }
 
 #[tokio::test]
@@ -349,7 +357,7 @@ async fn server_info_reports_version_and_start_time() {
     let value = body_json(&body);
     assert_eq!(value["id"], "2");
     assert_eq!(value["result"]["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(value["result"]["protocolVersion"], "1.1");
+    assert_eq!(value["result"]["protocolVersion"], "1.0");
     assert!(value["result"]["startedAt"].is_string());
 }
 
@@ -1351,14 +1359,16 @@ async fn wait_for_listener(address: &str) {
 
 #[tokio::test]
 async fn websocket_closes_when_a_resync_is_requested() {
-    let (state, _cancel) = app(Config::default());
+    let port = free_port();
+    let mut config = Config::default();
+    config.http_server.bind = "127.0.0.1".to_string();
+    config.http_server.port = port;
+    let (state, _cancel) = app(config);
     let resync = state.resync.clone();
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        axum::serve(listener, http::router(state)).await.unwrap();
-    });
+    let cancel = CancellationToken::new();
+    let server = tokio::spawn(hodeco::http::serve(state, cancel.clone()));
+    let address = format!("127.0.0.1:{port}");
+    wait_for_listener(&address).await;
 
     let (mut socket, _) = connect_async(format!("ws://{address}/api/ws"))
         .await
@@ -1386,20 +1396,23 @@ async fn websocket_closes_when_a_resync_is_requested() {
         other => panic!("expected resync close frame, got {other:?}"),
     }
 
+    cancel.cancel();
     server.abort();
 }
 
 #[tokio::test]
 async fn websocket_notifications_follow_topic_subscriptions() {
-    let (state, _cancel) = app(Config::default());
+    let port = free_port();
+    let mut config = Config::default();
+    config.http_server.bind = "127.0.0.1".to_string();
+    config.http_server.port = port;
+    let (state, _cancel) = app(config);
     let store = state.store.clone();
     let events = state.events.clone();
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        axum::serve(listener, http::router(state)).await.unwrap();
-    });
+    let cancel = CancellationToken::new();
+    let server = tokio::spawn(hodeco::http::serve(state, cancel.clone()));
+    let address = format!("127.0.0.1:{port}");
+    wait_for_listener(&address).await;
 
     let (mut socket, _) = connect_async(format!("ws://{address}/api/ws"))
         .await
@@ -2898,6 +2911,7 @@ async fn task_history_keeps_the_newest_rows_within_max_rows() {
         let fired = rpc_json(&state, "tasks.fire", json!({ "taskId": "bounded-task" })).await;
         ids.push(fired["runId"].as_str().unwrap().to_string());
         poll_feed(&state, index + 1).await;
+        poll_task_idle(&state, "bounded-task").await;
     }
 
     let mut history = Value::Null;

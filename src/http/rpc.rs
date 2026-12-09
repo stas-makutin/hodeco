@@ -1,9 +1,8 @@
 use crate::app::AppState;
 use crate::automation::engine::{self, FireError};
-use crate::automation::store::service_ref_matches;
 use crate::config::{
-    ConfigError, restart_required, validate, validate_catalog_id, validate_command,
-    validate_schedule, validate_state, validate_task,
+    ConfigError, validate, validate_catalog_id, validate_command, validate_schedule,
+    validate_state, validate_task,
 };
 use crate::events::Topic;
 use crate::logging::warn;
@@ -34,7 +33,7 @@ use hodeco_contract::api::payloads::{
     TasksHistoryParams, TasksListResult, TasksPurgeHistoryParams, TasksRemoveParams,
     TasksRunFeedParams, TasksUpdateParams, TasksUpdateResult, TransportsListResult,
 };
-use hodeco_contract::api::{ApiError, ErrorCode, Method, Response};
+use hodeco_contract::api::{ApiError, ErrorCode, Method};
 use hodeco_contract::config::{SchedulesFile, ServiceConfig};
 use hodeco_contract::domain::{
     MessageDirection, MessageState, ParamValues, PayloadExpr, ServiceKey, ServiceRef, SolarEvent,
@@ -59,10 +58,55 @@ pub struct RawRequest {
     pub params: Value,
 }
 
-/// Limits the response encoding to a single allocation while keeping the
-/// transport handlers independent from serde.
-pub fn encode(response: &Response) -> Result<Vec<u8>, serde_json::Error> {
-    serde_json::to_vec(response)
+/// One typed RPC outcome. Results stay as domain values until the HTTP or
+/// WebSocket boundary serializes them; no JSON tree is used internally.
+pub struct Reply {
+    pub id: String,
+    pub result: Result<Box<dyn erased_serde::Serialize + Send>, ApiError>,
+    pub restart: bool,
+}
+
+#[derive(Serialize)]
+struct SuccessReply<'a> {
+    id: &'a str,
+    result: Erased<'a>,
+}
+
+struct Erased<'a>(&'a (dyn erased_serde::Serialize + Send));
+
+impl Serialize for Erased<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        erased_serde::serialize(self.0, serializer)
+    }
+}
+
+#[derive(Serialize)]
+struct ErrorReply {
+    id: String,
+    error: ApiError,
+}
+
+/// Serializes one typed reply. This is the only backend JSON encoding for API
+/// responses.
+pub fn encode_reply(reply: &Reply) -> Result<Vec<u8>, serde_json::Error> {
+    match &reply.result {
+        Ok(result) => serde_json::to_vec(&SuccessReply {
+            id: &reply.id,
+            result: Erased(result.as_ref()),
+        }),
+        Err(error) => serde_json::to_vec(&ErrorReply {
+            id: reply.id.clone(),
+            error: error.clone(),
+        }),
+    }
+}
+
+/// Serializes an API error before a request produced a typed reply.
+pub fn encode_error(id: impl Into<String>, error: ApiError) -> Result<Vec<u8>, serde_json::Error> {
+    serde_json::to_vec(&ErrorReply {
+        id: id.into(),
+        error,
+    })
 }
 
 /// Subscription state for one WebSocket connection. HTTP requests use a
@@ -91,31 +135,40 @@ impl Session {
 }
 
 struct DispatchOutcome {
-    result: Value,
+    result: Box<dyn erased_serde::Serialize + Send>,
     restart: bool,
 }
 
-pub async fn execute(
-    state: &AppState,
-    session: &mut Session,
-    request: RawRequest,
-) -> (Response, bool) {
+pub async fn execute(state: &AppState, session: &mut Session, request: RawRequest) -> Reply {
     let id = request.id;
     if state.is_shutting_down() {
-        return (
-            Response::error(
-                id,
-                ApiError::new(ErrorCode::ServerShuttingDown, "server is shutting down"),
-            ),
-            false,
-        );
+        return Reply {
+            id,
+            result: Err(ApiError::new(
+                ErrorCode::ServerShuttingDown,
+                "server is shutting down",
+            )),
+            restart: false,
+        };
     }
     match request.method.parse::<Method>() {
         Ok(method) => match dispatch(state, session, method, request.params).await {
-            Ok(outcome) => (Response::success(id, outcome.result), outcome.restart),
-            Err(error) => (Response::error(id, error), false),
+            Ok(outcome) => Reply {
+                id,
+                result: Ok(outcome.result),
+                restart: outcome.restart,
+            },
+            Err(error) => Reply {
+                id,
+                result: Err(error),
+                restart: false,
+            },
         },
-        Err(error) => (Response::error(id, error), false),
+        Err(error) => Reply {
+            id,
+            result: Err(error),
+            restart: false,
+        },
     }
 }
 
@@ -129,7 +182,7 @@ async fn dispatch(
         Method::SystemRestart => {
             parse_params::<Empty>(method, params)?;
             Ok(DispatchOutcome {
-                result: json!({}),
+                result: Box::new(Empty::default()),
                 restart: true,
             })
         }
@@ -145,10 +198,11 @@ async fn dispatch(
             let previous = state.config_store.snapshot();
             let config = params.config;
             validate(&config).map_err(config_validation_error)?;
-            let restart_required = restart_required(state.config.as_ref(), &config)
-                .into_iter()
-                .map(str::to_string)
-                .collect();
+            let restart_required =
+                hodeco_contract::config::Config::restart_required(state.config.as_ref(), &config)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect();
             state.config_store.replace(config.clone());
             if let Err(error) = state.config_store.save().await {
                 state.config_store.replace(previous);
@@ -253,15 +307,7 @@ async fn dispatch(
                 .registry
                 .resolve(&params.service)
                 .map_err(|error| service_ref_error(error, &params.service))?;
-            let mut used_by = tasks_using_service(state, &params.service, &key);
-            used_by.extend(
-                state
-                    .automation
-                    .snapshot()
-                    .states_using_service(&params.service, &key),
-            );
-            used_by.sort();
-            used_by.dedup();
+            let used_by = catalog_usage(state, &params.service, &key);
             if !used_by.is_empty() {
                 return Err(ApiError::new(
                     ErrorCode::InvalidParams,
@@ -308,16 +354,7 @@ async fn dispatch(
                 let reference = ServiceRef::Alias {
                     alias: old_alias.clone(),
                 };
-                let mut used_by = tasks_using_service(state, &reference, &key);
-                used_by.extend(
-                    state
-                        .automation
-                        .snapshot()
-                        .states_using_service(&reference, &key),
-                );
-                used_by.sort();
-                used_by.dedup();
-                used_by
+                catalog_usage(state, &reference, &key)
             });
             if let Some(old_alias) = &old_alias
                 && params.alias.as_deref() != Some(old_alias.as_str())
@@ -412,6 +449,7 @@ async fn dispatch(
                     params.payload.into_inner(),
                     params.ttl.map(|ttl| ttl.as_std()),
                 )
+                .await
                 .map_err(|error| service_ref_error(error, &params.service))?;
             ok(ServicesSendResult { message })
         }
@@ -463,9 +501,10 @@ async fn dispatch(
             let limit = page_limit(params.limit);
             let history = state.message_history.clone();
             let store = state.store.clone();
-            let latest = history.latest_time();
             let page = tokio::task::spawn_blocking(move || {
-                let hot = store.snapshot_after(latest);
+                // Reading the retained tail can wait on an append/fsync, so it
+                // runs on the blocking pool with the history query.
+                let hot = store.snapshot_after(history.latest_time());
                 history.list_window(
                     params.from,
                     params.until,
@@ -511,9 +550,8 @@ async fn dispatch(
             )?;
             let history = state.message_history.clone();
             let store = state.store.clone();
-            let latest = history.latest_time();
             let found = tokio::task::spawn_blocking(move || {
-                let hot = store.snapshot_after(latest);
+                let hot = store.snapshot_after(history.latest_time());
                 history.find(params.from, params.until, params.order, &filter, &hot)
             })
             .await
@@ -877,12 +915,7 @@ async fn dispatch(
             {
                 warn!(error = %error, task = %params.task_id, "unable to remove task history");
             }
-            let dropped = state.run_feed.remove_task(&params.task_id);
-            if !dropped.is_empty() {
-                let _ = state
-                    .events
-                    .send(crate::events::Event::TaskRunDropped { run_ids: dropped });
-            }
+            drop_feed_runs(state, &params.task_id);
             state.runtime.wake_scheduler();
             ok(Empty::default())
         }
@@ -959,12 +992,7 @@ async fn dispatch(
                 .purge(&params.task_id)
                 .await
                 .map_err(history_error)?;
-            let dropped = state.run_feed.remove_task(&params.task_id);
-            if !dropped.is_empty() {
-                let _ = state
-                    .events
-                    .send(crate::events::Event::TaskRunDropped { run_ids: dropped });
-            }
+            drop_feed_runs(state, &params.task_id);
             state.runtime.reset_rate(&params.task_id);
             state.runtime.reset_trigger_runs(&params.task_id);
             state.runtime.clear_last_run(&params.task_id);
@@ -1383,19 +1411,12 @@ fn build_message_filter(
 
 fn ok<T>(result: T) -> Result<DispatchOutcome, ApiError>
 where
-    T: Serialize,
+    T: Serialize + Send + 'static,
 {
-    serde_json::to_value(result)
-        .map(|result| DispatchOutcome {
-            result,
-            restart: false,
-        })
-        .map_err(|error| {
-            ApiError::new(
-                ErrorCode::InternalError,
-                format!("failed to encode response: {error}"),
-            )
-        })
+    Ok(DispatchOutcome {
+        result: Box::new(result),
+        restart: false,
+    })
 }
 
 fn topic_from_api(topic: EventTopic) -> Topic {
@@ -1408,34 +1429,28 @@ fn topic_from_api(topic: EventTopic) -> Topic {
     }
 }
 
-fn tasks_using_service(state: &AppState, reference: &ServiceRef, key: &ServiceKey) -> Vec<String> {
-    let snapshot = state.automation.snapshot();
-    snapshot
-        .tasks
-        .values()
-        .filter(|task| {
-            task.triggers.iter().any(|trigger| match trigger {
-                hodeco_contract::domain::TaskTrigger::Message(trigger) => trigger
-                    .services
-                    .iter()
-                    .any(|service| service_ref_matches(service, reference, key)),
-                _ => false,
-            }) || task.actions.iter().any(|action| match &action.kind {
-                hodeco_contract::domain::ActionKind::Message(action) => {
-                    service_ref_matches(&action.message.service, reference, key)
-                }
-                hodeco_contract::domain::ActionKind::Command(_) => false,
-                hodeco_contract::domain::ActionKind::Delay(_)
-                | hodeco_contract::domain::ActionKind::TaskEnabled(_) => false,
-            })
-        })
-        .map(|task| task.id.clone())
-        .collect()
+fn drop_feed_runs(state: &AppState, task_id: &str) {
+    let dropped = state.run_feed.remove_task(task_id);
+    if !dropped.is_empty() {
+        let _ = state
+            .events
+            .send(crate::events::Event::TaskRunDropped { run_ids: dropped });
+    }
 }
 
 fn service_refs(state: &AppState) -> BTreeSet<ServiceRef> {
     let services = state.services_store.snapshot();
     crate::config::validate::service_references(&services).0
+}
+
+/// Returns task and state IDs that reference a service, sorted and deduplicated.
+fn catalog_usage(state: &AppState, reference: &ServiceRef, key: &ServiceKey) -> Vec<String> {
+    let snapshot = state.automation.snapshot();
+    let mut used_by = snapshot.tasks_using_service(reference, key);
+    used_by.extend(snapshot.states_using_service(reference, key));
+    used_by.sort();
+    used_by.dedup();
+    used_by
 }
 
 fn schedule_defaults(snapshot: &crate::automation::AutomationSnapshot) -> SchedulesFile {
@@ -1589,10 +1604,7 @@ async fn reconfigure_states(state: &AppState) {
         }
     };
     state.state_runtime.reconfigure(compiled);
-    let history = state.state_history.clone();
-    if let Err(error) = tokio::task::spawn_blocking(move || history.set_limits(limits)).await {
-        warn!(error = %error, "state history limits task failed");
-    }
+    state.state_history.set_limits(limits);
 }
 
 fn validate_state_filters(

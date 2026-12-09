@@ -3,12 +3,12 @@
 //! These helpers keep the views visually consistent and centralise the places
 //! where colours from [`crate::theme`] are turned into egui paint calls.
 
+use super::time::{self, TimeUnit};
 use crate::theme::{UiTheme, palette};
 use egui::{
     Align, Align2, Atom, Color32, ComboBox, Context, Frame, Id, Label, Layout, Margin, Popup,
     PopupCloseBehavior, Response, RichText, ScrollArea, Stroke, TextEdit, TextStyle, Ui, Vec2,
 };
-use hodeco_contract::utils::HumanDuration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
@@ -431,18 +431,10 @@ pub enum ListNav {
 impl ListNav {
     /// Shared selection arithmetic for list keyboard navigation. An empty
     /// selection starts at the first row; `Activate` keeps the current
-    /// selection (or the first row) so the caller can act on it.
-    pub fn apply(self, selected: Option<usize>, len: usize) -> usize {
-        let last = len.saturating_sub(1);
-        match self {
-            Self::Up => selected.map_or(0, |current| current.saturating_sub(1)),
-            Self::Down => selected.map_or(0, |current| (current + 1).min(last)),
-            Self::PageUp => selected.map_or(0, |current| current.saturating_sub(10)),
-            Self::PageDown => selected.map_or(0, |current| (current + 10).min(last)),
-            Self::Home => 0,
-            Self::End => last,
-            Self::Activate => selected.unwrap_or(0),
-        }
+    /// selection (or the first row) so the caller can act on it. `page_step`
+    /// is the number of rows in one visible page.
+    pub fn apply(self, selected: Option<usize>, len: usize, page_step: usize) -> usize {
+        self.apply_from(selected, 0, len.saturating_sub(1), page_step)
     }
 
     /// Selection arithmetic for views that start from the first visible row
@@ -461,13 +453,27 @@ impl ListNav {
         match self {
             Self::Up => selected.map_or(current, |index| index.saturating_sub(1)),
             Self::Down => selected.map_or(current, |index| (index + 1).min(last)),
-            Self::PageUp => selected.map_or(current, |index| index.saturating_sub(page_step)),
-            Self::PageDown => selected.map_or(current, |index| (index + page_step).min(last)),
+            Self::PageUp => selected.unwrap_or(current).saturating_sub(page_step),
+            Self::PageDown => (selected.unwrap_or(current) + page_step).min(last),
             Self::Home => 0,
             Self::End => last,
             Self::Activate => current,
         }
     }
+}
+
+/// Number of fixed-height rows that fit in the remaining list area. Used so
+/// PageUp/PageDown move by one visible page instead of a hardcoded row count.
+pub fn visible_page_rows(ui: &Ui, row_height: f32, header_height: f32) -> usize {
+    let available = ui.available_height();
+    if !available.is_finite() {
+        return 10;
+    }
+    // `TableBuilder` adds the UI item spacing to each row height.
+    let row_height = (row_height + ui.spacing().item_spacing.y).max(1.0);
+    ((available - header_height).max(0.0) / row_height)
+        .floor()
+        .max(1.0) as usize
 }
 
 /// A focusable but non-clickable region that makes a table/list a Tab stop.
@@ -631,6 +637,11 @@ pub fn keyboard_scroll(ui: &Ui, active: bool) {
             page
         } else if input.key_pressed(egui::Key::PageDown) {
             -page
+        } else if input.key_pressed(egui::Key::Home) {
+            // Clamped by the scroll area to the content bounds.
+            1.0e9
+        } else if input.key_pressed(egui::Key::End) {
+            -1.0e9
         } else {
             0.0
         }
@@ -756,88 +767,6 @@ pub fn field_with_note(ui: &mut Ui, theme: UiTheme, note: &str, add: impl FnOnce
     });
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TimeUnit {
-    Milliseconds,
-    Seconds,
-    Minutes,
-    Hours,
-    Days,
-    Weeks,
-}
-
-impl TimeUnit {
-    /// Units offered when millisecond precision is not requested.
-    const WHOLE_SECONDS: [Self; 5] = [
-        Self::Seconds,
-        Self::Minutes,
-        Self::Hours,
-        Self::Days,
-        Self::Weeks,
-    ];
-
-    const ALL: [Self; 6] = [
-        Self::Milliseconds,
-        Self::Seconds,
-        Self::Minutes,
-        Self::Hours,
-        Self::Days,
-        Self::Weeks,
-    ];
-
-    fn units(allow_millis: bool) -> &'static [Self] {
-        if allow_millis {
-            &Self::ALL
-        } else {
-            &Self::WHOLE_SECONDS
-        }
-    }
-
-    const fn suffix(self) -> &'static str {
-        match self {
-            Self::Milliseconds => "ms",
-            Self::Seconds => "s",
-            Self::Minutes => "m",
-            Self::Hours => "h",
-            Self::Days => "d",
-            Self::Weeks => "w",
-        }
-    }
-
-    const fn nanos(self) -> u128 {
-        match self {
-            Self::Milliseconds => 1_000_000,
-            Self::Seconds => 1_000_000_000,
-            Self::Minutes => 60_000_000_000,
-            Self::Hours => 3_600_000_000_000,
-            Self::Days => 86_400_000_000_000,
-            Self::Weeks => 604_800_000_000_000,
-        }
-    }
-}
-
-fn parse_duration_parts(value: &str, allow_millis: bool) -> Option<(u64, TimeUnit)> {
-    let value = value.trim();
-    let units = TimeUnit::units(allow_millis);
-    for unit in units.iter().rev() {
-        if let Some(amount) = value.strip_suffix(unit.suffix())
-            && let Ok(amount) = amount.trim().parse::<u64>()
-        {
-            return Some((amount, *unit));
-        }
-    }
-    let nanos = value.parse::<HumanDuration>().ok()?.as_std().as_nanos();
-    if nanos == 0 {
-        return Some((0, TimeUnit::Seconds));
-    }
-    for unit in units.iter().rev() {
-        if nanos.is_multiple_of(unit.nanos()) {
-            return Some((u64::try_from(nanos / unit.nanos()).ok()?, *unit));
-        }
-    }
-    None
-}
-
 /// Number-plus-unit duration editor shared by task and schedule forms.
 pub fn duration_editor(ui: &mut Ui, value: &mut String, minimum: std::time::Duration) -> bool {
     duration_editor_impl(ui, value, minimum, false)
@@ -859,7 +788,8 @@ fn duration_editor_impl(
     minimum: std::time::Duration,
     allow_millis: bool,
 ) -> bool {
-    let Some((mut amount, original_unit)) = parse_duration_parts(value, allow_millis) else {
+    let units = TimeUnit::editor_units(allow_millis);
+    let Some(mut parts) = time::parse_parts(value, units) else {
         let response = ui.add(
             egui::TextEdit::singleline(value)
                 .hint_text(if allow_millis { "150 ms" } else { "5m" })
@@ -871,29 +801,29 @@ fn duration_editor_impl(
     let mut changed = false;
     ui.horizontal(|ui| {
         let response = ui.add(
-            egui::DragValue::new(&mut amount)
+            egui::DragValue::new(&mut parts.amount)
                 .range(1..=u64::MAX)
                 .speed(1.0),
         );
-        let mut unit = original_unit;
+        let original_unit = parts.unit;
         egui::ComboBox::from_id_salt(ui.next_auto_id())
-            .selected_text(unit.suffix())
+            .selected_text(parts.unit.suffix())
             .width(56.0)
             .show_ui(ui, |ui| {
-                for candidate in TimeUnit::units(allow_millis) {
-                    ui.selectable_value(&mut unit, *candidate, candidate.suffix());
+                for candidate in units {
+                    ui.selectable_value(&mut parts.unit, *candidate, candidate.suffix());
                 }
             });
         let mut clamped = false;
-        let nanos = u128::from(amount) * unit.nanos();
+        let nanos = u128::from(parts.amount) * parts.unit.nanos();
         if nanos < min_nanos {
-            amount = u64::try_from(min_nanos.div_ceil(unit.nanos()))
+            parts.amount = u64::try_from(min_nanos.div_ceil(parts.unit.nanos()))
                 .unwrap_or(1)
                 .max(1);
             clamped = true;
         }
-        if response.changed() || unit != original_unit || clamped {
-            *value = format!("{amount} {}", unit.suffix());
+        if response.changed() || parts.unit != original_unit || clamped {
+            *value = time::format_parts(parts);
             changed = true;
         }
     });
@@ -1731,6 +1661,16 @@ mod tests {
     use egui::TextBuffer as _;
 
     #[test]
+    fn page_navigation_uses_the_supplied_visible_page_size() {
+        assert_eq!(ListNav::PageDown.apply(Some(5), 100, 20), 25);
+        assert_eq!(ListNav::PageUp.apply(Some(45), 100, 20), 25);
+        assert_eq!(ListNav::PageDown.apply(Some(95), 100, 20), 99);
+        assert_eq!(ListNav::PageUp.apply(Some(5), 100, 20), 0);
+        assert_eq!(ListNav::PageDown.apply(None, 100, 20), 20);
+        assert_eq!(ListNav::PageUp.apply(None, 100, 20), 0);
+    }
+
+    #[test]
     fn dialog_footer_error_stays_on_the_action_row() {
         let ctx = egui::Context::default();
         let mut heights = Vec::new();
@@ -1824,33 +1764,23 @@ mod tests {
         assert_eq!(text, "ab 10 ");
     }
 
+    fn parts(value: &str, allow_millis: bool) -> Option<(u64, TimeUnit)> {
+        time::parse_parts(value, TimeUnit::editor_units(allow_millis))
+            .map(|parts| (parts.amount, parts.unit))
+    }
+
     #[test]
     fn duration_parts_keep_the_literal_unit() {
-        assert_eq!(
-            parse_duration_parts("60 m", false),
-            Some((60, TimeUnit::Minutes))
-        );
-        assert_eq!(
-            parse_duration_parts("60 s", false),
-            Some((60, TimeUnit::Seconds))
-        );
-        assert_eq!(
-            parse_duration_parts("1 h", false),
-            Some((1, TimeUnit::Hours))
-        );
+        assert_eq!(parts("60 m", false), Some((60, TimeUnit::Minutes)));
+        assert_eq!(parts("60 s", false), Some((60, TimeUnit::Seconds)));
+        assert_eq!(parts("1 h", false), Some((1, TimeUnit::Hours)));
     }
 
     #[test]
     fn duration_parts_only_offer_milliseconds_when_requested() {
-        assert_eq!(parse_duration_parts("150 ms", false), None);
-        assert_eq!(
-            parse_duration_parts("150 ms", true),
-            Some((150, TimeUnit::Milliseconds))
-        );
-        assert_eq!(
-            parse_duration_parts("0.25s", true),
-            Some((250, TimeUnit::Milliseconds))
-        );
+        assert_eq!(parts("150 ms", false), None);
+        assert_eq!(parts("150 ms", true), Some((150, TimeUnit::Milliseconds)));
+        assert_eq!(parts("0.25s", true), Some((250, TimeUnit::Milliseconds)));
     }
 
     #[test]

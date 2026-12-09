@@ -18,6 +18,38 @@ pub struct Config {
     pub state_engine: StateEngineConfig,
 }
 
+impl Config {
+    /// Top-level sections that only apply after a restart.
+    ///
+    /// Catalogs have their own live APIs, so they are intentionally not
+    /// compared here.
+    pub fn restart_required(previous: &Self, next: &Self) -> Vec<&'static str> {
+        let mut fields = Vec::new();
+        if previous.working_dir != next.working_dir {
+            fields.push("workingDir");
+        }
+        if previous.log != next.log {
+            fields.push("log");
+        }
+        if previous.http_server != next.http_server {
+            fields.push("httpServer");
+        }
+        if previous.history != next.history {
+            fields.push("history");
+        }
+        if previous.files != next.files {
+            fields.push("files");
+        }
+        if previous.task_engine != next.task_engine {
+            fields.push("taskEngine");
+        }
+        if previous.state_engine != next.state_engine {
+            fields.push("stateEngine");
+        }
+        fields
+    }
+}
+
 /// Paths to the five sibling catalogs. Relative paths are resolved against the
 /// directory containing `config.yaml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

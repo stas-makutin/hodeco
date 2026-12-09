@@ -14,8 +14,8 @@ The project uses one version for the root workspace and one for the separate
 
 All crates in the root workspace inherit the root version (`hodeco`,
 `hodeco-contract`, `hodeco-codec`, and `hodeco-schedule`), and `hodeco-ui`
-inherits its workspace version. Tags use a `v` prefix: `v0.5.3`, or
-`v0.5.3-rc.1` for a pre-release.
+inherits its workspace version. Tags use a `v` prefix: `v<version>`, or
+`v<version>-rc.1` for a pre-release.
 
 The release workflow refuses to build or publish when the tag, root workspace,
 and UI versions do not agree.
@@ -45,9 +45,20 @@ UI. It runs on pushes to `master` or `main`; update the branch filter in
 
 ## Release checklist
 
-1. Update both workspace versions listed above and add the release notes to
-   `CHANGELOG.md`.
-2. Refresh the lock files and run the local checks:
+1. Update both workspace versions listed above, add the release notes to
+   `CHANGELOG.md`, and refresh version references in `README.md` and the wiki.
+2. Regenerate the third-party notices so the shipped files show the current
+   workspace versions:
+
+   ```powershell
+   .\scripts\generate-licenses.ps1
+   ```
+
+   ```sh
+   ./scripts/generate-licenses.sh
+   ```
+
+3. Refresh the lock files and run the local checks:
 
    ```sh
    cargo check --workspace
@@ -60,22 +71,22 @@ UI. It runs on pushes to `master` or `main`; update the branch filter in
    cargo test --manifest-path hodeco-ui/Cargo.toml --all-targets
    ```
 
-3. Commit the version bump and lock-file changes.
-4. Tag and push:
+4. Commit the version bump, refreshed notices, and lock-file changes.
+5. Tag and push:
 
    ```sh
-   git tag -a v0.5.3 -m "hodeco 0.5.3"
+   git tag -a v<version> -m "hodeco <version>"
    git push origin master --follow-tags
    ```
 
    Replace `master` with the default branch name. The tag push starts the
    release workflow.
 
-5. Watch the **Release** workflow. It validates the versions, runs formatting for
+6. Watch the **Release** workflow. It validates the versions, runs formatting for
    both workspaces, backend clippy and tests, and the wasm contract check, builds
    the web UI once, and then builds every target in parallel. The final job takes
    the `CHANGELOG.md` section whose heading matches the tag version (for example
-   `## 0.5.3 - 2026-12-07` for `v0.5.3`), uses it as the GitHub release notes,
+   `## <version> - <date>` for `v<version>`), uses it as the GitHub release notes,
    and attaches all archives, packages, and `SHA256SUMS`. The workflow fails if
    that section is missing; it does not fall back to generated commit notes.
 
@@ -150,9 +161,9 @@ default may be left beside the user copy as `entities.json.dpkg-dist` or
 Package filenames follow the normal conventions, for example:
 
 ```text
-hodeco_0.5.3_amd64.deb
-hodeco-0.5.3-1.x86_64.rpm
-hodeco_0.5.3_armhf.deb
+hodeco_<version>_amd64.deb
+hodeco-<version>-1.x86_64.rpm
+hodeco_<version>_armhf.deb
 ```
 
 Windows builds use the static MSVC CRT, so the ZIPs do not require the Visual
@@ -172,25 +183,25 @@ requires an ARMv7 userland such as Debian or Ubuntu armhf.
 Windows (portable, static CRT):
 
 ```powershell
-Expand-Archive hodeco-0.5.3-windows-x86_64.zip -DestinationPath hodeco
-cd hodeco\hodeco-0.5.3-windows-x86_64
+Expand-Archive hodeco-<version>-windows-x86_64.zip -DestinationPath hodeco
+cd hodeco\hodeco-<version>-windows-x86_64
 .\hodeco.exe run
 ```
 
 Linux (portable):
 
 ```sh
-tar -xzf hodeco-0.5.3-linux-x86_64.tar.gz
-cd hodeco-0.5.3-linux-x86_64
+tar -xzf hodeco-<version>-linux-x86_64.tar.gz
+cd hodeco-<version>-linux-x86_64
 ./hodeco run --config config.yaml
 ```
 
 Linux package:
 
 ```sh
-sudo apt install ./hodeco_0.5.3_amd64.deb
+sudo apt install ./hodeco_<version>_amd64.deb
 # or
-sudo dnf install ./hodeco-0.5.3-1.x86_64.rpm
+sudo dnf install ./hodeco-<version>-1.x86_64.rpm
 ```
 
 The package creates or repairs the `hodeco` system user and group, prepares
@@ -221,7 +232,7 @@ sha256sum --check SHA256SUMS
 On Windows:
 
 ```powershell
-Get-FileHash .\hodeco-0.5.3-windows-x86_64.zip -Algorithm SHA256
+Get-FileHash .\hodeco-<version>-windows-x86_64.zip -Algorithm SHA256
 ```
 
 ## Troubleshooting

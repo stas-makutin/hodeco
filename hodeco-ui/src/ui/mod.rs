@@ -2,4 +2,5 @@
 
 pub mod params;
 pub(crate) mod size;
+pub(crate) mod time;
 pub mod widgets;

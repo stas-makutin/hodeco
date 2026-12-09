@@ -12,7 +12,7 @@ use hodeco_contract::api::notifications::{
     DiscoveryNotification, MessageNotification, ServiceStateChangedNotification,
     StateRecordNotification, StateTrimmedNotification,
 };
-use hodeco_contract::api::{ApiError, ErrorCode, Notification, Response};
+use hodeco_contract::api::{ApiError, ErrorCode, Notification};
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,6 +26,9 @@ const PING_INTERVAL: Duration = Duration::from_secs(30);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 const WRITER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+/// A peer that stops reading cannot hold the writer task and its connection
+/// permit forever; every frame write is bounded.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub async fn handle(socket: WebSocket, state: AppState) {
     let (sink, stream) = socket.split();
@@ -176,28 +179,47 @@ async fn request_text(
     session: &mut Session,
     text: &str,
 ) -> (Result<String, serde_json::Error>, bool) {
-    let (response, restart) = match serde_json::from_str::<RawRequest>(text) {
-        Ok(request) => rpc::execute(state, session, request).await,
+    match serde_json::from_str::<RawRequest>(text) {
+        Ok(request) => {
+            let reply = rpc::execute(state, session, request).await;
+            (rpc::encode_reply(&reply).map(json_string), reply.restart)
+        }
         Err(error) => (
-            Response::error(
+            rpc::encode_error(
                 "",
                 ApiError::new(
                     ErrorCode::InvalidRequest,
                     format!("invalid request: {error}"),
                 ),
-            ),
+            )
+            .map(json_string),
             false,
         ),
-    };
-    (serde_json::to_string(&response), restart)
+    }
 }
 
 fn invalid_request_text(message: &str) -> String {
-    serde_json::to_string(&Response::error(
-        "",
-        ApiError::new(ErrorCode::InvalidRequest, message),
-    ))
-    .expect("error responses always serialize")
+    json_string(
+        rpc::encode_error("", ApiError::new(ErrorCode::InvalidRequest, message))
+            .expect("error responses always serialize"),
+    )
+}
+
+fn json_string(body: Vec<u8>) -> String {
+    String::from_utf8(body).expect("JSON responses are UTF-8")
+}
+
+/// Writes one frame with a deadline so a client that stops reading cannot pin
+/// the writer task (and its connection permit) indefinitely.
+async fn send_frame(sink: &mut SplitSink<WebSocket, Message>, frame: Message) -> bool {
+    match tokio::time::timeout(WRITE_TIMEOUT, sink.send(frame)).await {
+        Ok(Ok(())) => true,
+        Ok(Err(_)) => false,
+        Err(_) => {
+            warn!("websocket write timed out");
+            false
+        }
+    }
 }
 
 async fn writer_loop(
@@ -219,24 +241,26 @@ async fn writer_loop(
                 }
                 let frame = close.borrow_and_update().clone();
                 if let Some(frame) = frame {
-                    let _ = sink.send(Message::Close(Some(frame))).await;
+                    let _ = send_frame(&mut sink, Message::Close(Some(frame))).await;
                     break;
                 }
             }
             message = outgoing.recv() => {
                 match message {
                     Some(text) => {
-                        if sink.send(Message::Text(text.into())).await.is_err() {
+                        if !send_frame(&mut sink, Message::Text(text.into())).await {
                             break;
                         }
                     }
                     None => {
-                        let _ = sink
-                            .send(Message::Close(Some(CloseFrame {
+                        let _ = send_frame(
+                            &mut sink,
+                            Message::Close(Some(CloseFrame {
                                 code: 1000,
                                 reason: "connection closed".into(),
-                            })))
-                            .await;
+                            })),
+                        )
+                        .await;
                         break;
                     }
                 }
@@ -245,15 +269,17 @@ async fn writer_loop(
                 let idle = now_millis().saturating_sub(last_pong.load(Ordering::Relaxed))
                     >= IDLE_TIMEOUT.as_millis() as u64;
                 if idle {
-                    let _ = sink
-                        .send(Message::Close(Some(CloseFrame {
+                    let _ = send_frame(
+                        &mut sink,
+                        Message::Close(Some(CloseFrame {
                             code: 1001,
                             reason: "idle timeout".into(),
-                        })))
-                        .await;
+                        })),
+                    )
+                    .await;
                     break;
                 }
-                if sink.send(Message::Ping(Bytes::new())).await.is_err() {
+                if !send_frame(&mut sink, Message::Ping(Bytes::new())).await {
                     break;
                 }
             }

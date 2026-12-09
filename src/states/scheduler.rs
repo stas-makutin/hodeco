@@ -9,8 +9,6 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 pub async fn run(state: AppState, cancel: CancellationToken) {
-    let mut callback_id = 0_u8;
-
     loop {
         if cancel.is_cancelled() {
             break;
@@ -29,7 +27,7 @@ pub async fn run(state: AppState, cancel: CancellationToken) {
             let Some(selection) = state.state_runtime.select_node(Utc::now(), service) else {
                 continue;
             };
-            send_selection(&state, selection, &mut callback_id, &cancel).await;
+            send_selection(&state, selection, &cancel).await;
             state.state_runtime.expire(Utc::now());
             if cancel.is_cancelled() {
                 break;
@@ -72,12 +70,7 @@ fn next_wait(
         .unwrap_or(Duration::from_millis(10))
 }
 
-async fn send_selection(
-    state: &AppState,
-    selection: StateSelection,
-    callback_id: &mut u8,
-    cancel: &CancellationToken,
-) {
+async fn send_selection(state: &AppState, selection: StateSelection, cancel: &CancellationToken) {
     let state_engine = &state.config.state_engine;
     let Some(node) = selection.node.parse::<u8>().ok() else {
         let now = Utc::now();
@@ -119,19 +112,14 @@ async fn send_selection(
             );
             continue;
         };
-        *callback_id = callback_id.wrapping_add(1);
-        if *callback_id == 0 {
-            *callback_id = 1;
-        }
-        let Some(frame) =
-            zwave::build_send_data(node, command_class, command, params, endpoint, *callback_id)
+        let Some(frame) = zwave::build_send_data(node, command_class, command, params, endpoint)
         else {
             state
                 .state_runtime
                 .mark_failed(key, "invalid Z-Wave request".to_string(), Utc::now());
             continue;
         };
-        match state.registry.send(&service_ref, frame, None) {
+        match state.registry.send(&service_ref, frame, None).await {
             Ok(_) => {
                 state.state_runtime.mark_sent(key, reason, Utc::now());
                 sent_any = true;

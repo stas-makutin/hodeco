@@ -901,8 +901,6 @@ pub fn format_conditions(conditions: &[FrameCondition]) -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum FilterError {
-    #[error("select a frame type")]
-    NoFrames,
     #[error("select at least one field to match")]
     NoFields,
     #[error(

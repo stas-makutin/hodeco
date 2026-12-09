@@ -1259,7 +1259,8 @@ fn list_ui(app: &mut App, ui: &mut Ui) {
     let mut action_focus_id = None;
     let mut activate = None;
     if let Some(nav) = nav {
-        let next = nav.apply(selected, schedules.len());
+        let page = widgets::visible_page_rows(ui, 42.0, 28.0);
+        let next = nav.apply(selected, schedules.len(), page);
         selected = Some(next);
         if nav == widgets::ListNav::Activate {
             activate = schedules.get(next).map(|info| info.schedule.clone());

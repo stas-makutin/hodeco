@@ -39,15 +39,15 @@ A successful response looks like:
 {
   "id": "1",
   "result": {
-    "version": "0.5.3",
-    "protocolVersion": "1.1",
+    "version": "0.6.0",
+    "protocolVersion": "1.0",
     "startedAt": "2026-01-01T12:00:00Z"
   }
 }
 ```
 
 `server.info` returns the crate version (shown as `version`), the independent
-`protocolVersion` (currently `1.1`), and `startedAt`.
+`protocolVersion` (currently `1.0`), and `startedAt`.
 
 ## Responses and errors
 
@@ -132,14 +132,17 @@ string; ZigBee services use it for the negotiated EZSP version, for example
 
 The result is `{ messages, total, position, storeTotal }`. `total` is the
 matching row count after filters and timestamp bounds. `position` is the lowest
-oldest-first row index covered by the page among all filter matches.
-`storeTotal` counts retained history rows plus pending and live-store rows that
-are not written to history yet, not just the current page. Pending and live-store
-messages are merged into the page and deduplicated by ID.
+oldest-first row index covered by the page among all filter matches, including
+rows outside `from`/`until`. `storeTotal` counts retained history rows plus
+pending and live-store rows that are not written to history yet, not just the
+current page. Pending and live-store messages are merged into the page and
+deduplicated by ID.
 
 `ids`, when present, restricts only the returned rows. It does not narrow
 `total`; this lets notification batches look up a handful of changed messages
-while still reporting the full filtered list size.
+while still reporting the full filtered list size. An ID lookup is sparse, so
+its `position` is relative to the resolved ID rows rather than to every filter
+match.
 
 `offset` skips that many matching rows in the requested `order`, and `limit`
 selects the window size. `order` is `0` for newest-first (the default) and `1`
@@ -148,7 +151,10 @@ filters only, with `from` inclusive and `until` exclusive.
 
 `messages.find` performs a store-wide search with the same filters plus a
 payload query and returns `{ message, position, total }`. `position` is the
-matching hit's oldest-first row index.
+matching hit's absolute oldest-first row index. `total` and `position` count all
+matching filters without applying `from`/`until`; the time bounds only choose
+which matching row is returned. As with `messages.list`, `ids` restricts only
+the returned hit, not the reported `total` or `position`.
 
 Message history is bounded on disk. After retention deletes old segments,
 subscribed clients receive `events.messageTrimmed` with the oldest retained
@@ -169,8 +175,9 @@ resolve a trimmed or evicted ID.
 ```
 
 The result contains `now` and a `points` array with one entry per runtime point,
-each with the latest raw `record`, `ageSeconds`, `intervalSeconds`, `nextPoll`,
-and `lastError`. `intervalSeconds` is the effective per-node polling interval
+each with the latest raw `record` (or `null` before the first observation),
+`ageSeconds`, `intervalSeconds`, `nextPoll`, and `lastError`. `intervalSeconds`
+is the effective per-node polling interval
 (target interval × polling node count), and `nextPoll` is an estimate from the
 node's queue position. Listen-only points report `intervalSeconds: 0` and no
 `nextPoll`.
@@ -274,9 +281,9 @@ present. The body is stored as trigger payload bytes.
 - the response returns a matching `total`, not a `next` cursor.
 
 `tasks.runFeed` still uses timestamp cursor paging because it reads the volatile
-in-memory recent-run buffer: `from`, `until`, `order`, `limit`, and a `next`
-bound pair. It also returns a `feed` object with `rows`, `bytes`, `maxRows`, and
-`maxSize`.
+in-memory recent-run buffer. The request takes `from`, `until`, `order`, and
+`limit`; the response returns an optional `next` bound pair. It also returns a
+`feed` object with `rows`, `bytes`, `maxRows`, and `maxSize`.
 `tasks.history` reads persistent per-task history files and returns `storeTotals`
 per task. Both accept `taskIds`, `triggerIds`, `types`, and `outcomes` filters;
 the service applies them before paging. Set `includeFeed: true` on

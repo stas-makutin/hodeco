@@ -7,8 +7,8 @@
 use crate::config::{CatalogPaths, ConfigError, save_yaml};
 use hodeco_contract::config::{CommandsFile, SchedulesFile, StatesFile, TasksFile};
 use hodeco_contract::domain::{
-    CommandDefinition, CommandInfo, Location, ScheduleDefinition, ScheduleInfo, ServiceRef,
-    StateDefinition, TaskDefinition,
+    ActionKind, CommandDefinition, CommandInfo, Location, ScheduleDefinition, ScheduleInfo,
+    ServiceKey, ServiceRef, StateDefinition, TaskDefinition, TaskTrigger,
 };
 use hodeco_schedule::ScheduleContext;
 use parking_lot::RwLock;
@@ -49,16 +49,7 @@ impl AutomationSnapshot {
     pub fn used_by_command(&self, command_id: &str) -> Vec<String> {
         self.tasks
             .values()
-            .filter(|task| {
-                task.actions.iter().any(|action| {
-                    action
-                        .command()
-                        .is_some_and(|command| command.command == command_id)
-                }) || task
-                    .next
-                    .iter()
-                    .any(|rule| rule.command.as_deref() == Some(command_id))
-            })
+            .filter(|task| task.uses_command(command_id))
             .map(|task| task.id.clone())
             .collect()
     }
@@ -115,9 +106,32 @@ impl AutomationSnapshot {
             .map(|state| state.id.clone())
             .collect()
     }
+
+    pub fn tasks_using_service(&self, reference: &ServiceRef, key: &ServiceKey) -> Vec<String> {
+        self.tasks
+            .values()
+            .filter(|task| {
+                task.triggers.iter().any(|trigger| match trigger {
+                    TaskTrigger::Message(trigger) => trigger
+                        .services
+                        .iter()
+                        .any(|service| service_ref_matches(service, reference, key)),
+                    _ => false,
+                }) || task.actions.iter().any(|action| match &action.kind {
+                    ActionKind::Message(action) => {
+                        service_ref_matches(&action.message.service, reference, key)
+                    }
+                    ActionKind::Command(_) | ActionKind::Delay(_) | ActionKind::TaskEnabled(_) => {
+                        false
+                    }
+                })
+            })
+            .map(|task| task.id.clone())
+            .collect()
+    }
 }
 
-pub(crate) fn service_ref_matches(
+fn service_ref_matches(
     service: &ServiceRef,
     reference: &ServiceRef,
     key: &hodeco_contract::domain::ServiceKey,

@@ -14,7 +14,7 @@ use hodeco_contract::domain::{
 use hodeco_contract::utils::Base64Bytes;
 use std::collections::BTreeSet;
 
-pub(crate) const RUN_PAGE_LIMIT: u32 = 50;
+pub(crate) const RUN_PAGE_LIMIT: u32 = 200;
 pub(crate) const RUN_LIST_CAP: usize = 1_000;
 
 pub(crate) fn sorted_runs(mut runs: Vec<RunSummary>) -> Vec<RunSummary> {
@@ -264,6 +264,8 @@ pub(crate) struct RunsUi {
     pub scroll_anchor: Option<uuid::Uuid>,
     /// Height available to the run table in the last frame.
     pub list_height: f32,
+    /// Rows visible in the run table in the last frame.
+    pub visible_rows: usize,
     pub selected: Option<(String, uuid::Uuid)>,
     pub selected_running: Option<uuid::Uuid>,
     pub selected_index: Option<usize>,
@@ -324,6 +326,7 @@ impl Default for RunsUi {
             scroll_to_selected: false,
             scroll_anchor: None,
             list_height: 0.0,
+            visible_rows: 10,
             selected: None,
             selected_running: None,
             selected_index: None,
@@ -595,7 +598,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     };
     let mut activate = None;
     if let Some(nav) = nav {
-        let next = nav.apply(selected, total);
+        let next = nav.apply(selected, total, app.runs.visible_rows.max(1));
         selected = Some(next);
         activate = activation_for(next);
     }
@@ -866,6 +869,11 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         }
     }
 
+    app.runs.visible_rows = first_visible_index
+        .zip(last_visible_index)
+        .map_or(0, |(first, last)| {
+            last.saturating_sub(first).saturating_add(1)
+        });
     app.runs.at_bottom =
         total == 0 || last_visible_index.is_some_and(|last| last.saturating_add(1) >= total);
     if app.runs.at_bottom {

@@ -29,7 +29,7 @@ impl SegmentMeta {
 }
 
 pub struct SegmentWriter {
-    file: File,
+    file: Option<File>,
     path: PathBuf,
     kind: SegmentKind,
     rows: u64,
@@ -60,10 +60,10 @@ impl SegmentWriter {
         let header = encode_header(kind, chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0));
         file.write_all(&header)?;
         if let Some(mode) = file_mode {
-            crate::history::apply_file_mode(path, mode)?;
+            crate::utils::set_file_mode(path, mode)?;
         }
         Ok(Self {
-            file,
+            file: Some(file),
             path: path.to_path_buf(),
             kind,
             rows: 0,
@@ -128,13 +128,12 @@ impl SegmentWriter {
             file.set_len(valid_end as u64)?;
         }
         let mut file = OpenOptions::new().append(true).read(true).open(path)?;
-        // Avoid a warning: keep the append handle writable and seekable.
         file.seek(SeekFrom::End(0))?;
         if let Some(mode) = file_mode {
-            crate::history::apply_file_mode(path, mode)?;
+            crate::utils::set_file_mode(path, mode)?;
         }
         Ok(Self {
-            file,
+            file: Some(file),
             path: path.to_path_buf(),
             kind,
             rows,
@@ -159,7 +158,8 @@ impl SegmentWriter {
         }
         let offset = self.bytes;
         let frame = encode_frame(body);
-        self.file.write_all(&frame)?;
+        let file = self.file.as_mut().ok_or(HistoryError::Closed)?;
+        file.write_all(&frame)?;
         self.bytes += frame.len() as u64;
         self.rows += 1;
         self.min_time = if self.rows == 1 {
@@ -176,9 +176,20 @@ impl SegmentWriter {
         Ok(offset)
     }
 
-    pub fn flush(&mut self) -> Result<(), HistoryError> {
-        self.file.flush()?;
-        self.file.sync_data()?;
+    /// Clones the active file handle so a caller can sync it without holding
+    /// the partition lock across the disk wait.
+    pub fn file_handle(&self) -> Result<Option<File>, HistoryError> {
+        match &self.file {
+            Some(file) => Ok(Some(file.try_clone()?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Releases the file handle before the segment directory is deleted.
+    pub fn close(&mut self) -> Result<(), HistoryError> {
+        if let Some(file) = self.file.take() {
+            file.sync_data()?;
+        }
         Ok(())
     }
 
@@ -191,10 +202,12 @@ impl SegmentWriter {
                 last_record_offset: self.last_record_offset,
             };
             let bytes = encode_footer(footer);
-            self.file.write_all(&bytes)?;
-            self.bytes += bytes.len() as u64;
-            self.file.flush()?;
-            self.file.sync_data()?;
+            if let Some(file) = self.file.as_mut() {
+                file.write_all(&bytes)?;
+                file.flush()?;
+                file.sync_data()?;
+                self.bytes += bytes.len() as u64;
+            }
             self.sealed = true;
         }
         Ok(self.meta())

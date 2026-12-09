@@ -123,6 +123,19 @@ impl TaskDefinition {
             _ => None,
         })
     }
+
+    /// True when an action or a next rule references the command catalog ID.
+    pub fn uses_command(&self, command_id: &str) -> bool {
+        self.actions.iter().any(|action| {
+            matches!(
+                &action.kind,
+                ActionKind::Command(command) if command.command == command_id
+            )
+        }) || self
+            .next
+            .iter()
+            .any(|rule| rule.command.as_deref() == Some(command_id))
+    }
 }
 
 /// Validates task labels after [`TaskDefinition::normalize_labels`] has run.

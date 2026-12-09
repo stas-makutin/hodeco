@@ -2,7 +2,7 @@ use super::catalog::{SERVICE_PARAM_OPEN_ATTEMPTS_INTERVAL, SERVICE_PARAM_OUTGOIN
 use super::serial::{Port, PortOpener, SerialSettings};
 use super::{Outgoing, ServiceError, StatusEvent, purge, write_with_timeout};
 use crate::logging::{debug, info, warn};
-use crate::messages::MessageRecorder;
+use crate::messages::MessageStore;
 use hodeco_contract::domain::{
     Message, MessageState, ParamValues, ServiceKey, ServiceState, ServiceStatus, param_duration,
 };
@@ -164,7 +164,7 @@ impl ZWaveSettings {
 
 pub struct ZWaveHandle {
     key: ServiceKey,
-    recorder: Arc<dyn MessageRecorder>,
+    recorder: Arc<MessageStore>,
     sender: mpsc::Sender<Outgoing>,
     status: watch::Receiver<ServiceStatus>,
     cancel: CancellationToken,
@@ -175,7 +175,7 @@ impl ZWaveHandle {
     pub(crate) fn start_with_status_events(
         key: ServiceKey,
         params: ParamValues,
-        recorder: Arc<dyn MessageRecorder>,
+        recorder: Arc<MessageStore>,
         opener: Arc<dyn PortOpener>,
         parent_cancel: &CancellationToken,
         status_events: Option<broadcast::Sender<StatusEvent>>,
@@ -219,39 +219,23 @@ impl ZWaveHandle {
         self.status.borrow().clone()
     }
 
-    pub fn send(&self, payload: Vec<u8>, ttl: Option<Duration>) -> Result<Message, ServiceError> {
+    pub async fn send(
+        &self,
+        payload: Vec<u8>,
+        ttl: Option<Duration>,
+    ) -> Result<Message, ServiceError> {
         if payload.is_empty() || payload.len() > 255 {
             return Err(ServiceError::InvalidPayload);
         }
-
-        let message = self
-            .recorder
-            .register(&self.key, &payload, MessageState::OutgoingPending);
-
-        if self.status().state != ServiceState::Running {
-            self.recorder
-                .update_state(message.id, MessageState::OutgoingRejected);
-            return Err(ServiceError::NotReady);
-        }
-
-        match self.sender.try_send(Outgoing {
-            id: message.id,
+        super::send_outgoing(
+            &self.recorder,
+            &self.sender,
+            &self.status,
+            &self.key,
             payload,
             ttl,
-            created: Instant::now(),
-        }) {
-            Ok(()) => Ok(message),
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                self.recorder
-                    .update_state(message.id, MessageState::OutgoingRejected);
-                Err(ServiceError::SendFailed)
-            }
-            Err(mpsc::error::TrySendError::Closed(_)) => {
-                self.recorder
-                    .update_state(message.id, MessageState::OutgoingRejected);
-                Err(ServiceError::NotReady)
-            }
-        }
+        )
+        .await
     }
 
     pub async fn stop(&self) {
@@ -272,7 +256,7 @@ async fn run(
     key: ServiceKey,
     settings: ZWaveSettings,
     serial_settings: SerialSettings,
-    recorder: Arc<dyn MessageRecorder>,
+    recorder: Arc<MessageStore>,
     opener: Arc<dyn PortOpener>,
     mut receiver: mpsc::Receiver<Outgoing>,
     status: watch::Sender<ServiceStatus>,
@@ -286,13 +270,13 @@ async fn run(
         let mut port: Option<Port> = None;
         while port.is_none() {
             if cancel.is_cancelled() {
-                purge(&mut receiver, recorder.as_ref());
+                purge(&mut receiver, recorder.as_ref()).await;
                 update_status(&status, ServiceState::Stopped, None);
                 return;
             }
             let opened = tokio::select! {
                 _ = cancel.cancelled() => {
-                    purge(&mut receiver, recorder.as_ref());
+                    purge(&mut receiver, recorder.as_ref()).await;
                     update_status(&status, ServiceState::Stopped, None);
                     return;
                 }
@@ -313,7 +297,7 @@ async fn run(
                     );
                     tokio::select! {
                         _ = cancel.cancelled() => {
-                            purge(&mut receiver, recorder.as_ref());
+                            purge(&mut receiver, recorder.as_ref()).await;
                             update_status(&status, ServiceState::Stopped, None);
                             return;
                         }
@@ -337,7 +321,7 @@ async fn run(
             if expect_reply {
                 tokio::select! {
                     _ = cancel.cancelled() => {
-                        purge(&mut receiver, recorder.as_ref());
+                        purge(&mut receiver, recorder.as_ref()).await;
                         update_status(&status, ServiceState::Stopped, None);
                         return;
                     }
@@ -369,19 +353,19 @@ async fn run(
             } else {
                 tokio::select! {
                     _ = cancel.cancelled() => {
-                        purge(&mut receiver, recorder.as_ref());
+                        purge(&mut receiver, recorder.as_ref()).await;
                         update_status(&status, ServiceState::Stopped, None);
                         return;
                     }
                     outgoing = receiver.recv() => {
                         let Some(outgoing) = outgoing else {
-                            purge(&mut receiver, recorder.as_ref());
+                            purge(&mut receiver, recorder.as_ref()).await;
                             update_status(&status, ServiceState::Stopped, None);
                             return;
                         };
                         let ttl = outgoing.ttl.unwrap_or(settings.outgoing_max_ttl);
                         if !ttl.is_zero() && outgoing.created.elapsed() > ttl {
-                            recorder.update_state(outgoing.id, MessageState::OutgoingTimedOut);
+                            recorder.record_state(outgoing.id, MessageState::OutgoingTimedOut).await;
                         } else {
                             match write_with_timeout(
                                 &mut writer,
@@ -392,7 +376,7 @@ async fn run(
                             .await
                             {
                                 Ok(()) => {
-                                    recorder.update_state(outgoing.id, MessageState::Outgoing);
+                                    recorder.record_state(outgoing.id, MessageState::Outgoing).await;
                                     if matches!(
                                         validate_data_frame(&outgoing.payload).0,
                                         FrameValidation::Ok | FrameValidation::WrongChecksum
@@ -402,14 +386,16 @@ async fn run(
                                 }
                                 Err(_) if cancel.is_cancelled() => {
                                     recorder
-                                        .update_state(outgoing.id, MessageState::OutgoingFailed);
-                                    purge(&mut receiver, recorder.as_ref());
+                                        .record_state(outgoing.id, MessageState::OutgoingFailed)
+                                        .await;
+                                    purge(&mut receiver, recorder.as_ref()).await;
                                     update_status(&status, ServiceState::Stopped, None);
                                     return;
                                 }
                                 Err(error) => {
                                     recorder
-                                        .update_state(outgoing.id, MessageState::OutgoingFailed);
+                                        .record_state(outgoing.id, MessageState::OutgoingFailed)
+                                        .await;
                                     warn!(
                                         service = %key.entry,
                                         error = %error,
@@ -466,7 +452,7 @@ async fn read_result(
     writer: &mut (impl AsyncWrite + Unpin),
     write_timeout: Option<Duration>,
     key: &ServiceKey,
-    recorder: &dyn MessageRecorder,
+    recorder: &MessageStore,
     status: &watch::Sender<ServiceStatus>,
     cancel: &CancellationToken,
 ) -> ReadOutcome {
@@ -536,7 +522,7 @@ async fn process_incoming(
     buffer: &mut Vec<u8>,
     writer: &mut (impl AsyncWrite + Unpin),
     key: &ServiceKey,
-    recorder: &dyn MessageRecorder,
+    recorder: &MessageStore,
     cancel: &CancellationToken,
     write_timeout: Option<Duration>,
 ) -> io::Result<()> {
@@ -545,13 +531,15 @@ async fn process_incoming(
     while index < buffer.len() {
         match buffer[index] {
             FRAME_ACK | FRAME_NAK | FRAME_CAN => {
-                recorder.register(key, &buffer[index..index + 1], MessageState::Incoming);
+                recorder
+                    .record(key, &buffer[index..index + 1], MessageState::Incoming)
+                    .await;
                 index += 1;
             }
             FRAME_SOF => match validate_data_frame(&buffer[index..]) {
                 (FrameValidation::Ok, consumed) => {
                     let frame = buffer[index..index + consumed].to_vec();
-                    recorder.register(key, &frame, MessageState::Incoming);
+                    recorder.record(key, &frame, MessageState::Incoming).await;
                     write_reply(writer, recorder, key, FRAME_ACK, cancel, write_timeout).await?;
                     index += consumed;
                 }
@@ -597,20 +585,26 @@ async fn process_incoming(
 
 async fn write_reply(
     writer: &mut (impl AsyncWrite + Unpin),
-    recorder: &dyn MessageRecorder,
+    recorder: &MessageStore,
     key: &ServiceKey,
     reply: u8,
     cancel: &CancellationToken,
     write_timeout: Option<Duration>,
 ) -> io::Result<()> {
-    let message = recorder.register(key, &[reply], MessageState::OutgoingPending);
+    let message = recorder
+        .record(key, &[reply], MessageState::OutgoingPending)
+        .await;
     match write_with_timeout(writer, &[reply], cancel, write_timeout).await {
         Ok(()) => {
-            recorder.update_state(message.id, MessageState::Outgoing);
+            recorder
+                .record_state(message.id, MessageState::Outgoing)
+                .await;
             Ok(())
         }
         Err(error) => {
-            recorder.update_state(message.id, MessageState::OutgoingFailed);
+            recorder
+                .record_state(message.id, MessageState::OutgoingFailed)
+                .await;
             Err(error)
         }
     }
@@ -843,7 +837,7 @@ mod tests {
         wait_running(&handle).await;
 
         let frame = data_request(&[1, 2, 3]);
-        let message = handle.send(frame.clone(), None).unwrap();
+        let message = handle.send(frame.clone(), None).await.unwrap();
         assert_eq!(message.state, MessageState::OutgoingPending);
 
         let mut buffer = [0_u8; 64];
@@ -867,7 +861,7 @@ mod tests {
         let handle = start_handle(ParamValues::new(), store, opener, &cancel);
 
         wait_running(&handle).await;
-        handle.send(vec![0x55; 255], None).unwrap();
+        handle.send(vec![0x55; 255], None).await.unwrap();
         tokio::time::sleep(Duration::from_millis(25)).await;
 
         tokio::time::timeout(Duration::from_secs(1), handle.stop())
@@ -969,7 +963,7 @@ mod tests {
         let cancel = CancellationToken::new();
         let handle = start_handle(ParamValues::new(), store.clone(), opener, &cancel);
 
-        let result = handle.send(vec![1], None);
+        let result = handle.send(vec![1], None).await;
         assert!(matches!(result, Err(ServiceError::NotReady)));
 
         handle.stop().await;
@@ -985,10 +979,11 @@ mod tests {
         let handle = start_handle(ParamValues::new(), store.clone(), opener, &cancel);
         wait_running(&handle).await;
 
-        handle.send(vec![0x99; 255], None).unwrap();
+        handle.send(vec![0x99; 255], None).await.unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
         let message = handle
             .send(vec![0x88], Some(Duration::from_millis(1)))
+            .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;
 
@@ -1025,16 +1020,14 @@ mod tests {
         let (device, _host) = tokio::io::duplex(1024);
         let opener = MockPortOpener::new(vec![Ok(Box::new(device) as Port)]);
         let store = Arc::new(MessageStore::new(1024 * 1024));
-        let mut events = store.subscribe();
         let cancel = CancellationToken::new();
         let handle = start_handle(ParamValues::new(), store.clone(), opener, &cancel);
         wait_running(&handle).await;
 
-        handle.send(data_request(&[1]), None).unwrap();
-        tokio::time::timeout(Duration::from_secs(1), events.recv())
+        handle.send(data_request(&[1]), None).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), store.next_event())
             .await
-            .expect("store event was not emitted")
-            .expect("store event channel closed");
+            .expect("store event was not emitted");
 
         handle.stop().await;
         cancel.cancel();

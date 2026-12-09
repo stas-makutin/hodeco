@@ -3,10 +3,10 @@
 use super::super::{App, Dialog};
 use crate::theme::{UiTheme, palette};
 use crate::ui::size::{self, SizeUnit};
+use crate::ui::time;
 use crate::ui::widgets::{self, Tone};
 use egui::{ComboBox, DragValue, RichText, TextEdit, TextStyle, Ui};
 use hodeco_contract::config::{Archive, CorruptPolicy};
-use hodeco_contract::utils::HumanDuration;
 
 pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     let theme = app.theme;
@@ -878,112 +878,6 @@ fn bool_row(
     ui.end_row();
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TimeUnit {
-    Nanoseconds,
-    Microseconds,
-    Milliseconds,
-    Seconds,
-    Minutes,
-    Hours,
-    Days,
-    Weeks,
-}
-
-impl TimeUnit {
-    const ALL: [Self; 8] = [
-        Self::Nanoseconds,
-        Self::Microseconds,
-        Self::Milliseconds,
-        Self::Seconds,
-        Self::Minutes,
-        Self::Hours,
-        Self::Days,
-        Self::Weeks,
-    ];
-
-    fn suffix(self) -> &'static str {
-        match self {
-            Self::Nanoseconds => "ns",
-            Self::Microseconds => "us",
-            Self::Milliseconds => "ms",
-            Self::Seconds => "s",
-            Self::Minutes => "m",
-            Self::Hours => "h",
-            Self::Days => "d",
-            Self::Weeks => "w",
-        }
-    }
-
-    fn nanos(self) -> u128 {
-        match self {
-            Self::Nanoseconds => 1,
-            Self::Microseconds => 1_000,
-            Self::Milliseconds => 1_000_000,
-            Self::Seconds => 1_000_000_000,
-            Self::Minutes => 60_000_000_000,
-            Self::Hours => 3_600_000_000_000,
-            Self::Days => 86_400_000_000_000,
-            Self::Weeks => 604_800_000_000_000,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct TimeParts {
-    amount: u64,
-    unit: TimeUnit,
-}
-
-fn parse_time_parts(value: &str) -> Option<TimeParts> {
-    let value = value.trim();
-    for unit in [
-        TimeUnit::Weeks,
-        TimeUnit::Days,
-        TimeUnit::Hours,
-        TimeUnit::Milliseconds,
-        TimeUnit::Microseconds,
-        TimeUnit::Nanoseconds,
-        TimeUnit::Minutes,
-        TimeUnit::Seconds,
-    ] {
-        if let Some(amount) = value.strip_suffix(unit.suffix())
-            && let Ok(amount) = amount.trim().parse::<u64>()
-        {
-            return Some(TimeParts { amount, unit });
-        }
-    }
-    let nanos = value.parse::<HumanDuration>().ok()?.as_std().as_nanos();
-    if nanos == 0 {
-        return Some(TimeParts {
-            amount: 0,
-            unit: TimeUnit::Seconds,
-        });
-    }
-    for unit in [
-        TimeUnit::Weeks,
-        TimeUnit::Days,
-        TimeUnit::Hours,
-        TimeUnit::Minutes,
-        TimeUnit::Seconds,
-        TimeUnit::Milliseconds,
-        TimeUnit::Microseconds,
-        TimeUnit::Nanoseconds,
-    ] {
-        if nanos.is_multiple_of(unit.nanos()) {
-            return Some(TimeParts {
-                amount: u64::try_from(nanos / unit.nanos()).ok()?,
-                unit,
-            });
-        }
-    }
-    None
-}
-
-fn format_time(parts: TimeParts) -> String {
-    format!("{} {}", parts.amount, parts.unit.suffix())
-}
-
 fn duration_row(
     ui: &mut Ui,
     theme: UiTheme,
@@ -994,7 +888,7 @@ fn duration_row(
 ) {
     let previous = previous.to_string();
     ui.label(field_label(theme, label));
-    if let Some(mut parts) = parse_time_parts(value) {
+    if let Some(mut parts) = time::parse_parts(value, &time::TimeUnit::ALL) {
         ui.horizontal(|ui| {
             let response = ui.add(
                 DragValue::new(&mut parts.amount)
@@ -1007,13 +901,13 @@ fn duration_row(
                 .selected_text(unit.suffix())
                 .width(64.0)
                 .show_ui(ui, |ui| {
-                    for candidate in TimeUnit::ALL {
+                    for candidate in time::TimeUnit::ALL {
                         ui.selectable_value(&mut unit, candidate, candidate.suffix());
                     }
                 });
             parts.unit = unit;
             if response.changed() || unit != original_unit {
-                *value = format_time(parts);
+                *value = time::format_parts(parts);
                 *changed = true;
             }
             if previous_hint(ui, theme, value.trim() != previous.trim(), &previous) {

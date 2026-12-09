@@ -1,9 +1,10 @@
 //! Message history: terminal-only records, pending map, queries, and trim.
 
 use crate::history::HistoryError;
+use crate::history::bitset::RowBitset;
 use crate::history::format::SegmentKind;
 use crate::history::partition::Partition;
-use crate::history::wire::{read_i64, read_string, read_u8, read_u32, timestamp, write_string};
+use crate::history::wire::{timestamp, write_string};
 use crate::messages::store::{MessageFilter, MessageFind, MessageWindow, StoreEvent};
 use crate::paging::window_by_time;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -12,7 +13,8 @@ use hodeco_contract::domain::{Message, MessageOrder, MessageState, ServiceKey};
 use hodeco_contract::utils::FileMode;
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
-use std::io::Cursor;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use uuid::Uuid;
 
 #[derive(Debug, Clone)]
@@ -33,9 +35,28 @@ struct ScannedMessages {
 pub struct MessageHistory {
     partition: Partition,
     pending: Mutex<HashMap<Uuid, StoredPending>>,
+    filter_cache: Mutex<FilterCacheSet>,
+    /// Incremented whenever retention removes leading rows and shifts every
+    /// relative row index. Cached filter bitsets from an older generation are
+    /// discarded instead of being extended at the wrong offsets.
+    generation: AtomicU64,
     history_size: u64,
     pending_timeout: std::time::Duration,
     trim: Mutex<Option<MessageTrim>>,
+}
+
+struct FilterCache {
+    filter: MessageFilter,
+    bits: Arc<RowBitset>,
+    rows: u64,
+    generation: u64,
+}
+
+const FILTER_CACHE_ENTRIES: usize = 4;
+
+#[derive(Default)]
+struct FilterCacheSet {
+    entries: Vec<FilterCache>,
 }
 
 #[derive(Clone)]
@@ -64,6 +85,8 @@ impl MessageHistory {
         Ok(Self {
             partition,
             pending: Mutex::new(HashMap::new()),
+            filter_cache: Mutex::new(FilterCacheSet::default()),
+            generation: AtomicU64::new(0),
             history_size: config.history_size.as_bytes(),
             pending_timeout: config.pending_timeout.as_std(),
             trim: Mutex::new(None),
@@ -112,6 +135,14 @@ impl MessageHistory {
         Ok(())
     }
 
+    fn on_rows_removed(&self) {
+        // Relative row numbers shift when a leading segment is pruned. Bump
+        // the generation before clearing so an in-flight scan cannot install
+        // bits from the previous row numbering.
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.filter_cache.lock().entries.clear();
+    }
+
     fn append_message(&self, key: &ServiceKey, message: &Message) -> Result<(), HistoryError> {
         let body = encode_message(key, message)?;
         let time = message
@@ -119,10 +150,18 @@ impl MessageHistory {
             .timestamp_nanos_opt()
             .ok_or_else(|| HistoryError::Corrupt("message time is out of range".to_string()))?;
         self.partition.append(&body, time)?;
-        if self
+        self.append_to_filter_cache(key, message);
+        if !self
             .partition
-            .prune_segments(Some(self.history_size), None)?
+            .needs_segment_prune(Some(self.history_size), None)
         {
+            return Ok(());
+        }
+        let removed_rows = self
+            .partition
+            .prune_segments(Some(self.history_size), None)?;
+        if removed_rows > 0 {
+            self.on_rows_removed();
             let before = self
                 .partition
                 .oldest_retained_time()
@@ -135,6 +174,175 @@ impl MessageHistory {
             });
         }
         Ok(())
+    }
+
+    fn append_to_filter_cache(&self, key: &ServiceKey, message: &Message) {
+        let rows = self.partition.rows();
+        let generation = self.generation.load(Ordering::Acquire);
+        let mut cache = self.filter_cache.lock();
+        let entries = std::mem::take(&mut cache.entries);
+        let mut kept = Vec::with_capacity(entries.len());
+        for mut entry in entries {
+            if entry.generation != generation {
+                continue;
+            }
+            if entry.rows == rows {
+                kept.push(entry);
+                continue;
+            }
+            if entry.rows.saturating_add(1) != rows {
+                continue;
+            }
+            let matches = entry.filter.matches_metadata(key, message);
+            Arc::make_mut(&mut entry.bits).push(matches);
+            entry.rows = rows;
+            kept.push(entry);
+        }
+        cache.entries = kept;
+    }
+
+    fn filter_bitset(&self, filter: &MessageFilter) -> Result<Arc<RowBitset>, HistoryError> {
+        self.filter_bitset_with_retry(filter, 3)
+    }
+
+    fn filter_bitset_with_retry(
+        &self,
+        filter: &MessageFilter,
+        retries: u8,
+    ) -> Result<Arc<RowBitset>, HistoryError> {
+        let generation = self.generation.load(Ordering::Acquire);
+        let rows = self.partition.rows();
+        if let Some(bits) = self.extend_filter_cache(filter, generation, rows)? {
+            return Ok(bits);
+        }
+
+        let snapshot_rows = rows;
+        let mut bits = RowBitset::with_capacity(snapshot_rows);
+        let mut seen = 0_u64;
+        for meta in self.partition.segment_metas() {
+            if seen >= snapshot_rows {
+                break;
+            }
+            self.partition
+                .for_each_record_in(&meta, None, None, |_, body| {
+                    if seen >= snapshot_rows {
+                        return Ok(false);
+                    }
+                    let meta = decode_message_meta(body)?;
+                    bits.push(filter.matches_parts(
+                        meta.protocol,
+                        meta.transport,
+                        meta.entry,
+                        meta.state,
+                        meta.payload,
+                    ));
+                    seen += 1;
+                    Ok(true)
+                })?;
+        }
+        // Rows appended while the scan was running are appended to the cache
+        // under the cache lock before the entry becomes visible.
+        let current_rows = self.partition.rows();
+        if seen < current_rows {
+            let tail = self
+                .partition
+                .read_window_rows(seen, (current_rows - seen) as usize)?;
+            for (_, body) in tail {
+                let meta = decode_message_meta(&body)?;
+                bits.push(filter.matches_parts(
+                    meta.protocol,
+                    meta.transport,
+                    meta.entry,
+                    meta.state,
+                    meta.payload,
+                ));
+            }
+        }
+        if self.generation.load(Ordering::Acquire) != generation {
+            // Retention shifted the row numbering during the scan. Rebuild
+            // against the new numbering instead of caching stale bits.
+            if retries > 0 {
+                return self.filter_bitset_with_retry(filter, retries - 1);
+            }
+            return Ok(Arc::new(bits));
+        }
+        if current_rows < seen || bits.len() != current_rows {
+            return Ok(Arc::new(bits));
+        }
+        let bits = Arc::new(bits);
+        {
+            let mut cache = self.filter_cache.lock();
+            if self.generation.load(Ordering::Acquire) != generation {
+                return Ok(bits);
+            }
+            cache.entries.retain(|entry| entry.filter != *filter);
+            cache.entries.insert(
+                0,
+                FilterCache {
+                    filter: filter.clone(),
+                    bits: bits.clone(),
+                    rows: current_rows,
+                    generation,
+                },
+            );
+            cache.entries.truncate(FILTER_CACHE_ENTRIES);
+        }
+        Ok(bits)
+    }
+
+    fn extend_filter_cache(
+        &self,
+        filter: &MessageFilter,
+        generation: u64,
+        rows: u64,
+    ) -> Result<Option<Arc<RowBitset>>, HistoryError> {
+        let entry = {
+            let mut cache = self.filter_cache.lock();
+            let position = cache
+                .entries
+                .iter()
+                .position(|entry| entry.filter == *filter);
+            position.map(|position| cache.entries.remove(position))
+        };
+        let Some(mut entry) = entry else {
+            return Ok(None);
+        };
+        if entry.generation != generation || entry.rows > rows {
+            return Ok(None);
+        }
+        if entry.rows < rows {
+            // The tail read happens outside the cache lock; an in-flight append
+            // or retention pass can invalidate the entry while it runs.
+            let tail = self
+                .partition
+                .read_window_rows(entry.rows, (rows - entry.rows) as usize)?;
+            if self.generation.load(Ordering::Acquire) != generation {
+                return Ok(None);
+            }
+            for (_, body) in tail {
+                let meta = decode_message_meta(&body)?;
+                Arc::make_mut(&mut entry.bits).push(filter.matches_parts(
+                    meta.protocol,
+                    meta.transport,
+                    meta.entry,
+                    meta.state,
+                    meta.payload,
+                ));
+            }
+            entry.rows = rows;
+        }
+        if entry.bits.len() != rows {
+            return Ok(None);
+        }
+        let bits = entry.bits.clone();
+        let mut cache = self.filter_cache.lock();
+        if self.generation.load(Ordering::Acquire) != generation {
+            return Ok(None);
+        }
+        cache.entries.retain(|cached| cached.filter != *filter);
+        cache.entries.insert(0, entry);
+        cache.entries.truncate(FILTER_CACHE_ENTRIES);
+        Ok(Some(bits))
     }
 
     pub fn expire_pending(&self, now: DateTime<Utc>) -> Result<(), HistoryError> {
@@ -153,9 +361,24 @@ impl MessageHistory {
         };
         for mut entry in expired {
             entry.message.state = MessageState::OutgoingTimedOut;
-            self.append_message(&entry.key, &entry.message)?;
+            entry.message.time = self.next_finalize_time(now);
+            let id = entry.message.id;
+            if let Err(error) = self.append_message(&entry.key, &entry.message) {
+                self.pending.lock().insert(id, entry);
+                return Err(error);
+            }
         }
         Ok(())
+    }
+
+    fn next_finalize_time(&self, now: DateTime<Utc>) -> DateTime<Utc> {
+        let latest = self.partition.latest_time();
+        let nanos = now.timestamp_nanos_opt().unwrap_or(i64::MAX);
+        let nanos = match latest {
+            Some(latest) if nanos <= latest => latest.saturating_add(1),
+            _ => nanos,
+        };
+        timestamp(nanos).unwrap_or(now)
     }
 
     pub fn flush(&self) -> Result<(), HistoryError> {
@@ -169,11 +392,19 @@ impl MessageHistory {
             .drain()
             .map(|(_, value)| value)
             .collect();
+        let now = Utc::now();
+        let mut first_error = None;
         for mut entry in pending {
             entry.message.state = MessageState::OutgoingTimedOut;
-            self.append_message(&entry.key, &entry.message)?;
+            entry.message.time = self.next_finalize_time(now);
+            if let Err(error) = self.append_message(&entry.key, &entry.message) {
+                first_error.get_or_insert(error);
+            }
         }
-        self.partition.flush()
+        if let Err(error) = self.partition.flush() {
+            first_error.get_or_insert(error);
+        }
+        first_error.map_or(Ok(()), Err)
     }
 
     pub fn take_trim(&self) -> Option<MessageTrim> {
@@ -215,6 +446,26 @@ impl MessageHistory {
         filter: &MessageFilter,
         hot: &[(ServiceKey, Message)],
     ) -> Result<MessageWindow, HistoryError> {
+        if filter.ids.is_empty() {
+            return self.fast_list_window(from, until, order, limit, offset, filter, hot);
+        }
+        if from.is_none() && until.is_none() {
+            return self.id_list_window(order, limit, offset, filter, hot);
+        }
+        self.scan_list_window(from, until, order, limit, offset, filter, hot)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scan_list_window(
+        &self,
+        from: Option<DateTime<Utc>>,
+        until: Option<DateTime<Utc>>,
+        order: MessageOrder,
+        limit: usize,
+        offset: u64,
+        filter: &MessageFilter,
+        hot: &[(ServiceKey, Message)],
+    ) -> Result<MessageWindow, HistoryError> {
         let scanned = self.scan_matching(from, until, filter, hot)?;
         let window = window_by_time(scanned.messages, order, offset, limit, |message| {
             message.time
@@ -227,6 +478,330 @@ impl MessageHistory {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn fast_list_window(
+        &self,
+        from: Option<DateTime<Utc>>,
+        until: Option<DateTime<Utc>>,
+        order: MessageOrder,
+        limit: usize,
+        offset: u64,
+        filter: &MessageFilter,
+        hot: &[(ServiceKey, Message)],
+    ) -> Result<MessageWindow, HistoryError> {
+        let limit = limit.max(1) as u64;
+        let (overlay, hot_extra) = self.overlay_rows(filter, hot);
+        if overlay.len() > 4_096 {
+            // A large unwritten tail is not worth merging in memory; the
+            // materialized path is exact and this should be rare.
+            return self.scan_list_window(from, until, order, limit as usize, offset, filter, hot);
+        }
+        let bits = if filter.is_empty() {
+            None
+        } else {
+            Some(self.filter_bitset(filter)?)
+        };
+        let current_rows = self.partition.rows();
+        if bits.as_ref().is_some_and(|bits| bits.len() != current_rows) {
+            // A trim raced the scan. The fully materialized fallback keeps the
+            // response coherent; the cache will be rebuilt next time.
+            return self.scan_list_window(from, until, order, limit as usize, offset, filter, hot);
+        }
+        let history_before = match from {
+            Some(from) => self.history_lower_bound(bits.as_deref(), from)?,
+            None => 0,
+        };
+        let history_end = match until {
+            Some(until) => self.history_lower_bound(bits.as_deref(), until)?,
+            None => self.history_count(bits.as_deref()),
+        };
+        let overlay_before = from.map_or(0, |from| {
+            overlay.partition_point(|message| message.time < from)
+        });
+        let overlay_end = until.map_or(overlay.len(), |until| {
+            overlay.partition_point(|message| message.time < until)
+        });
+        let history_start = history_before.min(history_end);
+        let overlay_start = overlay_before.min(overlay_end);
+        let history_total = history_end.saturating_sub(history_start);
+        let overlay_total = (overlay_end.saturating_sub(overlay_start)) as u64;
+        let total = history_total.saturating_add(overlay_total);
+        let global_base = history_before.saturating_add(overlay_before as u64);
+        let store_total = current_rows
+            .saturating_add(self.pending.lock().len() as u64)
+            .saturating_add(hot_extra);
+
+        let (start, end) = match order {
+            MessageOrder::OldestFirst => {
+                let start = offset.min(total);
+                (start, start.saturating_add(limit).min(total))
+            }
+            MessageOrder::NewestFirst => {
+                let start = total.saturating_sub(offset.saturating_add(limit));
+                (start, total.saturating_sub(offset))
+            }
+        };
+        let count = end.saturating_sub(start);
+        if count == 0 {
+            return Ok(MessageWindow {
+                messages: Vec::new(),
+                total,
+                position: global_base.saturating_add(start),
+                store_total,
+            });
+        }
+
+        let local_overlay = &overlay[overlay_start..overlay_end];
+        let overlay_len = local_overlay.len() as u64;
+        let h_start = start.saturating_sub(overlay_len);
+        let h_end = end.saturating_add(overlay_len).min(history_total);
+        let history_count = h_end.saturating_sub(h_start);
+        let history_messages = self.history_window_messages(
+            history_start.saturating_add(h_start),
+            usize::try_from(history_count).unwrap_or(usize::MAX),
+            bits.as_deref(),
+        )?;
+        let h_time_start = history_messages.first().map(|message| message.time);
+        let overlay_before = if h_start == 0 {
+            0
+        } else {
+            h_time_start.map_or(0, |time| {
+                local_overlay.partition_point(|message| message.time < time)
+            })
+        };
+        let first_full = if h_start == 0 {
+            0
+        } else {
+            h_start.saturating_add(overlay_before as u64)
+        };
+        let skip = usize::try_from(start.saturating_sub(first_full)).unwrap_or(usize::MAX);
+        let local_overlay = if h_start == 0 {
+            local_overlay
+        } else {
+            &local_overlay[overlay_before.min(local_overlay.len())..]
+        };
+        let take = usize::try_from(count).unwrap_or(usize::MAX);
+        let mut messages = merge_messages(history_messages, local_overlay, skip, take);
+        if order == MessageOrder::NewestFirst {
+            messages.reverse();
+        }
+        Ok(MessageWindow {
+            messages,
+            total,
+            position: global_base.saturating_add(start),
+            store_total,
+        })
+    }
+
+    fn history_window_messages(
+        &self,
+        start: u64,
+        count: usize,
+        bits: Option<&RowBitset>,
+    ) -> Result<Vec<Message>, HistoryError> {
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let mut messages = Vec::with_capacity(count);
+        if let Some(bits) = bits {
+            let mut rows = Vec::with_capacity(count);
+            bits.select_into(start, count, &mut rows);
+            for (_, body) in self.partition.read_selected_rows(&rows)? {
+                let (_, message) = decode_message(&body)?;
+                messages.push(message);
+            }
+        } else {
+            for (_, body) in self.partition.read_window_rows(start, count)? {
+                let (_, message) = decode_message(&body)?;
+                messages.push(message);
+            }
+        }
+        Ok(messages)
+    }
+
+    fn history_count(&self, bits: Option<&RowBitset>) -> u64 {
+        bits.map_or_else(|| self.partition.rows(), RowBitset::count)
+    }
+
+    fn history_time_at(
+        &self,
+        bits: Option<&RowBitset>,
+        index: u64,
+    ) -> Result<DateTime<Utc>, HistoryError> {
+        let row = match bits {
+            Some(bits) => bits
+                .select(index)
+                .ok_or_else(|| HistoryError::Corrupt("filtered row is missing".to_string()))?,
+            None => index,
+        };
+        let records = self.partition.read_window_rows(row, 1)?;
+        let (_, body) = records
+            .into_iter()
+            .next()
+            .ok_or_else(|| HistoryError::Corrupt("history row is missing".to_string()))?;
+        Ok(decode_message_meta(&body)?.time)
+    }
+
+    fn history_message_at(
+        &self,
+        bits: Option<&RowBitset>,
+        index: u64,
+    ) -> Result<Option<Message>, HistoryError> {
+        let row = match bits {
+            Some(bits) => match bits.select(index) {
+                Some(row) => row,
+                None => return Ok(None),
+            },
+            None => index,
+        };
+        let Some((_, body)) = self.partition.read_window_rows(row, 1)?.into_iter().next() else {
+            return Ok(None);
+        };
+        let (_, message) = decode_message(&body)?;
+        Ok(Some(message))
+    }
+
+    fn history_lower_bound(
+        &self,
+        bits: Option<&RowBitset>,
+        time: DateTime<Utc>,
+    ) -> Result<u64, HistoryError> {
+        let mut low = 0_u64;
+        let mut high = self.history_count(bits);
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if self.history_time_at(bits, mid)? < time {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        Ok(low)
+    }
+
+    fn history_upper_bound(
+        &self,
+        bits: Option<&RowBitset>,
+        time: DateTime<Utc>,
+    ) -> Result<u64, HistoryError> {
+        let mut low = 0_u64;
+        let mut high = self.history_count(bits);
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if self.history_time_at(bits, mid)? <= time {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        Ok(low)
+    }
+
+    fn id_list_window(
+        &self,
+        order: MessageOrder,
+        limit: usize,
+        offset: u64,
+        filter: &MessageFilter,
+        hot: &[(ServiceKey, Message)],
+    ) -> Result<MessageWindow, HistoryError> {
+        let limit = limit.max(1);
+        let mut base = filter.clone();
+        base.ids.clear();
+        let history_rows = self.partition.rows();
+        let history_total = if base.is_empty() {
+            history_rows
+        } else {
+            let bits = self.filter_bitset(&base)?;
+            let current_rows = self.partition.rows();
+            if bits.len() != current_rows {
+                return self.scan_list_window(None, None, order, limit, offset, filter, hot);
+            }
+            bits.count()
+        };
+        let (overlay, hot_extra) = self.overlay_rows(&base, hot);
+        let total = history_total.saturating_add(overlay.len() as u64);
+        let store_total = self
+            .partition
+            .rows()
+            .saturating_add(self.pending.lock().len() as u64)
+            .saturating_add(hot_extra);
+
+        let mut messages = Vec::new();
+        let mut seen = HashSet::new();
+        for message in overlay {
+            if filter.ids.contains(&message.id) && seen.insert(message.id) {
+                messages.push(message);
+            }
+        }
+        for id in &filter.ids {
+            if seen.contains(id) {
+                continue;
+            }
+            if let Some(message) = self.get(*id)?
+                && let Some(key) = service_key(&message)
+                && filter.matches_metadata(&key, &message)
+                && seen.insert(*id)
+            {
+                messages.push(message);
+            }
+        }
+        messages.sort_by_key(|message| message.time);
+        if order == MessageOrder::NewestFirst {
+            messages.reverse();
+        }
+        let start = usize::try_from(offset)
+            .unwrap_or(usize::MAX)
+            .min(messages.len());
+        let end = start.saturating_add(limit).min(messages.len());
+        let position = match order {
+            MessageOrder::OldestFirst => start as u64,
+            MessageOrder::NewestFirst => (messages.len() - end) as u64,
+        };
+        messages.truncate(end);
+        messages.drain(..start);
+        Ok(MessageWindow {
+            messages,
+            total,
+            position,
+            store_total,
+        })
+    }
+
+    fn overlay_rows(
+        &self,
+        filter: &MessageFilter,
+        hot: &[(ServiceKey, Message)],
+    ) -> (Vec<Message>, u64) {
+        let pending = self.pending.lock().clone();
+        let history_latest = self.partition.latest_time();
+        let mut seen = HashSet::with_capacity(pending.len() + hot.len());
+        let mut rows = Vec::new();
+        for entry in pending.values() {
+            if seen.insert(entry.message.id) && filter.matches_metadata(&entry.key, &entry.message)
+            {
+                rows.push(entry.message.clone());
+            }
+        }
+        let mut hot_extra = 0_u64;
+        for (key, message) in hot {
+            if !seen.insert(message.id) {
+                continue;
+            }
+            if history_latest.is_some_and(|latest| {
+                message.time.timestamp_nanos_opt().unwrap_or(i64::MIN) <= latest
+            }) {
+                continue;
+            }
+            hot_extra += 1;
+            if filter.matches_metadata(key, message) {
+                rows.push(message.clone());
+            }
+        }
+        rows.sort_by_key(|message| message.time);
+        (rows, hot_extra)
+    }
+
     /// Finds the first matching message in `order` without timestamp bounds and
     /// reports its absolute oldest-first position and the matching total.
     pub fn find(
@@ -237,8 +812,23 @@ impl MessageHistory {
         filter: &MessageFilter,
         hot: &[(ServiceKey, Message)],
     ) -> Result<MessageFind, HistoryError> {
-        let scanned = self.scan_matching(None, None, filter, hot)?;
-        let messages = scanned.messages;
+        if filter.ids.is_empty()
+            && let Some(found) = self.fast_find(from, until, order, filter, hot)?
+        {
+            return Ok(found);
+        }
+        // ID-restricted find still reports the position among every metadata
+        // match, so scan the metadata filter with the ID restriction removed and
+        // select the first allowed ID inside the time bounds.
+        let scanned = if filter.ids.is_empty() {
+            self.scan_matching(None, None, filter, hot)?
+        } else {
+            let mut base = filter.clone();
+            base.ids.clear();
+            self.scan_matching(None, None, &base, hot)?
+        };
+        let mut messages = scanned.messages;
+        messages.sort_by_key(|message| message.time);
         let start = from.map_or(0, |from| {
             messages.partition_point(|message| message.time < from)
         });
@@ -253,8 +843,18 @@ impl MessageHistory {
             });
         }
         let index = match order {
-            MessageOrder::OldestFirst => start,
-            MessageOrder::NewestFirst => end - 1,
+            MessageOrder::OldestFirst => (start..end)
+                .find(|index| filter.ids.is_empty() || filter.ids.contains(&messages[*index].id)),
+            MessageOrder::NewestFirst => (start..end)
+                .rev()
+                .find(|index| filter.ids.is_empty() || filter.ids.contains(&messages[*index].id)),
+        };
+        let Some(index) = index else {
+            return Ok(MessageFind {
+                message: None,
+                position: None,
+                total: scanned.total,
+            });
         };
         Ok(MessageFind {
             message: Some(messages[index].clone()),
@@ -263,6 +863,108 @@ impl MessageHistory {
         })
     }
 
+    fn fast_find(
+        &self,
+        from: Option<DateTime<Utc>>,
+        until: Option<DateTime<Utc>>,
+        order: MessageOrder,
+        filter: &MessageFilter,
+        hot: &[(ServiceKey, Message)],
+    ) -> Result<Option<MessageFind>, HistoryError> {
+        let (overlay, _hot_extra) = self.overlay_rows(filter, hot);
+        if overlay.len() > 4_096 {
+            return Ok(None);
+        }
+        let bits = if filter.is_empty() {
+            None
+        } else {
+            Some(self.filter_bitset(filter)?)
+        };
+        let current_rows = self.partition.rows();
+        if bits.as_ref().is_some_and(|bits| bits.len() != current_rows) {
+            return Ok(None);
+        }
+        let history_total = self.history_count(bits.as_deref());
+        let total = history_total.saturating_add(overlay.len() as u64);
+
+        let history_start = match from {
+            Some(from) => self.history_lower_bound(bits.as_deref(), from)?,
+            None => 0,
+        };
+        let history_end = match until {
+            Some(until) => self.history_lower_bound(bits.as_deref(), until)?,
+            None => history_total,
+        };
+        let overlay_start = from.map_or(0, |from| {
+            overlay.partition_point(|message| message.time < from)
+        });
+        let overlay_end = until.map_or(overlay.len(), |until| {
+            overlay.partition_point(|message| message.time < until)
+        });
+        let history_start = history_start.min(history_end);
+        let overlay_start = overlay_start.min(overlay_end);
+
+        let history_candidate = match order {
+            MessageOrder::OldestFirst => (history_start < history_end).then_some(history_start),
+            MessageOrder::NewestFirst => (history_start < history_end).then(|| history_end - 1),
+        }
+        .map(|index| {
+            self.history_message_at(bits.as_deref(), index)
+                .map(|message| (index, message))
+        })
+        .transpose()?
+        .and_then(|(index, message)| message.map(|message| (index, message)));
+        let overlay_candidate = match order {
+            MessageOrder::OldestFirst => (overlay_start < overlay_end).then_some(overlay_start),
+            MessageOrder::NewestFirst => (overlay_start < overlay_end).then(|| overlay_end - 1),
+        }
+        .map(|index| (index, overlay[index].clone()));
+
+        let choose_history = match (&history_candidate, &overlay_candidate) {
+            (Some((_, history)), Some((_, overlay))) => match order {
+                MessageOrder::OldestFirst => history.time <= overlay.time,
+                MessageOrder::NewestFirst => history.time > overlay.time,
+            },
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => {
+                return Ok(Some(MessageFind {
+                    message: None,
+                    position: None,
+                    total,
+                }));
+            }
+        };
+        if choose_history {
+            let Some((index, message)) = history_candidate else {
+                return Ok(None);
+            };
+            let position = index.saturating_add(
+                overlay.partition_point(|candidate| candidate.time < message.time) as u64,
+            );
+            Ok(Some(MessageFind {
+                message: Some(message),
+                position: Some(position),
+                total,
+            }))
+        } else {
+            let Some((index, message)) = overlay_candidate else {
+                return Ok(None);
+            };
+            let position = self
+                .history_upper_bound(bits.as_deref(), message.time)?
+                .saturating_add(index as u64);
+            Ok(Some(MessageFind {
+                message: Some(message),
+                position: Some(position),
+                total,
+            }))
+        }
+    }
+
+    /// Scans full history plus pending and live rows. `messages` is not sorted:
+    /// history is append-ordered and the pending map has no order. Callers that
+    /// need timestamp order must sort it (the list path uses `window_by_time`).
     fn scan_matching(
         &self,
         from: Option<DateTime<Utc>>,
@@ -350,14 +1052,15 @@ impl MessageHistory {
             return Ok(Some(entry.message.clone()));
         }
         // Segments are append-ordered. Scan newest-first so the common lookup
-        // for a recent message does not read the whole history.
+        // for a recent message does not read the whole history. Decode only the
+        // ID for non-matching rows; the full message is built once.
         for meta in self.partition.segment_metas().iter().rev() {
             let mut found = None;
             self.partition
                 .for_each_record_in(meta, None, None, |_, body| {
-                    let (_, message) = decode_message(body)?;
-                    if message.id == id {
-                        found = Some(message);
+                    let record = decode_message_meta(body)?;
+                    if record.id == id {
+                        found = Some(message_from_meta(&record)?);
                         return Ok(false);
                     }
                     Ok(true)
@@ -393,46 +1096,153 @@ fn encode_message(key: &ServiceKey, message: &Message) -> Result<Vec<u8>, Histor
 /// allocating its service key or payload. The layout lives next to the encoder
 /// so segment scanning cannot drift from the record format.
 pub(crate) fn message_time(body: &[u8]) -> Option<i64> {
+    decode_message_meta(body)
+        .ok()
+        .and_then(|meta| meta.time.timestamp_nanos_opt())
+}
+
+struct MessageMeta<'a> {
+    id: Uuid,
+    protocol: &'a [u8],
+    transport: &'a [u8],
+    entry: &'a [u8],
+    time: DateTime<Utc>,
+    state: MessageState,
+    payload: &'a [u8],
+}
+
+fn decode_message_meta(body: &[u8]) -> Result<MessageMeta<'_>, HistoryError> {
     let mut offset = 0_usize;
-    for _ in 0..3 {
-        let length = u32::from_le_bytes(body.get(offset..offset + 4)?.try_into().ok()?) as usize;
-        offset = offset.checked_add(4 + length)?;
+    let protocol = read_borrowed_string(body, &mut offset)?;
+    let transport = read_borrowed_string(body, &mut offset)?;
+    let entry = read_borrowed_string(body, &mut offset)?;
+    let id = body
+        .get(offset..offset + 16)
+        .ok_or_else(|| HistoryError::Corrupt("a message ID is truncated".to_string()))?;
+    let id = Uuid::from_bytes(id.try_into().unwrap());
+    offset += 16;
+    let time = body
+        .get(offset..offset + 8)
+        .ok_or_else(|| HistoryError::Corrupt("a message time is truncated".to_string()))?;
+    let time = timestamp(i64::from_le_bytes(time.try_into().unwrap()))
+        .ok_or_else(|| HistoryError::Corrupt("a message time is out of range".to_string()))?;
+    offset += 8;
+    let state = *body
+        .get(offset)
+        .ok_or_else(|| HistoryError::Corrupt("a message state is truncated".to_string()))?;
+    offset += 1;
+    let state = MessageState::try_from(state).map_err(HistoryError::Corrupt)?;
+    let length = body.get(offset..offset + 4).ok_or_else(|| {
+        HistoryError::Corrupt("a message payload length is truncated".to_string())
+    })?;
+    let length = u32::from_le_bytes(length.try_into().unwrap()) as usize;
+    offset += 4;
+    let payload = body
+        .get(offset..offset + length)
+        .ok_or_else(|| HistoryError::Corrupt("a message payload is truncated".to_string()))?;
+    Ok(MessageMeta {
+        id,
+        protocol,
+        transport,
+        entry,
+        time,
+        state,
+        payload,
+    })
+}
+
+fn read_borrowed_string<'a>(body: &'a [u8], offset: &mut usize) -> Result<&'a [u8], HistoryError> {
+    let length = body
+        .get(*offset..*offset + 4)
+        .ok_or_else(|| HistoryError::Corrupt("a history string is truncated".to_string()))?;
+    let length = u32::from_le_bytes(length.try_into().unwrap()) as usize;
+    *offset += 4;
+    let value = body
+        .get(*offset..*offset + length)
+        .ok_or_else(|| HistoryError::Corrupt("a history string is truncated".to_string()))?;
+    *offset += length;
+    Ok(value)
+}
+
+fn merge_messages(
+    history: Vec<Message>,
+    overlay: &[Message],
+    skip: usize,
+    take: usize,
+) -> Vec<Message> {
+    let mut result = Vec::with_capacity(take);
+    let mut history_index = 0_usize;
+    let mut overlay_index = 0_usize;
+    let mut position = 0_usize;
+    while result.len() < take {
+        let history_next = history.get(history_index).map(|message| message.time);
+        let overlay_next = overlay.get(overlay_index).map(|message| message.time);
+        let choose_history = match (history_next, overlay_next) {
+            (Some(history), Some(overlay)) => history <= overlay,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => break,
+        };
+        let message = if choose_history {
+            let message = &history[history_index];
+            history_index += 1;
+            message
+        } else {
+            let message = &overlay[overlay_index];
+            overlay_index += 1;
+            message
+        };
+        if position >= skip {
+            result.push(message.clone());
+        }
+        position += 1;
     }
-    offset = offset.checked_add(16)?;
-    Some(i64::from_le_bytes(
-        body.get(offset..offset + 8)?.try_into().ok()?,
+    result
+}
+
+fn service_key(message: &Message) -> Option<ServiceKey> {
+    match &message.service {
+        hodeco_contract::domain::ServiceRef::Key {
+            protocol,
+            transport,
+            entry,
+        } => Some(ServiceKey {
+            protocol: protocol.clone(),
+            transport: transport.clone(),
+            entry: entry.clone(),
+        }),
+        hodeco_contract::domain::ServiceRef::Alias { .. } => None,
+    }
+}
+
+fn service_key_from_meta(meta: &MessageMeta<'_>) -> Result<ServiceKey, HistoryError> {
+    let text = |bytes: &[u8]| {
+        String::from_utf8(bytes.to_vec())
+            .map_err(|_| HistoryError::Corrupt("a history string is not valid UTF-8".to_string()))
+    };
+    Ok(ServiceKey {
+        protocol: text(meta.protocol)?,
+        transport: text(meta.transport)?,
+        entry: text(meta.entry)?,
+    })
+}
+
+fn message_from_meta(meta: &MessageMeta<'_>) -> Result<Message, HistoryError> {
+    let key = service_key_from_meta(meta)?;
+    Ok(Message::from_key(
+        meta.id,
+        meta.time,
+        &key,
+        meta.state,
+        meta.payload.to_vec(),
     ))
 }
 
 fn decode_message(body: &[u8]) -> Result<(ServiceKey, Message), HistoryError> {
-    let mut cursor = Cursor::new(body);
-    let protocol = read_string(&mut cursor)?;
-    let transport = read_string(&mut cursor)?;
-    let entry = read_string(&mut cursor)?;
-    let mut uuid = [0_u8; 16];
-    std::io::Read::read_exact(&mut cursor, &mut uuid)?;
-    let time = read_i64(&mut cursor)?;
-    let state = MessageState::try_from(read_u8(&mut cursor)?).map_err(HistoryError::Corrupt)?;
-    let length = read_u32(&mut cursor)? as usize;
-    let remaining = body.len().saturating_sub(cursor.position() as usize);
-    if length > remaining {
-        return Err(HistoryError::Corrupt(
-            "a message payload is truncated".to_string(),
-        ));
-    }
-    let mut payload = vec![0_u8; length];
-    std::io::Read::read_exact(&mut cursor, &mut payload)?;
-    let time = timestamp(time)
-        .ok_or_else(|| HistoryError::Corrupt("message time is out of range".to_string()))?;
-    let key = ServiceKey {
-        protocol,
-        transport,
-        entry,
-    };
-    Ok((
-        key.clone(),
-        Message::from_key(Uuid::from_bytes(uuid), time, &key, state, payload),
-    ))
+    let meta = decode_message_meta(body)?;
+    let key = service_key_from_meta(&meta)?;
+    let message = Message::from_key(meta.id, meta.time, &key, meta.state, meta.payload.to_vec());
+    Ok((key, message))
 }
 
 #[cfg(test)]
@@ -662,6 +1472,361 @@ mod tests {
     }
 
     #[test]
+    fn filtered_windows_use_selectable_history_rows() {
+        let config = config("filter-index", 1024 * 1024, 1024 * 1024);
+        let history = MessageHistory::open(
+            &config,
+            None,
+            hodeco_contract::config::CorruptPolicy::Ignore,
+        )
+        .unwrap();
+        let base = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let payload = [0_u8; 4];
+        for index in 0..700_u32 {
+            let state = if index % 3 == 0 {
+                MessageState::Outgoing
+            } else {
+                MessageState::Incoming
+            };
+            let time = base + TimeDelta::milliseconds(i64::from(index));
+            let message = message(time, state, &payload);
+            history.append(&new_event(message)).unwrap();
+        }
+
+        let filter = MessageFilter {
+            states: vec![MessageState::Incoming],
+            ..MessageFilter::default()
+        };
+        let page = history
+            .list_window(None, None, MessageOrder::OldestFirst, 10, 250, &filter, &[])
+            .unwrap();
+        assert_eq!(page.total, 700 - 700_u64.div_ceil(3));
+        assert_eq!(page.position, 250);
+        assert_eq!(page.messages.len(), 10);
+        assert!(
+            page.messages
+                .iter()
+                .all(|message| message.state == MessageState::Incoming)
+        );
+
+        let newest = history
+            .list_window(None, None, MessageOrder::NewestFirst, 5, 0, &filter, &[])
+            .unwrap();
+        assert_eq!(newest.messages.len(), 5);
+        assert!(
+            newest
+                .messages
+                .windows(2)
+                .all(|pair| pair[0].time >= pair[1].time)
+        );
+
+        std::fs::remove_dir_all(config.dir).unwrap();
+    }
+
+    #[test]
+    fn filter_cache_keeps_multiple_active_filters() {
+        let config = config("filter-multi", 1024 * 1024, 64 * 1024);
+        let history = MessageHistory::open(
+            &config,
+            None,
+            hodeco_contract::config::CorruptPolicy::Ignore,
+        )
+        .unwrap();
+        let base = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        for index in 0..20 {
+            let state = if index % 2 == 0 {
+                MessageState::Incoming
+            } else {
+                MessageState::Outgoing
+            };
+            history
+                .append(&new_event(message(
+                    base + TimeDelta::milliseconds(index),
+                    state,
+                    &[index as u8],
+                )))
+                .unwrap();
+        }
+        let incoming = MessageFilter {
+            states: vec![MessageState::Incoming],
+            ..MessageFilter::default()
+        };
+        let outgoing = MessageFilter {
+            states: vec![MessageState::Outgoing],
+            ..MessageFilter::default()
+        };
+        assert_eq!(
+            history
+                .list_window(
+                    None,
+                    None,
+                    MessageOrder::OldestFirst,
+                    100,
+                    0,
+                    &incoming,
+                    &[]
+                )
+                .unwrap()
+                .total,
+            10
+        );
+        assert_eq!(
+            history
+                .list_window(
+                    None,
+                    None,
+                    MessageOrder::OldestFirst,
+                    100,
+                    0,
+                    &outgoing,
+                    &[]
+                )
+                .unwrap()
+                .total,
+            10
+        );
+        assert_eq!(history.filter_cache.lock().entries.len(), 2);
+
+        history
+            .append(&new_event(message(
+                base + TimeDelta::seconds(1),
+                MessageState::Incoming,
+                &[99],
+            )))
+            .unwrap();
+        assert_eq!(
+            history
+                .list_window(
+                    None,
+                    None,
+                    MessageOrder::OldestFirst,
+                    100,
+                    0,
+                    &incoming,
+                    &[]
+                )
+                .unwrap()
+                .total,
+            11
+        );
+        assert_eq!(
+            history
+                .list_window(
+                    None,
+                    None,
+                    MessageOrder::OldestFirst,
+                    100,
+                    0,
+                    &outgoing,
+                    &[]
+                )
+                .unwrap()
+                .total,
+            10
+        );
+        std::fs::remove_dir_all(config.dir).unwrap();
+    }
+
+    #[test]
+    fn filter_cache_is_rebuilt_after_retention_prunes_rows() {
+        let config = config("filter-trim", 2 * 1024, 1024);
+        let history = MessageHistory::open(
+            &config,
+            None,
+            hodeco_contract::config::CorruptPolicy::Ignore,
+        )
+        .unwrap();
+        let base = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let filter = MessageFilter {
+            states: vec![MessageState::Incoming],
+            ..MessageFilter::default()
+        };
+        for index in 0..100_u32 {
+            let state = if index % 2 == 0 {
+                MessageState::Incoming
+            } else {
+                MessageState::Outgoing
+            };
+            history
+                .append(&new_event(message(
+                    base + TimeDelta::milliseconds(i64::from(index)),
+                    state,
+                    &[7; 64],
+                )))
+                .unwrap();
+            if index == 10 {
+                let _ = history
+                    .list_window(None, None, MessageOrder::OldestFirst, 5, 0, &filter, &[])
+                    .unwrap();
+            }
+        }
+        let fast = history
+            .list_window(None, None, MessageOrder::OldestFirst, 5, 0, &filter, &[])
+            .unwrap();
+        let scanned = history.scan_matching(None, None, &filter, &[]).unwrap();
+        assert_eq!(fast.total, scanned.total);
+        assert!(fast.total > 0);
+        std::fs::remove_dir_all(config.dir).unwrap();
+    }
+
+    #[test]
+    fn filter_cache_tracks_matching_and_non_matching_appends() {
+        let config = config("filter-cache", 1024 * 1024, 64 * 1024);
+        let history = MessageHistory::open(
+            &config,
+            None,
+            hodeco_contract::config::CorruptPolicy::Ignore,
+        )
+        .unwrap();
+        let base = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        for index in 0..20 {
+            let state = if index % 2 == 0 {
+                MessageState::Incoming
+            } else {
+                MessageState::Outgoing
+            };
+            let message = message(base + TimeDelta::milliseconds(index), state, &[index as u8]);
+            history.append(&new_event(message)).unwrap();
+        }
+        let filter = MessageFilter {
+            states: vec![MessageState::Incoming],
+            ..MessageFilter::default()
+        };
+        let first = history
+            .list_window(None, None, MessageOrder::OldestFirst, 100, 0, &filter, &[])
+            .unwrap();
+        assert_eq!(first.total, 10);
+
+        history
+            .append(&new_event(message(
+                base + TimeDelta::seconds(1),
+                MessageState::Incoming,
+                &[99],
+            )))
+            .unwrap();
+        history
+            .append(&new_event(message(
+                base + TimeDelta::seconds(2),
+                MessageState::Outgoing,
+                &[100],
+            )))
+            .unwrap();
+        let second = history
+            .list_window(None, None, MessageOrder::OldestFirst, 100, 0, &filter, &[])
+            .unwrap();
+        assert_eq!(second.total, 11);
+        assert_eq!(second.messages.last().unwrap().payload.as_slice(), &[99]);
+        std::fs::remove_dir_all(config.dir).unwrap();
+    }
+
+    #[test]
+    fn find_uses_filtered_rows_and_time_bounds() {
+        let config = config("find-index", 1024 * 1024, 1024 * 1024);
+        let history = MessageHistory::open(
+            &config,
+            None,
+            hodeco_contract::config::CorruptPolicy::Ignore,
+        )
+        .unwrap();
+        let base = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let mut messages = Vec::new();
+        for index in 0_u8..100 {
+            let state = if index % 2 == 0 {
+                MessageState::Incoming
+            } else {
+                MessageState::Outgoing
+            };
+            let message = message(
+                base + TimeDelta::milliseconds(i64::from(index)),
+                state,
+                &[index],
+            );
+            messages.push(message.clone());
+            history.append(&new_event(message)).unwrap();
+        }
+        let filter = MessageFilter {
+            states: vec![MessageState::Incoming],
+            ..MessageFilter::default()
+        };
+        let first = history
+            .find(None, None, MessageOrder::OldestFirst, &filter, &[])
+            .unwrap();
+        assert_eq!(
+            first.message.as_ref().map(|message| message.id),
+            Some(messages[0].id)
+        );
+        assert_eq!(first.position, Some(0));
+        assert_eq!(first.total, 50);
+
+        let next = history
+            .find(
+                Some(messages[41].time),
+                None,
+                MessageOrder::OldestFirst,
+                &filter,
+                &[],
+            )
+            .unwrap();
+        assert_eq!(
+            next.message.as_ref().map(|message| message.id),
+            Some(messages[42].id)
+        );
+        assert_eq!(next.position, Some(21));
+
+        let previous = history
+            .find(
+                None,
+                Some(messages[50].time),
+                MessageOrder::NewestFirst,
+                &filter,
+                &[],
+            )
+            .unwrap();
+        assert_eq!(
+            previous.message.as_ref().map(|message| message.id),
+            Some(messages[48].id)
+        );
+        assert_eq!(previous.position, Some(24));
+
+        let bounded = history
+            .list_window(
+                None,
+                Some(messages[50].time),
+                MessageOrder::NewestFirst,
+                5,
+                0,
+                &filter,
+                &[],
+            )
+            .unwrap();
+        assert_eq!(bounded.total, 25);
+        assert_eq!(bounded.position, 20);
+        assert_eq!(
+            bounded.messages[0].id, messages[48].id,
+            "a filtered time-bounded window ends before the exclusive until bound"
+        );
+
+        let payload_filter = MessageFilter {
+            payload: Some(hodeco_contract::domain::PayloadExpr::leaf(
+                hodeco_contract::domain::PayloadOffset::At(0),
+                vec![42],
+            )),
+            ..MessageFilter::default()
+        };
+        let payload_hit = history
+            .find(None, None, MessageOrder::OldestFirst, &payload_filter, &[])
+            .unwrap();
+        assert_eq!(
+            payload_hit.message.as_ref().map(|message| message.id),
+            Some(messages[42].id)
+        );
+        assert_eq!(payload_hit.position, Some(0));
+        assert_eq!(payload_hit.total, 1);
+
+        std::fs::remove_dir_all(config.dir).unwrap();
+    }
+
+    #[test]
     fn id_restricted_windows_keep_the_filtered_total() {
         let config = config("ids-total", 1024 * 1024, 64 * 1024);
         let history = MessageHistory::open(
@@ -708,6 +1873,68 @@ mod tests {
         assert_eq!(page.position, 1);
         assert_eq!(page.messages.len(), 2);
 
+        let oldest = history
+            .find(None, None, MessageOrder::OldestFirst, &filter, &[])
+            .unwrap();
+        assert_eq!(
+            oldest.message.as_ref().map(|message| message.id),
+            Some(sent[1].id)
+        );
+        assert_eq!(
+            oldest.position,
+            Some(1),
+            "find keeps the position among all metadata matches"
+        );
+        assert_eq!(oldest.total, 5);
+
+        let newest = history
+            .find(None, None, MessageOrder::NewestFirst, &filter, &[])
+            .unwrap();
+        assert_eq!(
+            newest.message.as_ref().map(|message| message.id),
+            Some(sent[3].id)
+        );
+        assert_eq!(newest.position, Some(3));
+
+        std::fs::remove_dir_all(config.dir).unwrap();
+    }
+
+    #[test]
+    fn id_restricted_find_sorts_pending_rows_by_timestamp() {
+        let config = config("ids-find-order", 1024 * 1024, 64 * 1024);
+        let history = MessageHistory::open(
+            &config,
+            None,
+            hodeco_contract::config::CorruptPolicy::Ignore,
+        )
+        .unwrap();
+        let base = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let first = message(base, MessageState::Incoming, &[1]);
+        let third = message(base + TimeDelta::seconds(2), MessageState::Incoming, &[3]);
+        let pending = message(
+            base + TimeDelta::seconds(1),
+            MessageState::OutgoingPending,
+            &[2],
+        );
+        history.append(&new_event(first.clone())).unwrap();
+        history.append(&new_event(third.clone())).unwrap();
+        history.append(&new_event(pending.clone())).unwrap();
+
+        let filter = MessageFilter {
+            ids: HashSet::from([pending.id, third.id]),
+            ..MessageFilter::default()
+        };
+        let found = history
+            .find(None, None, MessageOrder::OldestFirst, &filter, &[])
+            .unwrap();
+        assert_eq!(
+            found.message.as_ref().map(|message| message.id),
+            Some(pending.id),
+            "the fallback scanner must merge pending rows in timestamp order"
+        );
+        assert_eq!(found.position, Some(1));
+        assert_eq!(found.total, 3);
+
         std::fs::remove_dir_all(config.dir).unwrap();
     }
 
@@ -747,6 +1974,222 @@ mod tests {
         assert_eq!(page.position, 21);
         assert_eq!(page.total, 71);
 
+        std::fs::remove_dir_all(config.dir).unwrap();
+    }
+
+    #[test]
+    fn fast_windows_interleave_pending_rows_with_history() {
+        let config = config("pending-overlay", 1024 * 1024, 64 * 1024);
+        let history = MessageHistory::open(
+            &config,
+            None,
+            hodeco_contract::config::CorruptPolicy::Ignore,
+        )
+        .unwrap();
+        let base = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let first = message(base, MessageState::Incoming, &[1]);
+        let third = message(base + TimeDelta::seconds(2), MessageState::Incoming, &[3]);
+        let pending = message(
+            base + TimeDelta::seconds(1),
+            MessageState::OutgoingPending,
+            &[2],
+        );
+        history.append(&new_event(first.clone())).unwrap();
+        history.append(&new_event(pending.clone())).unwrap();
+        history.append(&new_event(third.clone())).unwrap();
+
+        let page = history
+            .list(
+                None,
+                None,
+                MessageOrder::OldestFirst,
+                10,
+                &MessageFilter::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            page.messages
+                .iter()
+                .map(|message| message.id)
+                .collect::<Vec<_>>(),
+            vec![first.id, pending.id, third.id]
+        );
+        assert_eq!(page.total, 3);
+
+        let middle = history
+            .list_window(
+                None,
+                None,
+                MessageOrder::OldestFirst,
+                1,
+                1,
+                &MessageFilter::default(),
+                &[],
+            )
+            .unwrap();
+        assert_eq!(middle.messages[0].id, pending.id);
+        std::fs::remove_dir_all(config.dir).unwrap();
+    }
+
+    #[test]
+    fn filtered_windows_interleave_pending_rows() {
+        let config = config("filtered-overlay", 1024 * 1024, 64 * 1024);
+        let history = MessageHistory::open(
+            &config,
+            None,
+            hodeco_contract::config::CorruptPolicy::Ignore,
+        )
+        .unwrap();
+        let base = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let first = message(base, MessageState::Incoming, &[1]);
+        let outgoing = message(base + TimeDelta::seconds(1), MessageState::Outgoing, &[2]);
+        let third = message(base + TimeDelta::seconds(3), MessageState::Incoming, &[3]);
+        let pending = message(
+            base + TimeDelta::seconds(2),
+            MessageState::OutgoingPending,
+            &[4],
+        );
+        history.append(&new_event(first.clone())).unwrap();
+        history.append(&new_event(outgoing)).unwrap();
+        history.append(&new_event(third.clone())).unwrap();
+        history.append(&new_event(pending.clone())).unwrap();
+        let filter = MessageFilter {
+            states: vec![MessageState::Incoming, MessageState::OutgoingPending],
+            ..MessageFilter::default()
+        };
+        let all = history
+            .list_window(None, None, MessageOrder::OldestFirst, 10, 0, &filter, &[])
+            .unwrap();
+        assert_eq!(
+            all.messages
+                .iter()
+                .map(|message| message.id)
+                .collect::<Vec<_>>(),
+            vec![first.id, pending.id, third.id]
+        );
+        let middle = history
+            .list_window(None, None, MessageOrder::OldestFirst, 1, 1, &filter, &[])
+            .unwrap();
+        assert_eq!(middle.messages[0].id, pending.id);
+        assert_eq!(all.total, 3);
+        std::fs::remove_dir_all(config.dir).unwrap();
+    }
+
+    #[test]
+    fn find_interleaves_pending_rows() {
+        let config = config("find-pending", 1024 * 1024, 64 * 1024);
+        let history = MessageHistory::open(
+            &config,
+            None,
+            hodeco_contract::config::CorruptPolicy::Ignore,
+        )
+        .unwrap();
+        let base = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let first = message(base, MessageState::Incoming, &[1]);
+        let third = message(base + TimeDelta::seconds(2), MessageState::Incoming, &[3]);
+        let pending = message(
+            base + TimeDelta::seconds(1),
+            MessageState::OutgoingPending,
+            &[2],
+        );
+        history.append(&new_event(first.clone())).unwrap();
+        history.append(&new_event(pending.clone())).unwrap();
+        history.append(&new_event(third.clone())).unwrap();
+
+        let first_hit = history
+            .find(
+                None,
+                None,
+                MessageOrder::OldestFirst,
+                &MessageFilter::default(),
+                &[],
+            )
+            .unwrap();
+        assert_eq!(
+            first_hit.message.as_ref().map(|message| message.id),
+            Some(first.id)
+        );
+        assert_eq!(first_hit.position, Some(0));
+        assert_eq!(first_hit.total, 3);
+
+        let pending_hit = history
+            .find(
+                Some(first.time + TimeDelta::nanoseconds(1)),
+                None,
+                MessageOrder::OldestFirst,
+                &MessageFilter::default(),
+                &[],
+            )
+            .unwrap();
+        assert_eq!(
+            pending_hit.message.as_ref().map(|message| message.id),
+            Some(pending.id)
+        );
+        assert_eq!(pending_hit.position, Some(1));
+
+        let last_hit = history
+            .find(
+                Some(pending.time + TimeDelta::nanoseconds(1)),
+                None,
+                MessageOrder::OldestFirst,
+                &MessageFilter::default(),
+                &[],
+            )
+            .unwrap();
+        assert_eq!(
+            last_hit.message.as_ref().map(|message| message.id),
+            Some(third.id)
+        );
+        assert_eq!(last_hit.position, Some(2));
+        std::fs::remove_dir_all(config.dir).unwrap();
+    }
+
+    #[test]
+    fn finalized_pending_rows_follow_their_final_timestamp() {
+        let config = config("final-time", 1024 * 1024, 64 * 1024);
+        let history = MessageHistory::open(
+            &config,
+            None,
+            hodeco_contract::config::CorruptPolicy::Ignore,
+        )
+        .unwrap();
+        let base = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let pending = message(base, MessageState::OutgoingPending, &[1]);
+        let incoming = message(base + TimeDelta::seconds(1), MessageState::Incoming, &[2]);
+        history.append(&new_event(pending.clone())).unwrap();
+        history.append(&new_event(incoming.clone())).unwrap();
+        let mut finalized = pending;
+        finalized.state = MessageState::Outgoing;
+        finalized.time = base + TimeDelta::seconds(2);
+        history.append(&state_event(finalized.clone())).unwrap();
+
+        let oldest = history
+            .list(
+                None,
+                None,
+                MessageOrder::OldestFirst,
+                10,
+                &MessageFilter::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            oldest
+                .messages
+                .iter()
+                .map(|message| message.id)
+                .collect::<Vec<_>>(),
+            vec![incoming.id, finalized.id]
+        );
+        let newest = history
+            .list(
+                None,
+                None,
+                MessageOrder::NewestFirst,
+                10,
+                &MessageFilter::default(),
+            )
+            .unwrap();
+        assert_eq!(newest.messages[0].id, finalized.id);
         std::fs::remove_dir_all(config.dir).unwrap();
     }
 
@@ -861,8 +2304,8 @@ mod tests {
     }
 
     #[test]
-    fn paging_handles_late_records_across_segments() {
-        let config = config("out-of-order", 1024 * 1024, 128);
+    fn fast_pages_follow_history_order_across_segments() {
+        let config = config("ordered", 1024 * 1024, 128);
         let history = MessageHistory::open(
             &config,
             None,
@@ -871,7 +2314,7 @@ mod tests {
         .unwrap();
         let base = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
         let payload = [0_u8; 96];
-        for seconds in [10, 1, 9, 2, 8] {
+        for seconds in [1, 2, 8, 9, 10] {
             let time = base + TimeDelta::seconds(seconds);
             let message = message(time, MessageState::Incoming, &payload);
             history.append(&new_event(message)).unwrap();

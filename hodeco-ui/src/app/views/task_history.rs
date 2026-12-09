@@ -14,9 +14,13 @@ use hodeco_contract::domain::{MessageOrder, RunOutcome, RunSummary, TaskRun, Tri
 use serde_json::json;
 use uuid::Uuid;
 
-pub(crate) const PAGE_LIMIT: u32 = runs::RUN_PAGE_LIMIT;
+/// Rows fetched per window for the virtualized run history. The window is a
+/// data cache only; navigation uses the absolute run total.
+pub(crate) const WINDOW_ROWS: u32 = 500;
 
 const TABLE_HEADER_HEIGHT: f32 = 26.0;
+/// Minimum width for all history columns; narrower windows scroll sideways.
+const TASK_HISTORY_MIN_WIDTH: f32 = 900.0;
 
 #[derive(Debug, Clone)]
 pub struct TaskHistoryUi {
@@ -29,6 +33,10 @@ pub struct TaskHistoryUi {
     pub loading: bool,
     pub error: Option<String>,
     pub selected: Option<Uuid>,
+    /// Absolute oldest-first row of the list cursor. It is valid independently
+    /// of the loaded window; the selection resolves to a run ID once the row
+    /// is loaded.
+    pub cursor_row: Option<u64>,
     pub detail: Option<TaskRun>,
     pub detail_loading: bool,
     pub detail_error: Option<String>,
@@ -38,6 +46,7 @@ pub struct TaskHistoryUi {
     /// Body height of the history table in the last frame.
     pub list_height: f32,
     pub visible_start: u64,
+    pub visible_rows: usize,
     pub window_offset: u64,
     pub window_loading: bool,
     pub filter_type: Option<TriggerType>,
@@ -55,6 +64,7 @@ impl TaskHistoryUi {
             loading: false,
             error: None,
             selected: None,
+            cursor_row: None,
             detail: None,
             detail_loading: false,
             detail_error: None,
@@ -63,6 +73,7 @@ impl TaskHistoryUi {
             scroll_to_selected: false,
             list_height: 0.0,
             visible_start: 0,
+            visible_rows: 10,
             window_offset: 0,
             window_loading: false,
             filter_type: None,
@@ -73,6 +84,7 @@ impl TaskHistoryUi {
 
     fn clear_selection(&mut self) {
         self.selected = None;
+        self.cursor_row = None;
         self.detail = None;
         self.detail_loading = false;
         self.detail_error = None;
@@ -82,6 +94,18 @@ impl TaskHistoryUi {
     fn run_at(&self, row: usize) -> Option<&RunSummary> {
         row.checked_sub(self.window_offset as usize)
             .and_then(|local| self.runs.get(local))
+    }
+
+    /// Resolves the cursor to a run ID once its row is loaded. Returns the ID
+    /// only when it differs from the current selection.
+    fn resolve_cursor(&mut self) -> Option<Uuid> {
+        let row = self.cursor_row?;
+        if row >= self.total {
+            self.cursor_row = None;
+            return None;
+        }
+        let run = usize::try_from(row).ok().and_then(|row| self.run_at(row))?;
+        (self.selected != Some(run.id)).then_some(run.id)
     }
 }
 
@@ -100,7 +124,7 @@ fn page_params(dialog: &TaskHistoryUi, kind: TaskHistoryPageKind) -> TasksHistor
         from,
         until: None,
         order,
-        limit: Some(PAGE_LIMIT),
+        limit: Some(WINDOW_ROWS),
         offset,
         include_feed: true,
     }
@@ -109,6 +133,7 @@ fn page_params(dialog: &TaskHistoryUi, kind: TaskHistoryPageKind) -> TasksHistor
 pub(crate) fn request_page(app: &mut App, dialog: &mut TaskHistoryUi, kind: TaskHistoryPageKind) {
     if kind == TaskHistoryPageKind::Refresh {
         dialog.loading = true;
+        dialog.cursor_row = None;
     } else {
         if dialog.window_loading || dialog.loading {
             return;
@@ -138,7 +163,7 @@ fn request_window(app: &mut App, dialog: &mut TaskHistoryUi, row: u64) {
     if dialog.loading || dialog.window_loading || dialog.total == 0 {
         return;
     }
-    let page = u64::from(PAGE_LIMIT);
+    let page = u64::from(WINDOW_ROWS);
     let offset = row
         .saturating_sub(page / 2)
         .min(dialog.total.saturating_sub(page));
@@ -173,6 +198,12 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     let mut select = None;
     let mut detail_actions = runs::RunDetailActions::default();
     let mut leave_history = false;
+
+    // The absolute cursor resolves as soon as its window has loaded.
+    if let Some(id) = history.resolve_cursor() {
+        history.selected = Some(id);
+        select = Some(id);
+    }
 
     if app.dialog.is_none()
         && !ui.ctx().any_popup_open()
@@ -313,13 +344,18 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     }
 
     let total = usize::try_from(history.total).unwrap_or(usize::MAX);
-    let mut selected_row = history.selected.and_then(|id| {
-        history
-            .runs
-            .iter()
-            .position(|run| run.id == id)
-            .map(|local| history.window_offset as usize + local)
-    });
+    let mut selected_row = history
+        .cursor_row
+        .and_then(|row| usize::try_from(row).ok())
+        .or_else(|| {
+            history.selected.and_then(|id| {
+                history
+                    .runs
+                    .iter()
+                    .position(|run| run.id == id)
+                    .map(|local| history.window_offset as usize + local)
+            })
+        });
     let nav = if total > 0 && app.dialog.is_none() && !ui.ctx().any_popup_open() {
         widgets::list_nav_global(ui)
     } else {
@@ -327,7 +363,12 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     };
     if let Some(nav) = nav {
         let last = total.saturating_sub(1);
-        let target = nav.apply_from(selected_row, history.visible_start as usize, last, 10);
+        let target = nav.apply_from(
+            selected_row,
+            history.visible_start as usize,
+            last,
+            history.visible_rows.max(1),
+        );
         select = history.run_at(target).map(|run| run.id);
         selected_row = Some(target);
         if let Some(id) = select {
@@ -337,8 +378,12 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 history.detail_loading = true;
             }
             history.selected = Some(id);
+            history.cursor_row = Some(target as u64);
             history.scroll_to_selected = true;
         } else {
+            // The cursor is absolute and independent of the loaded window.
+            history.cursor_row = Some(target as u64);
+            history.scroll_to_selected = true;
             request_window(app, &mut history, target as u64);
         }
     }
@@ -410,112 +455,140 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 // Selectable labels consume clicks, so row selection is also
                 // checked from raw pointer input below.
                 ui.style_mut().interaction.selectable_labels = true;
-                let mut table = TableBuilder::new(ui)
-                    .id_salt("task-history-table")
-                    .striped(true)
-                    .resizable(true)
-                    .sense(egui::Sense::hover())
-                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                    .column(Column::initial(150.0).at_least(120.0))
-                    .column(Column::initial(160.0).at_least(110.0))
-                    .column(Column::initial(100.0).at_least(80.0))
-                    .column(Column::initial(90.0).at_least(70.0))
-                    .column(Column::initial(80.0).at_least(60.0))
-                    .column(Column::initial(80.0).at_least(60.0))
-                    .column(Column::remainder().at_least(140.0));
-                if let Some((index, align)) = scroll_to {
-                    table = table.scroll_to_row(index, Some(align));
-                }
-                table
-                    .max_scroll_height(table_body_height)
-                    .header(TABLE_HEADER_HEIGHT, |mut header| {
-                        for (title, hover) in [
-                            ("Time", "When the run was recorded"),
-                            ("Trigger", "Trigger ID and type"),
-                            ("Outcome", "Run result"),
-                            ("Duration", "Start to finish"),
-                            ("Actions run", "Number of actions executed"),
-                            ("Next tasks", "Number of next tasks started"),
-                            ("Error", "Run error, if any"),
-                        ] {
-                            header.col(|ui| {
-                                ui.label(RichText::new(title).strong()).on_hover_text(hover);
-                            });
+                egui::ScrollArea::horizontal()
+                    .id_salt("task-history-horizontal")
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.set_min_width(TASK_HISTORY_MIN_WIDTH);
+                        let mut table = TableBuilder::new(ui)
+                            .id_salt("task-history-table")
+                            .striped(true)
+                            .resizable(true)
+                            .sense(egui::Sense::hover())
+                            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                            .column(Column::initial(150.0).at_least(120.0))
+                            .column(Column::initial(160.0).at_least(110.0))
+                            .column(Column::initial(100.0).at_least(80.0))
+                            .column(Column::initial(90.0).at_least(70.0))
+                            .column(Column::initial(80.0).at_least(60.0))
+                            .column(Column::initial(80.0).at_least(60.0))
+                            .column(Column::remainder().at_least(140.0));
+                        if let Some((index, align)) = scroll_to {
+                            table = table.scroll_to_row(index, Some(align));
                         }
-                    })
-                    .body(|body| {
-                        body.rows(28.0, total, |mut row| {
-                            let index = row.index();
-                            if first_visible.is_none() {
-                                first_visible = Some(index);
-                            }
-                            last_visible = Some(index);
-                            let Some(run) = history.run_at(index) else {
-                                row.col(|ui| {
-                                    ui.label(
-                                        RichText::new("Loading…").small().color(palette.muted),
+                        table
+                            .max_scroll_height(table_body_height)
+                            .header(TABLE_HEADER_HEIGHT, |mut header| {
+                                for (title, hover) in [
+                                    ("Time", "When the run was recorded"),
+                                    ("Trigger", "Trigger ID and type"),
+                                    ("Outcome", "Run result"),
+                                    ("Duration", "Start to finish"),
+                                    ("Actions run", "Number of actions executed"),
+                                    ("Next tasks", "Number of next tasks started"),
+                                    ("Error", "Run error, if any"),
+                                ] {
+                                    header.col(|ui| {
+                                        ui.label(RichText::new(title).strong())
+                                            .on_hover_text(hover);
+                                    });
+                                }
+                            })
+                            .body(|body| {
+                                body.rows(28.0, total, |mut row| {
+                                    let index = row.index();
+                                    if first_visible.is_none() {
+                                        first_visible = Some(index);
+                                    }
+                                    last_visible = Some(index);
+                                    let is_cursor = history.cursor_row == Some(index as u64);
+                                    let Some(run) = history.run_at(index) else {
+                                        if is_cursor {
+                                            row.set_selected(true);
+                                        }
+                                        row.col(|ui| {
+                                            ui.label(
+                                                RichText::new("Loading…")
+                                                    .small()
+                                                    .color(palette.muted),
+                                            );
+                                        });
+                                        for _ in 1..7 {
+                                            row.col(|_| {});
+                                        }
+                                        return;
+                                    };
+                                    row.set_selected(
+                                        history.selected == Some(run.id) || is_cursor,
                                     );
+                                    row.col(|ui| {
+                                        ui.label(
+                                            RichText::new(model::format_datetime(run.time))
+                                                .small(),
+                                        );
+                                    });
+                                    row.col(|ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} · {}",
+                                                run.trigger.kind.label(),
+                                                run.trigger.id
+                                            ))
+                                            .small(),
+                                        );
+                                    });
+                                    row.col(|ui| {
+                                        let color = match run.outcome {
+                                            RunOutcome::Succeeded => palette.green,
+                                            RunOutcome::Failed => palette.red,
+                                            RunOutcome::Cancelled => palette.amber,
+                                        };
+                                        ui.label(
+                                            RichText::new(run.outcome.label()).small().color(color),
+                                        );
+                                    });
+                                    row.col(|ui| {
+                                        let duration = run.finished_at - run.started_at;
+                                        ui.label(
+                                            RichText::new(model::format_duration(duration)).small(),
+                                        );
+                                    });
+                                    row.col(|ui| {
+                                        ui.label(RichText::new(run.action_count.to_string()).small());
+                                    });
+                                    row.col(|ui| {
+                                        ui.label(RichText::new(run.next_count.to_string()).small());
+                                    });
+                                    row.col(|ui| {
+                                        if let Some(error) = &run.error {
+                                            ui.label(
+                                                RichText::new(error).small().color(palette.red),
+                                            );
+                                        } else {
+                                            ui.label(RichText::new("—").color(palette.muted));
+                                        }
+                                    });
+                                    let run_id = run.id;
+                                    let response = row.response();
+                                    if response.clicked() || widgets::row_clicked(&response) {
+                                        if history.selected == Some(run_id) {
+                                            history.clear_selection();
+                                            selected_row = None;
+                                        } else {
+                                            history.selected = Some(run_id);
+                                            history.cursor_row = Some(index as u64);
+                                            selected_row = Some(index);
+                                            select = Some(run_id);
+                                        }
+                                    }
                                 });
-                                for _ in 1..7 {
-                                    row.col(|_| {});
-                                }
-                                return;
-                            };
-                            row.set_selected(history.selected == Some(run.id));
-                            row.col(|ui| {
-                                ui.label(RichText::new(model::format_datetime(run.time)).small());
                             });
-                            row.col(|ui| {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} · {}",
-                                        run.trigger.kind.label(),
-                                        run.trigger.id
-                                    ))
-                                    .small(),
-                                );
-                            });
-                            row.col(|ui| {
-                                let color = match run.outcome {
-                                    RunOutcome::Succeeded => palette.green,
-                                    RunOutcome::Failed => palette.red,
-                                    RunOutcome::Cancelled => palette.amber,
-                                };
-                                ui.label(RichText::new(run.outcome.label()).small().color(color));
-                            });
-                            row.col(|ui| {
-                                let duration = run.finished_at - run.started_at;
-                                ui.label(RichText::new(model::format_duration(duration)).small());
-                            });
-                            row.col(|ui| {
-                                ui.label(RichText::new(run.action_count.to_string()).small());
-                            });
-                            row.col(|ui| {
-                                ui.label(RichText::new(run.next_count.to_string()).small());
-                            });
-                            row.col(|ui| {
-                                if let Some(error) = &run.error {
-                                    ui.label(RichText::new(error).small().color(palette.red));
-                                } else {
-                                    ui.label(RichText::new("—").color(palette.muted));
-                                }
-                            });
-                            let run_id = run.id;
-                            let response = row.response();
-                            if response.clicked() || widgets::row_clicked(&response) {
-                                if history.selected == Some(run_id) {
-                                    history.clear_selection();
-                                    selected_row = None;
-                                } else {
-                                    history.selected = Some(run_id);
-                                    selected_row = Some(index);
-                                    select = Some(run_id);
-                                }
-                            }
-                        });
                     });
 
                 history.visible_start = first_visible.unwrap_or(0) as u64;
+                history.visible_rows = first_visible.zip(last_visible).map_or(0, |(first, last)| {
+                    last.saturating_sub(first).saturating_add(1)
+                });
                 if let (Some(first), Some(last)) = (first_visible, last_visible) {
                     let window_start = history.window_offset;
                     let window_end = window_start + history.runs.len() as u64;
@@ -640,6 +713,58 @@ mod tests {
         let params = page_params(&dialog, TaskHistoryPageKind::Refresh);
         assert_eq!(params.order, MessageOrder::NewestFirst);
         assert_eq!(params.offset, 0);
+    }
+
+    fn run(id: u128) -> RunSummary {
+        let now = Utc::now();
+        RunSummary {
+            id: Uuid::from_u128(id),
+            task_id: "task".to_string(),
+            time: now,
+            started_at: now,
+            delayed_until: None,
+            finished_at: now,
+            trigger: hodeco_contract::domain::TriggerRef {
+                id: "manual".to_string(),
+                kind: TriggerType::Manual,
+            },
+            outcome: RunOutcome::Succeeded,
+            action_count: 0,
+            next_count: 0,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn cursor_row_resolves_only_when_its_window_loaded() {
+        let mut dialog = TaskHistoryUi::new("task".to_string(), "Task".to_string());
+        dialog.total = 200;
+        dialog.window_offset = 100;
+        dialog.runs = vec![run(1), run(2)];
+
+        dialog.cursor_row = Some(101);
+        assert_eq!(dialog.resolve_cursor(), Some(Uuid::from_u128(2)));
+        assert_eq!(
+            dialog.cursor_row,
+            Some(101),
+            "the cursor stays absolute after resolution"
+        );
+
+        dialog.selected = Some(Uuid::from_u128(2));
+        assert_eq!(dialog.resolve_cursor(), None);
+        assert_eq!(dialog.cursor_row, Some(101));
+
+        dialog.cursor_row = Some(5);
+        assert_eq!(dialog.resolve_cursor(), None);
+        assert_eq!(
+            dialog.cursor_row,
+            Some(5),
+            "an unloaded target must survive until its window arrives"
+        );
+
+        dialog.total = 5;
+        assert_eq!(dialog.resolve_cursor(), None);
+        assert_eq!(dialog.cursor_row, None, "stale targets are dropped");
     }
 
     #[test]

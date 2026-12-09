@@ -16,7 +16,9 @@ format; the operational log is covered in [Logging](Logging).
 ```text
 <history.messages.dir>/
   00000001.hseg
+  00000001.hidx
   00000002.hseg
+  00000002.hidx
   ...
 
 <history.tasks.dir>/
@@ -38,6 +40,12 @@ immutable. Each `.hseg` file has a 14-byte header, length/CRC-32 framed records,
 and a footer on sealed segments. Message, task, and state history use the same
 format with a kind byte in the header.
 
+Each message segment has an optional `.hidx` sidecar with sparse row checkpoints
+(every 256 records). It is a derived cache: if a sidecar is missing, stale, or
+corrupt, hodeco rebuilds it by scanning the segment frames. Task and state
+history scan records in order and do not use sidecars. A missing `.hseg`
+segment is created on demand; no manual setup is required.
+
 The defaults are 10 MiB of message history with a 10 MiB hot in-memory store, a
 4 MiB message segment target, and a 1 MiB segment target for task and state
 history. See [Configuration](Configuration) for the full `history` section.
@@ -51,6 +59,11 @@ instead of being written. It is recorded when it becomes terminal, when it
 exceeds `history.messages.pendingTimeout` (recorded as timed out), or when the
 runtime shuts down cleanly.
 
+A pending message receives its final timestamp when it becomes terminal. The
+store assigns strictly increasing timestamps (seeded from the retained history
+tail at startup), so history append order is also timestamp order; this lets the
+list use the sparse row index directly without a late-record merge.
+
 The live `MessageStore` is bounded by `history.messages.memorySize` and starts
 empty on each run. On-disk history is bounded by `history.messages.historySize`.
 When it grows above the limit, the oldest sealed segments are deleted; the active
@@ -62,9 +75,26 @@ the oldest retained message time and the new `storeTotal`. The UI drops local
 rows older than that time.
 
 `messages.list` reads the retained history and merges pending outgoing and
-live-store messages that are not written yet. `messages.get` checks the hot
-store and pending map first, then scans history. A message that has been trimmed
-returns `messageNotFound`.
+live-store messages that are not written yet. Unfiltered windows use the sparse
+row index directly. A filtered list builds a compact in-memory bitset for the
+active filter; `select` maps the filtered row offset to the global history row,
+and the bitset count is the exact filtered total. The bitset is discarded when
+the filter changes or history retention removes rows, and rebuilt on demand.
+
+`messages.find` (Find/F3) uses the same bitset. Time bounds are applied by
+binary-searching the selected rows by their timestamps, so the first search of a
+new expression scans history once and later Next/Previous searches with the same
+expression reuse the bitset. The filter cache keeps a few distinct filters,
+including the list filter and the active search expression. A strongly filtered
+list or search anchor therefore decodes only the rows it returns.
+`messages.get` checks the hot store and pending map first, then scans history. A
+message that has been trimmed returns `messageNotFound`.
+
+Store events use a lossless bounded queue between the serial services and the
+gateway. If history writes fall behind, serial reads pause rather than silently
+dropping message history, task triggers, or state records. WebSocket clients keep
+the separate resync-based notification stream described in
+[WebSocket](WebSocket).
 
 ## Task history
 
@@ -96,7 +126,8 @@ history.
 `tasks.purgeHistory` deletes the task's partition, removes that task's feed
 rows, resets the in-memory counters, and clears the cached last-run summary.
 Deleting a task removes its partition. Directories for tasks that no longer
-exist are removed at startup with a warning.
+exist are removed at startup with a warning. A purge only closes and deletes
+that task's partition; other tasks can keep writing while it runs.
 
 ## State history
 
@@ -123,9 +154,13 @@ migration: old `messages.log` and `*.tlog` files are left untouched and are neve
 read. Configure the new directories and keep the old files for reference or
 delete them manually after you no longer need them.
 
-The current segment format version is `2`. Version 1 `.hseg` files from earlier
-releases are not migrated; with `history.onCorrupt: ignore` they are skipped with
-a warning, and with `fail` startup stops.
+hodeco 0.6.0 writes segment format version `3`; releases up to 0.5.3 wrote
+version `2`. Older `.hseg` files are not migrated. With
+`history.onCorrupt: ignore` they are skipped with a warning and a new segment is
+created; with `fail`, startup stops until the old history directories are
+removed. Version 3 marks timestamp-ordered history: message segments also use
+`.hidx` sparse row checkpoints, while task and state history do not create
+sidecars.
 
 ## Backups, upgrades, and resets
 

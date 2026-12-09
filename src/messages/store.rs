@@ -1,4 +1,3 @@
-use crate::messages::MessageRecorder;
 #[cfg(test)]
 use crate::paging::{empty_range, next_bounds};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -7,13 +6,14 @@ use hodeco_contract::api::payloads::MessageTimeRange;
 #[cfg(test)]
 use hodeco_contract::domain::MessageOrder;
 use hodeco_contract::domain::{Message, MessageDirection, MessageState, PayloadExpr, ServiceKey};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use std::collections::{HashMap, HashSet, VecDeque};
-use tokio::sync::broadcast;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::sync::Notify;
 use uuid::Uuid;
 const MESSAGE_ENTRY_OVERHEAD: u64 = 29;
 const MINIMUM_STORE_SIZE: u64 = 8 * 1024;
-const EVENT_CHANNEL_CAPACITY: usize = 4096;
+const EVENT_QUEUE_CAPACITY: usize = 4096;
 
 fn message_entry_length(payload_length: usize) -> u64 {
     MESSAGE_ENTRY_OVERHEAD + payload_length as u64
@@ -29,7 +29,7 @@ pub enum StoreEvent {
     StateChanged { key: ServiceKey, message: Message },
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MessageFilter {
     pub states: Vec<MessageState>,
     pub directions: Vec<MessageDirection>,
@@ -54,23 +54,69 @@ impl MessageFilter {
     /// used to resolve a known batch of rows; it does not narrow the reported
     /// total of the filtered list.
     pub(crate) fn matches_metadata(&self, key: &ServiceKey, message: &Message) -> bool {
-        if !self.states.is_empty() && !self.states.contains(&message.state) {
+        self.matches_parts(
+            key.protocol.as_bytes(),
+            key.transport.as_bytes(),
+            key.entry.as_bytes(),
+            message.state,
+            message.payload.as_slice(),
+        )
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.states.is_empty()
+            && self.directions.is_empty()
+            && self.protocols.is_empty()
+            && self.transports.is_empty()
+            && self.services.is_empty()
+            && self.ids.is_empty()
+            && self.payload.is_none()
+    }
+
+    /// Matches a record decoded as borrowed header fields and payload bytes.
+    /// Used by the filter index builder to avoid allocating a `Message` for
+    /// every history row.
+    pub(crate) fn matches_parts(
+        &self,
+        protocol: &[u8],
+        transport: &[u8],
+        entry: &[u8],
+        state: MessageState,
+        payload: &[u8],
+    ) -> bool {
+        if !self.states.is_empty() && !self.states.contains(&state) {
             return false;
         }
-        if !self.directions.is_empty() && !self.directions.contains(&message.state.direction()) {
+        if !self.directions.is_empty() && !self.directions.contains(&state.direction()) {
             return false;
         }
-        if !self.protocols.is_empty() && !self.protocols.contains(&key.protocol) {
+        if !self.protocols.is_empty()
+            && !self
+                .protocols
+                .iter()
+                .any(|candidate| candidate.as_bytes() == protocol)
+        {
             return false;
         }
-        if !self.transports.is_empty() && !self.transports.contains(&key.transport) {
+        if !self.transports.is_empty()
+            && !self
+                .transports
+                .iter()
+                .any(|candidate| candidate.as_bytes() == transport)
+        {
             return false;
         }
-        if !self.services.is_empty() && !self.services.contains(key) {
+        if !self.services.is_empty()
+            && !self.services.iter().any(|candidate| {
+                candidate.protocol.as_bytes() == protocol
+                    && candidate.transport.as_bytes() == transport
+                    && candidate.entry.as_bytes() == entry
+            })
+        {
             return false;
         }
-        if let Some(payload) = &self.payload
-            && !payload.matches(message.payload.as_slice())
+        if let Some(payload_expr) = &self.payload
+            && !payload_expr.matches(payload)
         {
             return false;
         }
@@ -141,21 +187,99 @@ impl StoreInner {
 pub struct MessageStore {
     inner: RwLock<StoreInner>,
     max_bytes: u64,
-    events: broadcast::Sender<StoreEvent>,
+    events: Mutex<VecDeque<StoreEvent>>,
+    event_ready: Notify,
+    event_space: Notify,
+    accepting_events: AtomicBool,
 }
 
 impl MessageStore {
     pub fn new(max_bytes: u64) -> Self {
-        let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         Self {
             inner: RwLock::new(StoreInner::default()),
             max_bytes: max_bytes.max(MINIMUM_STORE_SIZE),
-            events,
+            events: Mutex::new(VecDeque::new()),
+            event_ready: Notify::new(),
+            event_space: Notify::new(),
+            accepting_events: AtomicBool::new(true),
         }
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<StoreEvent> {
-        self.events.subscribe()
+    /// Lossless event intake used by the gateway. The internal queue is
+    /// bounded; producers use the async recording methods so a slow history
+    /// write applies backpressure instead of dropping a frame.
+    pub async fn next_event(&self) -> StoreEvent {
+        loop {
+            // Register interest before checking the queue so a producer that
+            // queues between the check and `await` is never missed.
+            let notified = self.event_ready.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if let Some(event) = self.pop_event() {
+                return event;
+            }
+            notified.await;
+        }
+    }
+
+    pub fn try_next_event(&self) -> Option<StoreEvent> {
+        self.pop_event()
+    }
+
+    /// Wakes producers waiting for queue space when the gateway stops. The
+    /// remaining records are accepted without a consumer during shutdown.
+    pub fn stop_events(&self) {
+        self.accepting_events.store(false, Ordering::Release);
+        self.event_space.notify_waiters();
+    }
+
+    fn pop_event(&self) -> Option<StoreEvent> {
+        let event = self.events.lock().pop_front();
+        if event.is_some() {
+            self.event_space.notify_waiters();
+        }
+        event
+    }
+
+    fn queue_event(&self, event: StoreEvent) {
+        self.events.lock().push_back(event);
+        self.event_ready.notify_one();
+    }
+
+    async fn wait_for_event_space(&self) {
+        loop {
+            // `notify_waiters` does not store a permit, so the future must be
+            // registered before the queue is checked. Otherwise a pop between
+            // the check and `await` is lost and the producer waits forever.
+            let notified = self.event_space.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if !self.accepting_events.load(Ordering::Acquire)
+                || self.events.lock().len() < EVENT_QUEUE_CAPACITY
+            {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    /// Records a message and waits for space in the lossless gateway queue.
+    /// Serial services use this method so a slow disk slows the link instead
+    /// of losing history, task triggers, or state records.
+    pub async fn record(
+        &self,
+        service: &ServiceKey,
+        payload: &[u8],
+        state: MessageState,
+    ) -> Message {
+        self.wait_for_event_space().await;
+        self.register(service, payload, state)
+    }
+
+    /// Updates a message state and waits for space in the gateway queue.
+    pub async fn record_state(&self, id: Uuid, state: MessageState) -> Option<Message> {
+        self.wait_for_event_space().await;
+        self.update_state(id, state)
     }
 
     fn len(&self) -> usize {
@@ -164,6 +288,12 @@ impl MessageStore {
 
     pub fn bytes(&self) -> u64 {
         self.inner.read().bytes
+    }
+
+    /// Seeds the monotonic timestamp cursor from persisted history. After a
+    /// clock rollback, new messages still sort after the retained history.
+    pub fn seed_latest_time(&self, time: Option<DateTime<Utc>>) {
+        self.inner.write().last_time = time;
     }
 
     pub fn register(&self, service: &ServiceKey, payload: &[u8], state: MessageState) -> Message {
@@ -228,7 +358,7 @@ impl MessageStore {
 
         drop(inner);
 
-        let _ = self.events.send(StoreEvent::New {
+        self.queue_event(StoreEvent::New {
             key: service.clone(),
             message: message.clone(),
         });
@@ -239,12 +369,23 @@ impl MessageStore {
         let (key, message) = {
             let mut inner = self.inner.write();
             let position = inner.position(&id)?;
+            // A pending message gets its final timestamp when it becomes
+            // terminal. This keeps history append order aligned with time
+            // order even when outgoing messages complete after newer traffic.
+            let finalize = inner.entries.get(position).is_some_and(|entry| {
+                entry.message.state == MessageState::OutgoingPending
+                    && state != MessageState::OutgoingPending
+            });
+            let timestamp = finalize.then(|| inner.next_timestamp(Utc::now()));
             let entry = inner.entries.get_mut(position)?;
+            if let Some(timestamp) = timestamp {
+                entry.message.time = timestamp;
+            }
             entry.message.state = state;
             (entry.key.clone(), entry.message.clone())
         };
 
-        let _ = self.events.send(StoreEvent::StateChanged {
+        self.queue_event(StoreEvent::StateChanged {
             key,
             message: message.clone(),
         });
@@ -366,27 +507,15 @@ impl MessageStore {
     /// whole hot store while only the unwritten tail can contribute rows.
     pub fn snapshot_after(&self, after: Option<DateTime<Utc>>) -> Vec<(ServiceKey, Message)> {
         let inner = self.inner.read();
-        let start = after.map_or(0, |after| {
-            inner
-                .entries
-                .partition_point(|entry| entry.message.time <= after)
-        });
+        // Finalizing a pending message assigns a new timestamp in place, so
+        // the entry vector is not guaranteed to stay timestamp-ordered. Scan
+        // the compact entries and clone only the unwritten tail.
         inner
             .entries
             .iter()
-            .skip(start)
+            .filter(|entry| after.is_none_or(|after| entry.message.time > after))
             .map(|entry| (entry.key.clone(), entry.message.clone()))
             .collect()
-    }
-}
-
-impl MessageRecorder for MessageStore {
-    fn register(&self, service: &ServiceKey, payload: &[u8], state: MessageState) -> Message {
-        MessageStore::register(self, service, payload, state)
-    }
-
-    fn update_state(&self, id: Uuid, state: MessageState) -> Option<Message> {
-        MessageStore::update_state(self, id, state)
     }
 }
 
@@ -446,19 +575,37 @@ mod tests {
     }
 
     #[test]
-    fn updates_state_without_reordering() {
+    fn finalizing_a_pending_message_assigns_a_new_monotonic_timestamp() {
         let store = MessageStore::new(1024 * 1024);
         let key = key("COM3");
 
         let first = store.register(&key, &[1], MessageState::OutgoingPending);
         let second = store.register(&key, &[2], MessageState::Incoming);
-        store.update_state(first.id, MessageState::Outgoing);
+        let finalized = store
+            .update_state(first.id, MessageState::Outgoing)
+            .expect("pending message");
 
-        let page = list(&store, &MessageFilter::default());
-        assert_eq!(page.messages[0].id, first.id);
-        assert_eq!(page.messages[0].state, MessageState::Outgoing);
-        assert_eq!(page.messages[1].id, second.id);
+        assert_eq!(finalized.state, MessageState::Outgoing);
+        assert!(
+            finalized.time > second.time,
+            "finalization must move the message after newer traffic"
+        );
+        assert_eq!(store.get(first.id).unwrap().time, finalized.time);
         assert_eq!(store.get(second.id).unwrap().state, MessageState::Incoming);
+    }
+
+    #[test]
+    fn seeded_history_time_keeps_new_messages_monotonic() {
+        let store = MessageStore::new(1024 * 1024);
+        let key = key("COM3");
+        let future = Utc::now() + TimeDelta::days(1);
+        store.seed_latest_time(Some(future));
+
+        let message = store.register(&key, &[1], MessageState::Incoming);
+        assert!(
+            message.time > future,
+            "a clock rollback must not move new history before retained rows"
+        );
     }
 
     #[test]
@@ -715,17 +862,16 @@ mod tests {
     }
 
     #[test]
-    fn broadcasts_only_new_messages_when_evicting() {
+    fn queues_only_new_messages_when_evicting() {
         let store = MessageStore::new(MINIMUM_STORE_SIZE);
         let key = key("COM3");
-        let mut events = store.subscribe();
         let payload = vec![0_u8; 4096];
 
         store.register(&key, &payload, MessageState::Incoming);
         store.register(&key, &payload, MessageState::Incoming);
 
         let mut new_count = 0;
-        while let Ok(event) = events.try_recv() {
+        while let Some(event) = store.try_next_event() {
             match event {
                 StoreEvent::New { .. } => new_count += 1,
                 StoreEvent::StateChanged { .. } => {}
@@ -733,5 +879,33 @@ mod tests {
         }
         assert_eq!(new_count, 2);
         assert_eq!(store.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn queued_recorders_wait_for_gateway_capacity() {
+        let store = std::sync::Arc::new(MessageStore::new(1024 * 1024));
+        let key = key("COM3");
+        for index in 0..EVENT_QUEUE_CAPACITY {
+            store.register(&key, &[index as u8], MessageState::Incoming);
+        }
+
+        let producer = tokio::spawn({
+            let store = store.clone();
+            let key = key.clone();
+            async move {
+                store.record(&key, &[0], MessageState::Incoming).await;
+            }
+        });
+        tokio::task::yield_now().await;
+        assert!(
+            !producer.is_finished(),
+            "a full queue must apply backpressure"
+        );
+
+        assert!(store.try_next_event().is_some());
+        tokio::time::timeout(std::time::Duration::from_secs(1), producer)
+            .await
+            .expect("the recorder resumes after the gateway drains a row")
+            .expect("the recorder task succeeds");
     }
 }

@@ -4,8 +4,10 @@
 //! payloads and full run bodies are never loaded at startup; state records are
 //! decoded only when a log query or latest-value load needs them.
 
+mod bitset;
 pub mod codec;
 pub mod format;
+mod index;
 pub mod messages;
 pub mod partition;
 pub mod segment;
@@ -17,7 +19,6 @@ pub use messages::MessageHistory;
 pub use states::{StateHistory, StateRecordFilter, StateRecordKey};
 pub use tasks::TaskHistory;
 
-use hodeco_contract::utils::FileMode;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -36,12 +37,11 @@ pub enum HistoryError {
     Corrupt(String),
     #[error("history operation failed: {0}")]
     Task(String),
+    #[error("history storage is closed")]
+    Closed,
 }
 
-pub(crate) fn apply_file_mode(path: &Path, mode: FileMode) -> Result<(), HistoryError> {
-    crate::utils::set_file_mode(path, mode)?;
-    Ok(())
-}
+pub(crate) use segment::segment_time;
 
 /// Removes history directories whose key is no longer in `known`. Shared by the
 /// task and state stores so orphan cleanup keeps identical error handling.
@@ -76,5 +76,3 @@ pub(crate) fn cleanup_orphan_directories<T>(
     }
     removed
 }
-
-pub(crate) use segment::segment_time;

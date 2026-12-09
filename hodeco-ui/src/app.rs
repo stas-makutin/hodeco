@@ -12,7 +12,8 @@ use crate::client::{
     TaskHistoryPageKind, Wake,
 };
 use crate::model::{
-    self, EXPECTED_PROTOCOL_VERSION, MESSAGE_NOTIFICATION_BATCH, MESSAGE_PAGE_LIMIT, MESSAGE_STATES,
+    self, EXPECTED_PROTOCOL_VERSION, MESSAGE_NOTIFICATION_BATCH, MESSAGE_STATES,
+    MESSAGE_WINDOW_ROWS, STATE_LOG_WINDOW_ROWS,
 };
 use crate::startup::Startup;
 use crate::theme::{UiTheme, palette};
@@ -1319,6 +1320,11 @@ pub struct MessagesUi {
     pub notice: Option<MessageNotice>,
     pub selected: Option<Uuid>,
     pub selected_message: Option<Message>,
+    /// Absolute oldest-first row of the list cursor. It is valid independently
+    /// of the loaded window: the table can scroll to and highlight this row
+    /// while its message is still being fetched. `selected` resolves to the
+    /// message ID once the cursor row is loaded.
+    pub cursor_row: Option<u64>,
     pub view: MessageView,
     pub text_encoding: model::TextEncoding,
     pub search: String,
@@ -1347,6 +1353,8 @@ pub struct MessagesUi {
     pub list_height: f32,
     /// First row rendered in the last frame.
     pub visible_start: u64,
+    /// Number of rows rendered in the last frame.
+    pub visible_rows: usize,
     /// Absolute oldest-first index of the first loaded row when the list is
     /// virtualized over the full unfiltered store.
     pub window_offset: u64,
@@ -1369,6 +1377,7 @@ impl Default for MessagesUi {
             notice: None,
             selected: None,
             selected_message: None,
+            cursor_row: None,
             view: MessageView::Summary,
             text_encoding: model::TextEncoding::Ascii,
             search: String::new(),
@@ -1394,6 +1403,7 @@ impl Default for MessagesUi {
             scroll_to_selected: false,
             list_height: 0.0,
             visible_start: 0,
+            visible_rows: 10,
             window_offset: 0,
             window_loading: false,
             list_keyboard: false,
@@ -1412,9 +1422,62 @@ impl MessagesUi {
     }
 
     pub fn selected_row(&self) -> Option<usize> {
+        if let Some(row) = self.cursor_row {
+            return usize::try_from(row)
+                .ok()
+                .filter(|row| (*row as u64) < self.total);
+        }
         self.selected
             .and_then(|id| self.messages.iter().position(|message| message.id == id))
             .map(|local| self.window_offset as usize + local)
+    }
+
+    /// Resolves the list cursor to a message ID once that row is loaded.
+    /// Returns true when the cursor row became the selected message.
+    pub fn resolve_cursor_selection(&mut self) -> bool {
+        let Some(row) = self.cursor_row else {
+            return false;
+        };
+        if row >= self.total {
+            self.cursor_row = None;
+            return false;
+        }
+        let Some(row) = usize::try_from(row).ok() else {
+            self.cursor_row = None;
+            return false;
+        };
+        let Some(message) = self.message_at_global(row).cloned() else {
+            return false;
+        };
+        let changed = self.selected != Some(message.id);
+        self.selected = Some(message.id);
+        self.selected_message = Some(message);
+        if changed {
+            self.scroll_to_selected = true;
+            self.invalidate_search();
+        }
+        changed
+    }
+
+    /// Re-anchors the cursor to the selected message when both are present in
+    /// the loaded window. An unresolved cursor is kept so a pending jump is not
+    /// lost when a notification batch arrives before its window loads.
+    pub fn sync_cursor_to_selection(&mut self) {
+        let Some(selected) = self.selected else {
+            return;
+        };
+        if let Some(row) = self
+            .messages
+            .iter()
+            .position(|message| message.id == selected)
+            .and_then(|local| {
+                u64::try_from(local)
+                    .ok()
+                    .map(|local| self.window_offset.saturating_add(local))
+            })
+        {
+            self.cursor_row = Some(row);
+        }
     }
 
     pub fn message_at_global(&self, index: usize) -> Option<&Message> {
@@ -1445,6 +1508,7 @@ impl MessagesUi {
     pub fn clear_selection(&mut self) {
         self.selected = None;
         self.selected_message = None;
+        self.cursor_row = None;
         self.scroll_to_selected = false;
     }
 
@@ -1484,23 +1548,44 @@ impl MessagesUi {
 
     pub fn upsert_messages(&mut self, messages: &[Message]) {
         for message in messages {
-            if let Some(existing) = self
+            // A pending message receives its final timestamp on completion, so
+            // an existing row can move. Remove and reinsert in timestamp order.
+            self.messages.retain(|existing| existing.id != message.id);
+            let index = self
                 .messages
-                .iter_mut()
-                .find(|existing| existing.id == message.id)
-            {
-                *existing = message.clone();
-            } else {
-                let index = self
-                    .messages
-                    .partition_point(|existing| existing.time <= message.time);
-                self.messages.insert(index, message.clone());
-            }
+                .partition_point(|existing| existing.time <= message.time);
+            self.messages.insert(index, message.clone());
         }
+        self.refresh_selected_message();
+    }
+
+    /// Updates rows already present in the loaded window without inserting
+    /// newly arriving rows. Used while scrolled away from the bottom so the
+    /// window stays contiguous.
+    pub fn update_existing_messages(&mut self, messages: &[Message]) {
+        for message in messages {
+            let Some(position) = self
+                .messages
+                .iter()
+                .position(|existing| existing.id == message.id)
+            else {
+                continue;
+            };
+            self.messages.remove(position);
+            let index = self
+                .messages
+                .partition_point(|existing| existing.time <= message.time);
+            self.messages.insert(index, message.clone());
+        }
+        self.refresh_selected_message();
+    }
+
+    fn refresh_selected_message(&mut self) {
         if let Some(selected) = self.selected
             && let Some(message) = self.message_by_id(selected)
         {
             self.selected_message = Some(message.clone());
+            self.sync_cursor_to_selection();
         }
     }
 
@@ -1510,6 +1595,11 @@ impl MessagesUi {
             .retain(|message| !removed.contains(&message.id));
         if self.selected.is_some_and(|id| removed.contains(&id)) {
             self.clear_selection();
+        } else if self.selected.is_some() {
+            self.sync_cursor_to_selection();
+        } else {
+            // Removing rows shifts absolute indices, so drop an unresolved target.
+            self.cursor_row = None;
         }
     }
 
@@ -1523,6 +1613,11 @@ impl MessagesUi {
             .is_some_and(|message| message.time < before)
         {
             self.clear_selection();
+        } else if self.selected.is_some() {
+            self.sync_cursor_to_selection();
+        } else {
+            // Trimming shifts absolute indices, so drop an unresolved target.
+            self.cursor_row = None;
         }
     }
 }
@@ -1937,6 +2032,7 @@ impl App {
         if let Some(message) = self.messages.message_by_id(id).cloned() {
             self.messages.selected = Some(id);
             self.messages.selected_message = Some(message);
+            self.messages.sync_cursor_to_selection();
             self.messages.scroll_to_selected = true;
             self.messages.scroll_to_top = false;
             self.messages.list_keyboard = true;
@@ -1963,6 +2059,7 @@ impl App {
         if self.messages.message_by_id(message.id).is_some() {
             self.messages.selected = Some(message.id);
             self.messages.selected_message = Some(message);
+            self.messages.sync_cursor_to_selection();
             self.messages.scroll_to_selected = true;
             self.messages.scroll_to_top = false;
             self.messages.list_keyboard = true;
@@ -2327,7 +2424,8 @@ impl App {
             StateLogPageKind::Refresh => (MessageOrder::NewestFirst, 0),
             StateLogPageKind::Window(offset) => (MessageOrder::NewestFirst, offset),
         };
-        let mut params = json!({ "limit": 50, "order": order, "offset": offset });
+        let mut params =
+            json!({ "limit": STATE_LOG_WINDOW_ROWS, "order": order, "offset": offset });
         if let Some(state_id) = &self.states.log_state_filter {
             params["stateIds"] = json!([state_id]);
         }
@@ -2353,7 +2451,7 @@ impl App {
         if total == 0 {
             return;
         }
-        let page = 50_u64;
+        let page = u64::from(STATE_LOG_WINDOW_ROWS);
         let offset = row.saturating_sub(page / 2).min(total.saturating_sub(page));
         self.request_states_log_page(StateLogPageKind::Window(offset));
     }
@@ -3090,6 +3188,8 @@ impl App {
             self.messages.list_generation = self.messages.list_generation.wrapping_add(1);
             self.messages.loading = true;
             self.messages.window_loading = false;
+            // A reload replaces the window and must not resolve an old jump.
+            self.messages.cursor_row = None;
             if !self.messages.batch_in_flight.is_empty() {
                 let ids = std::mem::take(&mut self.messages.batch_in_flight);
                 let state_ids = std::mem::take(&mut self.messages.batch_in_flight_state_ids);
@@ -3126,7 +3226,7 @@ impl App {
             None,
             None,
             order,
-            MESSAGE_PAGE_LIMIT,
+            MESSAGE_WINDOW_ROWS,
             &[],
             offset,
         ) {
@@ -3158,7 +3258,7 @@ impl App {
         if total == 0 {
             return;
         }
-        let page = u64::from(MESSAGE_PAGE_LIMIT);
+        let page = u64::from(MESSAGE_WINDOW_ROWS);
         let half = page / 2;
         let max_offset = total.saturating_sub(page);
         let offset = row.saturating_sub(half).min(max_offset);
@@ -3178,6 +3278,7 @@ impl App {
                     self.messages.selected = selected;
                     self.messages.selected_message =
                         selected.and_then(|id| self.messages.message_by_id(id).cloned());
+                    self.messages.sync_cursor_to_selection();
                     self.messages.scroll_to_selected = true;
                 } else {
                     self.messages.clear_selection();
@@ -3368,6 +3469,8 @@ impl App {
         };
         self.messages.selected = Some(hit.id);
         self.messages.selected_message = Some(hit.clone());
+        // Keep the absolute cursor even before the anchor window loads.
+        self.messages.cursor_row = result.position;
         self.messages.scroll_to_selected = true;
         if self.messages.message_by_id(hit.id).is_some() {
             self.messages.searching = false;
@@ -3401,7 +3504,7 @@ impl App {
             None,
             Some(until),
             MessageOrder::NewestFirst,
-            MESSAGE_PAGE_LIMIT,
+            MESSAGE_WINDOW_ROWS,
             &[],
             0,
         ) {
@@ -3448,6 +3551,7 @@ impl App {
         self.messages.selected = Some(hit);
         let selected_message = self.messages.message_by_id(hit).cloned();
         self.messages.selected_message = selected_message;
+        self.messages.sync_cursor_to_selection();
         self.messages.scroll_to_selected = true;
         self.messages.searching = false;
         self.messages.search_status = None;
@@ -3579,7 +3683,7 @@ impl App {
         if was_at_bottom {
             let pin_to_bottom = self.messages.selected.is_none();
             self.messages.upsert_messages(&result.messages);
-            let window = MESSAGE_PAGE_LIMIT as usize;
+            let window = MESSAGE_WINDOW_ROWS as usize;
             if self.messages.messages.len() > window {
                 let excess = self.messages.messages.len() - window;
                 self.messages.messages.drain(0..excess);
@@ -3592,22 +3696,10 @@ impl App {
             }
         } else {
             // New rows are outside the loaded window; keep the window
-            // contiguous and let the total grow.
-            for message in &result.messages {
-                if let Some(existing) = self
-                    .messages
-                    .messages
-                    .iter_mut()
-                    .find(|existing| existing.id == message.id)
-                {
-                    *existing = message.clone();
-                }
-            }
-            if let Some(selected) = self.messages.selected
-                && let Some(message) = self.messages.message_by_id(selected)
-            {
-                self.messages.selected_message = Some(message.clone());
-            }
+            // contiguous and let the total grow. State updates can change a
+            // row's final timestamp, so update and reorder only rows that are
+            // already loaded.
+            self.messages.update_existing_messages(&result.messages);
         }
         // Never let a notification batch report a total smaller than the rows
         // already loaded in the window. Older gateways counted only the batch
@@ -3620,6 +3712,9 @@ impl App {
         self.messages.store_total = result.store_total;
         self.messages.batch_in_flight.clear();
         self.messages.batch_in_flight_state_ids.clear();
+        if self.messages.selected.is_some() {
+            self.messages.sync_cursor_to_selection();
+        }
         if !was_at_bottom && !missing.is_empty() {
             self.messages.window_loading = false;
             let row = self.messages.window_offset;
@@ -4086,6 +4181,7 @@ impl App {
             },
             RequestTag::StateUpdate => match parse_result::<StatesUpdateResult>(result) {
                 Ok(updated) => {
+                    let saved = updated.state.state.clone();
                     self.states
                         .states
                         .retain(|info| info.state.id != updated.state.state.id);
@@ -4093,7 +4189,12 @@ impl App {
                     self.states
                         .states
                         .sort_by(|left, right| left.state.name.cmp(&right.state.name));
-                    self.states.editor = None;
+                    if let Some(editor) = self.states.editor.as_mut()
+                        && editor.saving
+                        && editor.draft.id == saved.id
+                    {
+                        editor.apply_saved(saved);
+                    }
                     self.toast(Tone::Success, "State collector saved.");
                 }
                 Err(error) => {
@@ -5352,7 +5453,7 @@ impl App {
                     self.states.log_total = self.states.log_total.saturating_add(1);
                     if self.states.log_window_offset == 0 {
                         self.states.log.insert(0, record);
-                        self.states.log.truncate(model::MESSAGE_PAGE_LIMIT as usize);
+                        self.states.log.truncate(STATE_LOG_WINDOW_ROWS as usize);
                         self.states.log_scroll_to_top = true;
                     } else {
                         self.states.log_window_offset =
@@ -6063,6 +6164,87 @@ mod tests {
     }
 
     #[test]
+    fn cursor_row_scrolls_before_its_window_loads_and_resolves_after() {
+        let mut messages = MessagesUi::default();
+        let page: Vec<Message> = (0..50).map(message).collect();
+        messages.replace_window(950, page.clone(), 1000, 1000);
+
+        messages.cursor_row = Some(960);
+        assert_eq!(
+            messages.selected_row(),
+            Some(960),
+            "the table must scroll to a cursor row before it is loaded"
+        );
+
+        assert!(messages.resolve_cursor_selection());
+        assert_eq!(messages.selected, Some(page[10].id));
+        assert_eq!(messages.cursor_row, Some(960));
+        assert_eq!(messages.selected_row(), Some(960));
+    }
+
+    #[test]
+    fn cursor_row_stays_until_its_window_loads() {
+        let mut messages = MessagesUi::default();
+        let page: Vec<Message> = (0..50).map(message).collect();
+        messages.replace_window(950, page, 1000, 1000);
+
+        messages.cursor_row = Some(100);
+        assert!(!messages.resolve_cursor_selection());
+        assert_eq!(messages.cursor_row, Some(100));
+        assert_eq!(messages.selected_row(), Some(100));
+    }
+
+    #[test]
+    fn cursor_row_is_independent_of_the_loaded_window() {
+        let mut messages = MessagesUi::default();
+        let page: Vec<Message> = (0..50).map(message).collect();
+        messages.replace_window(0, page.clone(), 1000, 1000);
+
+        messages.cursor_row = Some(10);
+        assert!(messages.resolve_cursor_selection());
+        assert_eq!(messages.selected, Some(page[10].id));
+
+        // Move the data window far away. The cursor remains absolute, so the
+        // next navigation step starts from row 10, not from the new window.
+        messages.replace_window(900, vec![message(1)], 1000, 1000);
+        assert_eq!(messages.selected_row(), Some(10));
+        messages.cursor_row = Some(11);
+        assert_eq!(messages.selected_row(), Some(11));
+    }
+
+    #[test]
+    fn cursor_row_survives_sync_until_its_window_loads() {
+        let mut messages = MessagesUi::default();
+        let page: Vec<Message> = (0..10).map(message).collect();
+        messages.replace_window(0, page, 1000, 1000);
+
+        let hit = message(200);
+        messages.selected = Some(hit.id);
+        messages.cursor_row = Some(500);
+        messages.sync_cursor_to_selection();
+        assert_eq!(messages.cursor_row, Some(500));
+    }
+
+    #[test]
+    fn upsert_reorders_a_message_whose_timestamp_changed() {
+        let mut messages = MessagesUi::default();
+        let first = message(1);
+        let second = message(2);
+        messages.replace_window(0, vec![first.clone(), second.clone()], 2, 2);
+        messages.selected = Some(first.id);
+        messages.selected_message = Some(first.clone());
+
+        let mut finalized = first;
+        finalized.time = second.time + chrono::TimeDelta::seconds(1);
+        messages.upsert_messages(&[finalized.clone()]);
+
+        assert_eq!(messages.messages.len(), 2);
+        assert_eq!(messages.messages[0].id, second.id);
+        assert_eq!(messages.messages[1].id, finalized.id);
+        assert_eq!(messages.selected, Some(finalized.id));
+    }
+
+    #[test]
     fn updates_and_drops_messages_by_id() {
         let mut messages = MessagesUi::default();
         let first = message(1);
@@ -6607,6 +6789,60 @@ mod tests {
             .unwrap_or_else(|| panic!("no text shape {text:?}"))
     }
 
+    fn key_event(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }
+    }
+
+    #[test]
+    fn home_scrolls_to_the_cursor_row_before_its_window_loads() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Messages;
+        for _ in 0..40 {
+            let _ = demo.run(Vec::new());
+            if !demo.app.messages.loading && !demo.app.messages.messages.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // Keep the key press from starting a real window request so the test
+        // observes the frame where only the pending row exists.
+        demo.app.messages.loading = true;
+        demo.app.messages.total = 1000;
+        demo.app.messages.store_total = 1000;
+        demo.app.messages.window_offset = 950;
+        demo.app.messages.messages = (0..50).map(message).collect();
+        demo.app.messages.at_bottom = false;
+        demo.app.messages.selected = demo.app.messages.messages.last().map(|message| message.id);
+        demo.app.messages.selected_message = demo.app.messages.messages.last().cloned();
+        demo.app.messages.scroll_to_selected = true;
+        for _ in 0..20 {
+            let _ = demo.run(Vec::new());
+        }
+        // Arm list keyboard navigation and clear any widget focus, as a user
+        // would by clicking a row.
+        demo.click(egui::pos2(60.0, 500.0));
+        let _ = demo.run(Vec::new());
+
+        let _ = demo.run(vec![key_event(egui::Key::Home)]);
+        for _ in 0..20 {
+            let _ = demo.run(Vec::new());
+        }
+
+        assert_eq!(demo.app.messages.cursor_row, Some(0));
+        let output = demo.run(Vec::new());
+        assert!(
+            text_rects(&output, "Loading…").len() > 1,
+            "Home did not scroll to the pending first row"
+        );
+    }
+
     #[test]
     fn message_selection_stays_visible_when_the_detail_pane_opens() {
         let mut demo = DemoUi::new();
@@ -6810,6 +7046,73 @@ mod tests {
         assert!(
             add_probe.bottom() < remove_probe.top(),
             "the add probe bar must sit above the selected probe"
+        );
+    }
+
+    #[test]
+    fn state_collectors_keep_the_action_column_visible() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::States;
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if !demo.app.states.states.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            !demo.app.states.states.is_empty(),
+            "demo state collectors did not load"
+        );
+
+        let output = demo.run(Vec::new());
+        let action = text_rect(&output, "Actions");
+        assert!(
+            action.left() >= 0.0 && action.right() <= 1280.0,
+            "the collector Actions column must be fully visible: {action:?}"
+        );
+        let delete = text_rects(&output, "Delete")
+            .into_iter()
+            .find(|rect| rect.right() <= 1280.0)
+            .expect("a Delete action must be visible");
+        assert!(
+            delete.left() >= 0.0,
+            "the Delete action must start inside the window: {delete:?}"
+        );
+    }
+
+    #[test]
+    fn state_latest_keeps_the_action_column_visible() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::States;
+        demo.app.request_states_tab(StatesTab::Latest);
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if !demo.app.states.latest.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            !demo.app.states.latest.is_empty(),
+            "demo state values did not load"
+        );
+
+        let output = demo.run(Vec::new());
+        let action = text_rect(&output, "Action");
+        assert!(
+            action.left() >= 0.0 && action.right() <= 1280.0,
+            "the Action column must be fully visible: {action:?}"
+        );
+        let poll = text_rects(&output, "Poll")
+            .into_iter()
+            .find(|rect| rect.right() <= 1280.0)
+            .expect("a Poll action must be visible");
+        assert!(
+            poll.left() >= 0.0,
+            "the Poll action must start inside the window: {poll:?}"
         );
     }
 

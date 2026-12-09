@@ -12,7 +12,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use hodeco_contract::api::{ApiError, ErrorCode, Response as ApiResponse};
+use hodeco_contract::api::{ApiError, ErrorCode};
 use hodeco_contract::domain::{HttpMethod, HttpRunTrigger, RunTrigger};
 use hodeco_contract::utils::Base64Bytes;
 use hyper::body::Incoming;
@@ -351,18 +351,22 @@ async fn rpc_handler(State(state): State<AppState>, headers: HeaderMap, body: By
                 .get("id")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default();
-            return api_response(&ApiResponse::error(
+            return match rpc::encode_error(
                 id,
                 ApiError::new(
                     ErrorCode::InvalidRequest,
                     format!("invalid request: {error}"),
                 ),
-            ));
+            ) {
+                Ok(body) => json_response(body),
+                Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            };
         }
     };
 
-    let (response, restart) = rpc::execute(&state, &mut rpc::Session::default(), request).await;
-    let response = api_response(&response);
+    let reply = rpc::execute(&state, &mut rpc::Session::default(), request).await;
+    let restart = reply.restart;
+    let response = api_response(&reply);
 
     if restart {
         state.request_restart();
@@ -383,8 +387,7 @@ async fn websocket_handler(
     let permit = match permit_slot {
         Some(Extension(slot)) => slot.take().await,
         None => None,
-    }
-    .or_else(|| state.ws_limits.clone().try_acquire_owned().ok());
+    };
     let Some(permit) = permit else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
@@ -513,8 +516,8 @@ fn bind_address(bind: &str, port: u16) -> String {
     }
 }
 
-fn api_response(response: &ApiResponse) -> Response {
-    match rpc::encode(response) {
+fn api_response(reply: &rpc::Reply) -> Response {
+    match rpc::encode_reply(reply) {
         Ok(body) => json_response(body),
         Err(error) => {
             error!(error = %error, "failed to encode RPC response");
@@ -577,7 +580,12 @@ mod tests {
 
     #[test]
     fn encodes_api_responses_as_json() {
-        let response = api_response(&ApiResponse::success("1", json!({})));
+        let reply = rpc::Reply {
+            id: "1".to_string(),
+            result: Ok(Box::new(json!({}))),
+            restart: false,
+        };
+        let response = api_response(&reply);
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.headers().get(header::CONTENT_TYPE).unwrap(),

@@ -28,7 +28,7 @@ const MISSED_GRACE: Duration = Duration::from_secs(5);
 struct TriggerCursor {
     schedule: ScheduleDefinition,
     context: ScheduleContext,
-    cursor: ScheduleCursor,
+    cursor: Option<ScheduleCursor>,
     next: Option<ScheduleOccurrence>,
     exhausted: bool,
     maxed: bool,
@@ -42,8 +42,8 @@ pub async fn run(state: AppState, cancel: CancellationToken) {
             break;
         }
 
-        reconcile(&state, &mut cursors);
-        fire_due(&state, &mut cursors);
+        reconcile(&state, &mut cursors).await;
+        fire_due(&state, &mut cursors).await;
 
         let wait = next_wait(&cursors);
         tokio::select! {
@@ -70,7 +70,7 @@ fn next_wait(cursors: &BTreeMap<(String, String), TriggerCursor>) -> Duration {
         .clamp(MIN_SLEEP, MAX_IDLE)
 }
 
-fn reconcile(state: &AppState, cursors: &mut BTreeMap<(String, String), TriggerCursor>) {
+async fn reconcile(state: &AppState, cursors: &mut BTreeMap<(String, String), TriggerCursor>) {
     let snapshot = state.automation.snapshot();
     let context = snapshot.schedule_context(state.system_timezone.as_deref());
     let now = Utc::now();
@@ -104,15 +104,28 @@ fn reconcile(state: &AppState, cursors: &mut BTreeMap<(String, String), TriggerC
                 entry.is_none_or(|entry| entry.schedule != *schedule || entry.context != context);
             let reset_after_limit = !maxed && entry.is_some_and(|entry| entry.maxed);
             if changed || reset_after_limit || (maxed && !entry.is_some_and(|entry| entry.maxed)) {
-                let cursor = match ScheduleCursor::new(schedule.clone(), context, now, true, false)
-                {
-                    Ok(cursor) => cursor,
-                    Err(error) => {
+                let next_schedule = schedule.clone();
+                let created = tokio::task::spawn_blocking(move || {
+                    ScheduleCursor::new(next_schedule, context, now, true, false)
+                })
+                .await;
+                let cursor = match created {
+                    Ok(Ok(cursor)) => cursor,
+                    Ok(Err(error)) => {
                         warn!(
                             task = %task.id,
                             trigger = %trigger.id,
                             error = %error,
                             "unable to compute schedule occurrence"
+                        );
+                        continue;
+                    }
+                    Err(error) => {
+                        warn!(
+                            task = %task.id,
+                            trigger = %trigger.id,
+                            error = %error,
+                            "schedule calculation task failed"
                         );
                         continue;
                     }
@@ -122,7 +135,7 @@ fn reconcile(state: &AppState, cursors: &mut BTreeMap<(String, String), TriggerC
                     TriggerCursor {
                         schedule: schedule.clone(),
                         context,
-                        cursor,
+                        cursor: Some(cursor),
                         next: None,
                         exhausted: false,
                         maxed: false,
@@ -144,7 +157,7 @@ fn reconcile(state: &AppState, cursors: &mut BTreeMap<(String, String), TriggerC
                 entry.next = None;
             }
             if entry.next.is_none() {
-                match entry.cursor.advance() {
+                match advance_cursor(entry).await {
                     Ok(Some(occurrence)) => entry.next = Some(occurrence),
                     Ok(None) => entry.exhausted = true,
                     Err(error) => {
@@ -177,7 +190,7 @@ fn reconcile(state: &AppState, cursors: &mut BTreeMap<(String, String), TriggerC
     cursors.retain(|key, _| active.contains(key));
 }
 
-fn fire_due(state: &AppState, cursors: &mut BTreeMap<(String, String), TriggerCursor>) {
+async fn fire_due(state: &AppState, cursors: &mut BTreeMap<(String, String), TriggerCursor>) {
     let snapshot = state.automation.snapshot();
     let now = Utc::now();
     let due: Vec<(String, String, ScheduleOccurrence)> = cursors
@@ -219,7 +232,7 @@ fn fire_due(state: &AppState, cursors: &mut BTreeMap<(String, String), TriggerCu
             fire_schedule(state, task, trigger, &occurrence);
         }
         if let Some(entry) = cursors.get_mut(&(task_id.clone(), trigger_id.clone())) {
-            match entry.cursor.advance() {
+            match advance_cursor(entry).await {
                 Ok(Some(next)) => entry.next = Some(next),
                 Ok(None) => entry.exhausted = true,
                 Err(error) => {
@@ -234,6 +247,21 @@ fn fire_due(state: &AppState, cursors: &mut BTreeMap<(String, String), TriggerCu
             }
         }
     }
+}
+
+async fn advance_cursor(entry: &mut TriggerCursor) -> Result<Option<ScheduleOccurrence>, String> {
+    let Some(mut cursor) = entry.cursor.take() else {
+        return Err("schedule cursor is missing".to_string());
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        let next = cursor.advance();
+        (cursor, next)
+    })
+    .await
+    .map_err(|error| format!("schedule calculation task failed: {error}"))?;
+    let (cursor, next) = result;
+    entry.cursor = Some(cursor);
+    next
 }
 
 fn fire_schedule(

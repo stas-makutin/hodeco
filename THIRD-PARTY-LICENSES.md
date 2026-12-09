@@ -7,7 +7,7 @@ attribution notices of the third-party crates included in the build.
 
 ## Overview
 
-- MIT License (165)
+- MIT License (167)
 - Apache License 2.0 (4)
 - BSD 3-Clause "New" or "Revised" License (1)
 - Mozilla Public License 2.0 (1)
@@ -2758,7 +2758,7 @@ SOFTWARE.
 
 Used by:
 
-- hodeco 0.5.2
+- hodeco 0.6.0
 
 ```
 MIT License
@@ -2789,9 +2789,9 @@ SOFTWARE.
 
 Used by:
 
-- hodeco-codec 0.5.2
-- hodeco-contract 0.5.2
-- hodeco-schedule 0.5.2
+- hodeco-codec 0.6.0
+- hodeco-contract 0.6.0
+- hodeco-schedule 0.6.0
 - chrono-tz 0.10.4 ([source](https://github.com/chronotope/chrono-tz))
 - chrono 0.4.45 ([source](https://github.com/chronotope/chrono))
 - windows-core 0.58.0 ([source](https://github.com/microsoft/windows-rs))
@@ -2999,6 +2999,7 @@ Used by:
 
 - adler2 2.0.1 ([source](https://github.com/oyvindln/adler2))
 - atomic-waker 1.1.2 ([source](https://github.com/smol-rs/atomic-waker))
+- erased-serde 0.4.11 ([source](https://github.com/dtolnay/erased-serde))
 - fastrand 2.5.0 ([source](https://github.com/smol-rs/fastrand))
 - itoa 1.0.19 ([source](https://github.com/dtolnay/itoa))
 - linux-raw-sys 0.12.1 ([source](https://github.com/sunfishcode/linux-raw-sys))
@@ -3018,6 +3019,7 @@ Used by:
 - thiserror-impl 2.0.21 ([source](https://github.com/dtolnay/thiserror))
 - thiserror 2.0.21 ([source](https://github.com/dtolnay/thiserror))
 - typed-path 0.13.0 ([source](https://github.com/chipsenkbeil/typed-path))
+- typeid 1.0.3 ([source](https://github.com/dtolnay/typeid))
 - unicode-ident 1.0.24 ([source](https://github.com/dtolnay/unicode-ident))
 - unsafe-libyaml 0.2.11 ([source](https://github.com/dtolnay/unsafe-libyaml))
 - utf-8 0.7.6 ([source](https://github.com/SimonSapin/rust-utf8))

@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "Shared wire types, method names, errors, and configuration schema for hodeco"
+publish = false
 
 [features]
 default = []

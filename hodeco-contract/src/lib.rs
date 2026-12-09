@@ -9,4 +9,5 @@ pub mod catalog;
 pub mod config;
 pub mod defaults;
 pub mod domain;
+pub mod paging;
 pub mod utils;

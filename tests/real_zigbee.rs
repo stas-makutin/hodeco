@@ -127,6 +127,7 @@ async fn real_zigbee_service_queries_network_state() {
 
     let sent = registry
         .send(&reference, vec![0x21, 0x00, 0x01, 0x18, 0x00], None)
+        .await
         .expect("send networkState");
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {

@@ -17,7 +17,7 @@ use super::catalog::{
 use super::serial::{Port, PortOpener, SerialSettings};
 use super::{Outgoing, ServiceError, StatusEvent, purge, write_with_timeout};
 use crate::logging::{debug, error, info, warn};
-use crate::messages::MessageRecorder;
+use crate::messages::MessageStore;
 use hodeco_contract::domain::{
     Message, MessageState, ParamValues, ServiceKey, ServiceState, ServiceStatus, param_duration,
     param_u64,
@@ -237,7 +237,7 @@ struct Pending {
 
 pub struct ZigBeeHandle {
     key: ServiceKey,
-    recorder: Arc<dyn MessageRecorder>,
+    recorder: Arc<MessageStore>,
     sender: mpsc::Sender<Outgoing>,
     status: watch::Receiver<ServiceStatus>,
     version: Arc<Mutex<Option<EzspVersion>>>,
@@ -249,7 +249,7 @@ impl ZigBeeHandle {
     pub(crate) fn start_with_status_events(
         key: ServiceKey,
         params: ParamValues,
-        recorder: Arc<dyn MessageRecorder>,
+        recorder: Arc<MessageStore>,
         opener: Arc<dyn PortOpener>,
         parent_cancel: &CancellationToken,
         status_events: Option<broadcast::Sender<StatusEvent>>,
@@ -297,7 +297,11 @@ impl ZigBeeHandle {
         self.status.borrow().clone()
     }
 
-    pub fn send(&self, payload: Vec<u8>, ttl: Option<Duration>) -> Result<Message, ServiceError> {
+    pub async fn send(
+        &self,
+        payload: Vec<u8>,
+        ttl: Option<Duration>,
+    ) -> Result<Message, ServiceError> {
         validate_canonical(&payload)?;
         if let Some(version) = *self.version.lock()
             && version.protocol < 8
@@ -305,35 +309,15 @@ impl ZigBeeHandle {
         {
             return Err(ServiceError::InvalidPayload);
         }
-
-        let message = self
-            .recorder
-            .register(&self.key, &payload, MessageState::OutgoingPending);
-
-        if self.status().state != ServiceState::Running {
-            self.recorder
-                .update_state(message.id, MessageState::OutgoingRejected);
-            return Err(ServiceError::NotReady);
-        }
-
-        match self.sender.try_send(Outgoing {
-            id: message.id,
+        super::send_outgoing(
+            &self.recorder,
+            &self.sender,
+            &self.status,
+            &self.key,
             payload,
             ttl,
-            created: Instant::now(),
-        }) {
-            Ok(()) => Ok(message),
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                self.recorder
-                    .update_state(message.id, MessageState::OutgoingRejected);
-                Err(ServiceError::SendFailed)
-            }
-            Err(mpsc::error::TrySendError::Closed(_)) => {
-                self.recorder
-                    .update_state(message.id, MessageState::OutgoingRejected);
-                Err(ServiceError::NotReady)
-            }
-        }
+        )
+        .await
     }
 
     pub async fn stop(&self) {
@@ -367,7 +351,7 @@ async fn run(
     key: ServiceKey,
     settings: ZigBeeSettings,
     serial_settings: SerialSettings,
-    recorder: Arc<dyn MessageRecorder>,
+    recorder: Arc<MessageStore>,
     opener: Arc<dyn PortOpener>,
     mut receiver: mpsc::Receiver<Outgoing>,
     status: watch::Sender<ServiceStatus>,
@@ -381,7 +365,7 @@ async fn run(
         let mut port =
             open_port(&key, &settings, &serial_settings, &opener, &cancel, &status).await;
         let Some(ref mut opened) = port else {
-            purge(&mut receiver, recorder.as_ref());
+            purge(&mut receiver, recorder.as_ref()).await;
             update_status(&status, ServiceState::Stopped, None, None);
             return;
         };
@@ -399,7 +383,7 @@ async fn run(
                 );
                 drop(port);
                 if !sleep_or_cancel(settings.open_attempts_interval, &cancel).await {
-                    purge(&mut receiver, recorder.as_ref());
+                    purge(&mut receiver, recorder.as_ref()).await;
                     update_status(&status, ServiceState::Stopped, None, None);
                     return;
                 }
@@ -414,7 +398,7 @@ async fn run(
                 );
                 drop(port);
                 if !sleep_or_cancel(settings.open_attempts_interval, &cancel).await {
-                    purge(&mut receiver, recorder.as_ref());
+                    purge(&mut receiver, recorder.as_ref()).await;
                     update_status(&status, ServiceState::Stopped, None, None);
                     return;
                 }
@@ -456,9 +440,9 @@ async fn run(
             tokio::select! {
                 _ = cancel.cancelled() => {
                     if let Some(pending) = pending.take() {
-                        recorder.update_state(pending.id, MessageState::OutgoingFailed);
+                        recorder.record_state(pending.id, MessageState::OutgoingFailed).await;
                     }
-                    purge(&mut receiver, recorder.as_ref());
+                    purge(&mut receiver, recorder.as_ref()).await;
                     update_status(&status, ServiceState::Stopped, None, None);
                     return;
                 }
@@ -471,7 +455,7 @@ async fn run(
                 } => {
                     if let Some(active) = pending.take() {
                         if active.attempts >= settings.max_retries {
-                            recorder.update_state(active.id, MessageState::OutgoingFailed);
+                            recorder.record_state(active.id, MessageState::OutgoingFailed).await;
                             warn!(
                                 service = %key.entry,
                                 attempts = active.attempts,
@@ -498,13 +482,13 @@ async fn run(
                                     });
                                 }
                                 Err(_) if cancel.is_cancelled() => {
-                                    recorder.update_state(active.id, MessageState::OutgoingFailed);
-                                    purge(&mut receiver, recorder.as_ref());
+                                    recorder.record_state(active.id, MessageState::OutgoingFailed).await;
+                                    purge(&mut receiver, recorder.as_ref()).await;
                                     update_status(&status, ServiceState::Stopped, None, None);
                                     return;
                                 }
                                 Err(error) => {
-                                    recorder.update_state(active.id, MessageState::OutgoingFailed);
+                                    recorder.record_state(active.id, MessageState::OutgoingFailed).await;
                                     warn!(service = %key.entry, error = %error, "zigbee ASH retry write failed");
                                     update_status(
                                         &status,
@@ -548,19 +532,19 @@ async fn run(
                 }
                 outgoing = receiver.recv(), if pending.is_none() => {
                     let Some(outgoing) = outgoing else {
-                        purge(&mut receiver, recorder.as_ref());
+                        purge(&mut receiver, recorder.as_ref()).await;
                         update_status(&status, ServiceState::Stopped, None, None);
                         return;
                     };
                     let ttl = outgoing.ttl.unwrap_or(settings.outgoing_max_ttl);
                     if !ttl.is_zero() && outgoing.created.elapsed() > ttl {
-                        recorder.update_state(outgoing.id, MessageState::OutgoingTimedOut);
+                        recorder.record_state(outgoing.id, MessageState::OutgoingTimedOut).await;
                         continue;
                     }
                     let wire = match canonical_to_wire(format, &outgoing.payload) {
                         Ok(wire) => wire,
                         Err(()) => {
-                            recorder.update_state(outgoing.id, MessageState::OutgoingFailed);
+                            recorder.record_state(outgoing.id, MessageState::OutgoingFailed).await;
                             continue;
                         }
                     };
@@ -579,13 +563,13 @@ async fn run(
                             tx_seq = (tx_seq + 1) & 0x07;
                         }
                         Err(_) if cancel.is_cancelled() => {
-                            recorder.update_state(outgoing.id, MessageState::OutgoingFailed);
-                            purge(&mut receiver, recorder.as_ref());
+                            recorder.record_state(outgoing.id, MessageState::OutgoingFailed).await;
+                            purge(&mut receiver, recorder.as_ref()).await;
                             update_status(&status, ServiceState::Stopped, None, None);
                             return;
                         }
                         Err(error) => {
-                            recorder.update_state(outgoing.id, MessageState::OutgoingFailed);
+                            recorder.record_state(outgoing.id, MessageState::OutgoingFailed).await;
                             warn!(service = %key.entry, error = %error, "zigbee ASH write failed");
                             update_status(
                                 &status,
@@ -601,7 +585,9 @@ async fn run(
         }
 
         if let Some(pending) = pending.take() {
-            recorder.update_state(pending.id, MessageState::OutgoingFailed);
+            recorder
+                .record_state(pending.id, MessageState::OutgoingFailed)
+                .await;
         }
         drop(reader);
         drop(writer);
@@ -664,7 +650,7 @@ async fn dispatch_frames(
     writer: &mut (impl AsyncWrite + Unpin),
     settings: &ZigBeeSettings,
     key: &ServiceKey,
-    recorder: &dyn MessageRecorder,
+    recorder: &MessageStore,
     receiver: &mut mpsc::Receiver<Outgoing>,
     status: &watch::Sender<ServiceStatus>,
     cancel: &CancellationToken,
@@ -686,9 +672,11 @@ async fn dispatch_frames(
                     // A frame can still be in flight here; record it before
                     // the purge marks every queued send as rejected.
                     if let Some(pending) = pending.take() {
-                        recorder.update_state(pending.id, MessageState::OutgoingFailed);
+                        recorder
+                            .record_state(pending.id, MessageState::OutgoingFailed)
+                            .await;
                     }
-                    purge(receiver, recorder);
+                    purge(receiver, recorder).await;
                     update_status(status, ServiceState::Stopped, None, None);
                     return DispatchOutcome::Stopped;
                 }
@@ -764,7 +752,7 @@ async fn handle_frame(
     writer: &mut (impl AsyncWrite + Unpin),
     settings: &ZigBeeSettings,
     key: &ServiceKey,
-    recorder: &dyn MessageRecorder,
+    recorder: &MessageStore,
     cancel: &CancellationToken,
     format: EzspFrameFormat,
     rx_seq: &mut u8,
@@ -778,7 +766,7 @@ async fn handle_frame(
             data,
             ..
         } => {
-            acknowledge_pending(*ack_num, recorder, pending);
+            acknowledge_pending(*ack_num, recorder, pending).await;
             if frm_num == rx_seq {
                 *rx_seq = (frm_num + 1) & 0x07;
                 send_control(
@@ -791,7 +779,9 @@ async fn handle_frame(
                 )
                 .await?;
                 if let Some(canonical) = wire_to_canonical(format, data) {
-                    recorder.register(key, &canonical, MessageState::Incoming);
+                    recorder
+                        .record(key, &canonical, MessageState::Incoming)
+                        .await;
                 }
             } else if *retransmit {
                 send_control(
@@ -816,17 +806,17 @@ async fn handle_frame(
             }
         }
         AshFrame::Ack { ack_num, nready } => {
-            recorder.register(key, &raw.raw, MessageState::Incoming);
+            recorder.record(key, &raw.raw, MessageState::Incoming).await;
             debug!(
                 service = %key.entry,
                 ack = ack_num,
                 nready,
                 "zigbee ASH ACK"
             );
-            acknowledge_pending(*ack_num, recorder, pending);
+            acknowledge_pending(*ack_num, recorder, pending).await;
         }
         AshFrame::Nak { ack_num, nready } => {
-            recorder.register(key, &raw.raw, MessageState::Incoming);
+            recorder.record(key, &raw.raw, MessageState::Incoming).await;
             debug!(
                 service = %key.entry,
                 ack = ack_num,
@@ -844,7 +834,9 @@ async fn handle_frame(
             }
             if let Some(active) = pending.take() {
                 if active.attempts >= settings.max_retries {
-                    recorder.update_state(active.id, MessageState::OutgoingFailed);
+                    recorder
+                        .record_state(active.id, MessageState::OutgoingFailed)
+                        .await;
                     return Ok(FrameOutcome::Reopen);
                 }
                 let timeout = (active.timeout * 2).min(Duration::from_secs(10));
@@ -860,19 +852,21 @@ async fn handle_frame(
                         });
                     }
                     Err(error) => {
-                        recorder.update_state(active.id, MessageState::OutgoingFailed);
+                        recorder
+                            .record_state(active.id, MessageState::OutgoingFailed)
+                            .await;
                         return Err(error);
                     }
                 }
             }
         }
         AshFrame::Rst => {
-            recorder.register(key, &raw.raw, MessageState::Incoming);
+            recorder.record(key, &raw.raw, MessageState::Incoming).await;
             warn!(service = %key.entry, "zigbee NCP sent ASH RST");
             return Ok(FrameOutcome::Reopen);
         }
         AshFrame::Rstack { reset_code, .. } => {
-            recorder.register(key, &raw.raw, MessageState::Incoming);
+            recorder.record(key, &raw.raw, MessageState::Incoming).await;
             warn!(
                 service = %key.entry,
                 code = reset_code,
@@ -881,7 +875,7 @@ async fn handle_frame(
             return Ok(FrameOutcome::Reopen);
         }
         AshFrame::Error { reset_code } => {
-            recorder.register(key, &raw.raw, MessageState::Incoming);
+            recorder.record(key, &raw.raw, MessageState::Incoming).await;
             error!(
                 service = %key.entry,
                 code = reset_code,
@@ -900,11 +894,13 @@ async fn handle_frame(
     Ok(FrameOutcome::Continue)
 }
 
-fn acknowledge_pending(ack_num: u8, recorder: &dyn MessageRecorder, pending: &mut Option<Pending>) {
+async fn acknowledge_pending(ack_num: u8, recorder: &MessageStore, pending: &mut Option<Pending>) {
     if let Some(active) = pending.as_ref()
         && ack_num.wrapping_sub(1) & 0x07 == active.frame_num
     {
-        recorder.update_state(active.id, MessageState::Outgoing);
+        recorder
+            .record_state(active.id, MessageState::Outgoing)
+            .await;
         *pending = None;
     }
 }
@@ -912,14 +908,14 @@ fn acknowledge_pending(ack_num: u8, recorder: &dyn MessageRecorder, pending: &mu
 async fn send_control(
     writer: &mut (impl AsyncWrite + Unpin),
     control: u8,
-    recorder: &dyn MessageRecorder,
+    recorder: &MessageStore,
     key: &ServiceKey,
     cancel: &CancellationToken,
     write_timeout: Option<Duration>,
 ) -> io::Result<()> {
     let raw = encode_ash_control(control, &[]);
     write_with_timeout(writer, &raw, cancel, write_timeout).await?;
-    recorder.register(key, &raw, MessageState::Outgoing);
+    recorder.record(key, &raw, MessageState::Outgoing).await;
     Ok(())
 }
 
@@ -1199,12 +1195,12 @@ async fn handshake(
     port: &mut (impl AsyncRead + AsyncWrite + Unpin),
     settings: &ZigBeeSettings,
     cancel: &CancellationToken,
-    recorder: Option<(&dyn MessageRecorder, &ServiceKey)>,
+    recorder: Option<(&MessageStore, &ServiceKey)>,
 ) -> io::Result<Option<HandshakeResult>> {
     let reset = reset_frame();
     write_with_timeout(port, &reset, cancel, settings.write_timeout).await?;
     if let Some((recorder, key)) = recorder {
-        recorder.register(key, &reset, MessageState::Outgoing);
+        recorder.record(key, &reset, MessageState::Outgoing).await;
     }
 
     let mut parser = AshParser::new();
@@ -1218,12 +1214,16 @@ async fn handshake(
         if let Some((recorder, key)) = recorder {
             match &frame.frame {
                 AshFrame::Rstack { reset_code, .. } => {
-                    recorder.register(key, &frame.raw, MessageState::Incoming);
+                    recorder
+                        .record(key, &frame.raw, MessageState::Incoming)
+                        .await;
                     debug!(code = reset_code, "zigbee ASH reset acknowledged");
                     saw_reset = true;
                 }
                 AshFrame::Rst | AshFrame::Error { .. } => {
-                    recorder.register(key, &frame.raw, MessageState::Incoming);
+                    recorder
+                        .record(key, &frame.raw, MessageState::Incoming)
+                        .await;
                 }
                 _ => {}
             }
@@ -1540,6 +1540,7 @@ mod tests {
 
         let message = handle
             .send(vec![0x01, 0x00, 0x01, 0x18, 0x00], None)
+            .await
             .expect("send");
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {

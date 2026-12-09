@@ -275,7 +275,8 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 }
                 let mut activate = None;
                 if let Some(nav) = nav {
-                    let next = nav.apply(selected, discovery.entries.len());
+                    let page = widgets::visible_page_rows(ui, 32.0, 28.0);
+                    let next = nav.apply(selected, discovery.entries.len(), page);
                     selected = Some(next);
                     if nav == widgets::ListNav::Activate {
                         activate = discovery.entries.get(next).cloned();

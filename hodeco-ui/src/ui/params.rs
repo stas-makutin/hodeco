@@ -10,6 +10,7 @@
 //! The builder's TTL editor uses [`duration_override_editor`] because an empty
 //! TTL means "inherit the service or protocol default".
 
+use super::time::{self, TimeUnit};
 use crate::theme::{UiTheme, palette};
 use egui::{ComboBox, DragValue, RichText, TextEdit, Ui};
 use hodeco_contract::domain::{ParamDef, ParamError, ParamType, ParamValues};
@@ -18,81 +19,17 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DurationUnit {
-    Nanoseconds,
-    Microseconds,
-    Milliseconds,
-    Seconds,
-    Minutes,
-    Hours,
-}
-
-impl DurationUnit {
-    const ALL: [Self; 6] = [
-        Self::Nanoseconds,
-        Self::Microseconds,
-        Self::Milliseconds,
-        Self::Seconds,
-        Self::Minutes,
-        Self::Hours,
-    ];
-
-    fn suffix(self) -> &'static str {
-        match self {
-            Self::Nanoseconds => "ns",
-            Self::Microseconds => "us",
-            Self::Milliseconds => "ms",
-            Self::Seconds => "s",
-            Self::Minutes => "m",
-            Self::Hours => "h",
-        }
-    }
-
-    fn as_nanos(self) -> u128 {
-        match self {
-            Self::Nanoseconds => 1,
-            Self::Microseconds => 1_000,
-            Self::Milliseconds => 1_000_000,
-            Self::Seconds => 1_000_000_000,
-            Self::Minutes => 60_000_000_000,
-            Self::Hours => 3_600_000_000_000,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct DurationDraft {
     amount: u64,
-    unit: DurationUnit,
+    unit: TimeUnit,
 }
 
 impl DurationDraft {
     fn from_std(duration: Duration) -> Self {
-        let nanos = duration.as_nanos();
-        if nanos == 0 {
-            return Self {
-                amount: 0,
-                unit: DurationUnit::Seconds,
-            };
-        }
-        for unit in [
-            DurationUnit::Hours,
-            DurationUnit::Minutes,
-            DurationUnit::Seconds,
-            DurationUnit::Milliseconds,
-            DurationUnit::Microseconds,
-            DurationUnit::Nanoseconds,
-        ] {
-            if nanos.is_multiple_of(unit.as_nanos()) {
-                return Self {
-                    amount: (nanos / unit.as_nanos()) as u64,
-                    unit,
-                };
-            }
-        }
+        let parts = time::parts_from_duration(duration, &TimeUnit::PARAMETERS);
         Self {
-            amount: nanos.max(1) as u64,
-            unit: DurationUnit::Nanoseconds,
+            amount: parts.amount,
+            unit: parts.unit,
         }
     }
 
@@ -111,7 +48,7 @@ impl DurationDraft {
     fn to_value(self) -> Value {
         Value::String(
             HumanDuration::from_std(Duration::from_nanos(
-                self.amount.saturating_mul(self.unit.as_nanos() as u64),
+                self.amount.saturating_mul(self.unit.nanos() as u64),
             ))
             .to_string(),
         )
@@ -160,13 +97,13 @@ pub fn duration_override_editor(
                 .selected_text(unit.suffix())
                 .width(60.0)
                 .show_ui(ui, |ui| {
-                    for candidate in DurationUnit::ALL {
+                    for candidate in TimeUnit::PARAMETERS {
                         ui.selectable_value(&mut unit, candidate, candidate.suffix());
                     }
                 });
             draft.unit = unit;
             if response.changed() || unit != original_unit {
-                let nanos = (draft.amount as u128).saturating_mul(draft.unit.as_nanos());
+                let nanos = (draft.amount as u128).saturating_mul(draft.unit.nanos());
                 *value = Some(HumanDuration::from_std(Duration::from_nanos(
                     nanos.min(u64::MAX as u128) as u64,
                 )));
@@ -356,7 +293,7 @@ impl ParamEdit {
                     .selected_text(unit.suffix())
                     .width(60.0)
                     .show_ui(ui, |ui| {
-                        for candidate in DurationUnit::ALL {
+                        for candidate in TimeUnit::PARAMETERS {
                             ui.selectable_value(&mut unit, candidate, candidate.suffix());
                         }
                     });
@@ -539,7 +476,7 @@ mod tests {
         assert_eq!(values.get("delay"), None);
         editor.edits[0].draft = Draft::Duration(DurationDraft {
             amount: 4,
-            unit: DurationUnit::Seconds,
+            unit: TimeUnit::Seconds,
         });
         let values = editor.collect().unwrap();
         assert_eq!(values.get("delay"), Some(&json!("4 s")));

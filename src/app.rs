@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tokio::sync::{Semaphore, broadcast};
+use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -58,7 +58,6 @@ pub struct AppState {
     pub cancel: CancellationToken,
     pub shutting_down: Arc<AtomicBool>,
     pub restart_requested: Arc<AtomicBool>,
-    pub ws_limits: Arc<Semaphore>,
     pub started_at: DateTime<Utc>,
     /// System IANA time zone, resolved once at startup for `schedules.list`.
     pub system_timezone: Option<String>,
@@ -105,7 +104,6 @@ impl Gateway {
             mut status_events,
         } = self;
 
-        let mut store_events = state.store.subscribe();
         let mut discovery_events = state.discovery.subscribe();
         let mut flush = tokio::time::interval(state.config.history.flush_interval.as_std());
         flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -141,31 +139,14 @@ impl Gateway {
                     }
                     emit_message_trim(&state);
                 }
-                event = store_events.recv() => {
+                event = state.store.next_event() => {
                     let mut batch = Vec::with_capacity(256);
-                    match event {
-                        Ok(event) => batch.push(event),
-                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                            warn!(skipped, "message event stream lagged; requesting client resync");
-                            let _ = state.resync.send(());
-                            continue;
-                        }
-                        Err(broadcast::error::RecvError::Closed) => {
-                            warn!("message event stream closed");
-                            break;
-                        }
-                    }
+                    batch.push(event);
                     while batch.len() < 256 {
-                        match store_events.try_recv() {
-                            Ok(event) => batch.push(event),
-                            Err(broadcast::error::TryRecvError::Empty) => break,
-                            Err(broadcast::error::TryRecvError::Lagged(skipped)) => {
-                                warn!(skipped, "message event stream lagged; requesting client resync");
-                                let _ = state.resync.send(());
-                                break;
-                            }
-                            Err(broadcast::error::TryRecvError::Closed) => break,
-                        }
+                        let Some(event) = state.store.try_next_event() else {
+                            break;
+                        };
+                        batch.push(event);
                     }
 
                     // Persist a burst of store events in one blocking-pool hop.
@@ -216,6 +197,9 @@ impl Gateway {
                 event = status_events.recv() => {
                     match event {
                         Ok((service, status)) => {
+                            // A controller that just became Running should start
+                            // its state polls without waiting for the idle tick.
+                            state.state_runtime.wake();
                             let _ = state.events.send(Event::ServiceStateChanged {
                                 service: ServiceRef::from(service),
                                 status,
@@ -234,8 +218,6 @@ impl Gateway {
             }
         }
 
-        state.registry.shutdown().await;
-        state.discovery.shutdown().await;
         Ok(())
     }
 }
@@ -298,6 +280,7 @@ pub async fn run(
     .map_err(|error| -> AppError { Box::new(error) })?
     .map_err(|error| -> AppError { Box::new(error) })?;
     let message_history = Arc::new(message_history);
+    store.seed_latest_time(message_history.latest_time());
 
     let task_history_configs: BTreeMap<String, hodeco_contract::domain::TaskHistoryConfig> =
         automation
@@ -401,12 +384,6 @@ pub async fn run(
         &cancel_token,
     ));
     runtime.seed_history_time(latest_time);
-    let ws_limit = if config.http_server.max_connections == 0 {
-        Semaphore::MAX_PERMITS
-    } else {
-        config.http_server.max_connections as usize
-    };
-    let ws_limits = Arc::new(Semaphore::new(ws_limit));
     let system_timezone = tokio::task::spawn_blocking(hodeco_schedule::system_timezone)
         .await
         .ok()
@@ -439,7 +416,15 @@ pub async fn run(
         }
     }
 
-    let compiled_states = Arc::new(CompiledStates::compile(&automation.snapshot(), &registry));
+    let compile_snapshot = automation.snapshot();
+    let compile_registry = registry.clone();
+    let compiled_states = Arc::new(
+        tokio::task::spawn_blocking(move || {
+            CompiledStates::compile(&compile_snapshot, &compile_registry)
+        })
+        .await
+        .map_err(|error| -> AppError { Box::new(error) })?,
+    );
     let expected_state_keys: BTreeSet<StateRecordKey> = compiled_states
         .points
         .keys()
@@ -479,7 +464,6 @@ pub async fn run(
         cancel: cancel_token.clone(),
         shutting_down: Arc::new(AtomicBool::new(false)),
         restart_requested: Arc::new(AtomicBool::new(false)),
-        ws_limits,
         started_at: Utc::now(),
         system_timezone,
     };
@@ -573,19 +557,41 @@ pub async fn run(
         }
     }
 
+    state.store.stop_events();
+    state.registry.shutdown().await;
+    state.discovery.shutdown().await;
     state.runtime.wait_for_runs(SHUTDOWN_TIMEOUT).await;
+    let store = state.store.clone();
     let history = state.message_history.clone();
-    match tokio::task::spawn_blocking(move || history.shutdown()).await {
+    match tokio::task::spawn_blocking(move || {
+        while let Some(event) = store.try_next_event() {
+            if let Err(error) = history.append(&event) {
+                warn!(error = %error, "unable to append final message history event");
+            }
+        }
+    })
+    .await
+    {
+        Ok(()) => {}
+        Err(error) => warn!(error = %error, "final message history task failed during shutdown"),
+    }
+    let message_history = state.message_history.clone();
+    let task_history = state.history.clone();
+    let state_history = state.state_history.clone();
+    let (message_result, task_result, state_result) = tokio::join!(
+        tokio::task::spawn_blocking(move || message_history.shutdown()),
+        tokio::task::spawn_blocking(move || task_history.shutdown()),
+        tokio::task::spawn_blocking(move || state_history.shutdown()),
+    );
+    match message_result {
         Ok(Ok(())) => {}
         Ok(Err(error)) => warn!(error = %error, "unable to flush message history during shutdown"),
         Err(error) => warn!(error = %error, "message history task failed during shutdown"),
     }
-    let history = state.history.clone();
-    if let Err(error) = tokio::task::spawn_blocking(move || history.shutdown()).await {
+    if let Err(error) = task_result {
         warn!(error = %error, "task history shutdown task failed");
     }
-    let history = state.state_history.clone();
-    if let Err(error) = tokio::task::spawn_blocking(move || history.shutdown()).await {
+    if let Err(error) = state_result {
         warn!(error = %error, "state history shutdown task failed");
     }
 

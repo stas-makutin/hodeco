@@ -4,10 +4,115 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The JSON-RPC protocol version is listed
 separately because it can stay compatible across releases.
 
+## 0.6.0 - 2026-12-08
+
+0.6.0 focuses on large-history navigation and reliability: message history gains
+sparse indexes and filtered bitsets, the gateway event path is lossless, and
+WebSocket and history work stays off Tokio workers. The `.hseg` format moves to
+version 3 with no migration; see the note below.
+
+### Changed
+
+- **Large message history navigation and search.** Message history now uses a
+  version 3 `.hseg` format, plus rebuildable `.hidx` sparse row checkpoints for
+  message segments. Unfiltered list windows read only the requested rows.
+  Filtered lists and Find/F3 search build a compact in-memory bitset for the
+  active filter, giving exact totals and direct `select`/`rank` access without
+  materializing the full history. Time-bounded windows binary-search selected
+  row timestamps, and the cache retains the list filter and recent search
+  expressions.
+- **Final timestamps for pending messages.** Pending outgoing messages receive
+  their timestamp when they become terminal, keeping history append order equal
+  to timestamp order. The live store is seeded from the retained history tail at
+  startup, so a clock rollback cannot insert new rows out of order either.
+- **Message-only history indexes.** Only message segments create `.hidx`
+  checkpoints. Task and state history scan records in order, so they no longer
+  pay for unused sidecars or a rescan after task retention rewrites a boundary
+  segment.
+- **Filtered history cache hardening.** The active-filter bitset is invalidated
+  by a retention generation instead of row count alone, tail reads happen
+  outside the cache lock, and short or stale bitsets fall back to an exact scan.
+- **Schedule work stays off Tokio workers.** The automation scheduler computes
+  cursor creation and advances on the blocking pool, matching the preview and
+  list paths.
+- **Lossless gateway event path.** Serial services now publish typed store
+  events through a bounded in-memory queue. Message recording is async and waits
+  for queue capacity, so a slow disk applies backpressure to the link instead of
+  silently dropping history, task triggers, or state records. WebSocket fan-out
+  remains a separate resync-based broadcast.
+- **Per-partition purge lifecycle.** Task and state deletion closes the
+  partition, removes it from the store map, and deletes its directory without
+  holding a global history lock. Other tasks and states keep writing while a
+  large directory is removed.
+- **Typed RPC replies.** Dispatch now returns typed result values instead of
+  building a `serde_json::Value` response tree. JSON serialization happens only
+  at the HTTP/WebSocket boundary, once per response.
+- **Lighter history reads.** `messages.get` decodes only the ID of non-matching
+  rows, filtered queries reuse cached bitsets without copying them, and message
+  and task appends take the retention write lock only when they are actually over
+  a limit.
+- **Sidecar validation.** A `.hidx` checkpoint that no longer points at a frame
+  header is discarded and rebuilt instead of being used for a seek.
+- **Larger history windows.** Messages, task history, and the state log request
+  500-row windows; the run feed requests 200 rows.
+- **List navigation follows visible rows.** Page Up/Down move by the number of
+  rows actually visible in the table instead of a fixed 10-row step. Messages and
+  run history keep an absolute cursor independent of the loaded window.
+- **State collector save stays in the editor.** Saving an existing collector
+  updates the draft in place, matching the task editor; creating a new collector
+  still returns to the list.
+- **Compact state ages.** The Latest state Age column now uses larger units such
+  as `13h 3m`, `1d 7h`, and `1y 35d` instead of raw seconds.
+- **Sparse config writes.** `config.update` omits settings equal to their
+  built-in defaults from `config.yaml`, so untouched values keep following
+  future default changes.
+- **List table horizontal scrolling.** The State Latest and Collectors tables
+  size their columns so their Action columns stay visible by default. Latest,
+  Log, and task history now scroll horizontally when columns do not fit, joining
+  the other list views.
+- **States UI terminology.** Collector counts and the Latest subtitle use
+  **probes** for runtime address × probe-definition instances.
+
+### Fixed
+
+- **Catalog loading without `config.yaml`.** Services, tasks, schedules,
+  commands, and states written by the API are reloaded even when the optional
+  core configuration file has not been created yet.
+- **ID-restricted `messages.find`.** A find with `ids` now reports the hit's
+  position among every metadata match instead of its position among just the
+  candidate IDs.
+- **Message history directory permissions.** The message history directory no
+  longer inherits `log.dirMode`; only the log directory uses that setting.
+- **Lossless event queue wakeups.** A producer waiting for queue capacity can no
+  longer miss a drain notification and stall the serial link.
+- **Shutdown covers early task exits.** Registry and discovery tasks are stopped
+  by the run lifecycle even when the gateway task exits first, so an early
+  failure cannot leave serial or discovery work running into a restart.
+- **Task editor false dirty state.** Opening an existing task now compares
+  against the same trimmed and sorted form that Save writes, so padded names,
+  command arguments, or protocol lists no longer enable Discard or block Close.
+- **State collector reaches routed nodes.** Z-Wave polls now use
+  `ACK | AUTO_ROUTE | EXPLORE` (`0x25`) and callback ID `0`. ACK-only frames
+  could not route to nodes outside direct range, and the unused callback stream
+  is gone.
+- **Slow WebSocket readers cannot pin the gateway.** Frame writes now have a
+  deadline, so a peer that stops reading is disconnected instead of leaving its
+  writer task and connection permit blocked indefinitely.
+
+### Protocol
+
+- Protocol version is `1.0`. There are no external clients yet, so the
+  response-shape change does not require a version bump.
+
+> The history format change has no migration. Old `.hseg` files are skipped by
+> default (`history.onCorrupt: ignore`) and new history starts empty. Delete the
+> old message, task, and state history directories to reclaim space, or use
+> `history.onCorrupt: fail` to stop until they are removed.
+
 ## 0.5.3 - 2026-12-07
 
-Next release focused on large-history navigation, faster automation editing, and
-a cleaner paging API. It includes one breaking protocol change: paged history
+0.5.3 is a release focused on large-history navigation, faster automation editing,
+and a cleaner paging API. It includes one response-shape change: paged history
 methods return offset windows instead of timestamp cursors.
 
 ### Added
@@ -54,9 +159,9 @@ methods return offset windows instead of timestamp cursors.
 
 ### Protocol
 
-- Protocol version is now `1.1`. The paged history responses replace `next` with
+- Protocol version stays `1.0`. The paged history responses replace `next` with
   `total`/`position`; clients that read `next` must switch to offset windows.
-  Other request and response shapes are unchanged.
+  There are no external clients yet, so no protocol bump is required.
 
 ## 0.5.2 - 2026-12-06
 
@@ -553,7 +658,7 @@ fixes. There are no configuration or message-log format breaks.
 
 ## 0.3.0 - 2026-11-25
 
-Phase 3 adds ZigBee support over Ember EZSP serial coordinators, with the same
+0.3.0 adds ZigBee support over Ember EZSP serial coordinators, with the same
 raw-relay model as Z-Wave, and improves the Z-Wave builder and filter. There are
 no configuration or message-log format breaks in this release.
 
@@ -649,8 +754,7 @@ no configuration or message-log format breaks in this release.
 
 ### UI
 
-- The UI endpoint option is now `--gateway-url` and `?gateway_url=`. The previous
-  `--server` and `?server=` forms remain accepted as legacy aliases.
+- The UI endpoint option is now `--gateway-url` and `?gateway_url=`.
 - Failed dialog actions show a truncated error beside the buttons in the fixed
   footer, so a long scrollable body cannot hide it.
 
@@ -662,7 +766,7 @@ no configuration or message-log format breaks in this release.
 
 ## 0.2.0 - 2026-11-21
 
-Phase 2 adds a protocol-agnostic automation engine, reusable schedules and
+0.2.0 adds a protocol-agnostic automation engine, reusable schedules and
 commands, per-task run history, and the Tasks area of the UI.
 
 ### Breaking changes

@@ -17,23 +17,22 @@ use hodeco_contract::api::payloads::{
     CommandsRemoveParams, CommandsUpdateParams, CommandsUpdateResult, ConfigUpdateParams,
     ConfigUpdateResult, DiscoveryCancelParams, DiscoveryGetParams, DiscoveryGetResult,
     DiscoveryStartParams, DiscoveryStartResult, Empty, EventTopic, EventsSubscribeParams,
-    EventsUnsubscribeParams, MessageTimeRange, MessagesFindParams, MessagesFindResult,
-    MessagesGetParams, MessagesGetResult, MessagesListParams, MessagesListResult,
-    ProtocolInfoParams, ProtocolInfoResult, ProtocolParamsParams, ProtocolParamsResult,
-    ProtocolsListResult, RunFeedTotals, SchedulesAddParams, SchedulesAddResult, SchedulesGetParams,
-    SchedulesGetResult, SchedulesListResult, SchedulesPreviewParams, SchedulesPreviewResult,
-    SchedulesRemoveParams, SchedulesSetDefaultsParams, SchedulesSetDefaultsResult,
-    SchedulesSolarPreviewParams, SchedulesSolarPreviewResult, SchedulesUpdateParams,
-    SchedulesUpdateResult, ServerInfoResult, ServicesAddParams, ServicesAddResult,
-    ServicesAliasParams, ServicesAliasResult, ServicesListResult, ServicesParamsParams,
-    ServicesParamsResult, ServicesRemoveParams, ServicesSendParams, ServicesSendResult,
-    ServicesStatusParams, ServicesStatusResult, SolarPreviewEvent, StateStoreTotal,
-    StatesAddParams, StatesAddResult, StatesGetParams, StatesGetResult, StatesLatestParams,
-    StatesLatestResult, StatesListResult, StatesLogParams, StatesLogResult, StatesPollParams,
-    StatesPollResult, StatesPurgeLogParams, StatesRemoveParams, StatesUpdateParams,
-    StatesUpdateResult, TaskStoreTotal, TasksAddParams, TasksAddResult, TasksCancelRunParams,
-    TasksFireParams, TasksFireResult, TasksGetParams, TasksGetResult, TasksGetRunParams,
-    TasksGetRunResult, TasksHistoryParams, TasksHistoryResult, TasksListResult,
+    EventsUnsubscribeParams, MessagesFindParams, MessagesFindResult, MessagesGetParams,
+    MessagesGetResult, MessagesListParams, MessagesListResult, ProtocolInfoParams,
+    ProtocolInfoResult, ProtocolParamsParams, ProtocolParamsResult, ProtocolsListResult,
+    RunFeedTotals, SchedulesAddParams, SchedulesAddResult, SchedulesGetParams, SchedulesGetResult,
+    SchedulesListResult, SchedulesPreviewParams, SchedulesPreviewResult, SchedulesRemoveParams,
+    SchedulesSetDefaultsParams, SchedulesSetDefaultsResult, SchedulesSolarPreviewParams,
+    SchedulesSolarPreviewResult, SchedulesUpdateParams, SchedulesUpdateResult, ServerInfoResult,
+    ServicesAddParams, ServicesAddResult, ServicesAliasParams, ServicesAliasResult,
+    ServicesListResult, ServicesParamsParams, ServicesParamsResult, ServicesRemoveParams,
+    ServicesSendParams, ServicesSendResult, ServicesStatusParams, ServicesStatusResult,
+    SolarPreviewEvent, StateStoreTotal, StatesAddParams, StatesAddResult, StatesGetParams,
+    StatesGetResult, StatesLatestParams, StatesLatestResult, StatesListResult, StatesLogParams,
+    StatesLogResult, StatesPollParams, StatesPollResult, StatesPurgeLogParams, StatesRemoveParams,
+    StatesUpdateParams, StatesUpdateResult, TaskStoreTotal, TasksAddParams, TasksAddResult,
+    TasksCancelRunParams, TasksFireParams, TasksFireResult, TasksGetParams, TasksGetResult,
+    TasksGetRunParams, TasksGetRunResult, TasksHistoryParams, TasksHistoryResult, TasksListResult,
     TasksPurgeHistoryParams, TasksRemoveParams, TasksRunFeedParams, TasksRunFeedResult,
     TasksUpdateParams, TasksUpdateResult, TransportsListResult,
 };
@@ -916,7 +915,10 @@ impl DemoServer {
                 let params: ConfigUpdateParams = parse(&request.params)?;
                 let config = params.config;
                 validate_demo_config(&config)?;
-                let restart_required = demo_restart_required(&self.runtime_config, &config);
+                let restart_required = Config::restart_required(&self.runtime_config, &config)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect();
                 self.config = config.clone();
                 to_value(ConfigUpdateResult {
                     config,
@@ -1452,7 +1454,7 @@ impl DemoServer {
             Method::StatesLog => {
                 let params: StatesLogParams = parse(&request.params)?;
                 let limit = params.limit.unwrap_or(100).clamp(1, 10_000) as usize;
-                let mut records: Vec<StateRecord> = self
+                let records: Vec<StateRecord> = self
                     .state_records
                     .iter()
                     .filter(|record| {
@@ -1470,24 +1472,15 @@ impl DemoServer {
                     })
                     .cloned()
                     .collect();
-                records.sort_by_key(|record| record.time);
-                let total = records.len() as u64;
-                let start = usize::try_from(params.offset)
-                    .unwrap_or(usize::MAX)
-                    .min(records.len());
-                let end = start.saturating_add(limit).min(records.len());
-                let records = match params.order {
-                    MessageOrder::OldestFirst => records[start..end].to_vec(),
-                    MessageOrder::NewestFirst => {
-                        let newest_start = records.len().saturating_sub(end);
-                        let newest_end = records.len().saturating_sub(start);
-                        records[newest_start..newest_end]
-                            .iter()
-                            .rev()
-                            .cloned()
-                            .collect()
-                    }
-                };
+                let window = hodeco_contract::paging::window_by_time(
+                    records,
+                    params.order,
+                    params.offset,
+                    limit,
+                    |record| record.time,
+                );
+                let total = window.total;
+                let records = window.items;
                 let store_totals = self
                     .states
                     .iter()
@@ -1713,29 +1706,19 @@ impl DemoServer {
                                 || params.outcomes.contains(&run.outcome))
                     })
                     .collect();
-                runs.sort_by_key(|run| run.time);
                 runs.retain(|run| {
                     params.from.is_none_or(|from| run.time >= from)
                         && params.until.is_none_or(|until| run.time < until)
                 });
-                let total = runs.len() as u64;
-                let limit = params.limit.unwrap_or(100).clamp(1, 10_000) as usize;
-                let start = usize::try_from(params.offset)
-                    .unwrap_or(usize::MAX)
-                    .min(runs.len());
-                let end = start.saturating_add(limit).min(runs.len());
-                let runs = match params.order {
-                    MessageOrder::OldestFirst => runs[start..end].to_vec(),
-                    MessageOrder::NewestFirst => {
-                        let newest_start = runs.len().saturating_sub(end);
-                        let newest_end = runs.len().saturating_sub(start);
-                        runs[newest_start..newest_end]
-                            .iter()
-                            .rev()
-                            .cloned()
-                            .collect()
-                    }
-                };
+                let window = hodeco_contract::paging::window_by_time(
+                    runs,
+                    params.order,
+                    params.offset,
+                    params.limit.unwrap_or(100).clamp(1, 10_000) as usize,
+                    |run| run.time,
+                );
+                let total = window.total;
+                let runs = window.items;
                 let store_totals = self
                     .tasks
                     .iter()
@@ -1762,7 +1745,7 @@ impl DemoServer {
                 let params: TasksRunFeedParams = parse(&request.params)?;
                 let max_rows = self.config.task_engine.run_feed.max_rows.max(1) as usize;
                 let skip = self.runs.len().saturating_sub(max_rows);
-                let mut runs: Vec<RunSummary> = self
+                let runs: Vec<RunSummary> = self
                     .runs
                     .iter()
                     .skip(skip)
@@ -1776,12 +1759,13 @@ impl DemoServer {
                                 || params.outcomes.contains(&run.outcome))
                     })
                     .collect();
-                let (runs, next) = demo_run_page(
-                    &mut runs,
+                let (runs, next) = hodeco_contract::paging::page_by_time(
+                    runs,
                     params.from,
                     params.until,
                     params.order,
-                    params.limit,
+                    hodeco_contract::paging::page_limit(params.limit),
+                    |run| run.time,
                 );
                 to_value(TasksRunFeedResult {
                     runs,
@@ -1987,7 +1971,7 @@ impl DemoServer {
                 let used = self
                     .tasks
                     .iter()
-                    .any(|info| task_uses_command(&info.task, &params.command_id));
+                    .any(|info| info.task.uses_command(&params.command_id));
                 if used {
                     return Err(ApiError::new(
                         ErrorCode::CommandInUse,
@@ -2218,46 +2202,6 @@ fn to_value<T: serde::Serialize>(value: T) -> Result<Value, ApiError> {
         .map_err(|error| ApiError::new(ErrorCode::InternalError, error.to_string()))
 }
 
-fn demo_run_page(
-    runs: &mut Vec<RunSummary>,
-    from: Option<chrono::DateTime<Utc>>,
-    until: Option<chrono::DateTime<Utc>>,
-    order: MessageOrder,
-    limit: Option<u32>,
-) -> (Vec<RunSummary>, Option<MessageTimeRange>) {
-    if from.is_some_and(|from| until.is_some_and(|until| from >= until)) {
-        return (Vec::new(), None);
-    }
-    runs.retain(|run| {
-        from.is_none_or(|from| run.time >= from) && until.is_none_or(|until| run.time < until)
-    });
-    runs.sort_by_key(|run| run.time);
-    let limit = limit.unwrap_or(100).clamp(1, 10_000) as usize;
-    let has_more = runs.len() > limit;
-    let page: Vec<RunSummary> = match order {
-        MessageOrder::NewestFirst => runs.iter().rev().take(limit).cloned().collect(),
-        MessageOrder::OldestFirst => runs.iter().take(limit).cloned().collect(),
-    };
-    let next = if has_more {
-        page.last().map(|run| match order {
-            MessageOrder::NewestFirst => MessageTimeRange {
-                from,
-                until: Some(run.time),
-            },
-            MessageOrder::OldestFirst => MessageTimeRange {
-                from: run
-                    .time
-                    .checked_add_signed(chrono::TimeDelta::nanoseconds(1))
-                    .or(from),
-                until,
-            },
-        })
-    } else {
-        None
-    };
-    (page, next)
-}
-
 fn notification(notification: Notification) -> String {
     serde_json::to_string(&notification).expect("notification serializes")
 }
@@ -2468,44 +2412,6 @@ fn task_uses_schedule(task: &TaskDefinition, schedule_id: &str) -> bool {
             TaskTrigger::Schedule(trigger) if trigger.schedule == schedule_id
         )
     })
-}
-
-fn task_uses_command(task: &TaskDefinition, command_id: &str) -> bool {
-    task.actions.iter().any(|action| {
-        matches!(
-            &action.kind,
-            ActionKind::Command(command) if command.command == command_id
-        )
-    }) || task
-        .next
-        .iter()
-        .any(|rule| rule.command.as_deref() == Some(command_id))
-}
-
-fn demo_restart_required(previous: &Config, next: &Config) -> Vec<String> {
-    let mut fields = Vec::new();
-    if previous.working_dir != next.working_dir {
-        fields.push("workingDir".to_string());
-    }
-    if previous.log != next.log {
-        fields.push("log".to_string());
-    }
-    if previous.http_server != next.http_server {
-        fields.push("httpServer".to_string());
-    }
-    if previous.history != next.history {
-        fields.push("history".to_string());
-    }
-    if previous.files != next.files {
-        fields.push("files".to_string());
-    }
-    if previous.task_engine != next.task_engine {
-        fields.push("taskEngine".to_string());
-    }
-    if previous.state_engine != next.state_engine {
-        fields.push("stateEngine".to_string());
-    }
-    fields
 }
 
 fn validate_demo_config(config: &Config) -> Result<(), ApiError> {

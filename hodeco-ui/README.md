@@ -225,12 +225,16 @@ with an explicit badge.
 
 ### Messages and filters
 
-The Messages view virtualizes the filtered history. `messages.list` returns a
-50-row window selected by `order`, `offset`, and `limit`, plus the matching
+The Messages view virtualizes the filtered history. It requests 500-row windows
+with `messages.list` using `order`, `offset`, and `limit`, plus the matching
 `total` and the window's absolute `position`; scrolling loads a new contiguous
-window around the visible row. `messages.find` locates one matching row for Find
-without loading the whole history. Details for a message outside the loaded
-window are fetched with `messages.get`.
+window around the visible row. The gateway uses sparse `.hidx` row checkpoints
+for unfiltered windows and a compact active-filter bitset for filtered windows,
+so only the requested rows are decoded. The UI cursor and scrollbar use the
+absolute filtered total and do not depend on the loaded window.
+`messages.find` locates one matching row for Find without loading the whole
+history. Details for a message outside the loaded window are fetched with
+`messages.get`.
 
 Table text and the inline message, run, and run-history detail panes are
 selectable; `Ctrl+C` copies the selection. Row clicks still select rows, and

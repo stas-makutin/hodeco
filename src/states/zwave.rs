@@ -14,18 +14,25 @@ pub const SERIAL_APPLICATION_COMMAND_HANDLER: u8 = 0x04;
 pub const CC_MULTI_CHANNEL: u8 = 0x60;
 pub const MULTI_CHANNEL_ENCAPSULATION: u8 = 0x0D;
 pub const TX_OPTION_ACK: u8 = 0x01;
+pub const TX_OPTION_AUTO_ROUTE: u8 = 0x04;
+pub const TX_OPTION_EXPLORE: u8 = 0x20;
+/// ACK with automatic routing and explorer fallback. This is the Z-Wave Plus
+/// default for application frames and is required for nodes outside direct
+/// range.
+pub const TX_OPTIONS: u8 = TX_OPTION_ACK | TX_OPTION_AUTO_ROUTE | TX_OPTION_EXPLORE;
+/// The collector never consumes `SendData` callbacks. Zero disables them.
+pub const CALLBACK_ID: u8 = 0;
 
 const MAX_DATA_LEN: usize = 255;
 
-/// Builds an unsecured `SendData` request. Invalid node IDs or oversized data
-/// return `None`.
+/// Builds an unsecured `SendData` request with automatic routing and no
+/// callback. Invalid node IDs or oversized data return `None`.
 pub fn build_send_data(
     node: u8,
     command_class: u8,
     command: u8,
     params: &[u8],
     endpoint: Option<u8>,
-    callback_id: u8,
 ) -> Option<Vec<u8>> {
     if !(1..=232).contains(&node) {
         return None;
@@ -38,8 +45,8 @@ pub fn build_send_data(
     body.push(node);
     body.push(data.len() as u8);
     body.extend_from_slice(&data);
-    body.push(TX_OPTION_ACK);
-    body.push(callback_id);
+    body.push(TX_OPTIONS);
+    body.push(CALLBACK_ID);
     build_request(SERIAL_SEND_DATA, &body)
 }
 
@@ -271,21 +278,22 @@ mod tests {
 
     #[test]
     fn builds_direct_send_data() {
-        let frame = build_send_data(5, 0x25, 0x02, &[], None, 0x21).unwrap();
+        let frame = build_send_data(5, 0x25, 0x02, &[], None).unwrap();
         assert_eq!(frame[0], FRAME_SOF);
         assert_eq!(frame[2], FRAME_REQUEST);
         assert_eq!(frame[3], SERIAL_SEND_DATA);
         assert_eq!(frame[4], 5);
         assert_eq!(frame[5], 2);
         assert_eq!(&frame[6..8], &[0x25, 0x02]);
-        assert_eq!(frame[frame.len() - 3], TX_OPTION_ACK);
-        assert_eq!(frame[frame.len() - 2], 0x21);
+        assert_eq!(TX_OPTIONS, 0x25);
+        assert_eq!(frame[frame.len() - 3], TX_OPTIONS);
+        assert_eq!(frame[frame.len() - 2], CALLBACK_ID);
         assert_eq!(frame[frame.len() - 1], checksum(&frame[1..frame.len() - 1]));
     }
 
     #[test]
     fn builds_multi_channel_request() {
-        let frame = build_send_data(9, 0x25, 0x02, &[], Some(2), 0x01).unwrap();
+        let frame = build_send_data(9, 0x25, 0x02, &[], Some(2)).unwrap();
         assert_eq!(&frame[6..10], &[0x60, 0x0D, 0x00, 0x02]);
         assert_eq!(&frame[10..12], &[0x25, 0x02]);
     }
@@ -330,7 +338,7 @@ mod tests {
 
     #[test]
     fn matches_outgoing_updates_and_multi() {
-        let direct = build_send_data(5, 0x20, 0x01, &[0xff], None, 1).unwrap();
+        let direct = build_send_data(5, 0x20, 0x01, &[0xff], None).unwrap();
         assert!(matches_outgoing(
             &direct,
             5,
@@ -403,8 +411,8 @@ mod tests {
         body.extend_from_slice(nodes);
         body.push(data.len() as u8);
         body.extend_from_slice(data);
-        body.push(TX_OPTION_ACK);
-        body.push(0x01);
+        body.push(TX_OPTIONS);
+        body.push(CALLBACK_ID);
         build_request(SERIAL_SEND_DATA_MULTI, &body).unwrap()
     }
 }

@@ -90,7 +90,43 @@ pub fn parse_str(input: &str) -> Result<Config, ConfigError> {
 }
 
 pub fn to_yaml_string(config: &Config) -> Result<String, ConfigError> {
-    serde_yaml_ng::to_string(config).map_err(ConfigError::Serialize)
+    let value = serde_yaml_ng::to_value(config).map_err(ConfigError::Serialize)?;
+    let defaults = serde_yaml_ng::to_value(Config::default()).map_err(ConfigError::Serialize)?;
+    // Keep unspecified settings implicit so future default changes apply.
+    let value = prune_defaults(value, &defaults)
+        .unwrap_or_else(|| serde_yaml_ng::Value::Mapping(serde_yaml_ng::Mapping::new()));
+    serde_yaml_ng::to_string(&value).map_err(ConfigError::Serialize)
+}
+
+/// Removes values equal to the defaults. An empty mapping means every setting
+/// below it matched its default and can be omitted from the file.
+fn prune_defaults(
+    value: serde_yaml_ng::Value,
+    default: &serde_yaml_ng::Value,
+) -> Option<serde_yaml_ng::Value> {
+    match (value, default) {
+        (serde_yaml_ng::Value::Mapping(mut map), serde_yaml_ng::Value::Mapping(defaults)) => {
+            let keys: Vec<serde_yaml_ng::Value> = map.keys().cloned().collect();
+            for key in keys {
+                let Some(default_value) = defaults.get(&key) else {
+                    continue;
+                };
+                let Some(entry) = map.remove(&key) else {
+                    continue;
+                };
+                if let Some(pruned) = prune_defaults(entry, default_value) {
+                    map.insert(key, pruned);
+                }
+            }
+            if map.is_empty() {
+                None
+            } else {
+                Some(serde_yaml_ng::Value::Mapping(map))
+            }
+        }
+        (value, default) if value == *default => None,
+        (value, _) => Some(value),
+    }
 }
 
 pub fn load(path: &Path) -> Result<Config, ConfigError> {
@@ -109,6 +145,19 @@ pub fn load(path: &Path) -> Result<Config, ConfigError> {
 /// or cross-file reference fails startup with a path-specific error.
 pub fn load_bundle(path: &Path) -> Result<ConfigBundle, ConfigError> {
     let config = load(path)?;
+    load_bundle_from(path, config)
+}
+
+/// Loads the sibling catalogs with the built-in core defaults. Used when the
+/// optional `config.yaml` is absent so services, tasks, and other catalogs still
+/// load from their usual location.
+pub fn load_default_bundle(path: &Path) -> Result<ConfigBundle, ConfigError> {
+    let config = Config::default();
+    validate(&config)?;
+    load_bundle_from(path, config)
+}
+
+fn load_bundle_from(path: &Path, config: Config) -> Result<ConfigBundle, ConfigError> {
     let base = config_base(path);
 
     let services: ServicesFile = read_optional_yaml(&base.join(&config.files.services))?;
@@ -333,7 +382,7 @@ pub fn prepare_working_directory(config: &Config) -> Result<(), ConfigError> {
 /// not prevent the service from starting.
 pub fn prepare_runtime_directories(config: &Config) -> Result<Vec<String>, ConfigError> {
     ensure_directory(&config.log.dir, Some(config.log.dir_mode))?;
-    ensure_directory(&config.history.messages.dir, Some(config.log.dir_mode))?;
+    ensure_directory(&config.history.messages.dir, None)?;
     ensure_directory(&config.history.tasks.dir, None)?;
     ensure_directory(&config.history.states.dir, None)?;
 
@@ -508,6 +557,26 @@ history:
             bundle.tasks.tasks[0].labels,
             vec!["automated".to_string(), "lighting".to_string()]
         );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn loads_catalogs_without_the_core_configuration() {
+        let dir =
+            std::env::temp_dir().join(format!("hodeco-default-bundle-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.yaml");
+        std::fs::write(
+            dir.join("services.yaml"),
+            "services:\n  - alias: ZW\n    protocol: zwave\n    transport: serial\n    entry: COM4\n",
+        )
+        .unwrap();
+
+        let bundle = load_default_bundle(&config_path).unwrap();
+        assert!(bundle.config.http_server.port > 0);
+        assert_eq!(bundle.services.services.len(), 1);
+        assert_eq!(bundle.services.services[0].alias.as_deref(), Some("ZW"));
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -692,6 +761,31 @@ history:
         assert!(leftovers.is_empty());
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn omits_default_values_when_serializing_configuration() {
+        let mut config = Config::default();
+        config.http_server.port = 9000;
+        config.history.messages.history_size = Size::from_bytes(20 * 1024 * 1024);
+
+        let yaml = to_yaml_string(&config).unwrap();
+
+        assert!(yaml.contains("httpServer:"));
+        assert!(yaml.contains("port: 9000"));
+        assert!(yaml.contains("historySize: 20 MiB"));
+        assert!(!yaml.contains("workingDir:"));
+        assert!(!yaml.contains("bind:"));
+        assert!(!yaml.contains("memorySize:"));
+        assert!(!yaml.contains("pendingTimeout:"));
+        assert_eq!(parse_str(&yaml).unwrap(), config);
+    }
+
+    #[test]
+    fn omits_an_all_default_configuration() {
+        let yaml = to_yaml_string(&Config::default()).unwrap();
+        assert_eq!(yaml.trim(), "{}");
+        assert_eq!(parse_str(&yaml).unwrap(), Config::default());
     }
 
     #[test]

@@ -39,6 +39,11 @@ behavior that is easy to miss.
 The catalogs can also be managed from the UI and the corresponding RPC methods.
 `config.yaml` is the only file updated through `config.update`.
 
+When `config.update` writes `config.yaml`, settings that still equal their
+built-in defaults are omitted. They stay implicit, so a later release can change
+a default without the old value being pinned in the file. `config.get` still
+returns the complete effective configuration.
+
 ## Where the files live
 
 The configuration file is optional. These are the platform defaults:
@@ -161,8 +166,10 @@ If you move data somewhere else, prefer absolute paths for `log.dir`,
 | `archive` | `zip` (default) compresses rotated files; `none` keeps them plain. |
 
 `maxSize: 0` or `maxAge: 0 s` disables that rotation trigger. Rotation is
-enabled only when retention is configured as well. The full behavior is covered
-in [Logging](Logging).
+enabled only when retention is configured as well. The `.deb` and `.rpm`
+packages install a stricter `config.yaml` with `dirMode: "0750"` and
+`fileMode: "0640"` for the log. The full behavior is covered in
+[Logging](Logging).
 
 ### HTTP server and the UI (`httpServer`)
 
@@ -206,12 +213,14 @@ newer raw file.
 | `states.dir` | Directory for per-state collector history partitions. |
 | `states.segmentSize` | Target size of a state segment before it is rotated. |
 
-History uses one `.hseg` format for messages, tasks, and states. Message history
-keeps finalized messages only; outgoing messages are held in memory until they
-reach a terminal state, time out, or the runtime shuts down. Per-task `maxRows`
-and `maxSize` limits live in `tasks.yaml`; per-state limits live in
-`states.yaml`. Task history is trimmed exactly; state history prunes down to a
-90% low-water mark after exceeding its limits. See [Persistence](Persistence).
+History uses one `.hseg` format for messages, tasks, and states. Message segments
+have a rebuildable `.hidx` sparse row checkpoint sidecar; deleting it is safe.
+Task and state segments do not create sidecars. Message history keeps finalized
+messages only; outgoing messages are held in memory until they reach a terminal
+state, time out, or the runtime shuts down. Per-task `maxRows` and `maxSize` limits
+live in `tasks.yaml`; per-state limits live in `states.yaml`. Task history is
+trimmed exactly; state history prunes down to a 90% low-water mark after exceeding
+its limits. See [Persistence](Persistence).
 
 `history` replaces the old `messageLog` and `taskLog` sections. There is no data
 migration: old `messages.log` and `*.tlog` files are left untouched and are never
@@ -434,14 +443,15 @@ delete the catalog entry.
 
 ## Validation and IDs
 
-- Service aliases and keys, task/schedule/command/state IDs, and state
-  target/probe IDs must be unique within their scope.
+- Service aliases and keys, task/schedule/command/state IDs, task trigger/action
+  IDs, and state target/probe IDs must be unique within their scope.
 - Task, schedule, command, and state IDs are immutable ASCII slugs matching
   `[a-z][a-z0-9_-]{0,63}`. The server generates one when an API/UI create
   request omits it.
 - Unknown fields are rejected.
-- Missing catalog files are treated as empty; a missing `config.yaml` means the
-  platform defaults.
+- Missing catalog files are treated as empty. A missing default `config.yaml`
+  means the platform defaults, but the sibling catalogs are still loaded from
+  their default names; an explicit `--config` path must exist.
 - Delay actions require a positive duration. Jitter requires a delay, must be
   positive, and must not exceed the delay. Each delay plus jitter is limited to
   24 hours, and all delay actions together must total less than `runTimeout`.

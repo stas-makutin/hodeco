@@ -689,14 +689,6 @@ impl StateRuntime {
         finish_active(&mut inner, service, now);
     }
 
-    pub fn active_deadline(&self, service: &ServiceKey) -> Option<DateTime<Utc>> {
-        self.inner
-            .lock()
-            .active
-            .get(service)
-            .and_then(|active| active.deadline)
-    }
-
     /// Earliest time this service can make progress, for scheduler wakeups.
     pub fn poll_deadline(&self, now: DateTime<Utc>, service: &ServiceKey) -> Option<DateTime<Utc>> {
         let compiled = self.compiled.read().clone();
@@ -1312,14 +1304,14 @@ mod tests {
         assert_eq!(records[0].source, StateSource::Polled);
         assert_eq!(queue(&runtime), vec!["6", "5"]);
         runtime.expire(now + TimeDelta::milliseconds(250));
-        assert!(runtime.active_deadline(&service()).is_none());
+        assert!(runtime.inner.lock().active.is_empty());
     }
 
     #[test]
     fn optimistic_update_does_not_rotate_when_disabled() {
         let runtime = runtime_for(&["5", "6"], false);
-        let set = crate::states::zwave::build_send_data(5, 0x25, 0x01, &[0xff], None, 2)
-            .expect("send data");
+        let set =
+            crate::states::zwave::build_send_data(5, 0x25, 0x01, &[0xff], None).expect("send data");
         let outgoing = Message::from_key(
             Uuid::new_v4(),
             Utc::now(),
@@ -1336,8 +1328,8 @@ mod tests {
     #[test]
     fn optimistic_update_rotates_when_enabled() {
         let runtime = runtime_for(&["5", "6"], true);
-        let set = crate::states::zwave::build_send_data(5, 0x25, 0x01, &[0xff], None, 2)
-            .expect("send data");
+        let set =
+            crate::states::zwave::build_send_data(5, 0x25, 0x01, &[0xff], None).expect("send data");
         let outgoing = Message::from_key(
             Uuid::new_v4(),
             Utc::now(),
@@ -1456,8 +1448,8 @@ mod tests {
         let records = runtime.observe_incoming(&service(), &incoming(switch_report(5, 0xff)));
         assert_eq!(records[0].source, StateSource::Polled);
 
-        let set = crate::states::zwave::build_send_data(5, 0x25, 0x01, &[0xff], None, 2)
-            .expect("send data");
+        let set =
+            crate::states::zwave::build_send_data(5, 0x25, 0x01, &[0xff], None).expect("send data");
         let outgoing = Message::from_key(
             Uuid::new_v4(),
             Utc::now(),
