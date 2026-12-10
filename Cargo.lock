@@ -520,7 +520,7 @@ checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 
 [[package]]
 name = "hodeco"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "axum",
  "chrono",
@@ -554,7 +554,7 @@ dependencies = [
 
 [[package]]
 name = "hodeco-codec"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -563,7 +563,7 @@ dependencies = [
 
 [[package]]
 name = "hodeco-contract"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -578,7 +578,7 @@ dependencies = [
 
 [[package]]
 name = "hodeco-schedule"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "chrono",
  "chrono-tz",

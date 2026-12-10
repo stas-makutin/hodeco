@@ -4,6 +4,20 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The JSON-RPC protocol version is listed
 separately because it can stay compatible across releases.
 
+## 0.6.3 - 2026-12-10
+
+This release makes the UI recover from a silently dead WebSocket. When a
+request times out, the UI now reconnects and resyncs instead of showing the
+error while staying "Connected". Protocol version `1.0` is unchanged.
+
+### Fixed
+
+- **UI reconnect after a half-open WebSocket.** Any timed-out request now
+  triggers the normal reconnect and resync path, not only bootstrap requests.
+  The banner names the request that timed out, for example
+  `messages.list timed out`. A browser refresh is no longer needed when the
+  socket stops delivering responses but has not reported a close.
+
 ## 0.6.2 - 2026-12-10
 
 This release gates Z-Wave state polling on the controller's transmit-complete

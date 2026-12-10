@@ -39,7 +39,7 @@ A successful response looks like:
 {
   "id": "1",
   "result": {
-    "version": "0.6.2",
+    "version": "0.6.3",
     "protocolVersion": "1.0",
     "startedAt": "2026-01-01T12:00:00Z"
   }
