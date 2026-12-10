@@ -198,8 +198,11 @@ jobs:
             label: windows-aarch64
             toolchain: msvc
             packages: false
+          # Keep Linux release builds on the 24.04 image so the GNU 32-bit ARM
+          # cross toolchain is available and the shipped glibc baseline does not
+          # move with ubuntu-latest.
           - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
+            os: ubuntu-24.04
             platform: linux
             label: linux-x86_64
             toolchain: native
@@ -208,7 +211,7 @@ jobs:
             debarch: amd64
             rpmarch: x86_64
           - target: aarch64-unknown-linux-gnu
-            os: ubuntu-latest
+            os: ubuntu-24.04
             platform: linux
             label: linux-aarch64
             toolchain: aarch64-gnu
@@ -217,7 +220,7 @@ jobs:
             debarch: arm64
             rpmarch: aarch64
           - target: x86_64-unknown-linux-musl
-            os: ubuntu-latest
+            os: ubuntu-24.04
             platform: linux
             label: linux-x86_64-musl
             toolchain: zig
@@ -226,7 +229,7 @@ jobs:
             debarch: amd64
             rpmarch: x86_64
           - target: aarch64-unknown-linux-musl
-            os: ubuntu-latest
+            os: ubuntu-24.04
             platform: linux
             label: linux-aarch64-musl
             toolchain: zig
@@ -235,7 +238,7 @@ jobs:
             debarch: arm64
             rpmarch: aarch64
           - target: armv7-unknown-linux-gnueabihf
-            os: ubuntu-latest
+            os: ubuntu-24.04
             platform: linux
             label: linux-armv7
             toolchain: armv7-gnu
@@ -247,7 +250,7 @@ jobs:
           # arm-linux-gnueabihf toolchain targets ARMv7, so use the
           # self-contained ARMv6 musl target with rust-lld instead.
           - target: arm-unknown-linux-musleabihf
-            os: ubuntu-latest
+            os: ubuntu-24.04
             platform: linux
             label: linux-armv6
             toolchain: rust-lld

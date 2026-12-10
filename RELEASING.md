@@ -108,12 +108,18 @@ you.
 | --- | --- | --- | --- |
 | `x86_64-pc-windows-msvc` | `windows-latest` | `.zip` | — |
 | `aarch64-pc-windows-msvc` | `windows-latest` | `.zip` | — |
-| `x86_64-unknown-linux-gnu` | `ubuntu-latest` | `.tar.gz` | `.deb`, `.rpm` |
-| `aarch64-unknown-linux-gnu` | `ubuntu-latest` | `.tar.gz` | `.deb`, `.rpm` |
-| `x86_64-unknown-linux-musl` | `ubuntu-latest` | `.tar.gz` | — |
-| `aarch64-unknown-linux-musl` | `ubuntu-latest` | `.tar.gz` | — |
-| `armv7-unknown-linux-gnueabihf` | `ubuntu-latest` | `.tar.gz` | `.deb`, `.rpm` |
-| `arm-unknown-linux-musleabihf` | `ubuntu-latest` | `.tar.gz` | — |
+| `x86_64-unknown-linux-gnu` | `ubuntu-24.04` | `.tar.gz` | `.deb`, `.rpm` |
+| `aarch64-unknown-linux-gnu` | `ubuntu-24.04` | `.tar.gz` | `.deb`, `.rpm` |
+| `x86_64-unknown-linux-musl` | `ubuntu-24.04` | `.tar.gz` | — |
+| `aarch64-unknown-linux-musl` | `ubuntu-24.04` | `.tar.gz` | — |
+| `armv7-unknown-linux-gnueabihf` | `ubuntu-24.04` | `.tar.gz` | `.deb`, `.rpm` |
+| `arm-unknown-linux-musleabihf` | `ubuntu-24.04` | `.tar.gz` | — |
+
+Linux build jobs use the `ubuntu-24.04` runner image rather than
+`ubuntu-latest`. That image still carries the GNU ARM cross toolchains and keeps
+the glibc baseline of the Linux archives and packages aligned with earlier
+releases. Move the pin deliberately and recheck the glibc requirement before
+changing it.
 
 Portable archives are named `hodeco-<version>-<label>` and contain:
 
