@@ -640,7 +640,7 @@ impl Gateway {
 
     fn expire(&mut self, now: Instant, events: &mut Vec<GatewayEvent>) {
         let mut index = 0;
-        let mut bootstrap_timed_out = false;
+        let mut timed_out = None;
         while index < self.pending.len() {
             if self.pending[index].1.deadline <= now {
                 let (id, pending) = self.pending.remove(index);
@@ -649,14 +649,17 @@ impl Gateway {
                     pending.tag,
                     now.saturating_duration_since(pending.sent_at)
                 );
-                bootstrap_timed_out |= pending.tag.is_bootstrap();
+                timed_out.get_or_insert_with(|| pending.tag.method().as_str());
                 events.push(GatewayEvent::Timeout { tag: pending.tag });
             } else {
                 index += 1;
             }
         }
-        if bootstrap_timed_out {
-            self.begin_reconnect(now, "bootstrap request timed out".to_string(), events);
+        if let Some(method) = timed_out {
+            // A half-open socket may never report an error, so any unanswered
+            // request is treated as a dead connection. Waiting only for a
+            // bootstrap timeout leaves the UI "Connected" indefinitely.
+            self.begin_reconnect(now, format!("{method} timed out"), events);
         }
     }
 
@@ -851,11 +854,40 @@ mod tests {
                     tag: RequestTag::ServerInfo
                 },
                 GatewayEvent::Disconnected {
-                    reason: "bootstrap request timed out".to_string(),
+                    reason: "server.info timed out".to_string(),
                     unknown_mutations: Vec::new(),
                 }
             ]
         );
+        assert_eq!(gateway.phase(), Phase::Backoff);
+    }
+
+    #[test]
+    fn any_request_timeout_forces_a_reconnect() {
+        let now = Instant::now();
+        let mut gateway = test_gateway();
+        add_pending(
+            &mut gateway,
+            RequestTag::MessagesPage {
+                generation: 1,
+                kind: MessagePageKind::Refresh,
+            },
+            "ui-3-1",
+            now,
+        );
+        let mut events = Vec::new();
+        gateway.expire(now + REQUEST_TIMEOUT, &mut events);
+        assert!(matches!(
+            events.first(),
+            Some(GatewayEvent::Timeout {
+                tag: RequestTag::MessagesPage { .. }
+            })
+        ));
+        assert!(matches!(
+            events.get(1),
+            Some(GatewayEvent::Disconnected { reason, .. })
+                if reason == "messages.list timed out"
+        ));
         assert_eq!(gateway.phase(), Phase::Backoff);
     }
 
