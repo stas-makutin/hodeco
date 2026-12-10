@@ -129,6 +129,7 @@ pub struct FilesDraft {
 pub struct StateEngineDraft {
     pub min_poll_interval: String,
     pub response_timeout: String,
+    pub max_backoff: String,
 }
 
 #[derive(Debug, Clone)]
@@ -217,6 +218,7 @@ impl ConfigDraft {
             state_engine: StateEngineDraft {
                 min_poll_interval: config.state_engine.min_poll_interval.to_string(),
                 response_timeout: config.state_engine.response_timeout.to_string(),
+                max_backoff: config.state_engine.max_backoff.to_string(),
             },
         }
     }
@@ -360,6 +362,10 @@ impl ConfigDraft {
                 response_timeout: parse_duration(
                     &self.state_engine.response_timeout,
                     "stateEngine.responseTimeout",
+                )?,
+                max_backoff: parse_duration(
+                    &self.state_engine.max_backoff,
+                    "stateEngine.maxBackoff",
                 )?,
             },
         })

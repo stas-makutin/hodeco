@@ -4,6 +4,47 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The JSON-RPC protocol version is listed
 separately because it can stay compatible across releases.
 
+## 0.6.2 - 2026-12-10
+
+This release gates Z-Wave state polling on the controller's transmit-complete
+callback instead of a fixed request gap, so slow or dead nodes cannot build up a
+probe queue. A configurable retry backoff cap keeps failed nodes and probes from
+retrying too often. Protocol version `1.0` is unchanged.
+
+### Added
+
+- **New `stateEngine.maxBackoff` setting.** Defaults to `5 min`; the effective
+  value is at least `2 × responseTimeout`, and lower values are clamped with a
+  warning.
+
+### Changed
+
+- **Z-Wave state polls wait for SendData completion.** Each probe uses a rotating
+  callback ID from `1..255`, shared by every collector on the controller. The
+  next probe is sent only after the matching `ZW_SEND_DATA` callback arrives, and
+  the whole node attempt shares one `responseTimeout` deadline. The fixed probe
+  request gap is gone.
+- **Reports no longer hold the controller slot.** Once the last callback arrives,
+  other nodes can poll while earlier points wait in a non-blocking report window.
+  A point is not polled again until its previous window closes, so timeouts are
+  deterministic.
+- **Slow and failed nodes are scheduled fairly.** Slow successful attempts add a
+  capped delay to their target. Node and point failures use capped exponential
+  backoff. Controller-level failures (`Not idle`, callback timeout, and three
+  consecutive transmit failures) open a per-service circuit breaker for
+  `2 × responseTimeout`.
+- **State polling status semantics.** `inFlight` now means a report is still
+  expected. `nextPoll` includes report windows, backoff, and circuit cooldown.
+  `lastError` may contain send-side errors. Response shapes and protocol version
+  `1.0` are unchanged.
+- **Z-Wave serial bitmask rendering.** Neighbor table lines, bridge multicast
+  masks, virtual-node masks, and Long Range node masks now expand to node IDs
+  through field roles in `zwave.json`. Long Range masks support a per-segment
+  node base. The serial definitions for those commands also include their
+  previously missing response layouts.
+- **Escape clears list selections.** Task history and the state log now drop
+  the selected row and its detail pane with Escape, matching the message list.
+
 ## 0.6.1 - 2026-12-09
 
 0.6.1 makes state logs collector-focused, adds exact-point polling, and removes

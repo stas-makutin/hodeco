@@ -3884,7 +3884,7 @@
     {
       "id": 128,
       "name": "GET_NEIGHBOR_TABLE_LINE",
-      "description": "Read a routing table line.",
+      "description": "Read a node's neighbor table line.",
       "fields": [
         {
           "name": "nodeId",
@@ -3925,8 +3925,10 @@
       "responseFields": [
         {
           "name": "route",
-          "label": "Route",
+          "label": "Neighbors",
           "kind": "hex",
+          "role": "nodeBitmask",
+          "description": "Bitmask of neighbor node IDs.",
           "remaining": true,
           "required": true
         }
@@ -4281,6 +4283,17 @@
       "id": 165,
       "name": "ZW_GET_VIRTUAL_NODES",
       "description": "Read virtual node IDs.",
+      "responseFields": [
+        {
+          "name": "virtualNodes",
+          "label": "Virtual nodes",
+          "kind": "hex",
+          "role": "nodeBitmask",
+          "description": "Bitmask of virtual slave node IDs.",
+          "length": 29,
+          "required": true
+        }
+      ],
       "fields": [],
       "noRequestParameters": true
     },
@@ -4367,17 +4380,20 @@
           "required": true
         },
         {
-          "name": "multicastCount",
-          "label": "Multicast node count",
+          "name": "multicastNodesLength",
+          "label": "Multicast node mask length",
           "kind": "uint8",
-          "required": false
+          "role": "length",
+          "description": "Number of bytes in the multicast node mask.",
+          "required": true
         },
         {
           "name": "multicastNodes",
           "label": "Multicast nodes",
           "kind": "hex",
+          "role": "nodeBitmask",
           "description": "Node bitmask for multicast frames.",
-          "remaining": true,
+          "lengthFrom": "multicastNodesLength",
           "required": false
         }
       ]
@@ -4929,8 +4945,47 @@
       "id": 218,
       "name": "SERIAL_API_GET_LR_NODES",
       "description": "Read Long Range node information.",
-      "fields": [],
-      "noRequestParameters": true
+      "fields": [
+        {
+          "name": "bitmaskOffset",
+          "label": "Bitmask offset",
+          "kind": "uint8",
+          "description": "Segment number; 0–3 maps to node ID bases 256, 1280, 2304, and 3328.",
+          "required": true
+        }
+      ],
+      "responseFields": [
+        {
+          "name": "moreNodes",
+          "label": "More nodes",
+          "kind": "bool",
+          "required": true
+        },
+        {
+          "name": "bitmaskOffset",
+          "label": "Bitmask offset",
+          "kind": "uint8",
+          "required": true
+        },
+        {
+          "name": "bitmaskLength",
+          "label": "Bitmask length",
+          "kind": "uint8",
+          "role": "length",
+          "required": true
+        },
+        {
+          "name": "nodes",
+          "label": "LR nodes",
+          "kind": "hex",
+          "role": "nodeBitmask",
+          "nodeBase": 256,
+          "nodeBaseFrom": "bitmaskOffset",
+          "nodeBaseMultiplier": 1024,
+          "lengthFrom": "bitmaskLength",
+          "required": false
+        }
+      ]
     },
     {
       "id": 219,

@@ -1,7 +1,7 @@
 use super::catalog;
 use super::serial::{PortOpener, SystemPortOpener};
 use super::zigbee::ZigBeeHandle;
-use super::zwave::ZWaveHandle;
+use super::zwave::{TrackedSend, ZWaveHandle};
 use super::{ServiceError, StatusEvent};
 use crate::logging::warn;
 use crate::messages::MessageStore;
@@ -35,6 +35,20 @@ impl ProtocolHandle {
         match self {
             Self::ZWave(handle) => handle.send(payload, ttl).await,
             Self::ZigBee(handle) => handle.send(payload, ttl).await,
+        }
+    }
+
+    async fn send_tracked<F>(
+        &self,
+        ttl: Option<Duration>,
+        build: F,
+    ) -> Result<TrackedSend, ServiceError>
+    where
+        F: FnOnce(u8) -> Option<Vec<u8>> + Send,
+    {
+        match self {
+            Self::ZWave(handle) => handle.send_tracked(ttl, build).await,
+            Self::ZigBee(_) => Err(ServiceError::SendFailed),
         }
     }
 
@@ -323,13 +337,7 @@ impl ServiceRegistry {
     }
 
     pub fn status(&self, service: &ServiceRef) -> Result<ServiceStatus, ServiceError> {
-        let inner = self.inner.lock();
-        let key = inner.resolve(service)?;
-        inner
-            .services
-            .get(&key)
-            .map(|entry| entry.handle.status())
-            .ok_or(ServiceError::NotFound)
+        self.handle(service).map(|handle| handle.status())
     }
 
     pub async fn send(
@@ -338,17 +346,31 @@ impl ServiceRegistry {
         payload: Vec<u8>,
         ttl: Option<Duration>,
     ) -> Result<Message, ServiceError> {
-        let handle = {
-            let inner = self.inner.lock();
-            let key = inner.resolve(service)?;
-            inner
-                .services
-                .get(&key)
-                .ok_or(ServiceError::NotFound)?
-                .handle
-                .clone()
-        };
-        handle.send(payload, ttl).await
+        self.handle(service)?.send(payload, ttl).await
+    }
+
+    /// Enqueues a Z-Wave frame with a reserved callback ID and returns a waiter
+    /// for the matching Serial API callback. Manual sends are not tracked.
+    pub async fn send_tracked<F>(
+        &self,
+        service: &ServiceRef,
+        ttl: Option<Duration>,
+        build: F,
+    ) -> Result<TrackedSend, ServiceError>
+    where
+        F: FnOnce(u8) -> Option<Vec<u8>> + Send,
+    {
+        self.handle(service)?.send_tracked(ttl, build).await
+    }
+
+    fn handle(&self, service: &ServiceRef) -> Result<ProtocolHandle, ServiceError> {
+        let inner = self.inner.lock();
+        let key = inner.resolve(service)?;
+        inner
+            .services
+            .get(&key)
+            .map(|entry| entry.handle.clone())
+            .ok_or(ServiceError::NotFound)
     }
 
     pub fn list(&self) -> Vec<ServiceInfo> {

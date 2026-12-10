@@ -267,6 +267,15 @@ pub async fn run(
     };
     let automation = Arc::new(AutomationStore::new(automation_snapshot, paths));
     let config = Arc::new(config);
+    let max_backoff = config.state_engine.max_backoff.as_std();
+    let effective_max_backoff = config.state_engine.effective_max_backoff();
+    if max_backoff < effective_max_backoff {
+        warn!(
+            configured = ?max_backoff,
+            effective = ?effective_max_backoff,
+            "stateEngine.maxBackoff is below 2 × stateEngine.responseTimeout; using the minimum"
+        );
+    }
     let store = Arc::new(MessageStore::new(
         config.history.messages.memory_size.as_bytes(),
     ));

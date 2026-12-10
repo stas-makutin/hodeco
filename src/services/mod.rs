@@ -62,17 +62,15 @@ pub(crate) async fn send_outgoing(
         created: Instant::now(),
     }) {
         Ok(()) => Ok(message),
-        Err(mpsc::error::TrySendError::Full(_)) => {
+        Err(error) => {
+            let error = match error {
+                mpsc::error::TrySendError::Full(_) => ServiceError::SendFailed,
+                mpsc::error::TrySendError::Closed(_) => ServiceError::NotReady,
+            };
             recorder
                 .record_state(message.id, MessageState::OutgoingRejected)
                 .await;
-            Err(ServiceError::SendFailed)
-        }
-        Err(mpsc::error::TrySendError::Closed(_)) => {
-            recorder
-                .record_state(message.id, MessageState::OutgoingRejected)
-                .await;
-            Err(ServiceError::NotReady)
+            Err(error)
         }
     }
 }
@@ -121,6 +119,20 @@ pub(crate) async fn write_with_timeout(
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "serial write timed out"))?,
         None => write.await,
     }
+}
+
+/// Publishes one service status snapshot. Shared by both protocol loops.
+pub(crate) fn update_status(
+    status: &watch::Sender<ServiceStatus>,
+    state: ServiceState,
+    error: Option<String>,
+    detail: Option<String>,
+) {
+    let _ = status.send(ServiceStatus {
+        state,
+        error,
+        detail,
+    });
 }
 
 /// Forwards a service `watch` status stream onto the registry status broadcast,

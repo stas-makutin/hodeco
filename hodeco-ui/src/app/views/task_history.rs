@@ -101,6 +101,10 @@ impl TaskHistoryUi {
         }
     }
 
+    fn has_selection(&self) -> bool {
+        self.selected.is_some() || self.cursor_row.is_some() || self.detail.is_some()
+    }
+
     fn clear_selection(&mut self) {
         self.selected = None;
         self.cursor_row = None;
@@ -228,8 +232,15 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         && !ui.ctx().any_popup_open()
         && ui.input(|input| input.key_pressed(egui::Key::Escape))
     {
-        if history.selected.is_some() {
+        if history.has_selection() {
             history.clear_selection();
+            select = None;
+            ui.ctx().memory_mut(|memory| {
+                if let Some(focused) = memory.focused() {
+                    memory.surrender_focus(focused);
+                }
+                memory.stop_text_input();
+            });
         } else {
             back = true;
         }
@@ -784,6 +795,19 @@ mod tests {
         dialog.total = 5;
         assert_eq!(dialog.resolve_cursor(), None);
         assert_eq!(dialog.cursor_row, None, "stale targets are dropped");
+    }
+
+    #[test]
+    fn escape_clears_cursor_and_selected_run() {
+        let mut dialog = TaskHistoryUi::new("task".to_string(), "Task".to_string(), Vec::new());
+        assert!(!dialog.has_selection());
+        dialog.cursor_row = Some(7);
+        assert!(dialog.has_selection());
+        dialog.selected = Some(Uuid::from_u128(1));
+        dialog.clear_selection();
+        assert!(!dialog.has_selection());
+        assert_eq!(dialog.cursor_row, None);
+        assert_eq!(dialog.selected, None);
     }
 
     #[test]

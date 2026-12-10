@@ -39,7 +39,7 @@ A successful response looks like:
 {
   "id": "1",
   "result": {
-    "version": "0.6.1",
+    "version": "0.6.2",
     "protocolVersion": "1.0",
     "startedAt": "2026-01-01T12:00:00Z"
   }
@@ -94,6 +94,13 @@ UI and the documentation are organized.
 `system.restart` returns its response before restarting. The gateway then shuts
 down its runtime, reloads configuration and catalogs, and starts again inside the
 same process; the response does not wait for the new listener.
+
+`config.get` and `config.update` include `stateEngine.maxBackoff`. The field is
+additive and defaults to `5 min`; the effective value is at least
+`2 × stateEngine.responseTimeout`, and lower configured values are clamped with
+a warning. State polling status keeps the existing shapes, but `inFlight` means
+a report is still expected and `nextPoll` includes report windows, node/point
+backoff, and the service circuit cooldown. See [States](States).
 
 `discovery.*` is a serial-port scan, not device pairing: it probes the host's
 ports with the selected protocol and reports which entries respond, so you can
@@ -177,10 +184,10 @@ resolve a trimmed or evicted ID.
 The result contains `now` and a `points` array with one entry per runtime point,
 each with the latest raw `record` (or `null` before the first observation),
 `ageSeconds`, `intervalSeconds`, `nextPoll`, and `lastError`. `intervalSeconds`
-is the effective per-node polling interval
-(target interval × polling node count), and `nextPoll` is an estimate from the
-node's queue position. Listen-only points report `intervalSeconds: 0` and no
-`nextPoll`.
+is the effective per-node polling interval (target interval × polling node
+count), and `nextPoll` is the node's queue slot plus any open report window,
+node/point backoff, or service circuit cooldown. Listen-only points report
+`intervalSeconds: 0` and no `nextPoll`.
 `record.source` is `polled`, `unsolicited`, or `optimistic`. Applications parse
 `record.payload` locally. This is a memory read and is the intended path for
 short response deadlines.

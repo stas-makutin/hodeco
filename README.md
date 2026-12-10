@@ -365,7 +365,9 @@ states:
 The gateway polls one node at a time per service, using a per-target round-robin
 queue, stores raw records (polled responses and matched outgoing frames) in a
 per-state log, and exposes the newest value through `states.latest`. A target
-with N polling nodes refreshes each node about every N × its interval.
+with N polling nodes refreshes each node about every N × its interval. Each
+probe waits for the controller's SendData callback before the next frame, and
+failed nodes or probes use a capped backoff instead of blocking other nodes.
 Applications with a short response deadline read `states.latest` once and parse
 the raw payload locally. Successful outgoing commands matched by a probe's
 `updates` rules can also update the cache as `optimistic` values. In the UI, the

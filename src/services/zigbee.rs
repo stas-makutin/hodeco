@@ -15,7 +15,7 @@ use super::catalog::{
     ZIGBEE_PARAM_ASH_ACK_TIMEOUT, ZIGBEE_PARAM_ASH_MAX_RETRIES,
 };
 use super::serial::{Port, PortOpener, SerialSettings};
-use super::{Outgoing, ServiceError, StatusEvent, purge, write_with_timeout};
+use super::{Outgoing, ServiceError, StatusEvent, purge, update_status, write_with_timeout};
 use crate::logging::{debug, error, info, warn};
 use crate::messages::MessageStore;
 use hodeco_contract::domain::{
@@ -1002,19 +1002,6 @@ pub fn is_link_frame(payload: &[u8]) -> bool {
     }
     parse_ash_frame(payload)
         .is_some_and(|frame| frame.raw.len() == payload.len() && frame.frame.is_link())
-}
-
-fn update_status(
-    status: &watch::Sender<ServiceStatus>,
-    state: ServiceState,
-    error: Option<String>,
-    detail: Option<String>,
-) {
-    let _ = status.send(ServiceStatus {
-        state,
-        error,
-        detail,
-    });
 }
 
 // ---------------------------------------------------------------------------

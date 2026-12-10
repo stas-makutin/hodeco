@@ -5,6 +5,7 @@ use crate::utils::{FileMode, HumanDuration, Size};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
@@ -115,12 +116,22 @@ pub struct RunFeedConfig {
     pub max_size: Size,
 }
 
-/// Background state collector pacing and response timeout.
+/// Background state collector pacing, response timeout, and backoff cap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct StateEngineConfig {
     pub min_poll_interval: HumanDuration,
     pub response_timeout: HumanDuration,
+    pub max_backoff: HumanDuration,
+}
+
+impl StateEngineConfig {
+    /// Effective backoff cap, never below twice the response timeout.
+    pub fn effective_max_backoff(&self) -> Duration {
+        self.max_backoff
+            .as_std()
+            .max(self.response_timeout.as_std().saturating_mul(2))
+    }
 }
 
 /// Services file shape (`services.yaml`).
@@ -228,4 +239,26 @@ pub struct ServiceConfig {
     pub entry: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, serde_json::Value>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::utils::HumanDuration;
+
+    #[test]
+    fn effective_max_backoff_never_drops_below_twice_the_response_timeout() {
+        let clamped = StateEngineConfig {
+            response_timeout: HumanDuration::from_std(Duration::from_secs(5)),
+            max_backoff: HumanDuration::from_std(Duration::from_secs(1)),
+            ..StateEngineConfig::default()
+        };
+        assert_eq!(clamped.effective_max_backoff(), Duration::from_secs(10));
+
+        let configured = StateEngineConfig {
+            max_backoff: HumanDuration::from_std(Duration::from_secs(30)),
+            ..clamped
+        };
+        assert_eq!(configured.effective_max_backoff(), Duration::from_secs(30));
+    }
 }

@@ -644,6 +644,14 @@ async fn read_only_methods_return_expected_shapes() {
         assert_eq!(value.pointer(pointer.as_str().unwrap()).unwrap(), &expected);
     }
 
+    let (status, _headers, body) =
+        send(&state, rpc_request(r#"{"id":"13b","method":"config.get"}"#)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body_json(&body)["result"]["stateEngine"]["maxBackoff"].is_string(),
+        "config.get should include stateEngine.maxBackoff"
+    );
+
     let (status, _headers, body) = send(
         &state,
         rpc_request(r#"{"id":"14","method":"messages.list"}"#),
@@ -983,6 +991,7 @@ async fn updates_configuration_without_restarting_runtime_services() {
     let mut next = Config::default();
     next.log.file = "updated.log".to_string();
     next.http_server.port = 9999;
+    next.state_engine.max_backoff = HumanDuration::from_std(Duration::from_secs(120));
     let (status, _headers, body) = send(
         &state,
         rpc_request(
@@ -999,14 +1008,19 @@ async fn updates_configuration_without_restarting_runtime_services() {
     let body = body_json(&body);
     assert!(body["error"].is_null(), "{body}");
     assert_eq!(body["result"]["config"]["httpServer"]["port"], 9999);
+    assert_eq!(body["result"]["config"]["stateEngine"]["maxBackoff"], "2 m");
     assert_eq!(
         body["result"]["restartRequired"],
-        json!(["log", "httpServer"])
+        json!(["log", "httpServer", "stateEngine"])
     );
 
     let saved = hodeco::config::load(&path).unwrap();
     assert_eq!(saved.http_server.port, 9999);
     assert_eq!(saved.log.file, "updated.log");
+    assert_eq!(
+        saved.state_engine.max_backoff,
+        next.state_engine.max_backoff
+    );
 
     let (status, _headers, body) =
         send(&state, rpc_request(r#"{"id":"2","method":"config.get"}"#)).await;

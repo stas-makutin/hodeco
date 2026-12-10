@@ -112,13 +112,17 @@ impl StatesUi {
         self.latest_error = None;
     }
 
+    pub fn clear_log_selection(&mut self) {
+        self.log_selected = None;
+        self.context = None;
+    }
+
     pub fn clear_log(&mut self) {
         self.log.clear();
         self.log_total = 0;
         self.log_window_offset = 0;
         self.log_window_loading = false;
-        self.log_selected = None;
-        self.context = None;
+        self.clear_log_selection();
         self.log_loading = true;
         self.log_error = None;
     }
@@ -127,8 +131,7 @@ impl StatesUi {
         self.log_open = false;
         self.log_loading = false;
         self.log_window_loading = false;
-        self.log_selected = None;
-        self.context = None;
+        self.clear_log_selection();
     }
 }
 
@@ -3103,6 +3106,12 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
     };
     let theme = app.theme;
     let palette = app.palette();
+    if app.dialog.is_none()
+        && !ui.ctx().any_popup_open()
+        && ui.input(|input| input.key_pressed(egui::Key::Escape))
+    {
+        app.states.clear_log_selection();
+    }
     let total = usize::try_from(app.states.log_total).unwrap_or(usize::MAX);
     let mut back = false;
     ui.horizontal(|ui| {

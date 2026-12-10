@@ -138,7 +138,8 @@ taskEngine:
 
 stateEngine:
   minPollInterval: 3 s            # minimum node attempt spacing per service
-  responseTimeout: 5 s            # expected response wait
+  responseTimeout: 5 s            # poll attempt deadline and report window
+  maxBackoff: 5 min               # maximum retry delay for failed nodes/points
 ```
 
 ### Paths and `workingDir`
@@ -264,13 +265,15 @@ feed/history split.
 | Field | What it controls |
 | --- | --- |
 | `minPollInterval` | Minimum spacing between node poll attempts on one service, across all targets. |
-| `responseTimeout` | How long a node attempt waits for an expected response. |
+| `responseTimeout` | Deadline for all SendData callbacks in one node attempt, and the non-blocking report window after it. |
+| `maxBackoff` | Maximum retry delay for a failed node or probe. Default `5 min`. The effective value is `max(maxBackoff, 2 × responseTimeout)`; lower values are clamped with a startup warning. |
 
 State collectors poll one node per target interval, rotating the target's address
 queue after each attempt. A target with N polling nodes refreshes each node about
-every N × interval. See [States](States) for the queue and deprioritization
-behavior. Per-state history limits live in the state definition rather than in
-`config.yaml`.
+every N × interval, but a point is never polled again while its previous report
+window is still open. See [States](States) for the callback gate, report windows,
+backoff, and circuit breaker behavior. Per-state history limits live in the state
+definition rather than in `config.yaml`.
 
 ## Service catalog (`services.yaml`)
 

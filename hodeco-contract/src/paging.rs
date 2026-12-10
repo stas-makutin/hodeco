@@ -134,7 +134,7 @@ mod tests {
 
     fn run(time: i64) -> RunSummary {
         RunSummary {
-            id: Uuid::new_v4(),
+            id: Uuid::from_u128(time as u128),
             task_id: "task".to_string(),
             time: DateTime::from_timestamp(time, 0).unwrap(),
             started_at: DateTime::from_timestamp(time, 0).unwrap(),

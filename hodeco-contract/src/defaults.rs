@@ -117,6 +117,7 @@ impl Default for StateEngineConfig {
         Self {
             min_poll_interval: HumanDuration::from_std(Duration::from_secs(3)),
             response_timeout: HumanDuration::from_std(Duration::from_secs(5)),
+            max_backoff: HumanDuration::from_std(Duration::from_secs(5 * 60)),
         }
     }
 }
@@ -256,6 +257,14 @@ mod tests {
     fn default_paths_match_the_platform() {
         let config = Config::default();
         assert_eq!(config.log.archive, Archive::Zip);
+        assert_eq!(
+            config.state_engine.max_backoff.as_std(),
+            Duration::from_secs(5 * 60)
+        );
+        assert_eq!(
+            config.state_engine.effective_max_backoff(),
+            Duration::from_secs(5 * 60)
+        );
 
         #[cfg(all(feature = "server-defaults", windows))]
         {

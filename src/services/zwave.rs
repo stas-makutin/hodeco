@@ -7,11 +7,12 @@ use hodeco_contract::domain::{
     Message, MessageState, ParamValues, ServiceKey, ServiceState, ServiceStatus, param_duration,
 };
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -27,6 +28,8 @@ pub const FRAME_MIN_LENGTH: usize = 3;
 pub const FRAME_MAX_LENGTH: usize = 253;
 
 pub const ZW_VERSION: u8 = 0x15;
+pub const SERIAL_SEND_DATA: u8 = 0x13;
+pub const SERIAL_SEND_DATA_MULTI: u8 = 0x14;
 
 const REPLY_TIMEOUT: Duration = Duration::from_millis(1_500);
 const SEND_QUEUE_DEPTH: usize = 10;
@@ -162,11 +165,195 @@ impl ZWaveSettings {
     }
 }
 
+/// Result of one Serial API `SendData` transmission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TxOutcome {
+    /// Status `Complete OK`.
+    Complete,
+    /// Status `No route`.
+    NoRoute,
+    /// Status `Fail`.
+    Fail,
+    /// Status `Not idle`; the controller was still busy.
+    NotIdle,
+    /// A status this gateway does not know.
+    Unknown(u8),
+    /// The callback did not arrive within the supplied deadline.
+    Timeout,
+    /// The wait was cancelled because the service stopped or reopened.
+    Cancelled,
+}
+
+fn tx_outcome(status: u8) -> TxOutcome {
+    match status {
+        0 => TxOutcome::Complete,
+        1 => TxOutcome::NoRoute,
+        2 => TxOutcome::Fail,
+        3 => TxOutcome::NotIdle,
+        other => TxOutcome::Unknown(other),
+    }
+}
+
+fn validate_payload(payload: &[u8]) -> Result<(), ServiceError> {
+    if payload.is_empty() || payload.len() > 255 {
+        Err(ServiceError::InvalidPayload)
+    } else {
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default)]
+struct CallbackState {
+    next: u8,
+    pending: HashMap<u8, oneshot::Sender<TxOutcome>>,
+}
+
+struct CallbackTracker {
+    state: Mutex<CallbackState>,
+}
+
+impl CallbackTracker {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(CallbackState {
+                next: 1,
+                pending: HashMap::new(),
+            }),
+        }
+    }
+
+    fn reserve(self: &Arc<Self>) -> Option<CallbackReservation> {
+        let (sender, receiver) = oneshot::channel();
+        let mut state = self.state.lock();
+        for _ in 0..255 {
+            let id = state.next.max(1);
+            state.next = if id == 255 { 1 } else { id + 1 };
+            if let std::collections::hash_map::Entry::Vacant(entry) = state.pending.entry(id) {
+                entry.insert(sender);
+                return Some(CallbackReservation {
+                    tracker: self.clone(),
+                    id,
+                    receiver: Some(receiver),
+                });
+            }
+        }
+        None
+    }
+
+    fn complete(&self, id: u8, outcome: TxOutcome) {
+        let sender = self.state.lock().pending.remove(&id);
+        if let Some(sender) = sender {
+            let _ = sender.send(outcome);
+        }
+    }
+
+    fn cancel(&self, id: u8) {
+        self.complete(id, TxOutcome::Cancelled);
+    }
+
+    fn cancel_all(&self) {
+        let pending: Vec<_> = self
+            .state
+            .lock()
+            .pending
+            .drain()
+            .map(|(_, tx)| tx)
+            .collect();
+        for sender in pending {
+            let _ = sender.send(TxOutcome::Cancelled);
+        }
+    }
+}
+
+struct CallbackReservation {
+    tracker: Arc<CallbackTracker>,
+    id: u8,
+    receiver: Option<oneshot::Receiver<TxOutcome>>,
+}
+
+impl CallbackReservation {
+    fn id(&self) -> u8 {
+        self.id
+    }
+
+    fn into_wait(mut self) -> CallbackWait {
+        CallbackWait {
+            tracker: self.tracker.clone(),
+            id: self.id,
+            receiver: self.receiver.take(),
+        }
+    }
+}
+
+impl Drop for CallbackReservation {
+    fn drop(&mut self) {
+        if self.receiver.is_some() {
+            self.tracker.cancel(self.id);
+        }
+    }
+}
+
+struct CallbackWait {
+    tracker: Arc<CallbackTracker>,
+    id: u8,
+    receiver: Option<oneshot::Receiver<TxOutcome>>,
+}
+
+impl CallbackWait {
+    async fn wait(mut self, timeout: Duration) -> TxOutcome {
+        let Some(receiver) = self.receiver.take() else {
+            return TxOutcome::Cancelled;
+        };
+        match tokio::time::timeout(timeout, receiver).await {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(_)) => TxOutcome::Cancelled,
+            Err(_) => TxOutcome::Timeout,
+        }
+    }
+}
+
+impl Drop for CallbackWait {
+    fn drop(&mut self) {
+        self.tracker.cancel(self.id);
+    }
+}
+
+/// One tracked outgoing frame whose Serial API callback has not completed yet.
+pub struct TrackedSend {
+    wait: Option<CallbackWait>,
+}
+
+impl TrackedSend {
+    /// Waits for the matching SendData callback within `timeout`.
+    pub async fn wait(mut self, timeout: Duration) -> TxOutcome {
+        let Some(wait) = self.wait.take() else {
+            return TxOutcome::Cancelled;
+        };
+        wait.wait(timeout).await
+    }
+}
+
+/// Parses an incoming `SendData`/`SendDataMulti` callback frame.
+fn parse_send_data_callback(frame: &[u8]) -> Option<(u8, TxOutcome)> {
+    if frame.len() < 7
+        || frame[0] != FRAME_SOF
+        || frame[2] != FRAME_REQUEST
+        || (frame[3] != SERIAL_SEND_DATA && frame[3] != SERIAL_SEND_DATA_MULTI)
+    {
+        return None;
+    }
+    if frame[4] == 0 {
+        return None;
+    }
+    Some((frame[4], tx_outcome(frame[5])))
+}
+
 pub struct ZWaveHandle {
     key: ServiceKey,
     recorder: Arc<MessageStore>,
     sender: mpsc::Sender<Outgoing>,
     status: watch::Receiver<ServiceStatus>,
+    callbacks: Arc<CallbackTracker>,
     cancel: CancellationToken,
     join: Mutex<Option<JoinHandle<()>>>,
 }
@@ -189,6 +376,7 @@ impl ZWaveHandle {
             detail: None,
         });
         let cancel = parent_cancel.child_token();
+        let callbacks = Arc::new(CallbackTracker::new());
 
         let join = tokio::spawn(run(
             key.clone(),
@@ -199,6 +387,7 @@ impl ZWaveHandle {
             receiver,
             status_tx,
             cancel.clone(),
+            callbacks.clone(),
         ));
 
         if let Some(status_events) = status_events {
@@ -210,6 +399,7 @@ impl ZWaveHandle {
             recorder,
             sender,
             status,
+            callbacks,
             cancel,
             join: Mutex::new(Some(join)),
         })
@@ -224,9 +414,7 @@ impl ZWaveHandle {
         payload: Vec<u8>,
         ttl: Option<Duration>,
     ) -> Result<Message, ServiceError> {
-        if payload.is_empty() || payload.len() > 255 {
-            return Err(ServiceError::InvalidPayload);
-        }
+        validate_payload(&payload)?;
         super::send_outgoing(
             &self.recorder,
             &self.sender,
@@ -238,8 +426,38 @@ impl ZWaveHandle {
         .await
     }
 
+    /// Enqueues one frame whose callback ID is injected by `build`, and returns
+    /// a waiter for the matching Serial API callback.
+    pub async fn send_tracked<F>(
+        &self,
+        ttl: Option<Duration>,
+        build: F,
+    ) -> Result<TrackedSend, ServiceError>
+    where
+        F: FnOnce(u8) -> Option<Vec<u8>>,
+    {
+        let reservation = self.callbacks.reserve().ok_or(ServiceError::SendFailed)?;
+        let Some(payload) = build(reservation.id()) else {
+            return Err(ServiceError::InvalidPayload);
+        };
+        validate_payload(&payload)?;
+        let _ = super::send_outgoing(
+            &self.recorder,
+            &self.sender,
+            &self.status,
+            &self.key,
+            payload,
+            ttl,
+        )
+        .await?;
+        Ok(TrackedSend {
+            wait: Some(reservation.into_wait()),
+        })
+    }
+
     pub async fn stop(&self) {
         self.cancel.cancel();
+        self.callbacks.cancel_all();
         let join = self.join.lock().take();
         super::stop_task(join).await;
     }
@@ -247,6 +465,7 @@ impl ZWaveHandle {
 
 impl Drop for ZWaveHandle {
     fn drop(&mut self) {
+        self.callbacks.cancel_all();
         self.cancel.cancel();
     }
 }
@@ -261,6 +480,7 @@ async fn run(
     mut receiver: mpsc::Receiver<Outgoing>,
     status: watch::Sender<ServiceStatus>,
     cancel: CancellationToken,
+    callbacks: Arc<CallbackTracker>,
 ) {
     let mut buffer = Vec::new();
 
@@ -340,6 +560,7 @@ async fn run(
                             recorder.as_ref(),
                             &status,
                             &cancel,
+                            callbacks.as_ref(),
                         ).await {
                             ReadOutcome::Continue => expect_reply = false,
                             ReadOutcome::Reopen => {
@@ -422,6 +643,7 @@ async fn run(
                             recorder.as_ref(),
                             &status,
                             &cancel,
+                            callbacks.as_ref(),
                         ).await {
                             ReadOutcome::Continue => {}
                             ReadOutcome::Reopen => reopen = true,
@@ -432,6 +654,7 @@ async fn run(
             }
         }
 
+        callbacks.cancel_all();
         drop(reader);
         drop(writer);
         warn!(service = %key.entry, "reopening the serial port");
@@ -455,6 +678,7 @@ async fn read_result(
     recorder: &MessageStore,
     status: &watch::Sender<ServiceStatus>,
     cancel: &CancellationToken,
+    callbacks: &CallbackTracker,
 ) -> ReadOutcome {
     match result {
         Err(error) => {
@@ -495,7 +719,17 @@ async fn read_result(
                 return ReadOutcome::Continue;
             }
 
-            match process_incoming(buffer, writer, key, recorder, cancel, write_timeout).await {
+            match process_incoming(
+                buffer,
+                writer,
+                key,
+                recorder,
+                cancel,
+                write_timeout,
+                callbacks,
+            )
+            .await
+            {
                 Ok(()) => ReadOutcome::Continue,
                 Err(error) => {
                     if cancel.is_cancelled() {
@@ -525,6 +759,7 @@ async fn process_incoming(
     recorder: &MessageStore,
     cancel: &CancellationToken,
     write_timeout: Option<Duration>,
+    callbacks: &CallbackTracker,
 ) -> io::Result<()> {
     let mut index = 0;
 
@@ -539,6 +774,9 @@ async fn process_incoming(
             FRAME_SOF => match validate_data_frame(&buffer[index..]) {
                 (FrameValidation::Ok, consumed) => {
                     let frame = buffer[index..index + consumed].to_vec();
+                    if let Some((callback_id, outcome)) = parse_send_data_callback(&frame) {
+                        callbacks.complete(callback_id, outcome);
+                    }
                     recorder.record(key, &frame, MessageState::Incoming).await;
                     write_reply(writer, recorder, key, FRAME_ACK, cancel, write_timeout).await?;
                     index += consumed;
@@ -687,11 +925,7 @@ fn update_status(
     state: ServiceState,
     error: Option<String>,
 ) {
-    let _ = status.send(ServiceStatus {
-        state,
-        error,
-        detail: None,
-    });
+    super::update_status(status, state, error, None);
 }
 
 #[cfg(test)]
@@ -1030,6 +1264,172 @@ mod tests {
             .expect("store event was not emitted");
 
         handle.stop().await;
+        cancel.cancel();
+    }
+
+    #[test]
+    fn parses_send_data_callbacks() {
+        let frame = data_request(&[SERIAL_SEND_DATA, 7, 0]);
+        assert_eq!(
+            parse_send_data_callback(&frame),
+            Some((7, TxOutcome::Complete))
+        );
+        let frame = data_request(&[SERIAL_SEND_DATA_MULTI, 9, 3]);
+        assert_eq!(
+            parse_send_data_callback(&frame),
+            Some((9, TxOutcome::NotIdle))
+        );
+        assert_eq!(
+            parse_send_data_callback(&data_request(&[SERIAL_SEND_DATA, 0, 0])),
+            None
+        );
+        assert_eq!(
+            parse_send_data_callback(&data_response(&[SERIAL_SEND_DATA, 1])),
+            None
+        );
+    }
+
+    #[test]
+    fn rotates_callback_ids_and_skips_outstanding_ones() {
+        let tracker = Arc::new(CallbackTracker::new());
+        let first = tracker.reserve().unwrap();
+        assert_eq!(first.id(), 1);
+        let second = tracker.reserve().unwrap();
+        assert_eq!(second.id(), 2);
+        drop(first);
+        let third = tracker.reserve().unwrap();
+        assert_eq!(third.id(), 3);
+        drop(second);
+        tracker.state.lock().next = 2;
+        let reused = tracker.reserve().unwrap();
+        assert_eq!(reused.id(), 2);
+        drop(third);
+        drop(reused);
+        tracker.state.lock().next = 255;
+        let last = tracker.reserve().unwrap();
+        assert_eq!(last.id(), 255);
+        let wrapped = tracker.reserve().unwrap();
+        assert_eq!(wrapped.id(), 1);
+    }
+
+    #[tokio::test]
+    async fn tracked_send_completes_on_matching_callback() {
+        let (device, mut host) = tokio::io::duplex(1024);
+        let opener = MockPortOpener::new(vec![Ok(Box::new(device) as Port)]);
+        let store = Arc::new(MessageStore::new(1024 * 1024));
+        let cancel = CancellationToken::new();
+        let handle = start_handle(ParamValues::new(), store, opener, &cancel);
+        wait_running(&handle).await;
+
+        let mut callback_id = None;
+        let tracked = handle
+            .send_tracked(None, |id| {
+                callback_id = Some(id);
+                Some(data_request(&[
+                    SERIAL_SEND_DATA,
+                    5,
+                    2,
+                    0x25,
+                    0x02,
+                    0x05,
+                    id,
+                ]))
+            })
+            .await
+            .unwrap();
+        let id = callback_id.unwrap();
+        let mut frame = [0_u8; 32];
+        let count = tokio::time::timeout(Duration::from_secs(1), host.read(&mut frame))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(frame[count - 2], id);
+
+        host.write_all(&[FRAME_ACK]).await.unwrap();
+        host.write_all(&data_request(&[SERIAL_SEND_DATA, id, 0]))
+            .await
+            .unwrap();
+        let outcome = tracked.wait(Duration::from_secs(1)).await;
+        assert_eq!(outcome, TxOutcome::Complete);
+
+        handle.stop().await;
+        cancel.cancel();
+    }
+
+    #[tokio::test]
+    async fn tracked_send_returns_not_idle_status() {
+        let (device, mut host) = tokio::io::duplex(1024);
+        let opener = MockPortOpener::new(vec![Ok(Box::new(device) as Port)]);
+        let store = Arc::new(MessageStore::new(1024 * 1024));
+        let cancel = CancellationToken::new();
+        let handle = start_handle(ParamValues::new(), store, opener, &cancel);
+        wait_running(&handle).await;
+
+        let tracked = handle
+            .send_tracked(None, |id| {
+                Some(data_request(&[
+                    SERIAL_SEND_DATA,
+                    5,
+                    2,
+                    0x25,
+                    0x02,
+                    0x05,
+                    id,
+                ]))
+            })
+            .await
+            .unwrap();
+        let mut frame = [0_u8; 32];
+        let count = tokio::time::timeout(Duration::from_secs(1), host.read(&mut frame))
+            .await
+            .unwrap()
+            .unwrap();
+        let id = frame[count - 2];
+        host.write_all(&data_request(&[SERIAL_SEND_DATA, id, 3]))
+            .await
+            .unwrap();
+        assert_eq!(
+            tracked.wait(Duration::from_secs(1)).await,
+            TxOutcome::NotIdle
+        );
+
+        handle.stop().await;
+        cancel.cancel();
+    }
+
+    #[tokio::test]
+    async fn tracked_send_is_cancelled_when_service_stops() {
+        let (device, mut host) = tokio::io::duplex(1024);
+        let opener = MockPortOpener::new(vec![Ok(Box::new(device) as Port)]);
+        let store = Arc::new(MessageStore::new(1024 * 1024));
+        let cancel = CancellationToken::new();
+        let handle = start_handle(ParamValues::new(), store, opener, &cancel);
+        wait_running(&handle).await;
+
+        let tracked = handle
+            .send_tracked(None, |id| {
+                Some(data_request(&[
+                    SERIAL_SEND_DATA,
+                    5,
+                    2,
+                    0x25,
+                    0x02,
+                    0x05,
+                    id,
+                ]))
+            })
+            .await
+            .unwrap();
+        let mut frame = [0_u8; 32];
+        tokio::time::timeout(Duration::from_secs(1), host.read(&mut frame))
+            .await
+            .unwrap()
+            .unwrap();
+        handle.stop().await;
+        assert_eq!(
+            tracked.wait(Duration::from_secs(1)).await,
+            TxOutcome::Cancelled
+        );
         cancel.cancel();
     }
 }

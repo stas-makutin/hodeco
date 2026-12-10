@@ -1174,13 +1174,23 @@ fn decode_node_bitmask(
     offset: usize,
     parsed: &mut LayoutResult,
 ) {
+    let base = field.node_base.unwrap_or(1).saturating_add(
+        field
+            .node_base_from
+            .as_ref()
+            .and_then(|name| parsed.values.get(name))
+            .and_then(|value| value.number)
+            .unwrap_or(0)
+            .saturating_mul(field.node_base_multiplier.unwrap_or(1)),
+    );
     let nodes = bytes
         .iter()
         .enumerate()
         .flat_map(|(byte_index, byte)| {
             let byte = *byte;
             (0..8u32).filter_map(move |bit| {
-                (byte & (1u8 << bit) != 0).then_some(byte_index * 8 + bit as usize + 1)
+                (byte & (1u8 << bit) != 0)
+                    .then_some(base + (byte_index as u64) * 8 + u64::from(bit))
             })
         })
         .collect::<Vec<_>>();
@@ -1189,7 +1199,7 @@ fn decode_node_bitmask(
     } else {
         nodes
             .iter()
-            .map(usize::to_string)
+            .map(u64::to_string)
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -2285,6 +2295,89 @@ mod tests {
                 .iter()
                 .any(|field| field.label == "Node list" && field.value == "1, 2, 11")
         );
+    }
+
+    #[test]
+    fn decodes_neighbor_table_line_node_bitmask() {
+        let frame = response(&[0x80, 0x05, 0x00]);
+        let decoded = decode(&frame);
+        assert!(decoded.issues.is_empty());
+        assert!(
+            decoded.frames[0]
+                .fields
+                .iter()
+                .any(|field| field.label == "Neighbors" && field.value == "1, 3")
+        );
+    }
+
+    #[test]
+    fn decodes_bridge_multicast_node_bitmask() {
+        let frame = request(&[
+            0xa8, // APPLICATION_COMMAND_HANDLER_BRIDGE
+            0x04, // multicast RX status
+            0x00, // destination node
+            0x02, // source node
+            0x03, // command length
+            0x20, 0x01, 0xff, // BASIC Set
+            0x01, // multicast node mask length
+            0x05, // node mask
+        ]);
+        let decoded = decode(&frame);
+        assert!(decoded.issues.is_empty());
+        assert!(
+            decoded.frames[0]
+                .fields
+                .iter()
+                .any(|field| field.label == "Multicast nodes" && field.value == "1, 3")
+        );
+    }
+
+    #[test]
+    fn decodes_virtual_nodes_bitmask() {
+        let mut body = vec![0xa5];
+        let mut mask = [0u8; 29];
+        mask[0] = 0x06;
+        body.extend_from_slice(&mask);
+        let frame = response(&body);
+        let decoded = decode(&frame);
+        assert!(decoded.issues.is_empty(), "{:?}", decoded.issues);
+        assert!(
+            decoded.frames[0]
+                .fields
+                .iter()
+                .any(|field| field.label == "Virtual nodes" && field.value == "2, 3")
+        );
+    }
+
+    #[test]
+    fn decodes_long_range_node_bitmask_with_segment_base() {
+        let request_frame = request(&[0xda, 0x02]);
+        let decoded = decode(&request_frame);
+        assert!(decoded.issues.is_empty());
+        assert!(
+            decoded.frames[0]
+                .fields
+                .iter()
+                .any(|field| field.label == "Bitmask offset" && field.value == "2")
+        );
+
+        let frame = response(&[0xda, 0x00, 0x02, 0x02, 0x01, 0x02]);
+        let decoded = decode(&frame);
+        assert!(decoded.issues.is_empty(), "{:?}", decoded.issues);
+        let fields = &decoded.frames[0].fields;
+        for (label, value) in [
+            ("More nodes", "Off"),
+            ("Bitmask offset", "2"),
+            ("Bitmask length", "2"),
+            ("LR nodes", "2304, 2313"),
+        ] {
+            assert!(
+                fields
+                    .iter()
+                    .any(|field| field.label == label && field.value == value),
+                "missing {label}: {value}; fields={fields:?}"
+            );
+        }
     }
 
     #[test]

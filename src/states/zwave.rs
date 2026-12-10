@@ -5,11 +5,11 @@
 //! to build a Get and match a Report. Frame assembly and checksums come from
 //! [`crate::services::zwave`], the gateway's Z-Wave serial layer.
 
-use crate::services::zwave::{FRAME_REQUEST, FRAME_SOF, data_request};
+use crate::services::zwave::{
+    FRAME_REQUEST, FRAME_SOF, SERIAL_SEND_DATA, SERIAL_SEND_DATA_MULTI, data_request,
+};
 use hodeco_contract::domain::{StateRequest, StateResponse};
 
-pub const SERIAL_SEND_DATA: u8 = 0x13;
-pub const SERIAL_SEND_DATA_MULTI: u8 = 0x14;
 pub const SERIAL_APPLICATION_COMMAND_HANDLER: u8 = 0x04;
 pub const CC_MULTI_CHANNEL: u8 = 0x60;
 pub const MULTI_CHANNEL_ENCAPSULATION: u8 = 0x0D;
@@ -18,19 +18,18 @@ pub const TX_OPTION_AUTO_ROUTE: u8 = 0x04;
 /// ACK with automatic routing. Explorer fallback is deliberately omitted:
 /// explore frames are broadcast-like and can overload a busy controller.
 pub const TX_OPTIONS: u8 = TX_OPTION_ACK | TX_OPTION_AUTO_ROUTE;
-/// The collector never consumes `SendData` callbacks. Zero disables them.
-pub const CALLBACK_ID: u8 = 0;
 
 const MAX_DATA_LEN: usize = 255;
 
-/// Builds an unsecured `SendData` request with automatic routing and no
-/// callback. Invalid node IDs or oversized data return `None`.
+/// Builds an unsecured `SendData` request with automatic routing and the given
+/// callback ID. Invalid node IDs or oversized data return `None`.
 pub fn build_send_data(
     node: u8,
     command_class: u8,
     command: u8,
     params: &[u8],
     endpoint: Option<u8>,
+    callback_id: u8,
 ) -> Option<Vec<u8>> {
     if !(1..=232).contains(&node) {
         return None;
@@ -44,7 +43,7 @@ pub fn build_send_data(
     body.push(data.len() as u8);
     body.extend_from_slice(&data);
     body.push(TX_OPTIONS);
-    body.push(CALLBACK_ID);
+    body.push(callback_id);
     build_request(SERIAL_SEND_DATA, &body)
 }
 
@@ -285,7 +284,7 @@ mod tests {
 
     #[test]
     fn builds_direct_send_data() {
-        let frame = build_send_data(5, 0x25, 0x02, &[], None).unwrap();
+        let frame = build_send_data(5, 0x25, 0x02, &[], None, 1).unwrap();
         assert_eq!(frame[0], FRAME_SOF);
         assert_eq!(frame[2], FRAME_REQUEST);
         assert_eq!(frame[3], SERIAL_SEND_DATA);
@@ -294,13 +293,13 @@ mod tests {
         assert_eq!(&frame[6..8], &[0x25, 0x02]);
         assert_eq!(TX_OPTIONS, 0x05);
         assert_eq!(frame[frame.len() - 3], TX_OPTIONS);
-        assert_eq!(frame[frame.len() - 2], CALLBACK_ID);
+        assert_eq!(frame[frame.len() - 2], 1);
         assert_eq!(frame[frame.len() - 1], checksum(&frame[1..frame.len() - 1]));
     }
 
     #[test]
     fn builds_multi_channel_request() {
-        let frame = build_send_data(9, 0x25, 0x02, &[], Some(2)).unwrap();
+        let frame = build_send_data(9, 0x25, 0x02, &[], Some(2), 1).unwrap();
         assert_eq!(&frame[6..10], &[0x60, 0x0D, 0x00, 0x02]);
         assert_eq!(&frame[10..12], &[0x25, 0x02]);
     }
@@ -317,7 +316,7 @@ mod tests {
         assert_eq!(incoming_node(&direct), Some(5));
         assert_eq!(incoming_node(&[FRAME_SOF, 0x03, FRAME_REQUEST, 0]), None);
 
-        let set = build_send_data(7, 0x25, 0x01, &[0xff], None).unwrap();
+        let set = build_send_data(7, 0x25, 0x01, &[0xff], None, 1).unwrap();
         assert_eq!(send_data_node(&set), Some(7));
         assert_eq!(send_data_node(&direct), None);
     }
@@ -356,7 +355,7 @@ mod tests {
 
     #[test]
     fn matches_outgoing_updates_and_multi() {
-        let direct = build_send_data(5, 0x20, 0x01, &[0xff], None).unwrap();
+        let direct = build_send_data(5, 0x20, 0x01, &[0xff], None, 1).unwrap();
         assert!(matches_outgoing(
             &direct,
             5,
@@ -430,7 +429,7 @@ mod tests {
         body.push(data.len() as u8);
         body.extend_from_slice(data);
         body.push(TX_OPTIONS);
-        body.push(CALLBACK_ID);
+        body.push(1);
         build_request(SERIAL_SEND_DATA_MULTI, &body).unwrap()
     }
 }

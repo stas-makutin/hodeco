@@ -318,8 +318,12 @@ payloads (for example Smart Start frames) stay as raw hex.
 
 `"role": "commandClassList"` decodes a repeated list of command class IDs and
 splits supported and controlled classes at `0xEF` when the marker is present.
-`"role": "nodeBitmask"` expands a node bitmask into node IDs. `"role":
-"functionBitmask"` expands a Serial API function-ID bitmask into function names.
+`"role": "nodeBitmask"` expands a node bitmask into node IDs. Bit 0 of byte 0 is
+node 1 by default; `nodeBase` changes the first node ID. For segmented ID spaces
+such as Z-Wave Long Range, `nodeBaseFrom` names an earlier numeric field and
+`nodeBaseMultiplier` scales it, so a mask can start at
+`nodeBase + field × nodeBaseMultiplier`. `"role": "functionBitmask"` expands a
+Serial API function-ID bitmask into function names.
 
 ### Operation picker
 

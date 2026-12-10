@@ -220,6 +220,17 @@ pub struct FieldDef {
     /// capabilities.
     #[serde(default)]
     pub role: FieldRole,
+    /// First node ID represented by bit 0 of a `nodeBitmask` field. Defaults
+    /// to 1.
+    #[serde(default)]
+    pub node_base: Option<u64>,
+    /// Earlier numeric field that offsets `nodeBase`. Used by segmented node
+    /// ID spaces such as Z-Wave Long Range.
+    #[serde(default)]
+    pub node_base_from: Option<String>,
+    /// Multiplier applied to `nodeBaseFrom`. Defaults to 1.
+    #[serde(default)]
+    pub node_base_multiplier: Option<u64>,
     /// Optional payload-filter slot. The ZigBee filter uses this instead of
     /// deriving categories from field names.
     #[serde(default)]
@@ -373,7 +384,8 @@ pub enum FieldRole {
     /// A repeated list of command class IDs, optionally split by the 0xEF
     /// support/control marker.
     CommandClassList,
-    /// A node-ID bitmask; bit 0 of byte 0 is node 1.
+    /// A node-ID bitmask; bit 0 of byte 0 is node 1 unless `nodeBase` says
+    /// otherwise.
     NodeBitmask,
     /// A Serial API function-ID bitmask; bit 0 of byte 0 is function 1.
     FunctionBitmask,
@@ -1297,6 +1309,28 @@ mod tests {
                 assert!(
                     matches!(field.kind, FieldType::Int | FieldType::Uint),
                     "{context}: precisionFrom is only valid for int/uint fields"
+                );
+            }
+            if field.role != FieldRole::NodeBitmask {
+                assert!(
+                    field.node_base.is_none()
+                        && field.node_base_from.is_none()
+                        && field.node_base_multiplier.is_none(),
+                    "{context}: nodeBase settings are only valid for nodeBitmask fields"
+                );
+            }
+            if let Some(source) = &field.node_base_from {
+                assert!(
+                    numeric.contains(source.as_str()),
+                    "{context}: {} references unknown or later node base field {source}",
+                    field.name
+                );
+            }
+            if let Some(multiplier) = field.node_base_multiplier {
+                assert!(
+                    multiplier > 0,
+                    "{context}: {} has a zero node base multiplier",
+                    field.name
                 );
             }
             if !field.combine.is_empty() {

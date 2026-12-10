@@ -734,7 +734,20 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                         note_row(
                             ui,
                             theme,
-                            "How long a node poll waits for an expected response.",
+                            "Deadline for one node poll's SendData callbacks and the report window after it.",
+                        );
+                        duration_row(
+                            ui,
+                            theme,
+                            "Max backoff",
+                            &mut draft.state_engine.max_backoff,
+                            config.state_engine.max_backoff,
+                            &mut changed,
+                        );
+                        note_row(
+                            ui,
+                            theme,
+                            "Maximum retry delay for a failed node or probe. Default 5 min; effective minimum 2 × response timeout.",
                         );
                     });
                 });

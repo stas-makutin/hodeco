@@ -58,9 +58,9 @@ Fields:
 - `targets[].interval`: minimum spacing between node poll attempts in this
   target. A target with N polling nodes refreshes each node about every
   N × interval. Required when a probe has a request.
-- `targets[].deprioritizeOnUpdate`: when true, a matching optimistic update is
-  treated like an expected response: it moves the node to the end of the
-  target's poll queue and finishes its active poll. Default false.
+- `targets[].deprioritizeOnUpdate`: when true, a matching optimistic update
+  moves the node to the end of the target's poll queue. The update does not
+  finish an active poll or count as a device report. Default false.
 - `probes[].request`: optional Get. Omit it for a listen-only probe. A target
   with no request probes is never polled.
 - `probes[].responses`: expected reports. Any matching entry can answer a poll,
@@ -98,34 +98,58 @@ outgoing message payload.
 The scheduler polls one node attempt per service at a time. Each target keeps an
 ordered queue of its polling nodes, initially in `addresses` order. One node is
 polled per target interval. When a node's turn starts it moves to the end of the
-queue, regardless of response, timeout, or send failure. An expected report
-moves its node to the end early. An optimistic update does the same when
-`deprioritizeOnUpdate` is enabled, because it is treated as an expected
-response. If an attempt runs longer than the interval, the next node runs late;
-requests never overlap or get skipped.
+queue, regardless of response, timeout, or send failure. If an attempt runs
+longer than the interval, the next node runs late; requests never overlap or get
+skipped.
 
-Multiple request probes on one node are sent in sequence with a short internal
-gap. The gap is not configurable. The collector then waits for any expected
-response up to `responseTimeout`. A target with N polling nodes refreshes each
-node roughly every N × interval.
+Z-Wave polls use `ACK | AUTO_ROUTE` (`0x05`) transmit options. Explorer fallback
+is intentionally not used because explore frames are broadcast-like and can
+overload a busy controller. Every request gets a rotating callback ID from
+`1..255`; the allocator is shared by all collectors using the same controller.
+Manual `services.send` frames are not tracked or validated; build them with
+callback ID `0` in normal use.
 
-Z-Wave polls use `ACK | AUTO_ROUTE` (`0x05`) transmit options and callback ID
-`0`. Explorer fallback is intentionally not used because explore frames are
-broadcast-like and can overload a busy controller. The collector matches
-incoming `ApplicationCommandHandler` reports and does not consume `SendData`
-callbacks.
+Each probe frame waits for its matching `ZW_SEND_DATA` callback before the next
+probe is sent. The callback is the controller's transmit-complete signal, not a
+device state report. The whole attempt shares one `responseTimeout` deadline.
+When the last callback arrives, the attempt ends immediately and the service is
+released for the next node.
 
-`stateEngine` in `config.yaml` controls the service floor and response wait:
+Reports are asynchronous after that. A sent point remains in flight until its
+report arrives or the non-blocking report window (`responseTimeout` from the
+attempt end) expires. A point is never polled again while its previous report
+window is open; other points and nodes can continue. A report inside the window
+is `polled`; a late report is `unsolicited`. A manual poll waits for the open
+window too, but it bypasses node/point backoff.
+
+A slow-but-successful attempt adds a capped delay to its target:
+
+```text
+penalty = min(attempt_duration, target.interval)
+next slot = max(attempt_start + interval, attempt_end + penalty)
+```
+
+Controller-level failures (`Not idle`, callback timeout) open a per-service
+circuit for `2 × responseTimeout`. Three consecutive transmit failures also
+open it. After the cooldown, one canary attempt is allowed. Node-specific
+failures (`No route`, `Fail`, total report silence) back off that node; a single
+silent probe backs off only that point. Backoff is capped by `maxBackoff`.
+
+`stateEngine` in `config.yaml` controls the service floor, response wait, and
+backoff cap:
 
 ```yaml
 stateEngine:
   minPollInterval: 3 s
   responseTimeout: 5 s
+  maxBackoff: 5 min
 ```
 
 `minPollInterval` is the minimum spacing between node poll attempts on one
-service, across all targets. `responseTimeout` is how long a node attempt waits
-for an expected response.
+service, across all targets. `responseTimeout` is the whole-attempt SendData
+callback deadline and the following non-blocking report window. `maxBackoff`
+defaults to 5 minutes; its effective minimum is `2 × responseTimeout`, and lower
+configured values are clamped with a warning.
 
 ## UI
 
@@ -185,15 +209,20 @@ one entry per runtime point, and never reads the log files. It accepts the same
 `stateIds`, `targetIds`, `probeIds`, `devices`, and `sources` filters. Each entry
 has the latest raw `record` (`null` before the first observation),
 `ageSeconds`, `intervalSeconds`, `nextPoll`, and `lastError`; the record carries
-its own `source`. `intervalSeconds` is the
-effective per-node interval for polling points (target interval × polling node
-count), and `nextPoll` is an estimate from the node's queue position.
+its own `source`. `intervalSeconds` is the normal per-node target-cycle estimate
+(target interval × polling node count). `nextPoll` includes the point's open
+report window, node/point backoff, and the service circuit cooldown.
+
+`states.get` and `states.latest` keep their existing shapes. `inFlight` means the
+point still has an outstanding report window, not that a SendData is currently
+on the wire. Send-side failures appear as free-form `lastError` strings.
 
 `source` is one of:
 
-- `polled` — a response to a request probe sent in the current node attempt;
-- `unsolicited` — a listen-only report, or a report received outside the active
-  node attempt;
+- `polled` — a response received while the point had an outstanding report
+  window;
+- `unsolicited` — a listen-only report, or a report received after that window
+  expired;
 - `optimistic` — a successful outgoing command matched by `probes[].updates`.
 
 Optimistic values are assumptions. A later report replaces them.
@@ -218,7 +247,7 @@ Topic: `states`.
 - Z-Wave only for now. ZigBee state targets are rejected.
 - No Z-Wave S0/S2 security, secure inclusion, or decryption.
 - No CRC16 or Security/S2 encapsulation matching.
-- No Z-Wave Long Range.
+- No Z-Wave Long Range polling (node IDs above 232).
 - No broadcast optimistic updates.
 - Multiple collectors may poll the same node; requests are not deduplicated yet.
 - State values remain raw bytes; parsing is a client concern.
