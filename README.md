@@ -199,7 +199,8 @@ services:
 
 The baud rates above are common defaults, not universal. Check the controller's
 manual. `alias` is the short name used by the UI and by task references, so keep
-it stable.
+it stable. Tasks and states may also reference a service by its composite
+`{ protocol, transport, entry }` key; the UI shows the alias when one exists.
 
 You can also add the service in the UI. Changes made through the API/UI apply
 immediately. If you edit `services.yaml` yourself, restart hodeco; there is no
@@ -265,7 +266,7 @@ curl -s http://127.0.0.1:8180/api/rpc \
   -d '{"i":"1","q":"server.info"}'
 ```
 
-The v0.7 envelope is compact: `i` is the request ID string, `q` is the method
+The 0.7.1 envelope is compact: `i` is the request ID string, `q` is the method
 name, and `p` is an optional params object. Success responses echo `i` and `q`
 and add `p`; errors use `{"i","q","e":{"c","m","p"}}` with numeric error codes.
 `p` is omitted when empty. Unknown envelope fields are rejected with HTTP 400

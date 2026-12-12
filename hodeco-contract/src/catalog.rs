@@ -60,6 +60,33 @@ pub fn transport_id(name: &str) -> Option<TransportId> {
     }
 }
 
+/// Serializes a component ID as its stable name for human-readable YAML.
+/// Unknown IDs fall back to their numeric value so a definition can still be
+/// written and rejected later by validation.
+pub(crate) struct ComponentName(pub(crate) u16, pub(crate) ComponentKind);
+
+#[derive(Clone, Copy)]
+pub(crate) enum ComponentKind {
+    Protocol,
+    Transport,
+}
+
+impl serde::Serialize for ComponentName {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let name = match self.1 {
+            ComponentKind::Protocol => protocol_name(self.0),
+            ComponentKind::Transport => transport_name(self.0),
+        };
+        match name {
+            Some(name) => serializer.serialize_str(name),
+            None => serializer.serialize_u16(self.0),
+        }
+    }
+}
+
 pub fn deserialize_protocol<'de, D>(deserializer: D) -> Result<ProtocolId, D::Error>
 where
     D: serde::Deserializer<'de>,

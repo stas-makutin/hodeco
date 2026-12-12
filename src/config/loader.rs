@@ -313,11 +313,7 @@ fn apply_config_permissions(_temporary: &Path, _target: &Path) -> Result<(), std
 /// Returns the directory containing the current executable. Windows defaults
 /// are anchored here instead of the process working directory.
 pub fn executable_directory() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|path| path.parent().map(Path::to_path_buf))
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_else(|| PathBuf::from("."))
+    hodeco_contract::defaults::executable_directory()
 }
 
 pub fn default_path() -> PathBuf {
@@ -556,6 +552,98 @@ history:
         assert_eq!(
             bundle.tasks.tasks[0].labels,
             vec!["automated".to_string(), "lighting".to_string()]
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn loads_legacy_catalog_service_references() {
+        let dir =
+            std::env::temp_dir().join(format!("hodeco-legacy-catalogs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.yaml");
+        std::fs::write(&config_path, "{}").unwrap();
+        std::fs::write(
+            dir.join("services.yaml"),
+            "services:\n  - alias: ZW\n    protocol: zwave\n    transport: serial\n    entry: COM4\n  - protocol: zigbee\n    transport: serial\n    entry: COM98\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("tasks.yaml"),
+            r#"tasks:
+  - id: legacy
+    name: Legacy
+    triggers:
+      - id: alias
+        type: message
+        services:
+          - alias: ZW
+      - id: key
+        type: message
+        services:
+          - protocol: zigbee
+            transport: serial
+            entry: COM98
+    actions:
+      - id: notify
+        message:
+          service: { alias: ZW }
+          payload: AQID
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("states.yaml"),
+            r#"states:
+  - id: legacy
+    name: Legacy
+    targets:
+      - id: switches
+        name: Switches
+        service:
+          protocol: zwave
+          transport: serial
+          entry: COM4
+        addresses: ["5"]
+        interval: 30 s
+        probes:
+          - id: switch
+            name: Switch
+            request:
+              type: zwave
+              commandClass: 37
+              command: 2
+            responses:
+              - type: zwave
+                commandClass: 37
+                command: 3
+"#,
+        )
+        .unwrap();
+
+        let bundle = load_bundle(&config_path).unwrap();
+        assert_eq!(bundle.services.services.len(), 2);
+        assert_eq!(bundle.tasks.tasks.len(), 1);
+        assert_eq!(bundle.states.states.len(), 1);
+        let hodeco_contract::domain::TaskTrigger::Message(trigger) =
+            &bundle.tasks.tasks[0].triggers[0]
+        else {
+            panic!("first trigger must be a message trigger");
+        };
+        assert_eq!(
+            trigger.services,
+            vec![hodeco_contract::domain::ServiceRef::Alias {
+                alias: "ZW".to_string()
+            }]
+        );
+        assert_eq!(
+            bundle.states.states[0].targets[0].service,
+            hodeco_contract::domain::ServiceRef::Key {
+                protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+                transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
+                entry: "COM4".to_string()
+            }
         );
 
         std::fs::remove_dir_all(&dir).unwrap();

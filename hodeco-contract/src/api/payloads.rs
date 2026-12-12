@@ -1,7 +1,4 @@
-use crate::api::models::{
-    CommandDefinition, ServiceDefinition, StateDefinition, StateListRow, TaskDefinition,
-    TaskListRow, TaskRun,
-};
+use crate::api::models::{CommandDefinition, ServiceDefinition, StateListRow, TaskListRow};
 use crate::api::rows::{
     CommandStatusRow, InvalidFilters, MessageFilters, MessageRow, ProbeRow, RunRow,
     ScheduleDefaults, ScheduleStatusRow, StateLatestPointRow, StateLogRow, StateRow,
@@ -283,15 +280,6 @@ pub struct StatesGetParams {
     pub id: String,
 }
 
-pub type StatesAddParams = StateDefinition;
-pub type StatesUpdateParams = StateDefinition;
-pub type TasksAddParams = TaskDefinition;
-pub type TasksUpdateParams = TaskDefinition;
-pub type CommandsAddParams = CommandDefinition;
-pub type CommandsUpdateParams = CommandDefinition;
-pub type SchedulesAddParams = ScheduleDefinition;
-pub type SchedulesUpdateParams = ScheduleDefinition;
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct StatesRemoveParams {
@@ -448,8 +436,6 @@ pub struct TasksGetRunParams {
     pub task_id: String,
     pub run_id: Uuid,
 }
-
-pub type TasksGetRunResult = TaskRun;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]

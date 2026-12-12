@@ -1,5 +1,6 @@
 use crate::catalog::{ProtocolId, TransportId};
 use serde::de::{self, Deserializer, Visitor};
+use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -147,6 +148,65 @@ impl From<&ServiceKey> for ServiceRef {
             transport: key.transport,
             entry: key.entry.clone(),
         }
+    }
+}
+
+/// Serializes one service reference with protocol and transport names.
+///
+/// Catalog YAML keeps the 0.6.x readable form even though the API and history
+/// use numeric keys. Unknown IDs fall back to their numeric value.
+pub fn serialize_service_ref<S>(reference: &ServiceRef, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    match reference {
+        ServiceRef::Alias { alias } => {
+            let mut map = serializer.serialize_map(Some(1))?;
+            map.serialize_entry("alias", alias)?;
+            map.end()
+        }
+        ServiceRef::Key {
+            protocol,
+            transport,
+            entry,
+        } => {
+            let mut map = serializer.serialize_map(Some(3))?;
+            map.serialize_entry(
+                "protocol",
+                &crate::catalog::ComponentName(*protocol, crate::catalog::ComponentKind::Protocol),
+            )?;
+            map.serialize_entry(
+                "transport",
+                &crate::catalog::ComponentName(
+                    *transport,
+                    crate::catalog::ComponentKind::Transport,
+                ),
+            )?;
+            map.serialize_entry("entry", entry)?;
+            map.end()
+        }
+    }
+}
+
+/// Serializes a list of service references with protocol and transport names.
+pub fn serialize_service_refs<S>(
+    references: &[ServiceRef],
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    serializer.collect_seq(references.iter().map(ConfigServiceRef))
+}
+
+struct ConfigServiceRef<'a>(&'a ServiceRef);
+
+impl Serialize for ConfigServiceRef<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serialize_service_ref(self.0, serializer)
     }
 }
 

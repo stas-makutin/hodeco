@@ -218,6 +218,39 @@ struct DiscoveryRecord {
     join: Option<JoinHandle<()>>,
 }
 
+/// Releases a discovery slot if its task panics or is aborted before recording
+/// a result. Without this, one panic could leave the record `Running` and keep
+/// the active count elevated until restart.
+struct DiscoveryGuard {
+    inner: Arc<Mutex<DiscoveryInner>>,
+    events: broadcast::Sender<DiscoveryEvent>,
+    id: Uuid,
+    finished: bool,
+}
+
+impl Drop for DiscoveryGuard {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        let info = {
+            let mut inner = self.inner.lock();
+            let info = {
+                let Some(record) = inner.entries.get_mut(&self.id) else {
+                    return;
+                };
+                record.info.state = DiscoveryState::Failed;
+                record.info.error = Some("discovery task stopped unexpectedly".to_string());
+                record.info.clone()
+            };
+            inner.active = inner.active.saturating_sub(1);
+            inner.completed.push_back(self.id);
+            info
+        };
+        let _ = self.events.send(DiscoveryEvent::Finished(info));
+    }
+}
+
 #[derive(Default)]
 struct DiscoveryInner {
     entries: HashMap<Uuid, DiscoveryRecord>,
@@ -303,6 +336,12 @@ impl DiscoveryRegistry {
         let task_cancel = cancel.clone();
 
         let join = tokio::spawn(async move {
+            let mut guard = DiscoveryGuard {
+                inner: inner.clone(),
+                events: events.clone(),
+                id,
+                finished: false,
+            };
             let result = tokio::select! {
                 _ = task_cancel.cancelled() => None,
                 result = backend.discover(protocol, transport, parsed, task_cancel.clone()) => {
@@ -321,19 +360,22 @@ impl DiscoveryRegistry {
                 Some(_) => (DiscoveryState::Cancelled, Vec::new(), None),
             };
 
-            let mut inner = inner.lock();
             let info = {
-                let Some(record) = inner.entries.get_mut(&id) else {
-                    return;
+                let mut inner = inner.lock();
+                let info = {
+                    let Some(record) = inner.entries.get_mut(&id) else {
+                        return;
+                    };
+                    record.info.state = state;
+                    record.info.entries = entries;
+                    record.info.error = error;
+                    record.info.clone()
                 };
-                record.info.state = state;
-                record.info.entries = entries;
-                record.info.error = error;
-                record.info.clone()
+                inner.active = inner.active.saturating_sub(1);
+                inner.completed.push_back(id);
+                info
             };
-            inner.active = inner.active.saturating_sub(1);
-            inner.completed.push_back(id);
-            drop(inner);
+            guard.finished = true;
 
             let _ = events.send(DiscoveryEvent::Finished(info));
         });
@@ -453,6 +495,21 @@ mod tests {
         }
     }
 
+    struct PanicBackend;
+
+    impl DiscoveryBackend for PanicBackend {
+        fn discover(
+            &self,
+            _protocol: hodeco_contract::catalog::ProtocolId,
+            _transport: hodeco_contract::catalog::TransportId,
+            _params: ParamValues,
+            _cancel: CancellationToken,
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<DiscoveryEntry>, ServiceError>> + Send>>
+        {
+            Box::pin(async { panic!("discovery backend panic") })
+        }
+    }
+
     fn entry(name: &str, available: bool) -> DiscoveryEntry {
         DiscoveryEntry {
             entry: name.to_string(),
@@ -552,6 +609,35 @@ mod tests {
         for id in ids {
             registry.cancel(id).unwrap();
             wait_state(&registry, id, DiscoveryState::Cancelled).await;
+        }
+
+        registry.shutdown().await;
+        cancel.cancel();
+    }
+
+    #[tokio::test]
+    async fn releases_a_slot_after_a_backend_panic() {
+        let (registry, cancel) = registry(Arc::new(PanicBackend));
+        let info = registry
+            .start(
+                catalog::PROTOCOL_ZWAVE,
+                catalog::TRANSPORT_SERIAL,
+                &ParamValues::new(),
+            )
+            .unwrap();
+
+        let done = wait_state(&registry, info.id, DiscoveryState::Failed).await;
+        assert!(done.error.is_some());
+
+        // The failed task must not keep the active count elevated.
+        for _ in 0..DISCOVERY_MAX_ACTIVE {
+            registry
+                .start(
+                    catalog::PROTOCOL_ZWAVE,
+                    catalog::TRANSPORT_SERIAL,
+                    &ParamValues::new(),
+                )
+                .expect("a failed discovery must release its slot");
         }
 
         registry.shutdown().await;

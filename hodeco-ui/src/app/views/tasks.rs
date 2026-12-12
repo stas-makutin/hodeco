@@ -13,8 +13,8 @@ use hodeco_contract::domain::{
     ActionKind, CommandAction, DelayAction, HttpMethod, HttpTrigger, MAX_ACTION_DELAY,
     MAX_TASK_LABEL_LEN, MAX_TASK_LABELS, MessageAction, MessageActionPayload, MessageDirection,
     MessageState, MessageTrigger, MessageTriggerWhen, NextCondition, NextRule, OneOrMany,
-    OutputMode, PayloadExpr, PayloadLeaf, PayloadOffset, PayloadOp, ScheduleTrigger, ServiceRef,
-    TaskAction, TaskDefinition, TaskEnabledAction, TaskInfo, TaskTrigger, TriggerType,
+    OutputMode, PayloadExpr, PayloadLeaf, PayloadOffset, PayloadOp, ScheduleTrigger, ServiceInfo,
+    ServiceRef, TaskAction, TaskDefinition, TaskEnabledAction, TaskInfo, TaskTrigger, TriggerType,
     validate_task_labels,
 };
 use hodeco_contract::utils::{Base64Bytes, HumanDuration, Size, id_from_name};
@@ -22,7 +22,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
-const DEFAULT_HISTORY_ROWS: u32 = 200;
+const EDITOR_HISTORY_ROWS: u32 = 200;
 const LABEL_PICKER_HEIGHT: f32 = 360.0;
 const NAV_WIDTH: f32 = 240.0;
 
@@ -336,7 +336,7 @@ impl TaskEditor {
         let history_enabled = task.history.max_rows > 0;
         let mut draft = task.clone();
         if !history_enabled && draft.history.max_rows == 0 {
-            draft.history.max_rows = DEFAULT_HISTORY_ROWS;
+            draft.history.max_rows = EDITOR_HISTORY_ROWS;
         }
         let mut initial = task.clone();
         let mut original = (!is_new).then_some(task.clone());
@@ -377,6 +377,15 @@ impl TaskEditor {
             editor.original = Some(task);
         }
         editor
+    }
+
+    /// Refreshes service labels after the service list is loaded or changed.
+    pub(crate) fn normalize_services(&mut self, services: &[ServiceInfo]) {
+        model::normalize_task_services(services, &mut self.draft);
+        if let Some(original) = &mut self.original {
+            model::normalize_task_services(services, original);
+        }
+        model::normalize_task_services(services, &mut self.initial);
     }
 
     pub(crate) fn select_trigger(&mut self, index: usize) {
@@ -712,7 +721,7 @@ impl TaskEditor {
         }
         if self.history_enabled {
             if task.history.max_rows == 0 {
-                task.history.max_rows = DEFAULT_HISTORY_ROWS;
+                task.history.max_rows = EDITOR_HISTORY_ROWS;
             }
             task.history.max_size =
                 Size::from_str(self.history_size.trim()).map_err(|error| error.to_string())?;
@@ -2237,10 +2246,10 @@ fn action_detail(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor, selected_i
                     let service_label = services
                         .iter()
                         .find(|(reference, _)| {
-                            model::refs_match(reference, &message.message.service)
+                            model::refs_match(&app.services, reference, &message.message.service)
                         })
                         .map(|(_, label)| label.clone())
-                        .unwrap_or_default();
+                        .unwrap_or_else(|| model::service_ref_label(&message.message.service));
                     let ttl_label = message
                         .message
                         .ttl
@@ -3092,6 +3101,7 @@ fn trigger_detail(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor, selected_
                         ui,
                         &mut message.services,
                         &services,
+                        &app.services,
                         &format!("trigger-services-{index}"),
                     );
                     ui.horizontal(|ui| {
@@ -3442,6 +3452,7 @@ fn service_refs_editor(
     ui: &mut Ui,
     selected: &mut Vec<ServiceRef>,
     services: &[(ServiceRef, String)],
+    registry: &[ServiceInfo],
     id_salt: &str,
 ) {
     let label = if selected.is_empty() {
@@ -3452,7 +3463,7 @@ fn service_refs_editor(
             .map(|reference| {
                 services
                     .iter()
-                    .find(|(candidate, _)| model::refs_match(candidate, reference))
+                    .find(|(candidate, _)| model::refs_match(registry, candidate, reference))
                     .map(|(_, label)| label.clone())
                     .unwrap_or_else(|| model::service_ref_label(reference))
             })
@@ -3466,7 +3477,7 @@ fn service_refs_editor(
                 .map(|reference| {
                     services
                         .iter()
-                        .find(|(candidate, _)| model::refs_match(candidate, reference))
+                        .find(|(candidate, _)| model::refs_match(registry, candidate, reference))
                         .map(|(_, label)| label.clone())
                         .unwrap_or_else(|| model::service_ref_label(reference))
                 })
@@ -3485,12 +3496,18 @@ fn service_refs_editor(
             for (reference, label) in services {
                 let mut checked = selected
                     .iter()
-                    .any(|candidate| model::refs_match(candidate, reference));
+                    .any(|candidate| model::refs_match(registry, candidate, reference));
                 if ui.checkbox(&mut checked, label).changed() {
                     if checked {
-                        selected.push(reference.clone());
+                        if !selected
+                            .iter()
+                            .any(|candidate| model::refs_match(registry, candidate, reference))
+                        {
+                            selected.push(reference.clone());
+                        }
                     } else {
-                        selected.retain(|candidate| !model::refs_match(candidate, reference));
+                        selected
+                            .retain(|candidate| !model::refs_match(registry, candidate, reference));
                     }
                 }
             }
@@ -3659,7 +3676,7 @@ fn limits_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
         .unwrap_or_else(|| editor.initial.clone());
     let previous_history_enabled = previous.history.max_rows > 0;
     if !editor.history_enabled && editor.draft.history.max_rows == 0 {
-        editor.draft.history.max_rows = DEFAULT_HISTORY_ROWS;
+        editor.draft.history.max_rows = EDITOR_HISTORY_ROWS;
     }
     let mut keep_history = editor.history_enabled;
     widgets::control_group_fill(ui, "Execution", |ui| {
@@ -3755,7 +3772,7 @@ fn limits_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
                 editor.history_enabled = keep_history;
                 if keep_history {
                     if editor.draft.history.max_rows == 0 {
-                        editor.draft.history.max_rows = DEFAULT_HISTORY_ROWS;
+                        editor.draft.history.max_rows = EDITOR_HISTORY_ROWS;
                     }
                     if editor
                         .history_size
@@ -3766,7 +3783,7 @@ fn limits_section(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
                         editor.history_size = "100 KiB".to_string();
                     }
                 } else {
-                    editor.draft.history.max_rows = DEFAULT_HISTORY_ROWS;
+                    editor.draft.history.max_rows = EDITOR_HISTORY_ROWS;
                 }
             }
             if configuration::previous_hint(
@@ -4247,6 +4264,61 @@ mod tests {
     }
 
     #[test]
+    fn editor_normalizes_saved_services_to_aliases() {
+        let key = ServiceRef::Key {
+            protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+            transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
+            entry: "COM4".to_string(),
+        };
+        let alias = ServiceRef::Alias {
+            alias: "ZW".to_string(),
+        };
+        let services = vec![ServiceInfo {
+            alias: Some("ZW".to_string()),
+            protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+            transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
+            entry: "COM4".to_string(),
+            status: hodeco_contract::domain::ServiceStatus {
+                state: hodeco_contract::domain::ServiceState::Stopped,
+                error: None,
+                detail: None,
+            },
+            params: Default::default(),
+        }];
+        let task = TaskDefinition {
+            id: "legacy".to_string(),
+            name: "Legacy".to_string(),
+            triggers: vec![TaskTrigger::Message(MessageTrigger {
+                id: "motion".to_string(),
+                services: vec![key.clone(), alias.clone(), key.clone()],
+                ..MessageTrigger::default()
+            })],
+            actions: vec![TaskAction {
+                id: "notify".to_string(),
+                kind: ActionKind::Message(MessageAction {
+                    message: MessageActionPayload {
+                        service: key,
+                        payload: Base64Bytes::default(),
+                        ttl: None,
+                    },
+                }),
+            }],
+            ..TaskDefinition::default()
+        };
+        let mut editor = TaskEditor::new(task, false);
+        editor.normalize_services(&services);
+        let TaskTrigger::Message(trigger) = &editor.draft.triggers[0] else {
+            panic!("expected a message trigger");
+        };
+        assert_eq!(trigger.services, vec![alias.clone()]);
+        let ActionKind::Message(action) = &editor.draft.actions[0].kind else {
+            panic!("expected a message action");
+        };
+        assert_eq!(action.message.service, alias);
+        assert!(!editor.is_dirty());
+    }
+
+    #[test]
     fn empty_command_arguments_are_dropped_when_built() {
         let mut editor = TaskEditor::new(
             TaskDefinition {
@@ -4710,13 +4782,13 @@ mod limit_tests {
         assert!(!editor.history_enabled);
         assert!(!editor.is_dirty());
         editor.history_enabled = true;
-        editor.draft.history.max_rows = DEFAULT_HISTORY_ROWS;
+        editor.draft.history.max_rows = EDITOR_HISTORY_ROWS;
         editor.history_size = "100 KiB".to_string();
         let enabled = editor.build().unwrap();
-        assert_eq!(enabled.history.max_rows, DEFAULT_HISTORY_ROWS);
+        assert_eq!(enabled.history.max_rows, EDITOR_HISTORY_ROWS);
 
         editor.history_enabled = false;
-        editor.draft.history.max_rows = DEFAULT_HISTORY_ROWS;
+        editor.draft.history.max_rows = EDITOR_HISTORY_ROWS;
         editor.history_size = "not a size".to_string();
         let disabled = editor.build().unwrap();
         assert_eq!(disabled.history.max_rows, 0);

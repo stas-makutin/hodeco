@@ -1,6 +1,8 @@
-use super::catalog::{SERVICE_PARAM_OPEN_ATTEMPTS_INTERVAL, SERVICE_PARAM_OUTGOING_MAX_TTL};
-use super::serial::{Port, PortOpener, SerialSettings};
-use super::{Outgoing, ServiceError, StatusEvent, purge, write_with_timeout};
+use super::serial::{PortOpener, SerialSettings};
+use super::{
+    Outgoing, READ_CHUNK, ReadStep, ServiceCore, ServiceError, ServiceTransportSettings,
+    StatusEvent, open_serial_port, purge, read_step, write_with_timeout,
+};
 use crate::logging::{debug, info, warn};
 use crate::messages::MessageStore;
 use hodeco_contract::domain::{
@@ -13,9 +15,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+// The backend keeps these small framing helpers local. `hodeco-codec` has an
+// equivalent wire layer for the UI, but linking it here would also embed the
+// large decoding catalogs in the gateway binary.
 pub const FRAME_SOF: u8 = 0x01;
 pub const FRAME_ACK: u8 = 0x06;
 pub const FRAME_NAK: u8 = 0x15;
@@ -32,8 +36,6 @@ pub const SERIAL_SEND_DATA: u8 = 0x13;
 pub const SERIAL_SEND_DATA_MULTI: u8 = 0x14;
 
 const REPLY_TIMEOUT: Duration = Duration::from_millis(1_500);
-const SEND_QUEUE_DEPTH: usize = 10;
-const READ_CHUNK: usize = 4096;
 const MAX_PENDING_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,16 +132,9 @@ pub struct ZWaveSettings {
 
 impl ZWaveSettings {
     pub fn from_params(params: &ParamValues) -> Self {
-        let open_attempts_interval = param_duration(params, SERVICE_PARAM_OPEN_ATTEMPTS_INTERVAL)
-            .unwrap_or(Duration::from_secs(3));
-        let open_attempts_interval = if open_attempts_interval.is_zero() {
-            Duration::from_millis(100)
-        } else {
-            open_attempts_interval
-        };
-
-        let outgoing_max_ttl = param_duration(params, SERVICE_PARAM_OUTGOING_MAX_TTL)
-            .unwrap_or(Duration::from_secs(10));
+        let service = ServiceTransportSettings::from_params(params);
+        let open_attempts_interval = service.open_attempts_interval;
+        let outgoing_max_ttl = service.outgoing_max_ttl;
         let outgoing_max_ttl = if outgoing_max_ttl.is_zero() {
             Duration::ZERO
         } else if outgoing_max_ttl < Duration::from_secs(1) {
@@ -152,9 +147,7 @@ impl ZWaveSettings {
             param_duration(params, crate::services::catalog::SERIAL_PARAM_READ_TIMEOUT)
                 .filter(|timeout| !timeout.is_zero())
                 .unwrap_or(REPLY_TIMEOUT);
-        let write_timeout =
-            param_duration(params, crate::services::catalog::SERIAL_PARAM_WRITE_TIMEOUT)
-                .filter(|timeout| !timeout.is_zero());
+        let write_timeout = super::write_timeout(params);
 
         Self {
             open_attempts_interval,
@@ -400,13 +393,8 @@ fn parse_send_data_callback(frame: &[u8]) -> Option<(u8, TxOutcome)> {
 }
 
 pub struct ZWaveHandle {
-    key: ServiceKey,
-    recorder: Arc<MessageStore>,
-    sender: mpsc::Sender<Outgoing>,
-    status: watch::Receiver<ServiceStatus>,
+    core: ServiceCore,
     callbacks: Arc<CallbackTracker>,
-    cancel: CancellationToken,
-    join: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl ZWaveHandle {
@@ -420,44 +408,34 @@ impl ZWaveHandle {
     ) -> Result<Self, ServiceError> {
         let settings = ZWaveSettings::from_params(&params);
         let serial_settings = SerialSettings::from_params(&params)?;
-        let (sender, receiver) = mpsc::channel(SEND_QUEUE_DEPTH);
-        let (status_tx, status) = watch::channel(ServiceStatus {
-            state: ServiceState::Starting,
-            error: None,
-            detail: None,
-        });
-        let cancel = parent_cancel.child_token();
         let callbacks = Arc::new(CallbackTracker::new());
+        let run_callbacks = callbacks.clone();
 
-        let join = tokio::spawn(run(
+        let core = ServiceCore::start(
             key.clone(),
-            settings,
-            serial_settings,
             recorder.clone(),
-            opener,
-            receiver,
-            status_tx,
-            cancel.clone(),
-            callbacks.clone(),
-        ));
+            parent_cancel,
+            status_events,
+            move |receiver, status, cancel| {
+                run(
+                    key,
+                    settings,
+                    serial_settings,
+                    recorder,
+                    opener,
+                    receiver,
+                    status,
+                    cancel,
+                    run_callbacks,
+                )
+            },
+        );
 
-        if let Some(status_events) = status_events {
-            super::forward_status(key.clone(), status.clone(), status_events);
-        }
-
-        Ok(Self {
-            key,
-            recorder,
-            sender,
-            status,
-            callbacks,
-            cancel,
-            join: Mutex::new(Some(join)),
-        })
+        Ok(Self { core, callbacks })
     }
 
     pub fn status(&self) -> ServiceStatus {
-        self.status.borrow().clone()
+        self.core.status()
     }
 
     pub async fn send(
@@ -466,15 +444,7 @@ impl ZWaveHandle {
         ttl: Option<Duration>,
     ) -> Result<Message, ServiceError> {
         validate_payload(&payload)?;
-        super::send_outgoing(
-            &self.recorder,
-            &self.sender,
-            &self.status,
-            &self.key,
-            payload,
-            ttl,
-        )
-        .await
+        self.core.send(payload, ttl).await
     }
 
     /// Enqueues one frame whose callback ID is injected by `build`, and returns
@@ -520,32 +490,22 @@ impl ZWaveHandle {
             return Err(ServiceError::InvalidPayload);
         };
         validate_payload(&payload)?;
-        let _ = super::send_outgoing(
-            &self.recorder,
-            &self.sender,
-            &self.status,
-            &self.key,
-            payload,
-            ttl,
-        )
-        .await?;
+        let _ = self.core.send(payload, ttl).await?;
         Ok(TrackedSend {
             wait: Some(reservation.into_wait()),
         })
     }
 
     pub async fn stop(&self) {
-        self.cancel.cancel();
         self.callbacks.cancel_all();
-        let join = self.join.lock().take();
-        super::stop_task(join).await;
+        self.core.stop().await;
     }
 }
 
 impl Drop for ZWaveHandle {
     fn drop(&mut self) {
         self.callbacks.cancel_all();
-        self.cancel.cancel();
+        self.core.cancel();
     }
 }
 
@@ -566,47 +526,21 @@ async fn run(
     loop {
         update_status(&status, ServiceState::Starting, None);
 
-        let mut port: Option<Port> = None;
-        while port.is_none() {
-            if cancel.is_cancelled() {
-                purge(&mut receiver, recorder.as_ref()).await;
-                update_status(&status, ServiceState::Stopped, None);
-                return;
-            }
-            let opened = tokio::select! {
-                _ = cancel.cancelled() => {
-                    purge(&mut receiver, recorder.as_ref()).await;
-                    update_status(&status, ServiceState::Stopped, None);
-                    return;
-                }
-                result = opener.open(key.entry.clone(), serial_settings.clone()) => result,
-            };
-            match opened {
-                Ok(opened) => port = Some(opened),
-                Err(error) => {
-                    warn!(
-                        service = %key.entry,
-                        error = %error,
-                        "unable to open the serial port"
-                    );
-                    update_status(
-                        &status,
-                        ServiceState::Error,
-                        Some(format!("unable to open transport: {error}")),
-                    );
-                    tokio::select! {
-                        _ = cancel.cancelled() => {
-                            purge(&mut receiver, recorder.as_ref()).await;
-                            update_status(&status, ServiceState::Stopped, None);
-                            return;
-                        }
-                        _ = tokio::time::sleep(settings.open_attempts_interval) => {}
-                    }
-                }
-            }
-        }
+        let Some(port) = open_serial_port(
+            &key,
+            &serial_settings,
+            settings.open_attempts_interval,
+            opener.as_ref(),
+            &cancel,
+            &status,
+        )
+        .await
+        else {
+            purge(&mut receiver, recorder.as_ref()).await;
+            update_status(&status, ServiceState::Stopped, None);
+            return;
+        };
 
-        let port = port.expect("port must be opened");
         buffer.clear();
         update_status(&status, ServiceState::Running, None);
         info!(service = %key.entry, "serial port opened");
@@ -759,7 +693,33 @@ async fn read_result(
     cancel: &CancellationToken,
     callbacks: &CallbackTracker,
 ) -> ReadOutcome {
-    match result {
+    let count = match read_step(result, key, status, cancel) {
+        ReadStep::Bytes(count) => count,
+        ReadStep::Reopen => return ReadOutcome::Reopen,
+        ReadStep::Stopped => return ReadOutcome::Stopped,
+    };
+    buffer.extend_from_slice(&chunk[..count]);
+    if buffer.len() > MAX_PENDING_BYTES {
+        warn!(
+            service = %key.entry,
+            "discarding an oversized z-wave receive buffer"
+        );
+        buffer.clear();
+        return ReadOutcome::Continue;
+    }
+
+    match process_incoming(
+        buffer,
+        writer,
+        key,
+        recorder,
+        cancel,
+        write_timeout,
+        callbacks,
+    )
+    .await
+    {
+        Ok(()) => ReadOutcome::Continue,
         Err(error) => {
             if cancel.is_cancelled() {
                 return ReadOutcome::Stopped;
@@ -767,66 +727,14 @@ async fn read_result(
             warn!(
                 service = %key.entry,
                 error = %error,
-                "unable to read from the serial port"
+                "unable to write a z-wave reply"
             );
             update_status(
                 status,
                 ServiceState::Error,
-                Some(format!("unable to read using transport: {error}")),
+                Some(format!("unable to write using transport: {error}")),
             );
             ReadOutcome::Reopen
-        }
-        Ok(0) => {
-            if cancel.is_cancelled() {
-                ReadOutcome::Stopped
-            } else {
-                warn!(
-                    service = %key.entry,
-                    "serial port reached EOF; reopening"
-                );
-                ReadOutcome::Reopen
-            }
-        }
-        Ok(count) => {
-            buffer.extend_from_slice(&chunk[..count]);
-            if buffer.len() > MAX_PENDING_BYTES {
-                warn!(
-                    service = %key.entry,
-                    "discarding an oversized z-wave receive buffer"
-                );
-                buffer.clear();
-                return ReadOutcome::Continue;
-            }
-
-            match process_incoming(
-                buffer,
-                writer,
-                key,
-                recorder,
-                cancel,
-                write_timeout,
-                callbacks,
-            )
-            .await
-            {
-                Ok(()) => ReadOutcome::Continue,
-                Err(error) => {
-                    if cancel.is_cancelled() {
-                        return ReadOutcome::Stopped;
-                    }
-                    warn!(
-                        service = %key.entry,
-                        error = %error,
-                        "unable to write a z-wave reply"
-                    );
-                    update_status(
-                        status,
-                        ServiceState::Error,
-                        Some(format!("unable to write using transport: {error}")),
-                    );
-                    ReadOutcome::Reopen
-                }
-            }
         }
     }
 }

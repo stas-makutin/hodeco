@@ -7,8 +7,9 @@ use crate::utils::{FileMode, HumanDuration, Size};
 use std::path::PathBuf;
 use std::time::Duration;
 
-#[cfg(all(feature = "server-defaults", windows))]
-fn executable_directory() -> PathBuf {
+/// Returns the directory containing the current executable, falling back to
+/// the process directory. Platform defaults are anchored here.
+pub fn executable_directory() -> PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|path| path.parent().map(std::path::Path::to_path_buf))

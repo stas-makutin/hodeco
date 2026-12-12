@@ -45,14 +45,17 @@ macro_rules! debug {
 #[macro_export]
 macro_rules! __hodeco_log {
     // Message only, with optional format arguments.
-    ($level:expr, $msg:literal $(, $arg:expr)* $(,)?) => {
-        $crate::logging::emit(
-            $level,
-            module_path!(),
-            ::std::format_args!($msg $(, $arg)*),
-            &[],
-        )
-    };
+    ($level:expr, $msg:literal $(, $arg:expr)* $(,)?) => {{
+        let level = $level;
+        if $crate::logging::enabled(level, module_path!()) {
+            $crate::logging::emit(
+                level,
+                module_path!(),
+                ::std::format_args!($msg $(, $arg)*),
+                &[],
+            );
+        }
+    }};
 
     // First field forms.
     ($level:expr, $name:ident = %$value:expr, $($rest:tt)*) => {
@@ -162,12 +165,15 @@ macro_rules! __hodeco_log {
     };
 
     // Terminal: message after the accumulated fields.
-    ($level:expr, fields: [$($fields:expr),*], $msg:literal $(, $arg:expr)* $(,)?) => {
-        $crate::logging::emit(
-            $level,
-            module_path!(),
-            ::std::format_args!($msg $(, $arg)*),
-            &[$($fields),*],
-        )
-    };
+    ($level:expr, fields: [$($fields:expr),*], $msg:literal $(, $arg:expr)* $(,)?) => {{
+        let level = $level;
+        if $crate::logging::enabled(level, module_path!()) {
+            $crate::logging::emit(
+                level,
+                module_path!(),
+                ::std::format_args!($msg $(, $arg)*),
+                &[$($fields),*],
+            );
+        }
+    }};
 }

@@ -4,6 +4,41 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The API version is listed separately
 because it can stay compatible across releases.
 
+## 0.7.1 - 2026-12-12
+
+This patch keeps the 0.7 API stable and focuses on catalog readability,
+service-lifecycle robustness, and documentation accuracy.
+
+### Changed
+
+- **Bounded log shutdown and cheaper filtered logging.** Starting, restarting,
+  or stopping the service no longer waits indefinitely for a stuck log writer;
+  the writer is detached after five seconds. Disabled log levels are filtered
+  before fields and messages are formatted.
+- **Discovery recovers from a failed task.** A discovery task that panics or is
+  aborted releases its active slot and reports a failed discovery instead of
+  leaving discovery busy until restart.
+- **Shared serial service lifecycle.** Z-Wave and ZigBee now use one port-open,
+  read-error, status, send-queue, and shutdown implementation. Behavior is
+  unchanged, but the two protocol loops can no longer drift apart.
+
+### Fixed
+
+- **Readable service references in task and state catalogs.** Service keys in
+  `tasks.yaml` and `states.yaml` are written back with protocol and transport
+  names, matching `services.yaml` and the 0.6.x form. Both the alias form and the
+  composite `{ protocol, transport, entry }` form are accepted, so catalogs
+  written by either the UI or the API keep working.
+- **Alias normalization in the UI.** Loading a task or state definition replaces
+  a saved composite key with the service's current alias when one exists. The
+  task and state editors therefore show readable service names, and re-saving a
+  definition does not rewrite it with a different form.
+
+### API
+
+- API version stays `1.0`. There are no request or response shape changes; the
+  fixes are compatible with 0.7.0 clients.
+
 ## 0.7.0 - 2026-12-11
 
 This release reshapes the JSON/WebSocket API into a compact Go-style envelope
@@ -243,9 +278,9 @@ version 3 with no migration; see the note below.
   deadline, so a peer that stops reading is disconnected instead of leaving its
   writer task and connection permit blocked indefinitely.
 
-### Protocol
+### API
 
-- Protocol version is `1.0`. There are no external clients yet, so the
+- API version is `1.0`. There are no external clients yet, so the
   response-shape change does not require a version bump.
 
 > The history format change has no migration. Old `.hseg` files are skipped by

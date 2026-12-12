@@ -335,6 +335,17 @@ Service aliases and keys must be unique. You can manage services from the
 **Services** view or the `services.*` methods; edits to the file itself require a
 restart.
 
+Task and state catalogs accept either form of service reference:
+
+```yaml
+service: { alias: ZW }
+service: { protocol: zwave, transport: serial, entry: /dev/ttyUSB0 }
+```
+
+Aliases are shorter and survive port changes. Composite keys survive alias
+renames and match the numeric keys returned by the API. The UI shows the alias
+when one exists and writes catalogs in that readable form.
+
 ## Command catalog (`commands.yaml`)
 
 Commands are external executables that tasks can run.

@@ -327,8 +327,8 @@ rules reject direct self-targets.
 - `tasks.cancelRun` stops an active run by task and run ID. Cancellation kills a
   running command process, interrupts a delay, skips the remaining actions, and
   prevents its next rules from starting new tasks. Already-started child runs are
-  not cancelled. The run is recorded as `cancelled` with a "cancelled by user"
-  error, which distinguishes it from a `runTimeout` cancellation.
+  not cancelled. The run is recorded as `cancelled` with a "run cancelled by
+  user" error, which distinguishes it from a `runTimeout` cancellation.
 - Delay actions do not affect `allSucceeded`, `anyFailed`, or `allFailed`; the
   other action kinds do.
 
@@ -439,9 +439,9 @@ feed are merged in and deduplicated by run ID before paging. The full-page
 history view sets this flag and exposes trigger type, outcome, and period filters
 through these request fields rather than filtering a local copy of the file.
 
-`tasks.get` returns one task and its runtime status, including `runningRunId`
-while a run is active. `tasks.getRun` checks the feed first, then the task's
-history partition.
+`tasks.get` returns one task definition. `tasks.status` reports runtime status,
+including `runningRunId` while a run is active. `tasks.getRun` checks the feed
+first, then the task's history partition.
 
 Message-trigger detail records the message `state`; direction is derived from
 that state and is not duplicated in run results or history partitions.

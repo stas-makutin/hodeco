@@ -255,7 +255,8 @@ Get-FileHash .\hodeco-<version>-windows-x86_64.zip -Algorithm SHA256
   `gh release upload <tag> <files> --clobber`.
 - **Cross-build failures:** check the matrix entry in
   `.github/workflows/release.yml`. GNU ARM targets use the apt cross linkers;
-  musl targets use Zig through `cargo-zigbuild`.
+  the x86_64 and aarch64 musl targets use Zig through `cargo-zigbuild`; the
+  ARMv6 musl target uses `rust-lld`.
 - **Windows ARM64 build fails with error 216** ("This version of %1 is not
   compatible with the version of Windows you're running"): the MSVC environment
   is using ARM64-hosted tools on the x64 runner. Configure it with

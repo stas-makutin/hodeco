@@ -59,6 +59,7 @@ impl Default for StateDefinition {
 pub struct StateTarget {
     pub id: String,
     pub name: String,
+    #[serde(serialize_with = "crate::domain::service::serialize_service_ref")]
     pub service: ServiceRef,
     /// Protocol-native addresses. Z-Wave uses decimal node IDs.
     pub addresses: Vec<String>,
@@ -330,6 +331,22 @@ mod tests {
         assert!(yaml.contains("interval: 15s") || yaml.contains("interval: 15 s"));
         let parsed: StateDefinition = serde_yaml_ng::from_str(&yaml).unwrap();
         assert_eq!(parsed, state());
+    }
+
+    #[test]
+    fn serializes_catalog_service_keys_with_names() {
+        let mut state = state();
+        state.targets[0].service = ServiceRef::Key {
+            protocol: crate::catalog::PROTOCOL_ZWAVE,
+            transport: crate::catalog::TRANSPORT_SERIAL,
+            entry: "COM4".to_string(),
+        };
+        let yaml = serde_yaml_ng::to_string(&state).unwrap();
+        assert!(yaml.contains("protocol: zwave"), "{yaml}");
+        assert!(yaml.contains("transport: serial"), "{yaml}");
+        assert!(!yaml.contains("protocol: 1"), "{yaml}");
+        let parsed: StateDefinition = serde_yaml_ng::from_str(&yaml).unwrap();
+        assert_eq!(parsed, state);
     }
 
     #[test]

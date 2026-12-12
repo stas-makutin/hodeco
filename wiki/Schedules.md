@@ -237,12 +237,10 @@ default and at most 100; `limit` is clamped to that range. The result includes
 skipped allow/deny candidates and their reasons, and repeat occurrences include
 a one-based `repeatIndex`.
 
-The schedule list also includes:
-
-- `usedBy` task IDs;
-- the next occurrence;
-- the resolved host `systemTimezone` used when no schedule/default timezone is
-  set.
+`schedules.list` returns the shared `defaults` (including the resolved host
+`systemTimezone` used when no schedule or default timezone is set) and the
+schedule definitions. `schedules.status` adds each schedule's next occurrence
+and `usedBy` task IDs.
 
 ## Runtime behavior
 

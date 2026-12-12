@@ -246,6 +246,24 @@ async fn writer_loop(
                     break;
                 }
             }
+            _ = ping.tick() => {
+                let idle = now_millis().saturating_sub(last_pong.load(Ordering::Relaxed))
+                    >= IDLE_TIMEOUT.as_millis() as u64;
+                if idle {
+                    let _ = send_frame(
+                        &mut sink,
+                        Message::Close(Some(CloseFrame {
+                            code: 1001,
+                            reason: "idle timeout".into(),
+                        })),
+                    )
+                    .await;
+                    break;
+                }
+                if !send_frame(&mut sink, Message::Ping(Bytes::new())).await {
+                    break;
+                }
+            }
             message = outgoing.recv() => {
                 match message {
                     Some(text) => {
@@ -264,24 +282,6 @@ async fn writer_loop(
                         .await;
                         break;
                     }
-                }
-            }
-            _ = ping.tick() => {
-                let idle = now_millis().saturating_sub(last_pong.load(Ordering::Relaxed))
-                    >= IDLE_TIMEOUT.as_millis() as u64;
-                if idle {
-                    let _ = send_frame(
-                        &mut sink,
-                        Message::Close(Some(CloseFrame {
-                            code: 1001,
-                            reason: "idle timeout".into(),
-                        })),
-                    )
-                    .await;
-                    break;
-                }
-                if !send_frame(&mut sink, Message::Ping(Bytes::new())).await {
-                    break;
                 }
             }
         }

@@ -17,11 +17,6 @@ use crate::utils::{Base64Bytes, HumanDuration, Size, is_false};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::Duration;
-
-fn duration(value: u64) -> HumanDuration {
-    HumanDuration::from_std(Duration::from_millis(value))
-}
 
 // ---------------------------------------------------------------------------
 // Services
@@ -173,7 +168,7 @@ impl From<StateDefinition> for crate::domain::StateDefinition {
                     name: target.name,
                     service: target.service,
                     addresses: target.addresses,
-                    interval: target.interval.map(duration),
+                    interval: target.interval.map(HumanDuration::from_millis),
                     deprioritize_on_update: target.deprioritize_on_update,
                     probes: target.probes,
                 })
@@ -258,14 +253,6 @@ pub struct MessageActionDefinition {
     pub payload: Base64Bytes,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl: Option<u64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct DelayActionDefinition {
-    pub delay: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub jitter: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -413,7 +400,7 @@ impl From<TaskDefinition> for crate::domain::TaskDefinition {
             labels: definition.labels,
             enabled: definition.enabled,
             fail_fast: definition.fail_fast,
-            run_timeout: duration(definition.run_timeout),
+            run_timeout: HumanDuration::from_millis(definition.run_timeout),
             max_runs_per_minute: definition.max_runs_per_minute,
             history: TaskHistoryConfig {
                 max_size: Size::from_bytes(definition.history.max_bytes),
@@ -472,13 +459,13 @@ impl From<TaskActionDefinition> for TaskAction {
                 message: MessageActionPayload {
                     service: message.service,
                     payload: message.payload,
-                    ttl: message.ttl.map(duration),
+                    ttl: message.ttl.map(HumanDuration::from_millis),
                 },
             })
         } else if let Some(delay) = definition.delay {
             ActionKind::Delay(DelayAction {
-                delay: duration(delay),
-                jitter: definition.jitter.map(duration),
+                delay: HumanDuration::from_millis(delay),
+                jitter: definition.jitter.map(HumanDuration::from_millis),
             })
         } else {
             ActionKind::TaskEnabled(definition.task_enabled.unwrap_or(TaskEnabledAction {
@@ -618,7 +605,7 @@ impl From<CommandDefinition> for crate::domain::CommandDefinition {
             executable: definition.executable,
             args: definition.args,
             working_dir: definition.working_dir,
-            timeout: duration(definition.timeout),
+            timeout: HumanDuration::from_millis(definition.timeout),
         }
     }
 }

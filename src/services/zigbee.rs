@@ -10,12 +10,13 @@
 //! ASH link frames (ACK/NAK/RST/RSTACK/ERROR) are recorded as raw wire bytes so
 //! the message log can show exactly what happened on the link.
 
-use super::catalog::{
-    SERVICE_PARAM_OPEN_ATTEMPTS_INTERVAL, SERVICE_PARAM_OUTGOING_MAX_TTL,
-    ZIGBEE_PARAM_ASH_ACK_TIMEOUT, ZIGBEE_PARAM_ASH_MAX_RETRIES,
+use super::catalog::{ZIGBEE_PARAM_ASH_ACK_TIMEOUT, ZIGBEE_PARAM_ASH_MAX_RETRIES};
+use super::serial::{PortOpener, SerialSettings};
+use super::{
+    Outgoing, READ_CHUNK, ReadStep, ServiceCore, ServiceError, ServiceTransportSettings,
+    StatusEvent, open_serial_port, purge, read_step, sleep_or_cancel, update_status,
+    write_with_timeout,
 };
-use super::serial::{Port, PortOpener, SerialSettings};
-use super::{Outgoing, ServiceError, StatusEvent, purge, update_status, write_with_timeout};
 use crate::logging::{debug, error, info, warn};
 use crate::messages::MessageStore;
 use hodeco_contract::domain::{
@@ -29,10 +30,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::sync::{broadcast, mpsc, watch};
-use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+// The backend keeps the ASH byte layer local; linking `hodeco-codec` here would
+// also embed its static decoding catalogs in the gateway binary.
 pub const ASH_FLAG: u8 = 0x7e;
 pub const ASH_ESCAPE: u8 = 0x7d;
 pub const ASH_XON: u8 = 0x11;
@@ -45,8 +47,6 @@ pub const ASH_CONTROL_RESPONSE: u8 = 0x80;
 pub const EZSP_FRAME_FORMAT_1: u8 = 0x01;
 pub const EZSP_HEADER_LEN: usize = 5;
 
-const SEND_QUEUE_DEPTH: usize = 10;
-const READ_CHUNK: usize = 4096;
 const DEFAULT_RESET_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_ASH_BUFFER: usize = 2048;
 
@@ -193,16 +193,9 @@ pub struct ZigBeeSettings {
 
 impl ZigBeeSettings {
     pub fn from_params(params: &ParamValues) -> Self {
-        let open_attempts_interval = param_duration(params, SERVICE_PARAM_OPEN_ATTEMPTS_INTERVAL)
-            .unwrap_or(Duration::from_secs(3));
-        let open_attempts_interval = if open_attempts_interval.is_zero() {
-            Duration::from_millis(100)
-        } else {
-            open_attempts_interval
-        };
-
-        let outgoing_max_ttl = param_duration(params, SERVICE_PARAM_OUTGOING_MAX_TTL)
-            .unwrap_or(Duration::from_secs(10));
+        let service = ServiceTransportSettings::from_params(params);
+        let open_attempts_interval = service.open_attempts_interval;
+        let outgoing_max_ttl = service.outgoing_max_ttl;
 
         let ack_timeout = param_duration(params, ZIGBEE_PARAM_ASH_ACK_TIMEOUT)
             .unwrap_or(Duration::from_millis(1_600))
@@ -210,9 +203,7 @@ impl ZigBeeSettings {
         let max_retries = param_u64(params, ZIGBEE_PARAM_ASH_MAX_RETRIES)
             .unwrap_or(5)
             .clamp(1, 20) as u32;
-        let write_timeout =
-            param_duration(params, crate::services::catalog::SERIAL_PARAM_WRITE_TIMEOUT)
-                .filter(|timeout| !timeout.is_zero());
+        let write_timeout = super::write_timeout(params);
 
         Self {
             open_attempts_interval,
@@ -236,13 +227,8 @@ struct Pending {
 }
 
 pub struct ZigBeeHandle {
-    key: ServiceKey,
-    recorder: Arc<MessageStore>,
-    sender: mpsc::Sender<Outgoing>,
-    status: watch::Receiver<ServiceStatus>,
+    core: ServiceCore,
     version: Arc<Mutex<Option<EzspVersion>>>,
-    cancel: CancellationToken,
-    join: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl ZigBeeHandle {
@@ -256,45 +242,34 @@ impl ZigBeeHandle {
     ) -> Result<Self, ServiceError> {
         let settings = ZigBeeSettings::from_params(&params);
         let serial_settings = SerialSettings::from_params(&params)?;
-        let (sender, receiver) = mpsc::channel(SEND_QUEUE_DEPTH);
-        let (status_tx, status) = watch::channel(ServiceStatus {
-            state: ServiceState::Starting,
-            error: None,
-            detail: None,
-        });
         let version = Arc::new(Mutex::new(None));
-        let cancel = parent_cancel.child_token();
-        let task_version = version.clone();
+        let run_version = version.clone();
 
-        let join = tokio::spawn(run(
+        let core = ServiceCore::start(
             key.clone(),
-            settings,
-            serial_settings,
             recorder.clone(),
-            opener,
-            receiver,
-            status_tx,
-            task_version,
-            cancel.clone(),
-        ));
+            parent_cancel,
+            status_events,
+            move |receiver, status, cancel| {
+                run(
+                    key,
+                    settings,
+                    serial_settings,
+                    recorder,
+                    opener,
+                    receiver,
+                    status,
+                    run_version,
+                    cancel,
+                )
+            },
+        );
 
-        if let Some(status_events) = status_events {
-            super::forward_status(key.clone(), status.clone(), status_events);
-        }
-
-        Ok(Self {
-            key,
-            recorder,
-            sender,
-            status,
-            version,
-            cancel,
-            join: Mutex::new(Some(join)),
-        })
+        Ok(Self { core, version })
     }
 
     pub fn status(&self) -> ServiceStatus {
-        self.status.borrow().clone()
+        self.core.status()
     }
 
     pub async fn send(
@@ -309,27 +284,17 @@ impl ZigBeeHandle {
         {
             return Err(ServiceError::InvalidPayload);
         }
-        super::send_outgoing(
-            &self.recorder,
-            &self.sender,
-            &self.status,
-            &self.key,
-            payload,
-            ttl,
-        )
-        .await
+        self.core.send(payload, ttl).await
     }
 
     pub async fn stop(&self) {
-        self.cancel.cancel();
-        let join = self.join.lock().take();
-        super::stop_task(join).await;
+        self.core.stop().await;
     }
 }
 
 impl Drop for ZigBeeHandle {
     fn drop(&mut self) {
-        self.cancel.cancel();
+        self.core.cancel();
     }
 }
 
@@ -362,16 +327,28 @@ async fn run(
         update_status(&status, ServiceState::Starting, None, None);
 
         *version.lock() = None;
-        let mut port =
-            open_port(&key, &settings, &serial_settings, &opener, &cancel, &status).await;
-        let Some(ref mut opened) = port else {
+        let Some(mut port) = open_serial_port(
+            &key,
+            &serial_settings,
+            settings.open_attempts_interval,
+            opener.as_ref(),
+            &cancel,
+            &status,
+        )
+        .await
+        else {
             purge(&mut receiver, recorder.as_ref()).await;
             update_status(&status, ServiceState::Stopped, None, None);
             return;
         };
 
-        let handshake =
-            handshake(opened, &settings, &cancel, Some((recorder.as_ref(), &key))).await;
+        let handshake = handshake(
+            &mut port,
+            &settings,
+            &cancel,
+            Some((recorder.as_ref(), &key)),
+        )
+        .await;
         let result = match handshake {
             Ok(Some(result)) => result,
             Ok(None) => {
@@ -421,7 +398,6 @@ async fn run(
             "zigbee service ready"
         );
 
-        let port = port.take().expect("port must be present");
         let (mut reader, mut writer) = tokio::io::split(port);
         let mut parser = AshParser::new();
         let mut rx_seq = result.rx_seq;
@@ -503,8 +479,8 @@ async fn run(
                     }
                 }
                 result = reader.read(&mut read_buffer) => {
-                    match read_result(result, &key, &status, &cancel) {
-                        ReadOutcome::Data(count) => {
+                    match read_step(result, &key, &status, &cancel) {
+                        ReadStep::Bytes(count) => {
                             match dispatch_frames(
                                 &read_buffer[..count],
                                 &mut parser,
@@ -526,8 +502,8 @@ async fn run(
                                 DispatchOutcome::Stopped => return,
                             }
                         }
-                        ReadOutcome::Reopen => reopen = true,
-                        ReadOutcome::Stopped => return,
+                        ReadStep::Reopen => reopen = true,
+                        ReadStep::Stopped => return,
                     }
                 }
                 outgoing = receiver.recv(), if pending.is_none() => {
@@ -595,44 +571,6 @@ async fn run(
     }
 }
 
-enum ReadOutcome {
-    Data(usize),
-    Reopen,
-    Stopped,
-}
-
-fn read_result(
-    result: io::Result<usize>,
-    key: &ServiceKey,
-    status: &watch::Sender<ServiceStatus>,
-    cancel: &CancellationToken,
-) -> ReadOutcome {
-    match result {
-        Err(error) => {
-            if cancel.is_cancelled() {
-                return ReadOutcome::Stopped;
-            }
-            warn!(service = %key.entry, error = %error, "unable to read from the serial port");
-            update_status(
-                status,
-                ServiceState::Error,
-                Some(format!("unable to read using transport: {error}")),
-                None,
-            );
-            ReadOutcome::Reopen
-        }
-        Ok(0) => {
-            if cancel.is_cancelled() {
-                ReadOutcome::Stopped
-            } else {
-                warn!(service = %key.entry, "serial port reached EOF; reopening");
-                ReadOutcome::Reopen
-            }
-        }
-        Ok(count) => ReadOutcome::Data(count),
-    }
-}
-
 enum DispatchOutcome {
     Continue,
     Reopen,
@@ -692,52 +630,6 @@ async fn dispatch_frames(
         }
     }
     DispatchOutcome::Continue
-}
-
-async fn open_port(
-    key: &ServiceKey,
-    settings: &ZigBeeSettings,
-    serial_settings: &SerialSettings,
-    opener: &Arc<dyn PortOpener>,
-    cancel: &CancellationToken,
-    status: &watch::Sender<ServiceStatus>,
-) -> Option<Port> {
-    loop {
-        if cancel.is_cancelled() {
-            update_status(status, ServiceState::Stopped, None, None);
-            return None;
-        }
-        let opened = tokio::select! {
-            _ = cancel.cancelled() => {
-                update_status(status, ServiceState::Stopped, None, None);
-                return None;
-            }
-            result = opener.open(key.entry.clone(), serial_settings.clone()) => result,
-        };
-        match opened {
-            Ok(port) => return Some(port),
-            Err(error) => {
-                warn!(service = %key.entry, error = %error, "unable to open the serial port");
-                update_status(
-                    status,
-                    ServiceState::Error,
-                    Some(format!("unable to open transport: {error}")),
-                    None,
-                );
-                if !sleep_or_cancel(settings.open_attempts_interval, cancel).await {
-                    update_status(status, ServiceState::Stopped, None, None);
-                    return None;
-                }
-            }
-        }
-    }
-}
-
-async fn sleep_or_cancel(duration: Duration, cancel: &CancellationToken) -> bool {
-    tokio::select! {
-        _ = cancel.cancelled() => false,
-        _ = tokio::time::sleep(duration) => true,
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

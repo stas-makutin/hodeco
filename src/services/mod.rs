@@ -7,12 +7,17 @@ pub(crate) mod test_support;
 pub mod zigbee;
 pub mod zwave;
 
+use self::serial::{Port, PortOpener, SerialSettings};
 use crate::logging::warn;
 use crate::messages::MessageStore;
 use hodeco_contract::domain::{
-    Message, MessageState, ParamError, ServiceKey, ServiceState, ServiceStatus,
+    Message, MessageState, ParamError, ParamValues, ServiceKey, ServiceState, ServiceStatus,
+    param_duration,
 };
+use parking_lot::Mutex;
+use std::future::Future;
 use std::io;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::{broadcast, mpsc, watch};
@@ -21,6 +26,10 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const SERVICE_STOP_TIMEOUT: Duration = Duration::from_secs(5);
+/// Frames a service loop will accept before it starts rejecting sends.
+pub(crate) const SEND_QUEUE_DEPTH: usize = 10;
+/// Size of one serial read. Both protocol loops use the same buffer size.
+pub(crate) const READ_CHUNK: usize = 4096;
 
 /// Status event shared by all protocol service handles.
 pub type StatusEvent = (ServiceKey, ServiceStatus);
@@ -31,6 +40,212 @@ pub(crate) struct Outgoing {
     pub(crate) payload: Vec<u8>,
     pub(crate) ttl: Option<Duration>,
     pub(crate) created: Instant,
+}
+
+/// Transport settings shared by every serial protocol service.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ServiceTransportSettings {
+    pub(crate) open_attempts_interval: Duration,
+    pub(crate) outgoing_max_ttl: Duration,
+}
+
+/// Serial write timeout shared by both protocols. Zero means no write timeout.
+pub(crate) fn write_timeout(params: &ParamValues) -> Option<Duration> {
+    param_duration(params, catalog::SERIAL_PARAM_WRITE_TIMEOUT).filter(|timeout| !timeout.is_zero())
+}
+
+impl ServiceTransportSettings {
+    pub(crate) fn from_params(params: &ParamValues) -> Self {
+        let open_attempts_interval =
+            param_duration(params, catalog::SERVICE_PARAM_OPEN_ATTEMPTS_INTERVAL)
+                .unwrap_or(Duration::from_secs(3));
+        let open_attempts_interval = if open_attempts_interval.is_zero() {
+            Duration::from_millis(100)
+        } else {
+            open_attempts_interval
+        };
+        let outgoing_max_ttl = param_duration(params, catalog::SERVICE_PARAM_OUTGOING_MAX_TTL)
+            .unwrap_or(Duration::from_secs(10));
+        Self {
+            open_attempts_interval,
+            outgoing_max_ttl,
+        }
+    }
+}
+
+/// Shared lifecycle for one protocol service: the bounded send queue, the
+/// status watch, cancellation, and the loop task. Protocol handles wrap this
+/// with their own request validation and protocol-specific state.
+pub(crate) struct ServiceCore {
+    key: ServiceKey,
+    recorder: Arc<MessageStore>,
+    sender: mpsc::Sender<Outgoing>,
+    status: watch::Receiver<ServiceStatus>,
+    cancel: CancellationToken,
+    join: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl ServiceCore {
+    pub(crate) fn start<F, Fut>(
+        key: ServiceKey,
+        recorder: Arc<MessageStore>,
+        parent_cancel: &CancellationToken,
+        status_events: Option<broadcast::Sender<StatusEvent>>,
+        run: F,
+    ) -> Self
+    where
+        F: FnOnce(mpsc::Receiver<Outgoing>, watch::Sender<ServiceStatus>, CancellationToken) -> Fut
+            + Send
+            + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let (sender, receiver) = mpsc::channel(SEND_QUEUE_DEPTH);
+        let (status_tx, status) = watch::channel(ServiceStatus {
+            state: ServiceState::Starting,
+            error: None,
+            detail: None,
+        });
+        let cancel = parent_cancel.child_token();
+        let join = tokio::spawn(run(receiver, status_tx, cancel.clone()));
+
+        if let Some(status_events) = status_events {
+            forward_status(key.clone(), status.clone(), status_events);
+        }
+
+        Self {
+            key,
+            recorder,
+            sender,
+            status,
+            cancel,
+            join: Mutex::new(Some(join)),
+        }
+    }
+
+    pub(crate) fn status(&self) -> ServiceStatus {
+        self.status.borrow().clone()
+    }
+
+    pub(crate) async fn send(
+        &self,
+        payload: Vec<u8>,
+        ttl: Option<Duration>,
+    ) -> Result<Message, ServiceError> {
+        send_outgoing(
+            &self.recorder,
+            &self.sender,
+            &self.status,
+            &self.key,
+            payload,
+            ttl,
+        )
+        .await
+    }
+
+    pub(crate) async fn stop(&self) {
+        self.cancel.cancel();
+        let join = self.join.lock().take();
+        stop_task(join).await;
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.cancel.cancel();
+    }
+}
+
+/// Opens a serial port, retrying with the configured interval until it opens or
+/// the service is cancelled. Status transitions are shared by both protocols.
+pub(crate) async fn open_serial_port(
+    key: &ServiceKey,
+    settings: &SerialSettings,
+    retry_interval: Duration,
+    opener: &dyn PortOpener,
+    cancel: &CancellationToken,
+    status: &watch::Sender<ServiceStatus>,
+) -> Option<Port> {
+    loop {
+        if cancel.is_cancelled() {
+            update_status(status, ServiceState::Stopped, None, None);
+            return None;
+        }
+        let opened = tokio::select! {
+            _ = cancel.cancelled() => {
+                update_status(status, ServiceState::Stopped, None, None);
+                return None;
+            }
+            result = opener.open(key.entry.clone(), settings.clone()) => result,
+        };
+        match opened {
+            Ok(port) => return Some(port),
+            Err(error) => {
+                warn!(
+                    service = %key.entry,
+                    error = %error,
+                    "unable to open the serial port"
+                );
+                update_status(
+                    status,
+                    ServiceState::Error,
+                    Some(format!("unable to open transport: {error}")),
+                    None,
+                );
+                if !sleep_or_cancel(retry_interval, cancel).await {
+                    update_status(status, ServiceState::Stopped, None, None);
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+pub(crate) async fn sleep_or_cancel(duration: Duration, cancel: &CancellationToken) -> bool {
+    tokio::select! {
+        _ = cancel.cancelled() => false,
+        _ = tokio::time::sleep(duration) => true,
+    }
+}
+
+/// One serial read result after transport errors and EOF are classified.
+pub(crate) enum ReadStep {
+    Bytes(usize),
+    Reopen,
+    Stopped,
+}
+
+pub(crate) fn read_step(
+    result: io::Result<usize>,
+    key: &ServiceKey,
+    status: &watch::Sender<ServiceStatus>,
+    cancel: &CancellationToken,
+) -> ReadStep {
+    match result {
+        Err(error) => {
+            if cancel.is_cancelled() {
+                return ReadStep::Stopped;
+            }
+            warn!(
+                service = %key.entry,
+                error = %error,
+                "unable to read from the serial port"
+            );
+            update_status(
+                status,
+                ServiceState::Error,
+                Some(format!("unable to read using transport: {error}")),
+                None,
+            );
+            ReadStep::Reopen
+        }
+        Ok(0) => {
+            if cancel.is_cancelled() {
+                ReadStep::Stopped
+            } else {
+                warn!(service = %key.entry, "serial port reached EOF; reopening");
+                ReadStep::Reopen
+            }
+        }
+        Ok(count) => ReadStep::Bytes(count),
+    }
 }
 
 /// Records and enqueues one outgoing frame. Both protocol services share the

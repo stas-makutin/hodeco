@@ -50,15 +50,17 @@ frames (ACK/NAK/RST/RSTACK/ERROR). Task message triggers ignore ASH link frames;
 only EZSP and other protocol data messages can start a task.
 
 `events.messageNew` carries the compact message row `{i,t,service,s,p}` with
-an inline numeric service key. `events.messageStateChanged` is a delta
-`{i,t,s}`; apply it to the existing row without refetching the payload.
+an inline service reference whose protocol and transport are numeric.
+`events.messageStateChanged` is a delta `{i,t,s}`; apply it to the existing row
+without refetching the payload.
 
 `events.messageTrimmed` carries `{ before, storeTotal }` after history retention
 deletes old segments. `before` is the oldest retained message time; drop local
 rows older than it and replace the local total with `storeTotal`.
 
 `events.stateRecordNew` carries a full state record with raw payload, numeric
-source and service, target, probe, device, and message ID.
+source, a service reference with numeric protocol/transport, target, probe,
+device, and message ID.
 `events.stateTrimmed` carries `{ stateId, before, storeTotal }` after state-log
 retention removes old rows. Use `states.latest` for the current value and
 `states.log` for history.

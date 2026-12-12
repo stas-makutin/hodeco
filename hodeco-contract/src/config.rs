@@ -201,8 +201,8 @@ pub enum Archive {
 pub struct HttpServerConfig {
     pub bind: String,
     pub port: u16,
-    pub max_connections: u32,
     /// 0 removes the practical connection limit.
+    pub max_connections: u32,
     pub read_timeout: HumanDuration,
     pub read_header_timeout: HumanDuration,
     pub write_timeout: HumanDuration,
@@ -253,14 +253,17 @@ impl Serialize for ServiceConfig {
         if let Some(alias) = &self.alias {
             map.serialize_entry("alias", alias)?;
         }
-        match crate::catalog::protocol_name(self.protocol) {
-            Some(name) => map.serialize_entry("protocol", name)?,
-            None => map.serialize_entry("protocol", &self.protocol)?,
-        }
-        match crate::catalog::transport_name(self.transport) {
-            Some(name) => map.serialize_entry("transport", name)?,
-            None => map.serialize_entry("transport", &self.transport)?,
-        }
+        map.serialize_entry(
+            "protocol",
+            &crate::catalog::ComponentName(self.protocol, crate::catalog::ComponentKind::Protocol),
+        )?;
+        map.serialize_entry(
+            "transport",
+            &crate::catalog::ComponentName(
+                self.transport,
+                crate::catalog::ComponentKind::Transport,
+            ),
+        )?;
         map.serialize_entry("entry", &self.entry)?;
         if !self.params.is_empty() {
             map.serialize_entry("params", &self.params)?;

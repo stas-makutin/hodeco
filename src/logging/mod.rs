@@ -6,8 +6,13 @@ use std::fmt;
 use std::sync::RwLock;
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 const LOG_CHANNEL_CAPACITY: usize = 8192;
+/// Bounds how long start, restart, or stop waits for the writer thread. A
+/// wedged filesystem must not hold the service lifecycle forever.
+const LOG_STOP_TIMEOUT: Duration = Duration::from_secs(5);
+const LOG_STOP_POLL: Duration = Duration::from_millis(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -216,7 +221,9 @@ pub fn init(config: &LogConfig, logger: ServiceLogger) -> Result<(), LoggingErro
     Ok(())
 }
 
-/// Waits until every record queued before this call has been written.
+/// Waits until every record queued before this call has been written. This is
+/// a blocking function for maintenance and tests; do not call it from an async
+/// task.
 pub fn flush() {
     let sender = LOGGING
         .read()
@@ -228,8 +235,9 @@ pub fn flush() {
     };
 
     let (reply, wait) = sync_channel(1);
-    if sender.send(LogCommand::Flush(reply)).is_ok() {
-        let _ = wait.recv();
+    let deadline = Instant::now() + LOG_STOP_TIMEOUT;
+    if enqueue_before(&sender, LogCommand::Flush(reply), deadline) {
+        let _ = wait.recv_timeout(LOG_STOP_TIMEOUT);
     }
 }
 
@@ -239,15 +247,64 @@ pub fn shutdown() {
     stop_writer();
 }
 
+/// Stops the writer without blocking forever on a wedged filesystem. The
+/// queued records are still written; the writer gets the remaining
+/// `LOG_STOP_TIMEOUT` and is detached if it cannot finish.
 fn stop_writer() {
     let handle = LOGGING
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .take();
-    if let Some(handle) = handle {
-        let _ = handle.sender.send(LogCommand::Shutdown);
-        let _ = handle.join.join();
+    let Some(LoggingHandle { sender, join }) = handle else {
+        return;
+    };
+
+    let deadline = Instant::now() + LOG_STOP_TIMEOUT;
+    if !enqueue_before(&sender, LogCommand::Shutdown, deadline) {
+        eprintln!("log writer queue did not drain; detaching the writer thread");
+        return;
     }
+
+    while !join.is_finished() {
+        if Instant::now() >= deadline {
+            eprintln!("log writer did not stop in time; detaching the writer thread");
+            return;
+        }
+        thread::sleep(LOG_STOP_POLL);
+    }
+    let _ = join.join();
+}
+
+/// Enqueues one writer command without blocking past `deadline`. Returns false
+/// when the writer is gone or the queue stayed full. Dropping the sender is
+/// enough to let the writer drain and exit when shutdown cannot be enqueued.
+fn enqueue_before(
+    sender: &SyncSender<LogCommand>,
+    mut command: LogCommand,
+    deadline: Instant,
+) -> bool {
+    loop {
+        match sender.try_send(command) {
+            Ok(()) => return true,
+            Err(TrySendError::Disconnected(_)) => return false,
+            Err(TrySendError::Full(returned)) => {
+                command = returned;
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                thread::sleep(LOG_STOP_POLL);
+            }
+        }
+    }
+}
+
+/// Returns whether a record at `level` from `target` would be written. The log
+/// macros check this before formatting fields or the message.
+pub fn enabled(level: Level, target: &str) -> bool {
+    FILTER
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .enabled(level, target)
 }
 
 /// Constructs one key/value field pair for [`emit`]. Used by the log macros.
@@ -395,6 +452,21 @@ mod tests {
     fn filter_rejects_malformed_input() {
         assert!(LogFilter::parse("hodeco=nope").is_none());
         assert!(LogFilter::parse("=info").is_none());
+    }
+
+    #[test]
+    fn disabled_levels_do_not_format_fields() {
+        struct Bomb;
+
+        impl std::fmt::Display for Bomb {
+            fn fmt(&self, _formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                panic!("a disabled log field was formatted");
+            }
+        }
+
+        // The default filter is info, so this debug record must be dropped
+        // before the field's Display implementation runs.
+        crate::debug!(value = %Bomb, "disabled debug record");
     }
 
     #[test]

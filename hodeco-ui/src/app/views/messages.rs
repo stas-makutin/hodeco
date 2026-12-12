@@ -727,7 +727,7 @@ fn filter_chips(app: &mut App, ui: &mut Ui, theme: UiTheme) {
             .retain(|candidate| *candidate != transport),
         FilterChipAction::Service(service) => filters
             .services
-            .retain(|candidate| !model::refs_match(candidate, &service)),
+            .retain(|candidate| !model::refs_match(&app.services, candidate, &service)),
         FilterChipAction::Payload(index) => {
             if index < filters.payload_conditions.len() {
                 filters.payload_conditions.remove(index);
@@ -862,6 +862,7 @@ pub(crate) fn show_filters_dialog(
         .iter()
         .map(|transport| (transport.id, transport.name.clone()))
         .collect();
+    let service_infos = app.services.clone();
     let services: Vec<(ServiceRef, String)> = app
         .services
         .iter()
@@ -902,7 +903,15 @@ pub(crate) fn show_filters_dialog(
             widgets::dialog_width(ui, 800.0);
             widgets::dialog_header(ui, theme, title, Some(description));
             widgets::dialog_body(ui, 560.0, |ui| {
-                metadata_editor(app, ui, &mut draft, &protocols, &transports, &services);
+                metadata_editor(
+                    app,
+                    ui,
+                    &mut draft,
+                    &protocols,
+                    &transports,
+                    &services,
+                    &service_infos,
+                );
                 ui.add_space(8.0);
                 ui.separator();
                 payload_conditions_list(app, ui, &mut draft, &mut dialog.editor);
@@ -1265,6 +1274,7 @@ fn metadata_editor(
     protocols: &[(ProtocolId, String)],
     transports: &[(TransportId, String)],
     services: &[(ServiceRef, String)],
+    service_infos: &[ServiceInfo],
 ) {
     let palette = app.palette();
     ui.label(RichText::new("State").strong());
@@ -1378,14 +1388,20 @@ fn metadata_editor(
                 let mut checked = draft
                     .services
                     .iter()
-                    .any(|candidate| model::refs_match(candidate, reference));
+                    .any(|candidate| model::refs_match(service_infos, candidate, reference));
                 if ui.checkbox(&mut checked, label).changed() {
                     if checked {
-                        draft.services.push(reference.clone());
-                    } else {
-                        draft
+                        if !draft
                             .services
-                            .retain(|candidate| !model::refs_match(candidate, reference));
+                            .iter()
+                            .any(|candidate| model::refs_match(service_infos, candidate, reference))
+                        {
+                            draft.services.push(reference.clone());
+                        }
+                    } else {
+                        draft.services.retain(|candidate| {
+                            !model::refs_match(service_infos, candidate, reference)
+                        });
                     }
                 }
             }

@@ -2,6 +2,7 @@
 
 use crate::history::HistoryError;
 use chrono::{DateTime, TimeZone, Utc};
+use hodeco_contract::domain::ServiceKey;
 use std::io::{Cursor, Read};
 
 pub(crate) fn timestamp(nanos: i64) -> Option<DateTime<Utc>> {
@@ -33,6 +34,27 @@ pub(crate) fn read_string(cursor: &mut Cursor<&[u8]>) -> Result<String, HistoryE
     cursor.read_exact(&mut value)?;
     String::from_utf8(value)
         .map_err(|_| HistoryError::Corrupt("history string is not valid UTF-8".to_string()))
+}
+
+/// Writes the shared numeric service-key layout used by message and state
+/// history records.
+pub(crate) fn write_service_key(
+    data: &mut Vec<u8>,
+    protocol: u16,
+    transport: u16,
+    entry: &str,
+) -> Result<(), HistoryError> {
+    data.extend_from_slice(&protocol.to_le_bytes());
+    data.extend_from_slice(&transport.to_le_bytes());
+    write_string(data, entry)
+}
+
+pub(crate) fn read_service_key(cursor: &mut Cursor<&[u8]>) -> Result<ServiceKey, HistoryError> {
+    Ok(ServiceKey {
+        protocol: read_u16(cursor)?,
+        transport: read_u16(cursor)?,
+        entry: read_string(cursor)?,
+    })
 }
 
 pub(crate) fn read_u8(cursor: &mut Cursor<&[u8]>) -> Result<u8, HistoryError> {

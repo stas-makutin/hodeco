@@ -190,19 +190,22 @@ configuration rewritten by 0.7 to be read back by 0.6.x.
 **From 0.5.0, 0.5.1, or 0.5.2:** remove `stateEngine.requestGap` from
 `config.yaml`; unknown fields are rejected. Clients that read the `next` cursor
 from `messages.list`, `states.log`, or `tasks.history` must switch to `offset`
-windows and the returned `total`/`position`. The protocol version stays `1.0`.
+windows and the returned `total`; `messages.find` reports an absolute `index`
+instead of `position`. The API version stays `1.0`.
 
-**From 0.5.3:** history segments move to format version 3 with no migration.
-With the default `history.onCorrupt: ignore`, old segments are skipped and new
-history starts empty; delete the old message, task, and state history directories
-to reclaim the space. Use `history.onCorrupt: fail` if you would rather stop on
-old files and remove them intentionally. Task and state history no longer create
-`.hidx` sidecars; message history rebuilds missing ones automatically.
+**From 0.5.3 to 0.6.x:** history segments moved to format version 3 with no
+migration. With the default `history.onCorrupt: ignore`, old segments are
+skipped and new history starts empty; delete the old message, task, and state
+history directories to reclaim the space. Use `history.onCorrupt: fail` if you
+would rather stop on old files and remove them intentionally. Task and state
+history no longer create `.hidx` sidecars; message history rebuilds missing ones
+automatically. Upgrading to 0.7.0 moves to format version 4 and also requires
+removing the old history directories, as described above.
 
 **From 0.3.x or older:** replace `messageLog` and `taskLog` with the `history`
 section. Old `messages.log` and `*.tlog` files are not migrated or read; keep
-them only for reference. See [Persistence](Persistence). Protocol compatibility
-is tracked separately through `server.info.apiVersion`, currently `1.0`.
+them only for reference. See [Persistence](Persistence). API compatibility is
+tracked separately through `server.info.apiVersion`, currently `1.0`.
 
 ## Portable archive notes
 
@@ -246,7 +249,7 @@ Get-FileHash .\hodeco-<version>-windows-x86_64.zip -Algorithm SHA256
 Release tags are `v<version>` and must match both workspace versions
 (`Cargo.toml` and `hodeco-ui/Cargo.toml`). Pre-release tags such as
 `v0.6.0-rc.1` are marked as pre-releases on GitHub. The GitHub release notes are
-the `CHANGELOG.md` section for the tag version. Protocol compatibility is
+the `CHANGELOG.md` section for the tag version. API compatibility is
 tracked separately through `server.info.apiVersion`, currently `1.0`.
 
 ## Release history

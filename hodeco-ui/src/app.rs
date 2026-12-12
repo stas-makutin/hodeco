@@ -2239,7 +2239,26 @@ impl App {
             .into_iter()
             .map(model::service_info_from_definition)
             .collect();
+        self.normalize_definition_services();
         self.refresh_service_statuses();
+    }
+
+    /// Replaces composite service keys with aliases in loaded definitions so
+    /// the task and state editors show the current readable service form.
+    fn normalize_definition_services(&mut self) {
+        let services = self.services.clone();
+        for info in &mut self.tasks.tasks {
+            model::normalize_task_services(&services, &mut info.task);
+        }
+        for info in &mut self.states.states {
+            model::normalize_state_services(&services, &mut info.state);
+        }
+        if let Some(editor) = self.tasks.editor.as_mut() {
+            editor.normalize_services(&services);
+        }
+        if let Some(editor) = self.states.editor.as_mut() {
+            editor.normalize_services(&services);
+        }
     }
 
     fn refresh_service_statuses(&mut self) {
@@ -2398,7 +2417,7 @@ impl App {
     }
 
     pub(crate) fn open_state_editor(&mut self, state: Option<StateDefinition>) {
-        let (state, is_new) = match state {
+        let (mut state, is_new) = match state {
             Some(state) => (state, false),
             None => {
                 let mut state = StateDefinition {
@@ -2409,6 +2428,7 @@ impl App {
                 (state, true)
             }
         };
+        model::normalize_state_services(&self.services, &mut state);
         self.states.editor = Some(views::states::StateEditor::new(state, is_new));
     }
 
@@ -2731,7 +2751,7 @@ impl App {
     }
 
     pub(crate) fn open_task_editor(&mut self, task: Option<TaskDefinition>) {
-        let (task, is_new) = match task {
+        let (mut task, is_new) = match task {
             Some(task) => (task, false),
             None => {
                 let mut task = TaskDefinition {
@@ -2742,6 +2762,7 @@ impl App {
                 (task, true)
             }
         };
+        model::normalize_task_services(&self.services, &mut task);
         self.tasks.editor = Some(views::tasks::TaskEditor::new(task, is_new));
     }
 
@@ -3615,8 +3636,11 @@ impl App {
             self.messages.searching = false;
             return;
         }
-        let filters = match combined_search_filters(&self.messages.filters, &self.messages.options)
-        {
+        let filters = match combined_search_filters(
+            &self.messages.filters,
+            &self.messages.options,
+            &self.services,
+        ) {
             Ok(filters) => filters,
             Err(conflict) => {
                 self.messages.searching = false;
@@ -4388,6 +4412,7 @@ impl App {
                         .into_iter()
                         .filter_map(|row| model::state_info_from_row(row, &list.services))
                         .collect();
+                    self.normalize_definition_services();
                     self.states
                         .states
                         .sort_by(|left, right| left.state.name.cmp(&right.state.name));
@@ -4583,6 +4608,7 @@ impl App {
                         .into_iter()
                         .map(|row| model::task_info_from_row(row, &list.services))
                         .collect();
+                    self.normalize_definition_services();
                     self.tasks
                         .tasks
                         .sort_by(|left, right| left.task.name.cmp(&right.task.name));
@@ -6220,7 +6246,11 @@ fn intersect_values<T: PartialEq + Clone>(left: &[T], right: &[T]) -> (Vec<T>, b
     (intersection, conflict)
 }
 
-fn intersect_services(left: &[ServiceRef], right: &[ServiceRef]) -> (Vec<ServiceRef>, bool) {
+fn intersect_services(
+    left: &[ServiceRef],
+    right: &[ServiceRef],
+    services: &[ServiceInfo],
+) -> (Vec<ServiceRef>, bool) {
     if left.is_empty() {
         return (right.to_vec(), false);
     }
@@ -6232,7 +6262,7 @@ fn intersect_services(left: &[ServiceRef], right: &[ServiceRef]) -> (Vec<Service
         .filter(|value| {
             right
                 .iter()
-                .any(|candidate| model::refs_match(value, candidate))
+                .any(|candidate| model::refs_match(services, value, candidate))
         })
         .cloned()
         .collect();
@@ -6243,6 +6273,7 @@ fn intersect_services(left: &[ServiceRef], right: &[ServiceRef]) -> (Vec<Service
 fn combined_search_filters(
     filters: &MessageFilters,
     options: &MessageFilters,
+    services: &[ServiceInfo],
 ) -> Result<MessageFilters, String> {
     let (states, state_conflict) = intersect_values(&filters.states, &options.states);
     let (directions, direction_conflict) =
@@ -6250,7 +6281,8 @@ fn combined_search_filters(
     let (protocols, protocol_conflict) = intersect_values(&filters.protocols, &options.protocols);
     let (transports, transport_conflict) =
         intersect_values(&filters.transports, &options.transports);
-    let (services, service_conflict) = intersect_services(&filters.services, &options.services);
+    let (services, service_conflict) =
+        intersect_services(&filters.services, &options.services, services);
     if state_conflict
         || direction_conflict
         || protocol_conflict
@@ -6314,48 +6346,8 @@ pub(crate) fn tag_label(tag: &RequestTag) -> String {
     }
 }
 
-pub(crate) fn error_code_name(code: ErrorCode) -> &'static str {
-    match code {
-        ErrorCode::InvalidRequest => "invalidRequest",
-        ErrorCode::UnknownMethod => "unknownMethod",
-        ErrorCode::InvalidParams => "invalidParams",
-        ErrorCode::InternalError => "internalError",
-        ErrorCode::ConfigInvalid => "configInvalid",
-        ErrorCode::ConfigWriteFailed => "configWriteFailed",
-        ErrorCode::UnknownProtocol => "unknownProtocol",
-        ErrorCode::UnknownTransport => "unknownTransport",
-        ErrorCode::TransportError => "transportError",
-        ErrorCode::ServiceNotFound => "serviceNotFound",
-        ErrorCode::ServiceAlreadyExists => "serviceAlreadyExists",
-        ErrorCode::ServiceAliasConflict => "serviceAliasConflict",
-        ErrorCode::ServiceNotReady => "serviceNotReady",
-        ErrorCode::ServiceSendFailed => "serviceSendFailed",
-        ErrorCode::DiscoveryNotFound => "discoveryNotFound",
-        ErrorCode::DiscoveryBusy => "discoveryBusy",
-        ErrorCode::MessageNotFound => "messageNotFound",
-        ErrorCode::StateNotFound => "stateNotFound",
-        ErrorCode::StateDisabled => "stateDisabled",
-        ErrorCode::TaskNotFound => "taskNotFound",
-        ErrorCode::TaskDisabled => "taskDisabled",
-        ErrorCode::TaskBusy => "taskBusy",
-        ErrorCode::TaskLimitExceeded => "taskLimitExceeded",
-        ErrorCode::TriggerNotFound => "triggerNotFound",
-        ErrorCode::ScheduleNotFound => "scheduleNotFound",
-        ErrorCode::ScheduleInUse => "scheduleInUse",
-        ErrorCode::CommandNotFound => "commandNotFound",
-        ErrorCode::CommandInUse => "commandInUse",
-        ErrorCode::PayloadTooLarge => "payloadTooLarge",
-        ErrorCode::RunNotFound => "runNotFound",
-        ErrorCode::ServerShuttingDown => "serverShuttingDown",
-        ErrorCode::UnsupportedTransport => "unsupportedTransport",
-        ErrorCode::ServiceInUse => "serviceInUse",
-        ErrorCode::TaskRateLimited => "taskRateLimited",
-        ErrorCode::AlreadyExists => "alreadyExists",
-    }
-}
-
 pub(crate) fn api_error_label(error: &ApiError) -> String {
-    format!("{}: {}", error_code_name(error.code), error.message)
+    format!("{}: {}", error.code.as_str(), error.message)
 }
 
 pub(crate) fn service_status_label(state: ServiceState) -> &'static str {
@@ -6858,7 +6850,7 @@ mod tests {
             states: vec![MessageState::Incoming],
             ..Default::default()
         };
-        let combined = combined_search_filters(&filters, &options).unwrap();
+        let combined = combined_search_filters(&filters, &options, &[]).unwrap();
         assert_eq!(combined.states, vec![MessageState::Incoming]);
 
         let conflict = combined_search_filters(
@@ -6867,6 +6859,7 @@ mod tests {
                 states: vec![MessageState::OutgoingTimedOut],
                 ..Default::default()
             },
+            &[],
         );
         assert!(conflict.is_err());
         assert!(no_match_message(true, SearchDirection::Next).contains("after"));

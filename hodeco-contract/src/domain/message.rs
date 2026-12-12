@@ -41,6 +41,15 @@ impl TryFrom<u8> for MessageState {
 }
 
 impl MessageState {
+    pub const ALL: [Self; 6] = [
+        Self::Incoming,
+        Self::Outgoing,
+        Self::OutgoingPending,
+        Self::OutgoingFailed,
+        Self::OutgoingRejected,
+        Self::OutgoingTimedOut,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Incoming => "incoming",

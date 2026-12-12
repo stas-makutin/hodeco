@@ -3026,7 +3026,9 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                     .and_then(|reference| {
                         services
                             .iter()
-                            .find(|(candidate, _)| model::refs_match(candidate, reference))
+                            .find(|(candidate, _)| {
+                                model::refs_match(&app.services, candidate, reference)
+                            })
                             .map(|(_, label)| label.clone())
                     })
                     .unwrap_or_else(|| "Select a service".to_string());
@@ -3038,7 +3040,9 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                             let selected = dialog
                                 .service
                                 .as_ref()
-                                .is_some_and(|current| model::refs_match(current, reference));
+                                .is_some_and(|current| {
+                                    model::refs_match(&app.services, current, reference)
+                                });
                             if ui.selectable_label(selected, label).clicked() {
                                 service_choice = Some(reference.clone());
                             }

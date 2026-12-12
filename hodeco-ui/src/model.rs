@@ -29,7 +29,6 @@ use hodeco_contract::domain::{
 };
 use hodeco_contract::utils::{HumanDuration, Size};
 use std::collections::HashMap;
-use std::time::Duration;
 /// API version this UI was built against; the gateway reports the same value
 /// through `server.info`.
 pub const EXPECTED_API_VERSION: &str = hodeco_contract::api::API_VERSION;
@@ -338,14 +337,7 @@ pub fn normalize_hex_text(input: &str) -> String {
     output
 }
 
-pub const MESSAGE_STATES: [MessageState; 6] = [
-    MessageState::Incoming,
-    MessageState::Outgoing,
-    MessageState::OutgoingPending,
-    MessageState::OutgoingFailed,
-    MessageState::OutgoingRejected,
-    MessageState::OutgoingTimedOut,
-];
+pub const MESSAGE_STATES: [MessageState; 6] = MessageState::ALL;
 
 pub fn message_state_label(state: MessageState) -> &'static str {
     match state {
@@ -383,12 +375,7 @@ pub fn service_ref_label(reference: &ServiceRef) -> String {
 
 /// Full identifier shown in details and destructive confirmations.
 pub fn service_key_label(service: &ServiceInfo) -> String {
-    format!(
-        "{}/{}/{}",
-        protocol_id_label(service.protocol),
-        transport_id_label(service.transport),
-        service.entry
-    )
+    service_key_text(service.protocol, service.transport, &service.entry)
 }
 
 pub fn composite_key(reference: &ServiceRef) -> String {
@@ -398,31 +385,76 @@ pub fn composite_key(reference: &ServiceRef) -> String {
             protocol,
             transport,
             entry,
-        } => format!(
-            "{}/{}/{}",
-            protocol_id_label(*protocol),
-            transport_id_label(*transport),
-            entry
-        ),
+        } => service_key_text(*protocol, *transport, entry),
     }
 }
 
-pub fn refs_match(left: &ServiceRef, right: &ServiceRef) -> bool {
-    match (left, right) {
-        (ServiceRef::Alias { alias }, ServiceRef::Alias { alias: other }) => alias == other,
-        (
-            ServiceRef::Key {
-                protocol,
-                transport,
-                entry,
-            },
-            ServiceRef::Key {
-                protocol: other_protocol,
-                transport: other_transport,
-                entry: other_entry,
-            },
-        ) => protocol == other_protocol && transport == other_transport && entry == other_entry,
+fn service_key_text(protocol: ProtocolId, transport: TransportId, entry: &str) -> String {
+    format!(
+        "{}/{}/{}",
+        protocol_id_label(protocol),
+        transport_id_label(transport),
+        entry
+    )
+}
+
+/// Compares two service references by the service they resolve to.
+///
+/// The API returns stable composite keys while pickers and older catalogs use
+/// aliases. Both forms therefore have to match the same service entry.
+pub fn refs_match(services: &[ServiceInfo], left: &ServiceRef, right: &ServiceRef) -> bool {
+    if left == right {
+        return true;
+    }
+    match (find_service(services, left), find_service(services, right)) {
+        (Some(left), Some(right)) => {
+            left.protocol == right.protocol
+                && left.transport == right.transport
+                && left.entry == right.entry
+        }
         _ => false,
+    }
+}
+
+/// Returns the alias form for a service that has an alias, or the original
+/// reference when the service cannot be resolved.
+pub fn canonical_service_ref(services: &[ServiceInfo], reference: &ServiceRef) -> ServiceRef {
+    find_service(services, reference)
+        .map(service_ref)
+        .unwrap_or_else(|| reference.clone())
+}
+
+/// Canonicalizes task trigger and action service references and removes
+/// duplicate trigger services.
+pub fn normalize_task_services(services: &[ServiceInfo], task: &mut TaskDefinition) {
+    for trigger in &mut task.triggers {
+        let TaskTrigger::Message(trigger) = trigger else {
+            continue;
+        };
+        let mut normalized = Vec::with_capacity(trigger.services.len());
+        for service in trigger.services.drain(..) {
+            let service = canonical_service_ref(services, &service);
+            if normalized
+                .iter()
+                .any(|existing| refs_match(services, existing, &service))
+            {
+                continue;
+            }
+            normalized.push(service);
+        }
+        trigger.services = normalized;
+    }
+    for action in &mut task.actions {
+        if let ActionKind::Message(action) = &mut action.kind {
+            action.message.service = canonical_service_ref(services, &action.message.service);
+        }
+    }
+}
+
+/// Canonicalizes state target service references.
+pub fn normalize_state_services(services: &[ServiceInfo], state: &mut StateDefinition) {
+    for target in &mut state.targets {
+        target.service = canonical_service_ref(services, &target.service);
     }
 }
 
@@ -568,10 +600,6 @@ pub fn messages_from_rows(
         .collect()
 }
 
-fn millis_duration(value: u64) -> HumanDuration {
-    HumanDuration::from_std(Duration::from_millis(value))
-}
-
 pub fn service_info_from_definition(
     definition: hodeco_contract::api::models::ServiceDefinition,
 ) -> ServiceInfo {
@@ -661,7 +689,7 @@ pub fn state_info_from_row(
                 name: target.name,
                 service: ServiceRef::from(service),
                 addresses: target.addresses,
-                interval: target.interval.map(millis_duration),
+                interval: target.interval.map(HumanDuration::from_millis),
                 deprioritize_on_update: target.deprioritize_on_update,
                 probes: target.probes,
             })
@@ -804,13 +832,13 @@ fn task_action_from_row(
                         alias: String::new(),
                     }),
                 payload: message.payload,
-                ttl: message.ttl.map(millis_duration),
+                ttl: message.ttl.map(HumanDuration::from_millis),
             },
         })
     } else if let Some(delay) = row.delay {
         ActionKind::Delay(DelayAction {
-            delay: millis_duration(delay),
-            jitter: row.jitter.map(millis_duration),
+            delay: HumanDuration::from_millis(delay),
+            jitter: row.jitter.map(HumanDuration::from_millis),
         })
     } else {
         ActionKind::TaskEnabled(row.task_enabled.unwrap_or(TaskEnabledAction {
@@ -844,7 +872,7 @@ pub fn task_info_from_row(
             labels: row.labels,
             enabled: row.enabled,
             fail_fast: row.fail_fast,
-            run_timeout: millis_duration(row.run_timeout),
+            run_timeout: HumanDuration::from_millis(row.run_timeout),
             max_runs_per_minute: row.max_runs_per_minute,
             history: TaskHistoryConfig {
                 max_size: Size::from_bytes(row.history.max_bytes),
@@ -958,11 +986,11 @@ pub fn api_task_run_to_domain(
                 service: message.service,
                 payload: message.payload,
                 message_id: message.message_id,
-                ttl: message.ttl.map(millis_duration),
+                ttl: message.ttl.map(HumanDuration::from_millis),
             }),
             delay: action.delay.map(|delay| d::RunDelayAction {
-                duration: millis_duration(delay.duration),
-                jitter: delay.jitter.map(millis_duration),
+                duration: HumanDuration::from_millis(delay.duration),
+                jitter: delay.jitter.map(HumanDuration::from_millis),
             }),
             task_enabled: action.task_enabled,
             error: action.error,
@@ -1487,10 +1515,96 @@ mod tests {
     }
 
     #[test]
+    fn matches_aliases_and_composite_keys_for_the_same_service() {
+        let services = vec![service(Some("ZW"), "COM4")];
+        let alias = ServiceRef::Alias {
+            alias: "ZW".to_string(),
+        };
+        let key = ServiceRef::Key {
+            protocol: catalog::PROTOCOL_ZWAVE,
+            transport: catalog::TRANSPORT_SERIAL,
+            entry: "COM4".to_string(),
+        };
+        let other = ServiceRef::Key {
+            protocol: catalog::PROTOCOL_ZWAVE,
+            transport: catalog::TRANSPORT_SERIAL,
+            entry: "COM5".to_string(),
+        };
+
+        assert!(refs_match(&services, &alias, &key));
+        assert!(refs_match(&services, &key, &alias));
+        assert!(refs_match(&services, &alias, &alias));
+        assert!(!refs_match(&services, &alias, &other));
+        assert_eq!(
+            entity_service_keys(&services, &key),
+            vec!["key:zwave/serial/COM4".to_string(), "alias:ZW".to_string()]
+        );
+    }
+
+    #[test]
     fn previews_truncate_long_payloads() {
         let message = message((0..20).collect());
         assert!(message_preview(&message, 8).ends_with('…'));
         assert_eq!(message_preview(&message, 20).split(' ').count(), 20);
+    }
+
+    #[test]
+    fn normalizes_task_and_state_services_to_aliases() {
+        let services = vec![service(Some("ZW"), "COM4")];
+        let key = ServiceRef::Key {
+            protocol: catalog::PROTOCOL_ZWAVE,
+            transport: catalog::TRANSPORT_SERIAL,
+            entry: "COM4".to_string(),
+        };
+        let alias = ServiceRef::Alias {
+            alias: "ZW".to_string(),
+        };
+        let mut task = hodeco_contract::domain::TaskDefinition {
+            triggers: vec![hodeco_contract::domain::TaskTrigger::Message(
+                hodeco_contract::domain::MessageTrigger {
+                    id: "motion".to_string(),
+                    services: vec![key.clone(), alias.clone(), key.clone()],
+                    ..Default::default()
+                },
+            )],
+            actions: vec![hodeco_contract::domain::TaskAction {
+                id: "notify".to_string(),
+                kind: hodeco_contract::domain::ActionKind::Message(
+                    hodeco_contract::domain::MessageAction {
+                        message: hodeco_contract::domain::MessageActionPayload {
+                            service: key.clone(),
+                            payload: Default::default(),
+                            ttl: None,
+                        },
+                    },
+                ),
+            }],
+            ..hodeco_contract::domain::TaskDefinition::default()
+        };
+        normalize_task_services(&services, &mut task);
+        let hodeco_contract::domain::TaskTrigger::Message(trigger) = &task.triggers[0] else {
+            panic!("expected a message trigger");
+        };
+        assert_eq!(trigger.services, vec![alias.clone()]);
+        let hodeco_contract::domain::ActionKind::Message(action) = &task.actions[0].kind else {
+            panic!("expected a message action");
+        };
+        assert_eq!(action.message.service, alias);
+
+        let mut state = hodeco_contract::domain::StateDefinition {
+            targets: vec![hodeco_contract::domain::StateTarget {
+                id: "switches".to_string(),
+                name: "Switches".to_string(),
+                service: key,
+                addresses: vec!["5".to_string()],
+                interval: None,
+                deprioritize_on_update: false,
+                probes: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        normalize_state_services(&services, &mut state);
+        assert_eq!(state.targets[0].service, alias);
     }
 
     #[test]

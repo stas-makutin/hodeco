@@ -270,3 +270,17 @@ impl FromStr for Method {
             })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn method_names_match_serialization() {
+        for method in Method::ALL {
+            let value = serde_json::to_value(method).expect("method serializes");
+            assert_eq!(value.as_str(), Some(method.as_str()));
+            assert_eq!(Method::from_str(method.as_str()).unwrap(), method);
+        }
+    }
+}

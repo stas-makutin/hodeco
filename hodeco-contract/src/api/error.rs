@@ -41,6 +41,50 @@ pub enum ErrorCode {
     AlreadyExists = 35,
 }
 
+impl ErrorCode {
+    /// Stable camelCase name used by clients and diagnostics. The numeric code
+    /// is the wire value; this name is for display and documentation.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidRequest => "invalidRequest",
+            Self::UnknownMethod => "unknownMethod",
+            Self::InvalidParams => "invalidParams",
+            Self::InternalError => "internalError",
+            Self::ConfigInvalid => "configInvalid",
+            Self::ConfigWriteFailed => "configWriteFailed",
+            Self::UnknownProtocol => "unknownProtocol",
+            Self::UnknownTransport => "unknownTransport",
+            Self::TransportError => "transportError",
+            Self::ServiceNotFound => "serviceNotFound",
+            Self::ServiceAlreadyExists => "serviceAlreadyExists",
+            Self::ServiceAliasConflict => "serviceAliasConflict",
+            Self::ServiceNotReady => "serviceNotReady",
+            Self::ServiceSendFailed => "serviceSendFailed",
+            Self::DiscoveryNotFound => "discoveryNotFound",
+            Self::DiscoveryBusy => "discoveryBusy",
+            Self::MessageNotFound => "messageNotFound",
+            Self::StateNotFound => "stateNotFound",
+            Self::StateDisabled => "stateDisabled",
+            Self::TaskNotFound => "taskNotFound",
+            Self::TaskDisabled => "taskDisabled",
+            Self::TaskBusy => "taskBusy",
+            Self::TaskLimitExceeded => "taskLimitExceeded",
+            Self::TriggerNotFound => "triggerNotFound",
+            Self::ScheduleNotFound => "scheduleNotFound",
+            Self::ScheduleInUse => "scheduleInUse",
+            Self::CommandNotFound => "commandNotFound",
+            Self::CommandInUse => "commandInUse",
+            Self::PayloadTooLarge => "payloadTooLarge",
+            Self::RunNotFound => "runNotFound",
+            Self::ServerShuttingDown => "serverShuttingDown",
+            Self::UnsupportedTransport => "unsupportedTransport",
+            Self::ServiceInUse => "serviceInUse",
+            Self::TaskRateLimited => "taskRateLimited",
+            Self::AlreadyExists => "alreadyExists",
+        }
+    }
+}
+
 impl From<ErrorCode> for u16 {
     fn from(code: ErrorCode) -> Self {
         code as Self
@@ -116,5 +160,21 @@ impl ApiError {
     pub fn with_details(mut self, details: serde_json::Value) -> Self {
         self.details = Some(details);
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_are_contiguous_and_have_stable_names() {
+        let mut names = std::collections::BTreeSet::new();
+        for code in 1..=35 {
+            let error = ErrorCode::try_from(code).expect("contiguous error code");
+            assert_eq!(u16::from(error), code);
+            assert!(names.insert(error.as_str()), "duplicate error name");
+        }
+        assert!(ErrorCode::try_from(0).is_err());
     }
 }

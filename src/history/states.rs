@@ -3,7 +3,8 @@
 use crate::history::format::SegmentKind;
 use crate::history::partition::Partition;
 use crate::history::wire::{
-    read_i64, read_string, read_u8, read_u16, read_u32, timestamp, write_string,
+    read_i64, read_service_key, read_string, read_u8, read_u32, timestamp, write_service_key,
+    write_string,
 };
 use crate::history::{HistoryError, HistoryLoadReport};
 use crate::paging::{page_limit, window_by_time, window_sorted_by_time};
@@ -538,11 +539,7 @@ fn write_service(data: &mut Vec<u8>, service: &ServiceRef) -> Result<(), History
             protocol,
             transport,
             entry,
-        } => {
-            data.extend_from_slice(&protocol.to_le_bytes());
-            data.extend_from_slice(&transport.to_le_bytes());
-            write_string(data, entry)
-        }
+        } => write_service_key(data, *protocol, *transport, entry),
         ServiceRef::Alias { alias } => {
             // Catalogs store canonical numeric keys. Reject alias forms rather
             // than silently writing a non-resolvable history row.
@@ -554,14 +551,7 @@ fn write_service(data: &mut Vec<u8>, service: &ServiceRef) -> Result<(), History
 }
 
 fn read_service(cursor: &mut Cursor<&[u8]>) -> Result<ServiceRef, HistoryError> {
-    let protocol = read_u16(cursor)?;
-    let transport = read_u16(cursor)?;
-    let entry = read_string(cursor)?;
-    Ok(ServiceRef::Key {
-        protocol,
-        transport,
-        entry,
-    })
+    read_service_key(cursor).map(ServiceRef::from)
 }
 
 #[cfg(test)]

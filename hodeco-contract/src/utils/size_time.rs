@@ -158,6 +158,11 @@ impl HumanDuration {
         Self(duration)
     }
 
+    /// Converts an API millisecond value to a duration.
+    pub const fn from_millis(value: u64) -> Self {
+        Self(StdDuration::from_millis(value))
+    }
+
     pub const fn as_std(self) -> StdDuration {
         self.0
     }
@@ -491,6 +496,7 @@ mod tests {
             HumanDuration::from_std(StdDuration::from_millis(1_500)).to_string(),
             "1500 ms"
         );
+        assert_eq!(HumanDuration::from_millis(1_500).as_millis(), 1_500);
         assert_eq!(HumanDuration::default().to_string(), "0 s");
     }
 

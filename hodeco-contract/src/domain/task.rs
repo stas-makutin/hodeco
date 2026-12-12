@@ -283,6 +283,7 @@ pub struct MessageTrigger {
     pub directions: Vec<MessageDirection>,
     pub protocols: Vec<String>,
     pub transports: Vec<String>,
+    #[serde(serialize_with = "crate::domain::service::serialize_service_refs")]
     pub services: Vec<ServiceRef>,
     pub payload: Option<PayloadExpr>,
 }
@@ -420,6 +421,7 @@ pub struct MessageAction {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct MessageActionPayload {
+    #[serde(serialize_with = "crate::domain::service::serialize_service_ref")]
     pub service: ServiceRef,
     pub payload: Base64Bytes,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1385,6 +1387,58 @@ next:
     }
 
     #[test]
+    fn parses_legacy_task_service_refs() {
+        let yaml = r#"
+id: legacy-refs
+name: Legacy refs
+triggers:
+  - id: alias
+    type: message
+    services:
+      - alias: ZW
+  - id: key
+    type: message
+    services:
+      - protocol: zigbee
+        transport: serial
+        entry: COM5
+actions:
+  - id: alias
+    message:
+      service: { alias: ZW }
+      payload: AQID
+  - id: key
+    message:
+      service:
+        protocol: zwave
+        transport: serial
+        entry: COM4
+      payload: AQID
+"#;
+        let task: TaskDefinition = serde_yaml_ng::from_str(yaml).unwrap();
+        let TaskTrigger::Message(alias) = &task.triggers[0] else {
+            panic!("first trigger must be a message trigger");
+        };
+        assert_eq!(
+            alias.services,
+            vec![ServiceRef::Alias {
+                alias: "ZW".to_string()
+            }]
+        );
+        let TaskTrigger::Message(key) = &task.triggers[1] else {
+            panic!("second trigger must be a message trigger");
+        };
+        assert_eq!(
+            key.services,
+            vec![ServiceRef::Key {
+                protocol: crate::catalog::PROTOCOL_ZIGBEE,
+                transport: crate::catalog::TRANSPORT_SERIAL,
+                entry: "COM5".to_string()
+            }]
+        );
+    }
+
+    #[test]
     fn task_history_is_disabled_by_default() {
         let task: TaskDefinition = serde_yaml_ng::from_str("id: quiet\nname: Quiet\n").unwrap();
         assert_eq!(task.history.max_rows, 0);
@@ -1429,6 +1483,42 @@ next:
         let task = TaskDefinition::default();
         let value = serde_json::to_value(&task).unwrap();
         assert!(value.get("labels").is_none());
+    }
+
+    #[test]
+    fn serializes_catalog_service_keys_with_names() {
+        let key = ServiceRef::Key {
+            protocol: crate::catalog::PROTOCOL_ZWAVE,
+            transport: crate::catalog::TRANSPORT_SERIAL,
+            entry: "COM4".to_string(),
+        };
+        let task = TaskDefinition {
+            id: "legacy".to_string(),
+            name: "Legacy".to_string(),
+            triggers: vec![TaskTrigger::Message(MessageTrigger {
+                id: "motion".to_string(),
+                services: vec![key.clone()],
+                ..MessageTrigger::default()
+            })],
+            actions: vec![TaskAction {
+                id: "notify".to_string(),
+                kind: ActionKind::Message(MessageAction {
+                    message: MessageActionPayload {
+                        service: key,
+                        payload: Base64Bytes::from(vec![1, 2, 3]),
+                        ttl: None,
+                    },
+                }),
+            }],
+            ..TaskDefinition::default()
+        };
+
+        let yaml = serde_yaml_ng::to_string(&task).unwrap();
+        assert!(yaml.contains("protocol: zwave"), "{yaml}");
+        assert!(yaml.contains("transport: serial"), "{yaml}");
+        assert!(!yaml.contains("protocol: 1"), "{yaml}");
+        let parsed: TaskDefinition = serde_yaml_ng::from_str(&yaml).unwrap();
+        assert_eq!(parsed, task);
     }
 
     #[test]

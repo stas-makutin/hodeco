@@ -104,8 +104,9 @@ skipped.
 
 Z-Wave polls use `ACK | AUTO_ROUTE` (`0x05`) transmit options. Explorer fallback
 is intentionally not used because explore frames are broadcast-like and can
-overload a busy controller. Every request gets a rotating callback ID from
-`1..255`; the allocator is shared by all collectors using the same controller.
+overload a busy controller. State polls allocate callback IDs from the reserved
+`0xE0..=0xEF` range; manual tracked sends use the other non-zero IDs and never
+this range. The allocator is shared by all collectors using the same controller.
 Manual `services.send` frames are not tracked or validated; build them with
 callback ID `0` in normal use.
 

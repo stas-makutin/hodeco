@@ -227,6 +227,15 @@ impl Default for UpdateMatcher {
 }
 
 impl StateEditor {
+    /// Refreshes service labels after the service list is loaded or changed.
+    pub(crate) fn normalize_services(&mut self, services: &[ServiceInfo]) {
+        model::normalize_state_services(services, &mut self.draft);
+        if let Some(original) = &mut self.original {
+            model::normalize_state_services(services, original);
+        }
+        model::normalize_state_services(services, &mut self.initial);
+    }
+
     pub fn new(draft: StateDefinition, is_new: bool) -> Self {
         let history_enabled = draft.history.max_rows > 0;
         let history_size = draft.history.max_size.to_string();
@@ -2711,7 +2720,7 @@ fn service_picker(app: &App, ui: &mut Ui, target_index: usize, service: &mut Ser
         .collect();
     let selected_text = choices
         .iter()
-        .find(|(candidate, _)| model::refs_match(candidate, service))
+        .find(|(candidate, _)| model::refs_match(&app.services, candidate, service))
         .map(|(_, label)| label.clone())
         .unwrap_or_else(|| "Select a Z-Wave service".to_string());
     let mut choice = None;
@@ -2721,7 +2730,7 @@ fn service_picker(app: &App, ui: &mut Ui, target_index: usize, service: &mut Ser
         .show_ui(ui, |ui| {
             for (reference, label) in &choices {
                 if ui
-                    .selectable_label(model::refs_match(reference, service), label)
+                    .selectable_label(model::refs_match(&app.services, reference, service), label)
                     .clicked()
                 {
                     choice = Some(reference.clone());
@@ -3386,7 +3395,7 @@ fn log_device_choices(app: &App, state_id: &str) -> Vec<(String, String)> {
     };
     let mut choices = BTreeMap::new();
     for target in &info.state.targets {
-        let service = model::service_ref_label(&target.service);
+        let service = model::display_service(&app.services, &target.service);
         for address in &target.addresses {
             choices
                 .entry(address.clone())

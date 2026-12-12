@@ -4,7 +4,7 @@ use crate::history::HistoryError;
 use crate::history::bitset::RowBitset;
 use crate::history::format::SegmentKind;
 use crate::history::partition::Partition;
-use crate::history::wire::{timestamp, write_string};
+use crate::history::wire::{timestamp, write_service_key};
 use crate::messages::store::{MessageFilter, MessageFind, MessageWindow, StoreEvent};
 use crate::paging::window_by_time;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -1146,9 +1146,7 @@ impl MessageHistory {
 
 fn encode_message(key: &ServiceKey, message: &Message) -> Result<Vec<u8>, HistoryError> {
     let mut body = Vec::new();
-    body.extend_from_slice(&key.protocol.to_le_bytes());
-    body.extend_from_slice(&key.transport.to_le_bytes());
-    write_string(&mut body, &key.entry)?;
+    write_service_key(&mut body, key.protocol, key.transport, &key.entry)?;
     body.extend_from_slice(message.id.as_bytes());
     let time = message
         .time
