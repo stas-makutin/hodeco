@@ -115,7 +115,9 @@ reads the full record only after finding a matching run ID.
 Retention deletes the oldest sealed segments while a task exceeds `maxRows` or
 `maxSize`. If the boundary segment contains too many rows, it is rewritten with
 its newest raw frames; the active segment is rotated and trimmed the same way.
-`storeTotals` reports the retained rows and bytes per task.
+`tasks.history` returns compact `tasks`, `triggers`, and `runs` tables; run rows
+carry the per-run outcome, action/next counts, and optional error without
+duplicating trigger metadata.
 
 The separate in-memory run feed is volatile and is not part of persistent task
 history. The History view can merge recent feed rows with `tasks.history` and
@@ -154,13 +156,13 @@ migration: old `messages.log` and `*.tlog` files are left untouched and are neve
 read. Configure the new directories and keep the old files for reference or
 delete them manually after you no longer need them.
 
-hodeco 0.6.0 writes segment format version `3`; releases up to 0.5.3 wrote
-version `2`. Older `.hseg` files are not migrated. With
-`history.onCorrupt: ignore` they are skipped with a warning and a new segment is
-created; with `fail`, startup stops until the old history directories are
-removed. Version 3 marks timestamp-ordered history: message segments also use
-`.hidx` sparse row checkpoints, while task and state history do not create
-sidecars.
+hodeco 0.7.0 writes segment format version `4`; 0.6.x wrote version `3`, and
+releases up to 0.5.3 wrote version `2`. Older `.hseg` files are not migrated.
+With `history.onCorrupt: ignore` they are skipped with a warning and a new
+segment is created; with `fail`, startup stops until the old history directories
+are removed. Version 4 uses numeric service keys and the TLOG v2 run encoding;
+message segments also use `.hidx` sparse row checkpoints, while task and state
+history do not create sidecars.
 
 ## Backups, upgrades, and resets
 

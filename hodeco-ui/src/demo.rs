@@ -8,33 +8,36 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use hodeco_codec::zigbee;
 use hodeco_codec::zwave::{request as frame_request, response as frame_response};
+use hodeco_contract::api::models::{
+    CommandDefinition as ApiCommandDefinition, MessageActionListRow,
+    StateDefinition as ApiStateDefinition, StateListRow, StateTargetListRow, TaskActionListRow,
+    TaskDefinition as ApiTaskDefinition, TaskListRow, TaskRun as ApiTaskRun, TaskTriggerListRow,
+};
 use hodeco_contract::api::notifications::{
-    DiscoveryNotification, MessageNotification, MessageTrimmedNotification, Notification,
-    TaskRunFinishedNotification,
+    MessageStateChangedNotification, MessageTrimmedNotification, Notification,
 };
 use hodeco_contract::api::payloads::{
-    CommandsAddParams, CommandsAddResult, CommandsGetParams, CommandsGetResult, CommandsListResult,
-    CommandsRemoveParams, CommandsUpdateParams, CommandsUpdateResult, ConfigUpdateParams,
-    ConfigUpdateResult, DiscoveryCancelParams, DiscoveryGetParams, DiscoveryGetResult,
-    DiscoveryStartParams, DiscoveryStartResult, Empty, EventTopic, EventsSubscribeParams,
-    EventsUnsubscribeParams, MessagesFindParams, MessagesFindResult, MessagesGetParams,
-    MessagesGetResult, MessagesListParams, MessagesListResult, ProtocolInfoParams,
-    ProtocolInfoResult, ProtocolParamsParams, ProtocolParamsResult, ProtocolsListResult,
-    RunFeedTotals, SchedulesAddParams, SchedulesAddResult, SchedulesGetParams, SchedulesGetResult,
-    SchedulesListResult, SchedulesPreviewParams, SchedulesPreviewResult, SchedulesRemoveParams,
-    SchedulesSetDefaultsParams, SchedulesSetDefaultsResult, SchedulesSolarPreviewParams,
-    SchedulesSolarPreviewResult, SchedulesUpdateParams, SchedulesUpdateResult, ServerInfoResult,
-    ServicesAddParams, ServicesAddResult, ServicesAliasParams, ServicesAliasResult,
-    ServicesListResult, ServicesParamsParams, ServicesParamsResult, ServicesRemoveParams,
-    ServicesSendParams, ServicesSendResult, ServicesStatusParams, ServicesStatusResult,
-    SolarPreviewEvent, StateStoreTotal, StatesAddParams, StatesAddResult, StatesGetParams,
-    StatesGetResult, StatesLatestParams, StatesLatestResult, StatesListResult, StatesLogParams,
-    StatesLogResult, StatesPollParams, StatesPollResult, StatesPurgeLogParams, StatesRemoveParams,
-    StatesUpdateParams, StatesUpdateResult, TaskStoreTotal, TasksAddParams, TasksAddResult,
-    TasksCancelRunParams, TasksFireParams, TasksFireResult, TasksGetParams, TasksGetResult,
-    TasksGetRunParams, TasksGetRunResult, TasksHistoryParams, TasksHistoryResult, TasksListResult,
+    CatalogProtocol, CatalogProtocolTransport, CatalogTransport, CommandsListResult,
+    CommandsStatusParams, CommandsStatusResult, ConfigUpdateParams, ConfigUpdateResult,
+    DiscoveryCancelParams, DiscoveryStartParams, DiscoveryStartResult, Empty,
+    EventsSubscribeParams, EventsUnsubscribeParams, MessagesFindParams, MessagesFindResult,
+    MessagesGetParams, MessagesListParams, MessagesListResult, ProtocolsCatalogParams,
+    ProtocolsCatalogResult, SchedulesListResult, SchedulesPreviewParams, SchedulesPreviewResult,
+    SchedulesRemoveParams, SchedulesSetDefaultsParams, SchedulesSolarPreviewParams,
+    SchedulesSolarPreviewResult, ServerInfoResult, ServicesAddParams, ServicesAliasParams,
+    ServicesListResult, ServicesParamsParams, ServicesRemoveParams, ServicesSendParams,
+    ServicesSendResult, ServicesStatusParams, SolarPreviewEvent, StatesFindRecordParams,
+    StatesFindRecordResult, StatesGetParams, StatesLatestParams, StatesLatestResult,
+    StatesListResult, StatesLogParams, StatesLogResult, StatesPollParams, StatesPollResult,
+    StatesPurgeLogParams, StatesRemoveParams, StatesStatusParams, StatesStatusResult,
+    TaskRunFinishedNotification, TasksCancelRunParams, TasksFireParams, TasksFireResult,
+    TasksGetParams, TasksGetRunParams, TasksHistoryParams, TasksHistoryResult, TasksListResult,
     TasksPurgeHistoryParams, TasksRemoveParams, TasksRunFeedParams, TasksRunFeedResult,
-    TasksUpdateParams, TasksUpdateResult, TransportsListResult,
+    TasksStatusParams, TasksStatusResult,
+};
+use hodeco_contract::api::rows::{
+    CommandStatusRow, MessageRow, ProbeRow, RunRow, ScheduleDefaults, ScheduleStatusRow,
+    StateLatestPointRow, StateLogRow, StateRow, StateStatusRow, TaskRow, TaskStatusRow, TriggerRow,
 };
 use hodeco_contract::api::{ApiError, ErrorCode, Method, Request, Response};
 use hodeco_contract::catalog;
@@ -43,12 +46,12 @@ use hodeco_contract::domain::{
     ActionKind, ActionOutcome, AtSpec, CommandAction, CommandDefinition, CommandInfo,
     DiscoveryEntry, DiscoveryInfo, DiscoveryState, Location, ManualRunTrigger, Message,
     MessageAction, MessageActionPayload, MessageOrder, MessageState, MessageTrigger, OneOrMany,
-    OutputMode, ParamDef, ParamType, PayloadExpr, PayloadOffset, ProtocolInfo, RunAction, RunChain,
+    OutputMode, ParamDef, ParamType, PayloadExpr, PayloadOffset, RunAction, RunChain,
     RunCommandAction, RunMessageAction, RunOutcome, RunSummary, RunTrigger, ScheduleDefinition,
     ScheduleInfo, ScheduleTrigger, ServiceInfo, ServiceRef, ServiceState, ServiceStatus,
-    SolarEvent, StateDefinition, StateDetail, StateInfo, StateLatestPoint, StateProbe, StateRecord,
-    StateSource, StateTarget, StateZWaveCommand, StateZWaveResponse, TaskAction, TaskDefinition,
-    TaskInfo, TaskRun, TaskTrigger, TransportInfo, TriggerRef, TriggerType,
+    SolarEvent, StateDefinition, StateInfo, StateProbe, StateRecord, StateSource, StateTarget,
+    StateZWaveCommand, StateZWaveResponse, TaskAction, TaskDefinition, TaskInfo, TaskRun,
+    TaskTrigger, TriggerRef, TriggerType,
 };
 use hodeco_contract::utils::{Base64Bytes, HumanDuration, id_from_name};
 use hodeco_schedule::ScheduleContext;
@@ -56,7 +59,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 
-const DEMO_PROTOCOL_VERSION: &str = crate::model::EXPECTED_PROTOCOL_VERSION;
+const DEMO_API_VERSION: &str = crate::model::EXPECTED_API_VERSION;
 const DEMO_GET_VERSION: [u8; 14] = [
     0x15, b'Z', b'-', b'W', b'a', b'v', b'e', b' ', b'4', b'.', b'0', b'5', 0x00, 0x01,
 ];
@@ -67,7 +70,7 @@ pub struct DemoServer {
     services: Vec<ServiceInfo>,
     messages: Vec<Message>,
     last_time: DateTime<Utc>,
-    subscribed: Vec<EventTopic>,
+    subscribed: Vec<String>,
     discovery: Option<DiscoveryInfo>,
     discovery_finished: bool,
     pending_outgoing: Vec<Uuid>,
@@ -96,8 +99,8 @@ impl DemoServer {
         let services = vec![
             ServiceInfo {
                 alias: Some("ZW".to_string()),
-                protocol: "zwave".to_string(),
-                transport: "serial".to_string(),
+                protocol: catalog::PROTOCOL_ZWAVE,
+                transport: catalog::TRANSPORT_SERIAL,
                 entry: "COM4".to_string(),
                 status: ServiceStatus {
                     state: ServiceState::Running,
@@ -112,8 +115,8 @@ impl DemoServer {
             },
             ServiceInfo {
                 alias: None,
-                protocol: "zwave".to_string(),
-                transport: "serial".to_string(),
+                protocol: catalog::PROTOCOL_ZWAVE,
+                transport: catalog::TRANSPORT_SERIAL,
                 entry: "COM3".to_string(),
                 status: ServiceStatus {
                     state: ServiceState::Error,
@@ -124,8 +127,8 @@ impl DemoServer {
             },
             ServiceInfo {
                 alias: Some("ZW-Lab".to_string()),
-                protocol: "zwave".to_string(),
-                transport: "serial".to_string(),
+                protocol: catalog::PROTOCOL_ZWAVE,
+                transport: catalog::TRANSPORT_SERIAL,
                 entry: "COM7".to_string(),
                 status: ServiceStatus {
                     state: ServiceState::Starting,
@@ -136,8 +139,8 @@ impl DemoServer {
             },
             ServiceInfo {
                 alias: Some("HTTP".to_string()),
-                protocol: "http".to_string(),
-                transport: "tcp".to_string(),
+                protocol: catalog::PROTOCOL_HTTP,
+                transport: catalog::TRANSPORT_TCP,
                 entry: "api.example.test:443".to_string(),
                 status: ServiceStatus {
                     state: ServiceState::Running,
@@ -151,8 +154,8 @@ impl DemoServer {
             },
             ServiceInfo {
                 alias: Some("ZB".to_string()),
-                protocol: "zigbee".to_string(),
-                transport: "serial".to_string(),
+                protocol: catalog::PROTOCOL_ZIGBEE,
+                transport: catalog::TRANSPORT_SERIAL,
                 entry: "COM5".to_string(),
                 status: ServiceStatus {
                     state: ServiceState::Running,
@@ -679,9 +682,6 @@ impl DemoServer {
                     service: ServiceRef::Alias {
                         alias: "ZW".to_string(),
                     },
-                    protocol: "zwave".to_string(),
-                    transport: "serial".to_string(),
-                    entry: "COM4".to_string(),
                     state: MessageState::Incoming,
                     payload: Some(Base64Bytes::from(vec![1, 2, 3])),
                 }),
@@ -829,24 +829,44 @@ impl DemoServer {
             frame.push(hodeco_codec::zwave::checksum(&frame[1..]));
             frame
         };
-        let state_records = vec![
-            state_record("5", &report(5, 0xff), StateSource::Polled, 8),
-            state_record("6", &report(6, 0x00), StateSource::Unsolicited, 42),
-            state_record(
-                "5",
-                &[0x01, 0x09, 0x00, 0x13, 5, 3, 0x25, 0x01, 0xff, 0x01, 0x01],
-                StateSource::Optimistic,
-                3,
-            ),
+        let report_5 = report(5, 0xff);
+        let report_6 = report(6, 0x00);
+        let set_5 = vec![0x01, 0x09, 0x00, 0x13, 5, 3, 0x25, 0x01, 0xff, 0x01, 0x01];
+        let report_5_message = new_message(
+            now - TimeDelta::seconds(8),
+            &alias,
+            MessageState::Incoming,
+            report_5.clone(),
+        );
+        let report_6_message = new_message(
+            now - TimeDelta::seconds(42),
+            &alias,
+            MessageState::Incoming,
+            report_6.clone(),
+        );
+        let set_5_message = new_message(
+            now - TimeDelta::seconds(3),
+            &alias,
+            MessageState::Outgoing,
+            set_5.clone(),
+        );
+        let (report_5_id, report_6_id, set_5_id) =
+            (report_5_message.id, report_6_message.id, set_5_message.id);
+        messages.extend([report_5_message, report_6_message, set_5_message]);
+        let mut state_records = vec![
+            state_record("5", &report_5, StateSource::Polled, 8),
+            state_record("6", &report_6, StateSource::Unsolicited, 42),
+            state_record("5", &set_5, StateSource::Optimistic, 3),
         ];
+        state_records[0].message_id = Some(report_5_id);
+        state_records[1].message_id = Some(report_6_id);
+        state_records[2].message_id = Some(set_5_id);
         let states = vec![StateInfo {
             state: state_definition,
             point_count: 2,
             error_count: 0,
             last_observed: Some(now - TimeDelta::seconds(3)),
             next_poll: Some(now + TimeDelta::seconds(12)),
-            rows: state_records.len() as u64,
-            bytes: 512,
         }];
 
         Self {
@@ -882,12 +902,13 @@ impl DemoServer {
         };
 
         let id = request.id.clone();
+        let query = request.method.as_str().to_string();
         let mut notifications = Vec::new();
         let result = self.dispatch(&request, &mut notifications);
 
         let response = match result {
-            Ok(value) => serde_json::to_string(&Response::success(id, value)),
-            Err(error) => serde_json::to_string(&Response::error(id, error)),
+            Ok(value) => serde_json::to_string(&Response::success(id, query, value)),
+            Err(error) => serde_json::to_string(&Response::error(id, query, error)),
         };
         let mut output = Vec::with_capacity(notifications.len() + 1);
         output.push(response.expect("demo response serializes"));
@@ -907,7 +928,7 @@ impl DemoServer {
             }
             Method::ServerInfo => to_value(ServerInfoResult {
                 version: format!("{}-demo", env!("CARGO_PKG_VERSION")),
-                protocol_version: DEMO_PROTOCOL_VERSION.to_string(),
+                api_version: DEMO_API_VERSION.to_string(),
                 started_at: self.started_at,
             }),
             Method::ConfigGet => to_value(self.config()),
@@ -919,50 +940,25 @@ impl DemoServer {
                     .into_iter()
                     .map(str::to_string)
                     .collect();
-                self.config = config.clone();
-                to_value(ConfigUpdateResult {
-                    config,
-                    restart_required,
-                })
+                self.config = config;
+                to_value(ConfigUpdateResult { restart_required })
             }
-            Method::ProtocolsList => to_value(ProtocolsListResult {
-                protocols: protocol_infos(),
-            }),
-            Method::TransportsList => to_value(TransportsListResult {
-                transports: transport_infos(),
-            }),
-            Method::ProtocolsInfo => {
-                let params: ProtocolInfoParams = parse(&request.params)?;
-                let protocol = match params.protocol.as_str() {
-                    "zwave" => catalog::zwave_protocol_info(),
-                    "zigbee" => catalog::zigbee_protocol_info(),
-                    "http" => http_protocol_info(),
-                    _ => {
-                        return Err(ApiError::new(
-                            ErrorCode::UnknownProtocol,
-                            format!("unknown protocol '{}'", params.protocol),
-                        ));
-                    }
-                };
-                to_value(ProtocolInfoResult { protocol })
-            }
-            Method::ProtocolsParams => {
-                let params: ProtocolParamsParams = parse(&request.params)?;
-                let params = protocol_transport_params(&params.protocol, &params.transport)?;
-                to_value(ProtocolParamsResult { params })
+            Method::ProtocolsCatalog => {
+                let params: ProtocolsCatalogParams = parse(&request.params)?;
+                to_value(demo_catalog(&params))
             }
             Method::DiscoveryStart => {
                 let params: DiscoveryStartParams = parse(&request.params)?;
-                if !matches!(params.protocol.as_str(), "zwave" | "zigbee" | "http") {
+                if catalog::protocol_name(params.protocol).is_none() {
                     return Err(ApiError::new(
                         ErrorCode::UnknownProtocol,
-                        format!("unknown protocol '{}'", params.protocol),
+                        format!("unknown protocol ID {}", params.protocol),
                     ));
                 }
-                if !matches!(params.transport.as_str(), "serial" | "tcp") {
+                if catalog::transport_name(params.transport).is_none() {
                     return Err(ApiError::new(
                         ErrorCode::UnknownTransport,
-                        format!("unknown transport '{}'", params.transport),
+                        format!("unknown transport ID {}", params.transport),
                     ));
                 }
                 let discovery = DiscoveryInfo {
@@ -970,26 +966,22 @@ impl DemoServer {
                     protocol: params.protocol,
                     transport: params.transport,
                     state: DiscoveryState::Running,
+                    error: None,
                     entries: Vec::new(),
                 };
                 self.discovery = Some(discovery.clone());
                 self.discovery_finished = false;
                 notifications.push(notification(Notification::DiscoveryStarted(
-                    DiscoveryNotification {
-                        discovery: discovery.clone(),
-                    },
+                    discovery.clone(),
                 )));
-                to_value(DiscoveryStartResult {
-                    discovery_id: discovery.id,
-                })
+                to_value(DiscoveryStartResult { id: discovery.id })
             }
             Method::DiscoveryGet => {
-                let params: DiscoveryGetParams = parse(&request.params)?;
+                let params: hodeco_contract::api::payloads::DiscoveryGetParams =
+                    parse(&request.params)?;
                 match &self.discovery {
-                    Some(discovery) if params.discovery_id.is_none_or(|id| id == discovery.id) => {
-                        to_value(DiscoveryGetResult {
-                            discovery: discovery.clone(),
-                        })
+                    Some(discovery) if params.id.is_none_or(|id| id == discovery.id) => {
+                        to_value(discovery.clone())
                     }
                     _ => Err(ApiError::new(
                         ErrorCode::DiscoveryNotFound,
@@ -1000,15 +992,11 @@ impl DemoServer {
             Method::DiscoveryCancel => {
                 let params: DiscoveryCancelParams = parse(&request.params)?;
                 match &mut self.discovery {
-                    Some(discovery) if discovery.id == params.discovery_id => {
+                    Some(discovery) if discovery.id == params.id => {
                         discovery.state = DiscoveryState::Cancelled;
                         self.discovery_finished = true;
                         let finished = discovery.clone();
-                        notifications.push(notification(Notification::DiscoveryFinished(
-                            DiscoveryNotification {
-                                discovery: finished,
-                            },
-                        )));
+                        notifications.push(notification(Notification::DiscoveryFinished(finished)));
                         Ok(json!({}))
                     }
                     _ => Err(ApiError::new(
@@ -1018,13 +1006,13 @@ impl DemoServer {
                 }
             }
             Method::ServicesList => to_value(ServicesListResult {
-                services: self.services.clone(),
+                services: self.services.iter().map(service_definition).collect(),
             }),
             Method::ServicesAdd => {
                 let params: ServicesAddParams = parse(&request.params)?;
                 let key = ServiceRef::Key {
-                    protocol: params.protocol.clone(),
-                    transport: params.transport.clone(),
+                    protocol: params.protocol,
+                    transport: params.transport,
                     entry: params.entry.clone(),
                 };
                 if self.services.iter().any(|service| same_key(service, &key)) {
@@ -1050,8 +1038,8 @@ impl DemoServer {
                         format!("the alias '{alias}' is already in use"),
                     ));
                 }
-                let detail =
-                    (params.protocol == "zigbee").then(|| "EZSP v4 · stack 0x5410".to_string());
+                let detail = (params.protocol == catalog::PROTOCOL_ZIGBEE)
+                    .then(|| "EZSP v4 · stack 0x5410".to_string());
                 let service = ServiceInfo {
                     alias,
                     protocol: params.protocol,
@@ -1064,8 +1052,8 @@ impl DemoServer {
                     },
                     params: params.params,
                 };
-                self.services.push(service.clone());
-                to_value(ServicesAddResult { service })
+                self.services.push(service);
+                Ok(json!({}))
             }
             Method::ServicesRemove => {
                 let params: ServicesRemoveParams = parse(&request.params)?;
@@ -1112,9 +1100,7 @@ impl DemoServer {
                     ));
                 };
                 service.alias = requested;
-                to_value(ServicesAliasResult {
-                    service: service.clone(),
-                })
+                Ok(json!({}))
             }
             Method::ServicesStatus => {
                 let params: ServicesStatusParams = parse(&request.params)?;
@@ -1128,9 +1114,7 @@ impl DemoServer {
                         "service not found",
                     ));
                 };
-                to_value(ServicesStatusResult {
-                    status: service.status.clone(),
-                })
+                to_value(service.status.clone())
             }
             Method::ServicesParams => {
                 let params: ServicesParamsParams = parse(&request.params)?;
@@ -1145,9 +1129,7 @@ impl DemoServer {
                     ));
                 };
                 service.params = params.params.clone();
-                to_value(ServicesParamsResult {
-                    service: service.clone(),
-                })
+                Ok(json!({}))
             }
             Method::ServicesSend => {
                 let params: ServicesSendParams = parse(&request.params)?;
@@ -1176,12 +1158,12 @@ impl DemoServer {
                 );
                 self.pending_outgoing.push(message.id);
                 self.messages.push(message.clone());
-                notifications.push(notification(Notification::MessageNew(
-                    MessageNotification {
-                        message: message.clone(),
-                    },
-                )));
-                to_value(ServicesSendResult { message })
+                notifications.push(notification(Notification::MessageNew(message.clone())));
+                to_value(ServicesSendResult {
+                    id: message.id,
+                    time: message.time,
+                    state: message.state,
+                })
             }
             Method::MessagesGet => {
                 let params: MessagesGetParams = parse(&request.params)?;
@@ -1192,26 +1174,25 @@ impl DemoServer {
                         "message not found",
                     ));
                 };
-                to_value(MessagesGetResult {
-                    message: message.clone(),
-                })
+                to_value(message.clone())
             }
             Method::MessagesList => {
                 let params: MessagesListParams = parse(&request.params)?;
                 let limit = params.limit.unwrap_or(100).clamp(1, 10_000) as usize;
-                let ids: HashSet<Uuid> = params.ids.iter().copied().collect();
+                let ids: HashSet<Uuid> = params.filters.ids.iter().copied().collect();
                 // `ids` restrict returned rows, not the matching total.
                 let mut all: Vec<Message> = self
                     .messages
                     .iter()
-                    .filter(|message| self.message_matches(message, &params))
+                    .filter(|message| self.message_matches(message, &params.filters))
                     .cloned()
                     .collect();
                 all.sort_by_key(|message| message.time);
                 let lower = params
+                    .filters
                     .from
                     .map_or(0, |from| all.partition_point(|message| message.time < from));
-                let upper = params.until.map_or(all.len(), |until| {
+                let upper = params.filters.until.map_or(all.len(), |until| {
                     all.partition_point(|message| message.time < until)
                 });
                 let bounded = &all[lower..upper];
@@ -1228,123 +1209,102 @@ impl DemoServer {
                     .unwrap_or(usize::MAX)
                     .min(candidates.len());
                 let end = start.saturating_add(limit).min(candidates.len());
-                let (position, messages) = match params.order {
-                    MessageOrder::OldestFirst => (
-                        lower + start,
-                        candidates[start..end]
-                            .iter()
-                            .map(|message| (*message).clone())
-                            .collect(),
-                    ),
+                let messages: Vec<Message> = match params.filters.order {
+                    MessageOrder::OldestFirst => candidates[start..end]
+                        .iter()
+                        .map(|message| (*message).clone())
+                        .collect(),
                     MessageOrder::NewestFirst => {
                         let newest_start = candidates.len().saturating_sub(end);
                         let newest_end = candidates.len().saturating_sub(start);
-                        (
-                            lower + newest_start,
-                            candidates[newest_start..newest_end]
-                                .iter()
-                                .rev()
-                                .map(|message| (*message).clone())
-                                .collect(),
-                        )
+                        candidates[newest_start..newest_end]
+                            .iter()
+                            .rev()
+                            .map(|message| (*message).clone())
+                            .collect()
                     }
                 };
+                let (services, messages) = message_rows(messages, &self.services);
                 to_value(MessagesListResult {
+                    services,
                     messages,
                     total,
-                    position: position as u64,
                     store_total: self.messages.len() as u64,
                 })
             }
             Method::MessagesFind => {
                 let params: MessagesFindParams = parse(&request.params)?;
-                let ids: HashSet<Uuid> = params.ids.iter().copied().collect();
-                let list_params = MessagesListParams {
-                    states: params.states.clone(),
-                    directions: params.directions.clone(),
-                    protocols: params.protocols.clone(),
-                    transports: params.transports.clone(),
-                    services: params.services.clone(),
-                    ids: params.ids.clone(),
-                    payload: params.payload.clone(),
-                    ..MessagesListParams::default()
-                };
                 let mut matching: Vec<Message> = self
                     .messages
                     .iter()
-                    .filter(|message| self.message_matches(message, &list_params))
+                    .filter(|message| self.message_matches(message, &params.filters))
                     .cloned()
                     .collect();
                 matching.sort_by_key(|message| message.time);
-                let total = matching.len() as u64;
-                let start = params.from.map_or(0, |from| {
-                    matching.partition_point(|message| message.time < from)
-                });
-                let end = params.until.map_or(matching.len(), |until| {
-                    matching.partition_point(|message| message.time < until)
-                });
-                let index = match params.order {
-                    MessageOrder::OldestFirst => (start..end)
-                        .find(|index| ids.is_empty() || ids.contains(&matching[*index].id)),
-                    MessageOrder::NewestFirst => (start..end)
-                        .rev()
-                        .find(|index| ids.is_empty() || ids.contains(&matching[*index].id)),
-                };
-                let (message, position) = index.map_or((None, None), |index| {
-                    (Some(matching[index].clone()), Some(index as u64))
-                });
-                to_value(MessagesFindResult {
-                    message,
-                    position,
-                    total,
-                })
+                if let Some(id) = params.id {
+                    let total = matching.iter().filter(|message| message.id != id).count() as u64;
+                    let hit = matching.iter().position(|message| message.id == id);
+                    let message = hit.map(|index| matching[index].clone());
+                    to_value(MessagesFindResult {
+                        message,
+                        index: hit.map(|index| index as u64),
+                        total,
+                    })
+                } else {
+                    let total = matching.len() as u64;
+                    let start = params.filters.from.map_or(0, |from| {
+                        matching.partition_point(|message| message.time < from)
+                    });
+                    let end = params.filters.until.map_or(matching.len(), |until| {
+                        matching.partition_point(|message| message.time < until)
+                    });
+                    let index = match params.filters.order {
+                        MessageOrder::OldestFirst => (start..end).next(),
+                        MessageOrder::NewestFirst => (start..end).next_back(),
+                    };
+                    let (message, index) = index.map_or((None, None), |index| {
+                        (Some(matching[index].clone()), Some(index as u64))
+                    });
+                    to_value(MessagesFindResult {
+                        message,
+                        index,
+                        total,
+                    })
+                }
             }
-            Method::StatesList => to_value(StatesListResult {
-                states: self.states.clone(),
-            }),
+            Method::StatesList => {
+                let (services, states) = self.state_list_rows();
+                to_value(StatesListResult { services, states })
+            }
             Method::StatesGet => {
                 let params: StatesGetParams = parse(&request.params)?;
-                let Some(info) = self
-                    .states
-                    .iter()
-                    .find(|info| info.state.id == params.state_id)
-                    .cloned()
-                else {
+                let Some(info) = self.states.iter().find(|info| info.state.id == params.id) else {
                     return Err(ApiError::new(ErrorCode::StateNotFound, "state not found"));
                 };
-                let points = info
-                    .state
-                    .targets
+                to_value(ApiStateDefinition::from(&info.state))
+            }
+            Method::StatesStatus => {
+                let params: StatesStatusParams = parse(&request.params)?;
+                let states = self
+                    .states
                     .iter()
-                    .flat_map(|target| {
-                        target.addresses.iter().flat_map(move |device| {
-                            target.probes.iter().map(move |probe| {
-                                hodeco_contract::domain::StatePointInfo {
-                                    target_id: target.id.clone(),
-                                    probe_id: probe.id.clone(),
-                                    device: device.clone(),
-                                    last_observed: info.last_observed,
-                                    last_polled: info.last_observed,
-                                    next_poll: info.next_poll,
-                                    in_flight: false,
-                                    timeout_count: 0,
-                                    last_error: None,
-                                    last_poll_reason: None,
-                                }
-                            })
-                        })
+                    .filter(|info| {
+                        params.state_ids.is_empty() || params.state_ids.contains(&info.state.id)
+                    })
+                    .map(|info| StateStatusRow {
+                        id: info.state.id.clone(),
+                        valid: None,
+                        probes: info.point_count,
+                        error_count: info.error_count,
+                        last_observed: info.last_observed,
+                        next_poll: info.next_poll,
                     })
                     .collect();
-                to_value(StatesGetResult {
-                    state: StateDetail {
-                        state: info,
-                        points,
-                    },
-                })
+                to_value(StatesStatusResult { states })
             }
             Method::StatesAdd => {
-                let params: StatesAddParams = parse(&request.params)?;
-                let mut state = params.state;
+                let params: ApiStateDefinition = parse(&request.params)?;
+                let mut state = StateDefinition::from(params);
                 if state.id.is_empty() {
                     state.id = id_from_name("state", &state.name);
                 }
@@ -1359,52 +1319,43 @@ impl DemoServer {
                     .iter()
                     .map(|target| (target.addresses.len() * target.probes.len()) as u32)
                     .sum();
-                let info = StateInfo {
+                self.states.push(StateInfo {
                     state,
                     point_count,
                     error_count: 0,
                     last_observed: None,
                     next_poll: None,
-                    rows: 0,
-                    bytes: 0,
-                };
-                self.states.push(info.clone());
-                to_value(StatesAddResult { state: info })
+                });
+                Ok(json!({}))
             }
             Method::StatesUpdate => {
-                let params: StatesUpdateParams = parse(&request.params)?;
+                let params: ApiStateDefinition = parse(&request.params)?;
+                let state_id = params.id.clone();
                 let Some(info) = self
                     .states
                     .iter_mut()
-                    .find(|info| info.state.id == params.state_id)
+                    .find(|info| info.state.id == state_id)
                 else {
                     return Err(ApiError::new(ErrorCode::StateNotFound, "state not found"));
                 };
-                let mut state = params.state;
-                state.id = params.state_id;
+                let state = StateDefinition::from(params);
                 info.point_count = state
                     .targets
                     .iter()
                     .map(|target| (target.addresses.len() * target.probes.len()) as u32)
                     .sum();
                 info.state = state;
-                to_value(StatesUpdateResult {
-                    state: info.clone(),
-                })
+                Ok(json!({}))
             }
             Method::StatesRemove => {
                 let params: StatesRemoveParams = parse(&request.params)?;
-                if !self
-                    .states
-                    .iter()
-                    .any(|info| info.state.id == params.state_id)
-                {
+                if !self.states.iter().any(|info| info.state.id == params.id) {
                     return Err(ApiError::new(ErrorCode::StateNotFound, "state not found"));
                 }
-                self.states.retain(|info| info.state.id != params.state_id);
+                self.states.retain(|info| info.state.id != params.id);
                 self.state_records
-                    .retain(|record| record.state_id != params.state_id);
-                to_value(Empty::default())
+                    .retain(|record| record.state_id != params.id);
+                Ok(json!({}))
             }
             Method::StatesLatest => {
                 let params: StatesLatestParams = parse(&request.params)?;
@@ -1434,22 +1385,33 @@ impl DemoServer {
                         latest.insert(key, record.clone());
                     }
                 }
+                let (states, services, probes) = self.state_tables();
                 let points = latest
                     .into_values()
-                    .map(|record| StateLatestPoint {
-                        state_id: record.state_id.clone(),
-                        target_id: record.target_id.clone(),
-                        probe_id: record.probe_id.clone(),
-                        device: record.device.clone(),
-                        service: record.service.clone(),
-                        age_seconds: (now - record.time).num_seconds().max(0) as u64,
-                        interval_seconds: 15,
-                        next_poll: Some(now + TimeDelta::seconds(12)),
-                        last_error: None,
-                        record: Some(record),
+                    .filter_map(|record| {
+                        let probe = probes.iter().position(|probe| {
+                            probe.target_id == record.target_id && probe.probe_id == record.probe_id
+                        })?;
+                        Some(StateLatestPointRow {
+                            id: Some(record.id),
+                            probe,
+                            device: record.device.clone(),
+                            time: Some(record.time),
+                            source: Some(record.source),
+                            message_id: record.message_id,
+                            payload: Some(record.payload.clone()),
+                            next_poll: Some(now + TimeDelta::seconds(12)),
+                            last_error: None,
+                        })
                     })
                     .collect();
-                to_value(StatesLatestResult { now, points })
+                to_value(StatesLatestResult {
+                    states,
+                    services,
+                    probes,
+                    points,
+                    invalid: None,
+                })
             }
             Method::StatesLog => {
                 let params: StatesLogParams = parse(&request.params)?;
@@ -1480,82 +1442,125 @@ impl DemoServer {
                     |record| record.time,
                 );
                 let total = window.total;
-                let records = window.items;
-                let store_totals = self
-                    .states
-                    .iter()
-                    .map(|info| StateStoreTotal {
-                        state_id: info.state.id.clone(),
-                        rows: self
-                            .state_records
-                            .iter()
-                            .filter(|record| record.state_id == info.state.id)
-                            .count() as u64,
-                        bytes: 0,
-                    })
+                let (states, services, probes) = self.state_tables();
+                let records = window
+                    .items
+                    .into_iter()
+                    .filter_map(|record| demo_state_log_row(record, &probes))
                     .collect();
                 to_value(StatesLogResult {
+                    states,
+                    services,
+                    probes,
                     records,
                     total,
-                    store_totals,
+                    invalid: None,
+                })
+            }
+            Method::StatesFindRecord => {
+                let params: StatesFindRecordParams = parse(&request.params)?;
+                let mut matching: Vec<StateRecord> = self
+                    .state_records
+                    .iter()
+                    .filter(|record| {
+                        (params.filters.state_ids.is_empty()
+                            || params.filters.state_ids.contains(&record.state_id))
+                            && (params.filters.target_ids.is_empty()
+                                || params.filters.target_ids.contains(&record.target_id))
+                            && (params.filters.probe_ids.is_empty()
+                                || params.filters.probe_ids.contains(&record.probe_id))
+                            && (params.filters.devices.is_empty()
+                                || params.filters.devices.contains(&record.device))
+                            && (params.filters.sources.is_empty()
+                                || params.filters.sources.contains(&record.source))
+                            && params.filters.from.is_none_or(|from| record.time >= from)
+                            && params.filters.until.is_none_or(|until| record.time < until)
+                    })
+                    .cloned()
+                    .collect();
+                matching.sort_by_key(|record| record.time);
+                if params.filters.order == MessageOrder::NewestFirst {
+                    matching.reverse();
+                }
+                let total = matching.len() as u64;
+                let hit = matching.iter().position(|record| record.id == params.id);
+                let (states, services, probes) = self.state_tables();
+                let record = hit
+                    .map(|index| matching[index].clone())
+                    .and_then(|record| demo_state_log_row(record, &probes));
+                to_value(StatesFindRecordResult {
+                    states,
+                    services,
+                    probes,
+                    record,
+                    index: hit.map(|index| index as u64),
+                    total,
+                    invalid: None,
                 })
             }
             Method::StatesPoll => {
                 let params: StatesPollParams = parse(&request.params)?;
-                if !self
-                    .states
-                    .iter()
-                    .any(|info| info.state.id == params.state_id)
-                {
+                if !self.states.iter().any(|info| info.state.id == params.id) {
                     return Err(ApiError::new(ErrorCode::StateNotFound, "state not found"));
                 }
-                to_value(StatesPollResult { queued: 1 })
+                to_value(StatesPollResult {
+                    queued: 1,
+                    invalid: None,
+                })
             }
             Method::StatesPurgeLog => {
                 let params: StatesPurgeLogParams = parse(&request.params)?;
-                if !self
-                    .states
-                    .iter()
-                    .any(|info| info.state.id == params.state_id)
-                {
+                if !self.states.iter().any(|info| info.state.id == params.id) {
                     return Err(ApiError::new(ErrorCode::StateNotFound, "state not found"));
                 }
                 self.state_records
-                    .retain(|record| record.state_id != params.state_id);
-                to_value(Empty::default())
+                    .retain(|record| record.state_id != params.id);
+                Ok(json!({}))
             }
-            Method::TasksList => to_value(TasksListResult {
-                tasks: self.tasks.clone(),
-            }),
+            Method::TasksList => {
+                let (services, tasks) = self.task_list_rows();
+                to_value(TasksListResult { services, tasks })
+            }
             Method::TasksGet => {
                 let params: TasksGetParams = parse(&request.params)?;
-                let Some(task) = self
-                    .tasks
-                    .iter()
-                    .find(|info| info.task.id == params.task_id)
-                    .cloned()
-                else {
+                let Some(task) = self.tasks.iter().find(|info| info.task.id == params.id) else {
                     return Err(ApiError::new(ErrorCode::TaskNotFound, "task not found"));
                 };
-                to_value(TasksGetResult { task })
+                to_value(ApiTaskDefinition::from(&task.task))
+            }
+            Method::TasksStatus => {
+                let params: TasksStatusParams = parse(&request.params)?;
+                let tasks = self
+                    .tasks
+                    .iter()
+                    .filter(|info| {
+                        params.task_ids.is_empty() || params.task_ids.contains(&info.task.id)
+                    })
+                    .map(|info| TaskStatusRow {
+                        id: info.task.id.clone(),
+                        valid: None,
+                        running: info.running,
+                        running_run_id: info.running_run_id,
+                        last_run: info.last_run.clone(),
+                        next: info.next.clone(),
+                        suppressed_runs: info.suppressed_runs,
+                        last_suppressed_reason: info.last_suppressed_reason.clone(),
+                    })
+                    .collect();
+                to_value(TasksStatusResult { tasks })
             }
             Method::TasksGetRun => {
                 let params: TasksGetRunParams = parse(&request.params)?;
-                let Some(run) = self
-                    .runs
-                    .iter()
-                    .find(|run| {
-                        run.summary.task_id == params.task_id && run.summary.id == params.run_id
-                    })
-                    .cloned()
-                else {
+                let Some(run) = self.runs.iter().find(|run| {
+                    run.summary.task_id == params.task_id && run.summary.id == params.run_id
+                }) else {
                     return Err(ApiError::new(ErrorCode::RunNotFound, "run not found"));
                 };
-                to_value(TasksGetRunResult { run })
+                to_value(demo_api_task_run(run))
             }
             Method::TasksAdd => {
-                let params: TasksAddParams = parse(&request.params)?;
-                let mut task = params.task;
+                let params: ApiTaskDefinition = parse(&request.params)?;
+                let mut task = TaskDefinition::from(params);
                 if task.id.is_empty() {
                     task.id = id_from_name("task", &task.name);
                 }
@@ -1565,7 +1570,7 @@ impl DemoServer {
                         "task already exists",
                     ));
                 }
-                let info = TaskInfo {
+                self.tasks.push(TaskInfo {
                     task,
                     running: false,
                     running_run_id: None,
@@ -1573,29 +1578,22 @@ impl DemoServer {
                     next: None,
                     suppressed_runs: 0,
                     last_suppressed_reason: None,
-                };
-                self.tasks.push(info.clone());
-                to_value(TasksAddResult { task: info })
+                });
+                Ok(json!({}))
             }
             Method::TasksUpdate => {
-                let params: TasksUpdateParams = parse(&request.params)?;
-                let Some(info) = self
-                    .tasks
-                    .iter_mut()
-                    .find(|info| info.task.id == params.task_id)
-                else {
+                let params: ApiTaskDefinition = parse(&request.params)?;
+                let task_id = params.id.clone();
+                let Some(info) = self.tasks.iter_mut().find(|info| info.task.id == task_id) else {
                     return Err(ApiError::new(ErrorCode::TaskNotFound, "task not found"));
                 };
-                let mut task = params.task;
-                task.id = params.task_id;
-                info.task = task;
-                to_value(TasksUpdateResult { task: info.clone() })
+                info.task = TaskDefinition::from(params);
+                Ok(json!({}))
             }
             Method::TasksRemove => {
                 let params: TasksRemoveParams = parse(&request.params)?;
-                self.tasks.retain(|info| info.task.id != params.task_id);
-                self.runs
-                    .retain(|run| run.summary.task_id != params.task_id);
+                self.tasks.retain(|info| info.task.id != params.id);
+                self.runs.retain(|run| run.summary.task_id != params.id);
                 Ok(json!({}))
             }
             Method::TasksFire => {
@@ -1648,7 +1646,7 @@ impl DemoServer {
                     error: None,
                 });
                 self.tasks[index].last_run = Some(summary);
-                to_value(TasksFireResult { run_id })
+                to_value(TasksFireResult { id: run_id })
             }
             Method::TasksCancelRun => {
                 let params: TasksCancelRunParams = parse(&request.params)?;
@@ -1687,7 +1685,7 @@ impl DemoServer {
                 self.tasks[index].running = false;
                 self.tasks[index].running_run_id = None;
                 notifications.push(notification(Notification::TaskRunFinished(
-                    TaskRunFinishedNotification { run: summary },
+                    task_run_finished_notification(&summary),
                 )));
                 Ok(json!({}))
             }
@@ -1718,27 +1716,12 @@ impl DemoServer {
                     |run| run.time,
                 );
                 let total = window.total;
-                let runs = window.items;
-                let store_totals = self
-                    .tasks
-                    .iter()
-                    .filter(|info| {
-                        params.task_ids.is_empty() || params.task_ids.contains(&info.task.id)
-                    })
-                    .map(|info| TaskStoreTotal {
-                        task_id: info.task.id.clone(),
-                        rows: self
-                            .runs
-                            .iter()
-                            .filter(|run| run.summary.task_id == info.task.id)
-                            .count() as u64,
-                        bytes: 0,
-                    })
-                    .collect();
+                let (tasks, triggers, runs) = run_tables(window.items);
                 to_value(TasksHistoryResult {
+                    tasks,
+                    triggers,
                     runs,
                     total,
-                    store_totals,
                 })
             }
             Method::TasksRunFeed => {
@@ -1767,98 +1750,109 @@ impl DemoServer {
                     hodeco_contract::paging::page_limit(params.limit),
                     |run| run.time,
                 );
+                let (tasks, triggers, runs) = run_tables(runs);
                 to_value(TasksRunFeedResult {
+                    tasks,
+                    triggers,
                     runs,
                     next,
-                    feed: RunFeedTotals {
-                        rows: self.runs.len().min(max_rows) as u64,
-                        bytes: 0,
-                        max_rows: max_rows as u32,
-                        max_size: self.config.task_engine.run_feed.max_size.as_bytes(),
-                    },
                 })
             }
             Method::TasksPurgeHistory => {
                 let params: TasksPurgeHistoryParams = parse(&request.params)?;
-                self.runs
-                    .retain(|run| run.summary.task_id != params.task_id);
-                if let Some(info) = self
-                    .tasks
-                    .iter_mut()
-                    .find(|info| info.task.id == params.task_id)
-                {
+                self.runs.retain(|run| run.summary.task_id != params.id);
+                if let Some(info) = self.tasks.iter_mut().find(|info| info.task.id == params.id) {
                     info.last_run = None;
                 }
                 Ok(json!({}))
             }
             Method::SchedulesList => to_value(SchedulesListResult {
-                schedules: self.schedules.clone(),
-                location: self.schedule_location,
-                timezone: self.schedule_timezone.clone(),
-                system_timezone: Some("UTC".to_string()),
+                defaults: ScheduleDefaults {
+                    location: self.schedule_location,
+                    timezone: self.schedule_timezone.clone(),
+                    system_timezone: Some("UTC".to_string()),
+                },
+                schedules: self
+                    .schedules
+                    .iter()
+                    .map(|info| info.schedule.clone())
+                    .collect(),
             }),
+            Method::SchedulesStatus => {
+                let params: hodeco_contract::api::payloads::SchedulesStatusParams =
+                    parse(&request.params)?;
+                let schedules = self
+                    .schedules
+                    .iter()
+                    .filter(|info| {
+                        params.schedule_ids.is_empty()
+                            || params.schedule_ids.contains(&info.schedule.id)
+                    })
+                    .map(|info| ScheduleStatusRow {
+                        id: info.schedule.id.clone(),
+                        valid: None,
+                        next: info.next.clone(),
+                        used_by: info.used_by.clone(),
+                    })
+                    .collect();
+                to_value(hodeco_contract::api::payloads::SchedulesStatusResult { schedules })
+            }
             Method::SchedulesGet => {
-                let params: SchedulesGetParams = parse(&request.params)?;
+                let params: hodeco_contract::api::payloads::SchedulesGetParams =
+                    parse(&request.params)?;
                 let Some(schedule) = self
                     .schedules
                     .iter()
-                    .find(|info| info.schedule.id == params.schedule_id)
-                    .cloned()
+                    .find(|info| info.schedule.id == params.id)
                 else {
                     return Err(ApiError::new(
                         ErrorCode::ScheduleNotFound,
                         "schedule not found",
                     ));
                 };
-                to_value(SchedulesGetResult { schedule })
+                to_value(schedule.schedule.clone())
             }
             Method::SchedulesAdd => {
-                let params: SchedulesAddParams = parse(&request.params)?;
-                let mut schedule = params.schedule;
+                let mut schedule: ScheduleDefinition = parse(&request.params)?;
                 if schedule.id.is_empty() {
                     schedule.id = id_from_name("schedule", &schedule.name);
                 }
-                let info = ScheduleInfo {
+                self.schedules.push(ScheduleInfo {
                     schedule,
                     next: None,
                     used_by: Vec::new(),
-                };
-                self.schedules.push(info.clone());
-                to_value(SchedulesAddResult { schedule: info })
+                });
+                Ok(json!({}))
             }
             Method::SchedulesUpdate => {
-                let params: SchedulesUpdateParams = parse(&request.params)?;
+                let schedule: ScheduleDefinition = parse(&request.params)?;
+                let schedule_id = schedule.id.clone();
                 let Some(info) = self
                     .schedules
                     .iter_mut()
-                    .find(|info| info.schedule.id == params.schedule_id)
+                    .find(|info| info.schedule.id == schedule_id)
                 else {
                     return Err(ApiError::new(
                         ErrorCode::ScheduleNotFound,
                         "schedule not found",
                     ));
                 };
-                let mut schedule = params.schedule;
-                schedule.id = params.schedule_id;
                 info.schedule = schedule;
-                to_value(SchedulesUpdateResult {
-                    schedule: info.clone(),
-                })
+                Ok(json!({}))
             }
             Method::SchedulesRemove => {
                 let params: SchedulesRemoveParams = parse(&request.params)?;
                 let used = self
                     .tasks
                     .iter()
-                    .any(|info| task_uses_schedule(&info.task, &params.schedule_id));
+                    .any(|info| task_uses_schedule(&info.task, &params.id));
                 if used {
                     return Err(ApiError::new(
                         ErrorCode::ScheduleInUse,
                         "schedule is used by tasks",
                     ));
                 }
-                self.schedules
-                    .retain(|info| info.schedule.id != params.schedule_id);
+                self.schedules.retain(|info| info.schedule.id != params.id);
                 Ok(json!({}))
             }
             Method::SchedulesPreview => {
@@ -1881,10 +1875,7 @@ impl DemoServer {
                 let params: SchedulesSetDefaultsParams = parse(&request.params)?;
                 self.schedule_location = params.location;
                 self.schedule_timezone = params.timezone;
-                to_value(SchedulesSetDefaultsResult {
-                    location: self.schedule_location,
-                    timezone: self.schedule_timezone.clone(),
-                })
+                Ok(json!({}))
             }
             Method::SchedulesSolarPreview => {
                 let params: SchedulesSolarPreviewParams = parse(&request.params)?;
@@ -1903,7 +1894,6 @@ impl DemoServer {
                             event,
                             at: None,
                             local: Some(local.to_string()),
-                            reason: None,
                         }
                     })
                     .collect();
@@ -1917,69 +1907,86 @@ impl DemoServer {
                 })
             }
             Method::CommandsList => to_value(CommandsListResult {
-                commands: self.commands.clone(),
+                commands: self
+                    .commands
+                    .iter()
+                    .map(|info| ApiCommandDefinition::from(&info.command))
+                    .collect(),
             }),
+            Method::CommandsStatus => {
+                let params: CommandsStatusParams = parse(&request.params)?;
+                let commands = self
+                    .commands
+                    .iter()
+                    .filter(|info| {
+                        params.command_ids.is_empty()
+                            || params.command_ids.contains(&info.command.id)
+                    })
+                    .map(|info| CommandStatusRow {
+                        id: info.command.id.clone(),
+                        valid: None,
+                        used_by: info.used_by.clone(),
+                    })
+                    .collect();
+                to_value(CommandsStatusResult { commands })
+            }
             Method::CommandsGet => {
-                let params: CommandsGetParams = parse(&request.params)?;
+                let params: hodeco_contract::api::payloads::CommandsGetParams =
+                    parse(&request.params)?;
                 let Some(command) = self
                     .commands
                     .iter()
-                    .find(|info| info.command.id == params.command_id)
-                    .cloned()
+                    .find(|info| info.command.id == params.id)
                 else {
                     return Err(ApiError::new(
                         ErrorCode::CommandNotFound,
                         "command not found",
                     ));
                 };
-                to_value(CommandsGetResult { command })
+                to_value(ApiCommandDefinition::from(&command.command))
             }
             Method::CommandsAdd => {
-                let params: CommandsAddParams = parse(&request.params)?;
-                let mut command = params.command;
+                let params: ApiCommandDefinition = parse(&request.params)?;
+                let mut command = CommandDefinition::from(params);
                 if command.id.is_empty() {
                     command.id = id_from_name("command", &command.name);
                 }
-                let info = CommandInfo {
+                self.commands.push(CommandInfo {
                     command,
                     used_by: Vec::new(),
-                };
-                self.commands.push(info.clone());
-                to_value(CommandsAddResult { command: info })
+                });
+                Ok(json!({}))
             }
             Method::CommandsUpdate => {
-                let params: CommandsUpdateParams = parse(&request.params)?;
+                let params: ApiCommandDefinition = parse(&request.params)?;
+                let command_id = params.id.clone();
                 let Some(info) = self
                     .commands
                     .iter_mut()
-                    .find(|info| info.command.id == params.command_id)
+                    .find(|info| info.command.id == command_id)
                 else {
                     return Err(ApiError::new(
                         ErrorCode::CommandNotFound,
                         "command not found",
                     ));
                 };
-                let mut command = params.command;
-                command.id = params.command_id;
-                info.command = command;
-                to_value(CommandsUpdateResult {
-                    command: info.clone(),
-                })
+                info.command = CommandDefinition::from(params);
+                Ok(json!({}))
             }
             Method::CommandsRemove => {
-                let params: CommandsRemoveParams = parse(&request.params)?;
+                let params: hodeco_contract::api::payloads::CommandsRemoveParams =
+                    parse(&request.params)?;
                 let used = self
                     .tasks
                     .iter()
-                    .any(|info| info.task.uses_command(&params.command_id));
+                    .any(|info| info.task.uses_command(&params.id));
                 if used {
                     return Err(ApiError::new(
                         ErrorCode::CommandInUse,
                         "command is used by tasks",
                     ));
                 }
-                self.commands
-                    .retain(|info| info.command.id != params.command_id);
+                self.commands.retain(|info| info.command.id != params.id);
                 Ok(json!({}))
             }
             Method::EventsSubscribe => {
@@ -2016,13 +2023,9 @@ impl DemoServer {
         {
             self.discovery_finished = true;
             discovery.state = DiscoveryState::Finished;
-            discovery.entries = discovery_entries(&discovery.protocol);
+            discovery.entries = discovery_entries(discovery.protocol);
             let finished = discovery.clone();
-            output.push(notification(Notification::DiscoveryFinished(
-                DiscoveryNotification {
-                    discovery: finished,
-                },
-            )));
+            output.push(notification(Notification::DiscoveryFinished(finished)));
         }
 
         // Promote outgoing messages one tick after they were queued.
@@ -2033,14 +2036,16 @@ impl DemoServer {
             {
                 message.state = MessageState::Outgoing;
                 output.push(notification(Notification::MessageStateChanged(
-                    MessageNotification {
-                        message: message.clone(),
+                    MessageStateChangedNotification {
+                        id: message.id,
+                        time: message.time,
+                        state: message.state,
                     },
                 )));
             }
         }
 
-        if self.subscribed.contains(&EventTopic::Messages) {
+        if self.subscribed.iter().any(|topic| topic == "messages") {
             let payload = traffic_payload(self.next_traffic);
             self.next_traffic += 1;
             let time = self.next_time(Utc::now());
@@ -2051,11 +2056,7 @@ impl DemoServer {
                 payload,
             );
             self.messages.push(message.clone());
-            output.push(notification(Notification::MessageNew(
-                MessageNotification {
-                    message: message.clone(),
-                },
-            )));
+            output.push(notification(Notification::MessageNew(message.clone())));
             if self.messages.len() > 1000 {
                 let excess = self.messages.len() - 1000;
                 self.messages.drain(0..excess);
@@ -2074,7 +2075,200 @@ impl DemoServer {
         output
     }
 
-    fn message_matches(&self, message: &Message, params: &MessagesListParams) -> bool {
+    fn state_list_rows(&self) -> (Vec<hodeco_contract::domain::ServiceKey>, Vec<StateListRow>) {
+        let (_, services, _) = self.state_tables();
+        let states = self
+            .states
+            .iter()
+            .map(|info| StateListRow {
+                id: info.state.id.clone(),
+                name: info.state.name.clone(),
+                description: info.state.description.clone(),
+                enabled: info.state.enabled,
+                history: hodeco_contract::api::models::StateHistoryDefinition {
+                    max_bytes: info.state.history.max_size.as_bytes(),
+                    max_rows: info.state.history.max_rows,
+                },
+                targets: info
+                    .state
+                    .targets
+                    .iter()
+                    .map(|target| StateTargetListRow {
+                        id: target.id.clone(),
+                        name: target.name.clone(),
+                        service: resolve_service_key(&target.service, &self.services)
+                            .and_then(|key| services.iter().position(|candidate| *candidate == key))
+                            .unwrap_or(0),
+                        addresses: target.addresses.clone(),
+                        interval: target
+                            .interval
+                            .map(|interval| interval.as_std().as_millis() as u64),
+                        deprioritize_on_update: target.deprioritize_on_update,
+                        probes: target.probes.clone(),
+                    })
+                    .collect(),
+            })
+            .collect();
+        (services, states)
+    }
+
+    fn state_tables(
+        &self,
+    ) -> (
+        Vec<StateRow>,
+        Vec<hodeco_contract::domain::ServiceKey>,
+        Vec<ProbeRow>,
+    ) {
+        let mut services: Vec<hodeco_contract::domain::ServiceKey> = Vec::new();
+        let mut states = Vec::new();
+        let mut probes = Vec::new();
+        for (state_index, info) in self.states.iter().enumerate() {
+            states.push(StateRow {
+                id: info.state.id.clone(),
+                valid: None,
+            });
+            for target in &info.state.targets {
+                let Some(key) = resolve_service_key(&target.service, &self.services) else {
+                    continue;
+                };
+                let service = services
+                    .iter()
+                    .position(|candidate| *candidate == key)
+                    .unwrap_or_else(|| {
+                        services.push(key);
+                        services.len() - 1
+                    });
+                for probe in &target.probes {
+                    probes.push(ProbeRow {
+                        state: state_index,
+                        target_id: target.id.clone(),
+                        service,
+                        probe_id: probe.id.clone(),
+                    });
+                }
+            }
+        }
+        (states, services, probes)
+    }
+
+    fn task_list_rows(&self) -> (Vec<hodeco_contract::domain::ServiceKey>, Vec<TaskListRow>) {
+        let mut services: Vec<hodeco_contract::domain::ServiceKey> = Vec::new();
+        let mut add_service = |reference: &ServiceRef| -> Option<usize> {
+            let key = resolve_service_key(reference, &self.services)?;
+            Some(
+                services
+                    .iter()
+                    .position(|candidate| *candidate == key)
+                    .unwrap_or_else(|| {
+                        services.push(key);
+                        services.len() - 1
+                    }),
+            )
+        };
+        let mut rows = Vec::new();
+        for info in &self.tasks {
+            let task = &info.task;
+            let triggers = task
+                .triggers
+                .iter()
+                .map(|trigger| match trigger {
+                    TaskTrigger::Message(trigger) => TaskTriggerListRow::Message(
+                        hodeco_contract::api::models::MessageTriggerListRow {
+                            id: trigger.id.clone(),
+                            when: trigger.when,
+                            states: trigger.states.clone(),
+                            directions: trigger.directions.clone(),
+                            protocols: trigger
+                                .protocols
+                                .iter()
+                                .filter_map(|name| catalog::protocol_id(name))
+                                .collect(),
+                            transports: trigger
+                                .transports
+                                .iter()
+                                .filter_map(|name| catalog::transport_id(name))
+                                .collect(),
+                            services: trigger
+                                .services
+                                .iter()
+                                .filter_map(&mut add_service)
+                                .collect(),
+                            payload: trigger.payload.clone(),
+                        },
+                    ),
+                    TaskTrigger::Schedule(trigger) => TaskTriggerListRow::Schedule(trigger.clone()),
+                    TaskTrigger::Http(trigger) => TaskTriggerListRow::Http(trigger.clone()),
+                })
+                .collect();
+            let actions = task
+                .actions
+                .iter()
+                .map(|action| {
+                    let mut row = TaskActionListRow {
+                        id: action.id.clone(),
+                        command: None,
+                        args: Vec::new(),
+                        output: OutputMode::Ignore,
+                        message: None,
+                        delay: None,
+                        jitter: None,
+                        task_enabled: None,
+                    };
+                    match &action.kind {
+                        ActionKind::Command(command) => {
+                            row.command = Some(command.command.clone());
+                            row.args = command.args.clone();
+                            row.output = command.output;
+                        }
+                        ActionKind::Message(message) => {
+                            row.message = Some(MessageActionListRow {
+                                service: add_service(&message.message.service).unwrap_or(0),
+                                payload: message.message.payload.clone(),
+                                ttl: message
+                                    .message
+                                    .ttl
+                                    .map(|ttl| ttl.as_std().as_millis() as u64),
+                            });
+                        }
+                        ActionKind::Delay(delay) => {
+                            row.delay = Some(delay.delay.as_std().as_millis() as u64);
+                            row.jitter = delay
+                                .jitter
+                                .map(|jitter| jitter.as_std().as_millis() as u64);
+                        }
+                        ActionKind::TaskEnabled(action) => {
+                            row.task_enabled = Some(action.clone());
+                        }
+                    }
+                    row
+                })
+                .collect();
+            rows.push(TaskListRow {
+                id: task.id.clone(),
+                name: task.name.clone(),
+                description: task.description.clone(),
+                labels: task.labels.clone(),
+                enabled: task.enabled,
+                fail_fast: task.fail_fast,
+                run_timeout: task.run_timeout.as_std().as_millis() as u64,
+                max_runs_per_minute: task.max_runs_per_minute,
+                history: hodeco_contract::api::models::TaskHistoryDefinition {
+                    max_bytes: task.history.max_size.as_bytes(),
+                    max_rows: task.history.max_rows,
+                },
+                triggers,
+                actions,
+                next: task.next.clone(),
+            });
+        }
+        (services, rows)
+    }
+
+    fn message_matches(
+        &self,
+        message: &Message,
+        params: &hodeco_contract::api::rows::MessageFilters,
+    ) -> bool {
         if !params.states.is_empty() && !params.states.contains(&message.state) {
             return false;
         }
@@ -2105,18 +2299,24 @@ impl DemoServer {
         true
     }
 
-    fn message_service_key(&self, message: &Message) -> (String, String) {
+    fn message_service_key(
+        &self,
+        message: &Message,
+    ) -> (
+        hodeco_contract::catalog::ProtocolId,
+        hodeco_contract::catalog::TransportId,
+    ) {
         match &message.service {
             ServiceRef::Key {
                 protocol,
                 transport,
                 ..
-            } => (protocol.clone(), transport.clone()),
+            } => (*protocol, *transport),
             ServiceRef::Alias { alias } => self
                 .services
                 .iter()
                 .find(|service| service.alias.as_deref() == Some(alias.as_str()))
-                .map(|service| (service.protocol.clone(), service.transport.clone()))
+                .map(|service| (service.protocol, service.transport))
                 .unwrap_or_default(),
         }
     }
@@ -2142,8 +2342,8 @@ impl DemoServer {
                     alias: alias.clone(),
                 },
                 None => ServiceRef::Key {
-                    protocol: service.protocol.clone(),
-                    transport: service.transport.clone(),
+                    protocol: service.protocol,
+                    transport: service.transport,
                     entry: service.entry.clone(),
                 },
             })
@@ -2161,17 +2361,24 @@ fn invalid_request(text: &str, reason: &str) -> String {
     let value = serde_json::from_str::<Value>(text).ok();
     let id = value
         .as_ref()
-        .and_then(|value| value.get("id"))
+        .and_then(|value| value.get("i"))
         .and_then(Value::as_str)
         .unwrap_or_default();
+    let query = value
+        .as_ref()
+        .and_then(|value| value.get("q"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
     if let Some(method) = value
         .as_ref()
-        .and_then(|value| value.get("method"))
+        .and_then(|value| value.get("q"))
         .and_then(Value::as_str)
         && method.parse::<Method>().is_err()
     {
         return response_error(
             id,
+            &query,
             ApiError::new(
                 ErrorCode::UnknownMethod,
                 format!("unknown method '{method}'"),
@@ -2180,6 +2387,7 @@ fn invalid_request(text: &str, reason: &str) -> String {
     }
     response_error(
         id,
+        &query,
         ApiError::new(
             ErrorCode::InvalidRequest,
             format!("invalid request: {reason}"),
@@ -2187,8 +2395,8 @@ fn invalid_request(text: &str, reason: &str) -> String {
     )
 }
 
-fn response_error(id: &str, error: ApiError) -> String {
-    serde_json::to_string(&Response::error(id, error)).expect("error response serializes")
+fn response_error(id: &str, query: &str, error: ApiError) -> String {
+    serde_json::to_string(&Response::error(id, query, error)).expect("error response serializes")
 }
 
 fn parse<T: serde::de::DeserializeOwned>(params: &Value) -> Result<T, ApiError> {
@@ -2329,8 +2537,8 @@ fn large_http_payload(size: usize, header: &str) -> Vec<u8> {
     payload
 }
 
-fn discovery_entries(protocol: &str) -> Vec<DiscoveryEntry> {
-    if protocol == "zigbee" {
+fn discovery_entries(protocol: catalog::ProtocolId) -> Vec<DiscoveryEntry> {
+    if protocol == catalog::PROTOCOL_ZIGBEE {
         return vec![
             DiscoveryEntry {
                 entry: "COM4".to_string(),
@@ -2354,7 +2562,7 @@ fn discovery_entries(protocol: &str) -> Vec<DiscoveryEntry> {
             },
         ];
     }
-    if protocol == "http" {
+    if protocol == catalog::PROTOCOL_HTTP {
         vec![
             DiscoveryEntry {
                 entry: "api.example.test:443".to_string(),
@@ -2457,24 +2665,283 @@ fn validate_demo_config(config: &Config) -> Result<(), ApiError> {
     }
 }
 
-fn protocol_transport_params(protocol: &str, transport: &str) -> Result<Vec<ParamDef>, ApiError> {
-    match (protocol, transport) {
-        ("http", "tcp") => Ok(tcp_transport_info().params),
-        (protocol, "serial") => catalog::serial_protocol_params(protocol).ok_or_else(|| {
-            ApiError::new(
-                ErrorCode::UnknownProtocol,
-                format!("unknown protocol '{protocol}'"),
-            )
-        }),
-        (protocol, _) if !matches!(protocol, "zwave" | "zigbee" | "http") => Err(ApiError::new(
-            ErrorCode::UnknownProtocol,
-            format!("unknown protocol '{protocol}'"),
-        )),
-        (_, transport) => Err(ApiError::new(
-            ErrorCode::UnknownTransport,
-            format!("unknown transport '{transport}'"),
-        )),
+fn demo_catalog(params: &ProtocolsCatalogParams) -> ProtocolsCatalogResult {
+    let all_transports = [catalog::TRANSPORT_SERIAL, catalog::TRANSPORT_TCP];
+    let requested_transports: Vec<_> = if params.transports.is_empty() {
+        all_transports.to_vec()
+    } else {
+        params.transports.clone()
+    };
+    let transports: Vec<CatalogTransport> = requested_transports
+        .into_iter()
+        .map(|id| {
+            let known = matches!(id, catalog::TRANSPORT_SERIAL | catalog::TRANSPORT_TCP);
+            CatalogTransport {
+                id,
+                valid: (!known).then_some(false),
+                name: catalog::transport_name(id).map(str::to_string),
+                description: known.then(|| match id {
+                    catalog::TRANSPORT_TCP => "TCP stream transport".to_string(),
+                    _ => "Serial port transport".to_string(),
+                }),
+            }
+        })
+        .collect();
+
+    let all_protocols = [
+        catalog::PROTOCOL_ZWAVE,
+        catalog::PROTOCOL_ZIGBEE,
+        catalog::PROTOCOL_HTTP,
+    ];
+    let requested_protocols: Vec<_> = if params.protocols.is_empty() {
+        all_protocols.to_vec()
+    } else {
+        params.protocols.clone()
+    };
+    let protocols = requested_protocols
+        .into_iter()
+        .map(|id| {
+            let known = catalog::protocol_name(id).is_some();
+            let transports = if !known {
+                Vec::new()
+            } else if id == catalog::PROTOCOL_HTTP {
+                vec![CatalogProtocolTransport {
+                    id: catalog::TRANSPORT_TCP,
+                    valid: None,
+                    name: catalog::transport_name(catalog::TRANSPORT_TCP).map(str::to_string),
+                    description: None,
+                    params: tcp_params(),
+                }]
+            } else {
+                vec![CatalogProtocolTransport {
+                    id: catalog::TRANSPORT_SERIAL,
+                    valid: None,
+                    name: catalog::transport_name(catalog::TRANSPORT_SERIAL).map(str::to_string),
+                    description: None,
+                    params: catalog::serial_protocol_params(id).unwrap_or_default(),
+                }]
+            };
+            CatalogProtocol {
+                id,
+                valid: (!known).then_some(false),
+                name: catalog::protocol_name(id).map(str::to_string),
+                description: known.then(|| match id {
+                    catalog::PROTOCOL_ZWAVE => "Raw Z-Wave serial frame relay".to_string(),
+                    catalog::PROTOCOL_ZIGBEE => "Ember EZSP serial frame relay".to_string(),
+                    _ => "Raw HTTP request/response byte relay".to_string(),
+                }),
+                transports,
+            }
+        })
+        .collect();
+    ProtocolsCatalogResult {
+        transports,
+        protocols,
     }
+}
+
+fn tcp_params() -> Vec<ParamDef> {
+    vec![
+        ParamDef::with_default(
+            "connectTimeout",
+            ParamType::Duration,
+            json!("10 s"),
+            "Connection timeout",
+        ),
+        ParamDef::with_default(
+            "readTimeout",
+            ParamType::Duration,
+            json!("30 s"),
+            "Read timeout",
+        ),
+    ]
+}
+
+fn service_definition(service: &ServiceInfo) -> hodeco_contract::api::models::ServiceDefinition {
+    hodeco_contract::api::models::ServiceDefinition {
+        alias: service.alias.clone(),
+        protocol: service.protocol,
+        transport: service.transport,
+        entry: service.entry.clone(),
+        params: service.params.clone(),
+    }
+}
+
+fn resolve_service_key(
+    reference: &ServiceRef,
+    known: &[ServiceInfo],
+) -> Option<hodeco_contract::domain::ServiceKey> {
+    match reference {
+        ServiceRef::Alias { alias } => known
+            .iter()
+            .find(|service| service.alias.as_deref() == Some(alias.as_str()))
+            .map(|service| hodeco_contract::domain::ServiceKey {
+                protocol: service.protocol,
+                transport: service.transport,
+                entry: service.entry.clone(),
+            }),
+        ServiceRef::Key {
+            protocol,
+            transport,
+            entry,
+        } => Some(hodeco_contract::domain::ServiceKey {
+            protocol: *protocol,
+            transport: *transport,
+            entry: entry.clone(),
+        }),
+    }
+}
+
+fn run_tables(runs: Vec<RunSummary>) -> (Vec<TaskRow>, Vec<TriggerRow>, Vec<RunRow>) {
+    let mut tasks: Vec<TaskRow> = Vec::new();
+    let mut triggers: Vec<TriggerRow> = Vec::new();
+    let mut rows = Vec::new();
+    for run in runs {
+        let task_index = tasks
+            .iter()
+            .position(|task| task.id == run.task_id)
+            .unwrap_or_else(|| {
+                tasks.push(TaskRow {
+                    id: run.task_id.clone(),
+                    valid: None,
+                });
+                tasks.len() - 1
+            });
+        let trigger_index = triggers
+            .iter()
+            .position(|trigger| trigger.id == run.trigger.id && trigger.kind == run.trigger.kind)
+            .unwrap_or_else(|| {
+                triggers.push(TriggerRow {
+                    trigger: triggers.len(),
+                    id: run.trigger.id.clone(),
+                    kind: run.trigger.kind,
+                });
+                triggers.len() - 1
+            });
+        rows.push(RunRow {
+            id: run.id,
+            time: run.time,
+            started_at: run.started_at,
+            finished_at: run.finished_at,
+            delayed_until: run.delayed_until,
+            task: task_index,
+            trigger: trigger_index,
+            outcome: run.outcome,
+            action_count: run.action_count,
+            next_count: run.next_count,
+            error: run.error,
+        });
+    }
+    for (index, trigger) in triggers.iter_mut().enumerate() {
+        trigger.trigger = index;
+    }
+    (tasks, triggers, rows)
+}
+
+fn demo_state_log_row(record: StateRecord, probes: &[ProbeRow]) -> Option<StateLogRow> {
+    let probe = probes.iter().position(|probe| {
+        probe.target_id == record.target_id && probe.probe_id == record.probe_id
+    })?;
+    Some(StateLogRow {
+        id: record.id,
+        time: record.time,
+        probe,
+        device: record.device,
+        source: record.source,
+        message_id: record.message_id,
+        payload: record.payload,
+    })
+}
+
+fn demo_api_task_run(run: &TaskRun) -> ApiTaskRun {
+    ApiTaskRun {
+        id: run.summary.id,
+        task_id: run.summary.task_id.clone(),
+        time: run.summary.time,
+        started_at: run.summary.started_at,
+        delayed_until: run.summary.delayed_until,
+        finished_at: run.summary.finished_at,
+        trigger: run.trigger.clone(),
+        outcome: run.summary.outcome,
+        chain: run.chain.clone(),
+        actions: run
+            .actions
+            .iter()
+            .map(|action| hodeco_contract::api::models::RunAction {
+                id: action.id.clone(),
+                started_at: action.started_at,
+                finished_at: action.finished_at,
+                status: action.status,
+                command: action.command.clone(),
+                message: action.message.as_ref().map(|message| {
+                    hodeco_contract::api::models::RunMessageAction {
+                        service: message.service.clone(),
+                        payload: message.payload.clone(),
+                        message_id: message.message_id,
+                        ttl: message.ttl.map(|ttl| ttl.as_std().as_millis() as u64),
+                    }
+                }),
+                delay: action.delay.as_ref().map(|delay| {
+                    hodeco_contract::api::models::RunDelayAction {
+                        duration: delay.duration.as_std().as_millis() as u64,
+                        jitter: delay
+                            .jitter
+                            .map(|jitter| jitter.as_std().as_millis() as u64),
+                    }
+                }),
+                task_enabled: action.task_enabled.clone(),
+                error: action.error.clone(),
+            })
+            .collect(),
+        selector: run.selector.clone(),
+        next_tasks: run.next_tasks.clone(),
+        skipped_next: run.skipped_next.clone(),
+        error: run.error.clone(),
+    }
+}
+
+fn task_run_finished_notification(summary: &RunSummary) -> TaskRunFinishedNotification {
+    TaskRunFinishedNotification {
+        id: summary.id,
+        task_id: summary.task_id.clone(),
+        time: summary.time,
+        started_at: summary.started_at,
+        finished_at: summary.finished_at,
+        delayed_until: summary.delayed_until,
+        trigger: summary.trigger.clone(),
+        outcome: summary.outcome,
+        action_count: summary.action_count,
+        next_count: summary.next_count,
+        error: summary.error.clone(),
+    }
+}
+
+fn message_rows(
+    messages: Vec<Message>,
+    known: &[ServiceInfo],
+) -> (Vec<hodeco_contract::domain::ServiceKey>, Vec<MessageRow>) {
+    let mut services: Vec<hodeco_contract::domain::ServiceKey> = Vec::new();
+    let mut rows = Vec::new();
+    for message in messages {
+        let Some(key) = resolve_service_key(&message.service, known) else {
+            continue;
+        };
+        let service = services
+            .iter()
+            .position(|candidate| *candidate == key)
+            .unwrap_or_else(|| {
+                services.push(key);
+                services.len() - 1
+            });
+        rows.push(MessageRow {
+            id: message.id,
+            time: message.time,
+            service,
+            state: message.state,
+            payload: message.payload,
+        });
+    }
+    (services, rows)
 }
 
 fn same_key(service: &ServiceInfo, reference: &ServiceRef) -> bool {
@@ -2524,56 +2991,12 @@ fn demo_labels(prefix: &str, first: usize, last: usize, extra: &[&str]) -> Vec<S
     labels
 }
 
-fn protocol_infos() -> Vec<ProtocolInfo> {
-    vec![
-        catalog::zwave_protocol_info(),
-        catalog::zigbee_protocol_info(),
-        http_protocol_info(),
-    ]
-}
-
-fn http_protocol_info() -> ProtocolInfo {
-    ProtocolInfo {
-        id: "http".to_string(),
-        name: "HTTP".to_string(),
-        description: Some("Raw HTTP request/response byte relay".to_string()),
-        transports: vec!["tcp".to_string()],
-        params: Vec::new(),
-    }
-}
-
-fn transport_infos() -> Vec<TransportInfo> {
-    vec![catalog::serial_transport_info(), tcp_transport_info()]
-}
-
-fn tcp_transport_info() -> TransportInfo {
-    TransportInfo {
-        id: "tcp".to_string(),
-        name: "TCP".to_string(),
-        description: Some("TCP stream transport".to_string()),
-        params: vec![
-            ParamDef::with_default(
-                "connectTimeout",
-                ParamType::Duration,
-                json!("10 s"),
-                "Connection timeout",
-            ),
-            ParamDef::with_default(
-                "readTimeout",
-                ParamType::Duration,
-                json!("30 s"),
-                "Read timeout",
-            ),
-        ],
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn request(id: &str, method: &str, params: Value) -> String {
-        json!({"id": id, "method": method, "params": params}).to_string()
+        json!({"i": id, "q": method, "p": params}).to_string()
     }
 
     fn parse_response(text: &str) -> Value {
@@ -2605,12 +3028,12 @@ mod tests {
         let responses = server.handle(&request("1", "services.list", json!({})));
         assert_eq!(responses.len(), 1);
         let response = parse_response(&responses[0]);
-        assert_eq!(response["id"], "1");
-        assert_eq!(response["result"]["services"].as_array().unwrap().len(), 5);
+        assert_eq!(response["i"], "1");
+        assert_eq!(response["p"]["services"].as_array().unwrap().len(), 5);
 
         let responses = server.handle(&request("2", "messages.list", json!({"limit": 5})));
         let response = parse_response(&responses[0]);
-        assert_eq!(response["result"]["messages"].as_array().unwrap().len(), 5);
+        assert_eq!(response["p"]["messages"].as_array().unwrap().len(), 5);
     }
 
     #[test]
@@ -2630,7 +3053,7 @@ mod tests {
             json!({"taskId": "porch-motion", "runId": run_id}),
         ));
         let response = parse_response(&responses[0]);
-        assert!(response["error"].is_null(), "{response}");
+        assert!(response.get("e").is_none(), "{response}");
         let task = server
             .tasks
             .iter()
@@ -2647,10 +3070,12 @@ mod tests {
                 json!({"taskIds": ["porch-motion"]}),
             ))[0],
         );
-        let runs = response["result"]["runs"].as_array().unwrap();
-        assert!(runs.iter().all(|run| {
-            run["id"] != serde_json::json!(run_id) && run["outcome"] != "cancelled"
-        }));
+        let runs = response["p"]["runs"].as_array().unwrap();
+        assert!(
+            runs.iter().all(
+                |run| run["i"] != serde_json::json!(run_id) && run["o"] != serde_json::json!(2)
+            )
+        );
     }
 
     #[test]
@@ -2658,9 +3083,9 @@ mod tests {
         let mut server = DemoServer::new();
         let response =
             parse_response(&server.handle(&request("1", "tasks.runFeed", json!({"limit": 1})))[0]);
-        let runs = response["result"]["runs"].as_array().unwrap();
+        let runs = response["p"]["runs"].as_array().unwrap();
         assert_eq!(runs.len(), 1);
-        let next = response["result"]["next"].clone();
+        let next = response["p"]["next"].clone();
         assert!(next.is_object(), "{response}");
         let response = parse_response(
             &server.handle(&request(
@@ -2674,7 +3099,7 @@ mod tests {
             ))[0],
         );
         assert!(
-            response["result"]["runs"]
+            response["p"]["runs"]
                 .as_array()
                 .is_some_and(|runs| !runs.is_empty()),
             "{response}"
@@ -2699,7 +3124,7 @@ mod tests {
             }),
         ));
         let response = parse_response(&responses[0]);
-        let occurrences = response["result"]["occurrences"].as_array().unwrap();
+        let occurrences = response["p"]["occurrences"].as_array().unwrap();
         assert_eq!(occurrences.len(), 3);
         for occurrence in occurrences {
             let local = occurrence["local"].as_str().unwrap();
@@ -2710,21 +3135,22 @@ mod tests {
     #[test]
     fn demo_exposes_a_non_zwave_protocol_with_large_messages() {
         let server = DemoServer::new();
+        assert!(server.services.iter().any(|service| {
+            service.protocol == catalog::PROTOCOL_HTTP
+                && service.transport == catalog::TRANSPORT_TCP
+        }));
+        let catalog = demo_catalog(&ProtocolsCatalogParams::default());
         assert!(
-            server
-                .services
+            catalog
+                .protocols
                 .iter()
-                .any(|service| service.protocol == "http" && service.transport == "tcp")
+                .any(|protocol| protocol.id == catalog::PROTOCOL_HTTP)
         );
         assert!(
-            protocol_infos()
+            catalog
+                .transports
                 .iter()
-                .any(|protocol| protocol.id == "http")
-        );
-        assert!(
-            transport_infos()
-                .iter()
-                .any(|transport| transport.id == "tcp")
+                .any(|transport| transport.id == catalog::TRANSPORT_TCP)
         );
 
         let http_messages: Vec<_> = server
@@ -2759,7 +3185,7 @@ mod tests {
         let responses = server.handle(&request(
             "1",
             "discovery.start",
-            json!({"protocol": "zwave", "transport": "serial"}),
+            json!({"protocol": 1, "transport": 1}),
         ));
         assert_eq!(responses.len(), 2);
         assert!(responses[1].contains("events.discoveryStarted"));
@@ -2773,14 +3199,8 @@ mod tests {
 
         let responses = server.handle(&request("2", "discovery.get", json!({})));
         let response = parse_response(&responses[0]);
-        assert_eq!(response["result"]["discovery"]["state"], "finished");
-        assert_eq!(
-            response["result"]["discovery"]["entries"]
-                .as_array()
-                .unwrap()
-                .len(),
-            4
-        );
+        assert_eq!(response["p"]["state"], 1);
+        assert_eq!(response["p"]["entries"].as_array().unwrap().len(), 4);
     }
 
     #[test]
@@ -2789,12 +3209,12 @@ mod tests {
         let responses = server.handle(&request(
             "1",
             "discovery.start",
-            json!({"protocol": "zigbee", "transport": "serial"}),
+            json!({"protocol": 2, "transport": 1}),
         ));
-        assert!(parse_response(&responses[0])["error"].is_null());
+        assert!(parse_response(&responses[0]).get("e").is_none());
         server.tick();
         let discovery = server.discovery.as_ref().expect("discovery exists");
-        assert_eq!(discovery.protocol, "zigbee");
+        assert_eq!(discovery.protocol, catalog::PROTOCOL_ZIGBEE);
         assert!(discovery.entries.iter().any(|entry| {
             entry.entry == "COM8"
                 && entry.available
@@ -2819,7 +3239,7 @@ mod tests {
         server.handle(&request(
             "1",
             "discovery.start",
-            json!({"protocol": "zigbee", "transport": "serial"}),
+            json!({"protocol": 2, "transport": 1}),
         ));
         server.tick();
         let discovery = server.discovery.as_ref().expect("discovery exists");
@@ -2837,13 +3257,13 @@ mod tests {
                 "services.add",
                 json!({
                     "alias": "ZB2",
-                    "protocol": "zigbee",
-                    "transport": "serial",
+                    "protocol": 2,
+                    "transport": 1,
                     "entry": entry,
                 }),
             ))[0],
         );
-        assert!(response["error"].is_null(), "{response}");
+        assert!(response.get("e").is_none(), "{response}");
         assert_eq!(server.services.len(), services_before + 1);
         assert!(
             server
@@ -2859,14 +3279,14 @@ mod tests {
         let responses = server.handle(&request(
             "1",
             "discovery.start",
-            json!({"protocol": "http", "transport": "tcp"}),
+            json!({"protocol": 3, "transport": 2}),
         ));
         assert_eq!(responses.len(), 2);
         assert!(responses[1].contains("events.discoveryStarted"));
 
         server.tick();
         let discovery = server.discovery.as_ref().expect("discovery exists");
-        assert_eq!(discovery.protocol, "http");
+        assert_eq!(discovery.protocol, catalog::PROTOCOL_HTTP);
         assert!(
             discovery
                 .entries
@@ -2888,7 +3308,7 @@ mod tests {
             "services.send",
             json!({"service": {"alias": "ZW"}, "payload": "AQID"}),
         ));
-        assert!(responses[0].contains("\"result\""));
+        assert!(responses[0].contains("\"p\""));
         assert!(responses[1].contains("events.messageNew"));
 
         let output = server.tick();
@@ -2902,8 +3322,8 @@ mod tests {
     #[test]
     fn rejects_unknown_methods_and_services() {
         let mut server = DemoServer::new();
-        let response = parse_response(&server.handle("{\"id\":\"1\",\"method\":\"nope\"}")[0]);
-        assert_eq!(response["error"]["code"], "unknownMethod");
+        let response = parse_response(&server.handle("{\"i\":\"1\",\"q\":\"nope\"}")[0]);
+        assert_eq!(response["e"]["c"], 2);
 
         let response = parse_response(
             &server.handle(&request(
@@ -2912,7 +3332,7 @@ mod tests {
                 json!({"service": {"alias": "missing"}}),
             ))[0],
         );
-        assert_eq!(response["error"]["code"], "serviceNotFound");
+        assert_eq!(response["e"]["c"], 10);
     }
 
     #[test]
@@ -2931,10 +3351,10 @@ mod tests {
                 }),
             ))[0],
         );
-        let messages = response["result"]["messages"].as_array().unwrap();
+        let messages = response["p"]["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0]["state"], serde_json::json!(0));
-        let id = messages[0]["id"].as_str().unwrap().to_string();
+        assert_eq!(messages[0]["s"], serde_json::json!(0));
+        let id = messages[0]["i"].as_str().unwrap().to_string();
 
         let response = parse_response(
             &server.handle(&request(
@@ -2943,22 +3363,67 @@ mod tests {
                 json!({"ids": [id, "00000000-0000-0000-0000-000000000000"]}),
             ))[0],
         );
-        assert_eq!(response["result"]["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(response["p"]["messages"].as_array().unwrap().len(), 1);
         assert_eq!(
-            response["result"]["total"],
+            response["p"]["total"],
             serde_json::json!(server.messages.len()),
             "ids must not narrow the reported total"
         );
-        assert!(response["result"]["storeTotal"].as_u64().unwrap() >= 1);
+        assert!(response["p"]["storeTotal"].as_u64().unwrap() >= 1);
 
         let response =
-            parse_response(&server.handle(&request("3", "messages.find", json!({"ids": [id]})))[0]);
-        assert_eq!(response["result"]["message"]["id"], id);
+            parse_response(&server.handle(&request("3", "messages.find", json!({"id": id})))[0]);
+        assert_eq!(response["p"]["message"]["i"], id);
         assert_eq!(
-            response["result"]["total"],
-            serde_json::json!(server.messages.len()),
-            "find ids must not narrow the reported total"
+            response["p"]["total"],
+            serde_json::json!(server.messages.len() - 1),
+            "exact-ID find excludes the located message from total"
         );
+    }
+
+    #[test]
+    fn state_records_link_to_the_log_and_messages() {
+        let mut server = DemoServer::new();
+        let record = server
+            .state_records
+            .iter()
+            .find(|record| record.device == "5" && record.source == StateSource::Optimistic)
+            .expect("linked optimistic record");
+        let record_id = record.id;
+        let message_id = record.message_id.expect("demo record has a linked message");
+
+        let latest = parse_response(
+            &server.handle(&request(
+                "1",
+                "states.latest",
+                json!({"stateIds": ["dashboard"]}),
+            ))[0],
+        );
+        let point = latest["p"]["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|point| point["device"] == "5")
+            .expect("latest point for node 5");
+        assert_eq!(point["id"], record_id.to_string());
+        assert_eq!(point["messageId"], message_id.to_string());
+
+        let found = parse_response(
+            &server.handle(&request(
+                "2",
+                "states.findRecord",
+                json!({"id": record_id, "stateIds": ["dashboard"], "order": 0}),
+            ))[0],
+        );
+        assert_eq!(found["p"]["record"]["i"], record_id.to_string());
+        assert_eq!(found["p"]["record"]["m"], message_id.to_string());
+        assert_eq!(found["p"]["index"], 0);
+        assert_eq!(found["p"]["total"], 3);
+
+        let message = parse_response(
+            &server.handle(&request("3", "messages.get", json!({"id": message_id})))[0],
+        );
+        assert_eq!(message["p"]["i"], message_id.to_string());
     }
 
     #[test]
@@ -2969,8 +3434,8 @@ mod tests {
         let response = parse_response(
             &server.handle(&request("1", "config.update", json!({"config": config})))[0],
         );
-        assert!(response["error"].is_null());
-        assert_eq!(response["result"]["restartRequired"], json!(["httpServer"]));
+        assert!(response.get("e").is_none());
+        assert_eq!(response["p"]["restartRequired"], json!(["httpServer"]));
         assert_eq!(server.config().http_server.port, 9000);
 
         let response = parse_response(
@@ -2980,11 +3445,7 @@ mod tests {
                 json!({"service": {"alias": "HTTP"}, "params": {"readTimeout": "45 s"}}),
             ))[0],
         );
-        assert!(response["error"].is_null());
-        assert_eq!(
-            response["result"]["service"]["params"]["readTimeout"],
-            "45 s"
-        );
+        assert!(response.get("e").is_none());
         let service = server
             .services
             .iter()
@@ -2995,12 +3456,18 @@ mod tests {
         let response = parse_response(
             &server.handle(&request(
                 "3",
-                "protocols.params",
-                json!({"protocol": "http", "transport": "tcp"}),
+                "protocols.catalog",
+                json!({"protocols": [3], "transports": [2]}),
             ))[0],
         );
+        let protocol = response["p"]["protocols"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|protocol| protocol["id"] == 3)
+            .expect("HTTP protocol");
         assert!(
-            response["result"]["params"]
+            protocol["transports"][0]["params"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -3010,32 +3477,16 @@ mod tests {
 
     #[test]
     fn demo_catalog_payloads_match_contract_types() {
-        use hodeco_contract::api::payloads::{
-            ProtocolsListResult, ServicesListResult, TransportsListResult,
-        };
+        use hodeco_contract::api::payloads::{ProtocolsCatalogResult, ServicesListResult};
 
         let mut server = DemoServer::new();
-        for (method, parse) in [
-            (
-                "protocols.list",
-                (|value| serde_json::from_value::<ProtocolsListResult>(value).map(|_| ()))
-                    as fn(serde_json::Value) -> Result<(), _>,
-            ),
-            (
-                "transports.list",
-                (|value| serde_json::from_value::<TransportsListResult>(value).map(|_| ()))
-                    as fn(serde_json::Value) -> Result<(), _>,
-            ),
-            (
-                "services.list",
-                (|value| serde_json::from_value::<ServicesListResult>(value).map(|_| ()))
-                    as fn(serde_json::Value) -> Result<(), _>,
-            ),
-        ] {
-            let response = parse_response(&server.handle(&request("1", method, json!({})))[0]);
-            parse(response["result"].clone())
-                .unwrap_or_else(|error| panic!("{method} result does not match: {error}"));
-        }
+        let response =
+            parse_response(&server.handle(&request("1", "protocols.catalog", json!({})))[0]);
+        serde_json::from_value::<ProtocolsCatalogResult>(response["p"].clone())
+            .unwrap_or_else(|error| panic!("protocols.catalog result does not match: {error}"));
+        let response = parse_response(&server.handle(&request("2", "services.list", json!({})))[0]);
+        serde_json::from_value::<ServicesListResult>(response["p"].clone())
+            .unwrap_or_else(|error| panic!("services.list result does not match: {error}"));
     }
 
     #[test]
@@ -3044,11 +3495,17 @@ mod tests {
         let response = parse_response(
             &server.handle(&request(
                 "1",
-                "protocols.params",
-                json!({"protocol": "zigbee", "transport": "serial"}),
+                "protocols.catalog",
+                json!({"protocols": [2], "transports": [1]}),
             ))[0],
         );
-        let params = response["result"]["params"].as_array().unwrap();
+        let protocol = response["p"]["protocols"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|protocol| protocol["id"] == 2)
+            .expect("zigbee protocol");
+        let params = protocol["transports"][0]["params"].as_array().unwrap();
         assert!(
             params
                 .iter()
@@ -3062,13 +3519,20 @@ mod tests {
         assert!(params.iter().any(|param| param["name"] == "ashAckTimeout"));
 
         let response = parse_response(&server.handle(&request("2", "services.list", json!({})))[0]);
-        let services = response["result"]["services"].as_array().unwrap();
+        let services = response["p"]["services"].as_array().unwrap();
         let zigbee = services
             .iter()
             .find(|service| service["alias"] == "ZB")
             .expect("zigbee fixture");
-        assert_eq!(zigbee["protocol"], "zigbee");
-        assert_eq!(zigbee["status"]["detail"], "EZSP v4 · stack 0x5410");
+        assert_eq!(zigbee["protocol"], 2);
+        let status = parse_response(
+            &server.handle(&request(
+                "3",
+                "services.status",
+                json!({"service": {"alias": "ZB"}}),
+            ))[0],
+        );
+        assert_eq!(status["p"]["detail"], "EZSP v4 · stack 0x5410");
     }
 
     #[test]
@@ -3111,8 +3575,8 @@ mod tests {
         let response = parse_response(
             &server.handle(&request("1", "config.update", json!({"config": config})))[0],
         );
-        assert!(response["error"].is_null());
-        assert_eq!(response["result"]["restartRequired"], json!(["log"]));
+        assert!(response.get("e").is_none());
+        assert_eq!(response["p"]["restartRequired"], json!(["log"]));
         assert_eq!(server.services.len(), 5);
     }
 }

@@ -1,4 +1,4 @@
-use crate::utils::{Base64Bytes, FileMode, HumanDuration, Size};
+use crate::utils::{Base64Bytes, FileMode, HumanDuration, Size, is_false};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -18,10 +18,6 @@ pub enum ParamType {
     Size,
     Duration,
     FileMode,
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -164,7 +160,7 @@ pub fn param_duration(values: &ParamValues, name: &str) -> Option<Duration> {
             .ok()
             .map(HumanDuration::as_std);
     }
-    value.as_u64().map(Duration::from_secs)
+    value.as_u64().map(Duration::from_millis)
 }
 
 fn normalize(kind: ParamType, value: &Value) -> Option<Value> {
@@ -200,7 +196,7 @@ fn normalize(kind: ParamType, value: &Value) -> Option<Value> {
             } else {
                 value
                     .as_u64()
-                    .map(Duration::from_secs)
+                    .map(Duration::from_millis)
                     .map(HumanDuration::from_std)
                     .map(|duration| Value::String(duration.to_string()))
             }
@@ -341,6 +337,10 @@ mod tests {
             param_duration(&parsed, "delay"),
             Some(Duration::from_millis(1_500))
         );
+
+        let values = ParamValues::from([("delay".to_string(), json!(1500))]);
+        let parsed = parse_param_values(&[duration_def()], &values).unwrap();
+        assert_eq!(parsed.get("delay"), Some(&json!("1500 ms")));
     }
 
     #[test]

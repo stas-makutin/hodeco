@@ -8,8 +8,8 @@ use egui::{RichText, Ui};
 use egui_extras::{Column, TableBuilder};
 use hodeco_contract::api::payloads::MessageTimeRange;
 use hodeco_contract::domain::{
-    ActionOutcome, Message, RunAction, RunOutcome, RunStage, RunSummary, RunTrigger,
-    SelectorOutcome, TaskRun, TriggerRef, TriggerType,
+    ActionOutcome, HttpMethodCode, Message, NextConditionCode, RunAction, RunOutcome, RunStage,
+    RunSummary, RunTrigger, SelectorOutcome, TaskRun, TriggerRef, TriggerType,
 };
 use hodeco_contract::utils::Base64Bytes;
 use std::collections::BTreeSet;
@@ -1096,15 +1096,6 @@ fn trigger_detail_ui(ui: &mut Ui, trigger: &RunTrigger, app: &App, actions: &mut
                     detail_label(ui, &palette, "State");
                     ui.label(model::message_state_label(trigger.state));
                     ui.end_row();
-                    detail_label(ui, &palette, "Protocol");
-                    ui.label(&trigger.protocol);
-                    ui.end_row();
-                    detail_label(ui, &palette, "Transport");
-                    ui.label(&trigger.transport);
-                    ui.end_row();
-                    detail_label(ui, &palette, "Entry");
-                    ui.label(RichText::new(&trigger.entry).monospace());
-                    ui.end_row();
                     if let Some(message) = &message {
                         detail_label(ui, &palette, "Payload size");
                         ui.label(format!("{} bytes", message.payload.len()));
@@ -1134,7 +1125,7 @@ fn trigger_detail_ui(ui: &mut Ui, trigger: &RunTrigger, app: &App, actions: &mut
                 }
                 RunTrigger::Http(trigger) => {
                     detail_label(ui, &palette, "Method");
-                    ui.label(trigger.method.as_str());
+                    ui.label(http_method_code_label(trigger.method));
                     ui.end_row();
                     detail_label(ui, &palette, "Path");
                     ui.label(RichText::new(&trigger.path).monospace());
@@ -1183,16 +1174,7 @@ fn trigger_detail_ui(ui: &mut Ui, trigger: &RunTrigger, app: &App, actions: &mut
                 }
                 RunTrigger::Task(trigger) => {
                     detail_label(ui, &palette, "Rule");
-                    ui.label(trigger.rule.label());
-                    ui.end_row();
-                    detail_label(ui, &palette, "Parent run");
-                    ui.label(RichText::new(trigger.parent_run_id.to_string()).monospace());
-                    ui.end_row();
-                    detail_label(ui, &palette, "Chain ID");
-                    ui.label(RichText::new(trigger.chain_id.to_string()).monospace());
-                    ui.end_row();
-                    detail_label(ui, &palette, "Depth");
-                    ui.label(trigger.depth.to_string());
+                    ui.label(next_condition_label(trigger.rule));
                     ui.end_row();
                     if let Some(payload) = &trigger.payload {
                         detail_label(ui, &palette, "Payload");
@@ -1253,6 +1235,23 @@ fn trigger_detail_ui(ui: &mut Ui, trigger: &RunTrigger, app: &App, actions: &mut
                 .interactive(false),
         );
     });
+}
+
+fn http_method_code_label(method: HttpMethodCode) -> &'static str {
+    match method {
+        HttpMethodCode::Get => "GET",
+        HttpMethodCode::Post => "POST",
+    }
+}
+
+fn next_condition_label(condition: NextConditionCode) -> &'static str {
+    match condition {
+        NextConditionCode::Always => "Always",
+        NextConditionCode::AllSucceeded => "All actions succeeded",
+        NextConditionCode::AnyFailed => "Any action failed",
+        NextConditionCode::AllFailed => "All actions failed",
+        NextConditionCode::CommandResult => "Command result",
+    }
 }
 
 fn action_status_label(status: ActionOutcome) -> &'static str {
@@ -1754,7 +1753,7 @@ pub(crate) fn detail_ui(ui: &mut Ui, run: &TaskRun, app: &App) -> RunDetailActio
                     for next in &run.next_tasks {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(task_display(app, &next.task_id));
-                            let mut detail = next.rule.label().to_string();
+                            let mut detail = next_condition_label(next.rule).to_string();
                             if let Some(code) = next.selector_exit_code {
                                 detail.push_str(&format!(" · exit {code}"));
                             }
@@ -1780,7 +1779,7 @@ pub(crate) fn detail_ui(ui: &mut Ui, run: &TaskRun, app: &App) -> RunDetailActio
                     ui.add_space(4.0);
                     ui.label(RichText::new("Skipped").strong().small());
                     for skipped in &run.skipped_next {
-                        let mut detail = skipped.rule.label().to_string();
+                        let mut detail = next_condition_label(skipped.rule).to_string();
                         if let Some(code) = skipped.selector_exit_code {
                             detail.push_str(&format!(" · exit {code}"));
                         }

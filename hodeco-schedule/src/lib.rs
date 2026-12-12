@@ -12,8 +12,8 @@ use chrono::{
 };
 use chrono_tz::Tz;
 use hodeco_contract::domain::{
-    AtSpec, DayMatch, DaySpec, Location, OccurrenceKind, ParsedAt, ScheduleDate,
-    ScheduleDefinition, ScheduleEvery, ScheduleOccurrence, SolarEvent,
+    AtSpec, DayMatch, DaySpec, Location, OccurrenceKind, OccurrenceSkipReason, ParsedAt,
+    ScheduleDate, ScheduleDefinition, ScheduleEvery, ScheduleOccurrence, SolarEvent,
 };
 
 const SEARCH_YEARS: i32 = 5;
@@ -697,7 +697,11 @@ impl ScheduleCursor {
             },
             kind,
             skipped,
-            reason,
+            reason: reason.map(|reason| match reason.as_str() {
+                "before from" => OccurrenceSkipReason::BeforeFrom,
+                "denied by time window" => OccurrenceSkipReason::DeniedByTimeWindow,
+                _ => OccurrenceSkipReason::OutsideAllowWindow,
+            }),
         }
     }
 

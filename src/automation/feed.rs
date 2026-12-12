@@ -1,11 +1,12 @@
 //! Bounded in-memory run feed used by the live Runs view.
 
+use crate::history::compact::RunFilter;
 use crate::paging::{page_by_time, page_limit};
-use hodeco_contract::api::payloads::{RunFeedTotals, TasksRunFeedParams, TasksRunFeedResult};
+use hodeco_contract::api::payloads::{TasksRunFeedParams, TasksRunFeedResult};
 use hodeco_contract::config::RunFeedConfig;
 use hodeco_contract::domain::{RunOutcome, RunSummary, TaskRun, TriggerType};
 use parking_lot::Mutex;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -90,20 +91,14 @@ impl RunFeed {
     }
 
     pub fn list(&self, params: &TasksRunFeedParams) -> TasksRunFeedResult {
-        let inner = self.inner.lock();
-        let selected = matching_summaries(
-            &inner,
+        let filter = RunFilter::new(
             &params.task_ids,
             &params.trigger_ids,
             &params.types,
             &params.outcomes,
         );
-        let totals = RunFeedTotals {
-            rows: inner.order.len() as u64,
-            bytes: inner.bytes,
-            max_rows: self.max_rows,
-            max_size: self.max_size,
-        };
+        let inner = self.inner.lock();
+        let selected = matching_summaries(&inner, &filter);
         drop(inner);
 
         let (runs, next) = page_by_time(
@@ -114,10 +109,13 @@ impl RunFeed {
             page_limit(params.limit),
             |run| run.time,
         );
+        let (tasks, triggers, rows) =
+            crate::history::compact::build_run_rows(&runs, &params.task_ids, &[]);
         TasksRunFeedResult {
-            runs,
+            tasks,
+            triggers,
+            runs: rows,
             next,
-            feed: totals,
         }
     }
 
@@ -130,8 +128,9 @@ impl RunFeed {
         types: &[TriggerType],
         outcomes: &[RunOutcome],
     ) -> Vec<RunSummary> {
+        let filter = RunFilter::new(task_ids, trigger_ids, types, outcomes);
         let inner = self.inner.lock();
-        matching_summaries(&inner, task_ids, trigger_ids, types, outcomes)
+        matching_summaries(&inner, &filter)
     }
 
     pub fn remove_task(&self, task_id: &str) -> Vec<Uuid> {
@@ -159,39 +158,15 @@ impl RunFeed {
     }
 }
 
-fn matching_summaries(
-    inner: &FeedInner,
-    task_ids: &[String],
-    trigger_ids: &[String],
-    types: &[TriggerType],
-    outcomes: &[RunOutcome],
-) -> Vec<RunSummary> {
-    let task_filter: BTreeSet<&str> = task_ids.iter().map(String::as_str).collect();
-    let trigger_filter: BTreeSet<&str> = trigger_ids.iter().map(String::as_str).collect();
-    let outcomes: BTreeSet<RunOutcome> = outcomes.iter().copied().collect();
-    let types: BTreeSet<TriggerType> = types.iter().copied().collect();
-
-    let mut selected = Vec::new();
-    for id in &inner.order {
-        let Some(entry) = inner.runs.get(id) else {
-            continue;
-        };
-        let summary = &entry.run.summary;
-        if !task_filter.is_empty() && !task_filter.contains(summary.task_id.as_str()) {
-            continue;
-        }
-        if !trigger_filter.is_empty() && !trigger_filter.contains(summary.trigger.id.as_str()) {
-            continue;
-        }
-        if !types.is_empty() && !types.contains(&summary.trigger.kind) {
-            continue;
-        }
-        if !outcomes.is_empty() && !outcomes.contains(&summary.outcome) {
-            continue;
-        }
-        selected.push(summary.clone());
-    }
-    selected
+fn matching_summaries(inner: &FeedInner, filter: &RunFilter<'_>) -> Vec<RunSummary> {
+    inner
+        .order
+        .iter()
+        .filter_map(|id| inner.runs.get(id))
+        .map(|entry| &entry.run.summary)
+        .filter(|summary| filter.matches(summary))
+        .cloned()
+        .collect()
 }
 
 impl std::fmt::Debug for RunFeed {

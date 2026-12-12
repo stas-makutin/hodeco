@@ -176,6 +176,17 @@ Then start the new binary with the same `--config` path. If the config uses
 relative paths, keep the same directory layout, or switch to absolute paths
 before moving.
 
+**From 0.6.x:** the JSON/WebSocket API is intentionally breaking. Requests and
+responses now use `{i,q,p}` / `{i,q,e}`; numeric error codes replace string
+codes; protocol/transport IDs and message rows are compact. Delete the old
+message, task, and state history directories before starting 0.7.0. The API
+version remains `1.0` but there is no wire compatibility with 0.6.x clients.
+
+Configuration is forward-compatible: 0.7.0 loads a 0.6.x `config.yaml` and
+catalogs unchanged. `states.yaml` continues to accept the old `type: zwave`
+probe tag, though 0.7 writes the untagged probe shape; do not expect a
+configuration rewritten by 0.7 to be read back by 0.6.x.
+
 **From 0.5.0, 0.5.1, or 0.5.2:** remove `stateEngine.requestGap` from
 `config.yaml`; unknown fields are rejected. Clients that read the `next` cursor
 from `messages.list`, `states.log`, or `tasks.history` must switch to `offset`
@@ -191,7 +202,7 @@ old files and remove them intentionally. Task and state history no longer create
 **From 0.3.x or older:** replace `messageLog` and `taskLog` with the `history`
 section. Old `messages.log` and `*.tlog` files are not migrated or read; keep
 them only for reference. See [Persistence](Persistence). Protocol compatibility
-is tracked separately through `server.info.protocolVersion`, currently `1.0`.
+is tracked separately through `server.info.apiVersion`, currently `1.0`.
 
 ## Portable archive notes
 
@@ -236,7 +247,7 @@ Release tags are `v<version>` and must match both workspace versions
 (`Cargo.toml` and `hodeco-ui/Cargo.toml`). Pre-release tags such as
 `v0.6.0-rc.1` are marked as pre-releases on GitHub. The GitHub release notes are
 the `CHANGELOG.md` section for the tag version. Protocol compatibility is
-tracked separately through `server.info.protocolVersion`, currently `1.0`.
+tracked separately through `server.info.apiVersion`, currently `1.0`.
 
 ## Release history
 

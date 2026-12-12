@@ -44,7 +44,7 @@ fn bundle(dir: &Path, port: u16) -> ConfigBundle {
 }
 
 async fn try_rpc(port: u16, method: &str) -> Result<Value, String> {
-    let body = json!({"id": "1", "method": method, "params": {}}).to_string();
+    let body = json!({"i": "1", "q": method, "p": {}}).to_string();
     let request = format!(
         "POST /api/rpc HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         body.len(),
@@ -185,10 +185,7 @@ async fn app_restarts_in_place_with_a_new_port_and_started_at() {
         info = wait_for_rpc(first_port, "server.info") => info,
         result = &mut first => panic!("first run stopped early: {result:?}"),
     };
-    let first_started = first_info["result"]["startedAt"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let first_started = first_info["p"]["startedAt"].as_str().unwrap().to_string();
     rpc(first_port, "system.restart").await;
     let outcome = first.await.unwrap().unwrap();
     assert_eq!(outcome, ShutdownReason::Restart);
@@ -204,12 +201,9 @@ async fn app_restarts_in_place_with_a_new_port_and_started_at() {
         info = wait_for_rpc(second_port, "server.info") => info,
         result = &mut second => panic!("second run stopped early: {result:?}"),
     };
-    let second_started = second_info["result"]["startedAt"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let second_started = second_info["p"]["startedAt"].as_str().unwrap().to_string();
     assert_ne!(first_started, second_started);
-    assert_eq!(second_info["result"]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(second_info["p"]["version"], env!("CARGO_PKG_VERSION"));
 
     second_cancel.cancel();
     let outcome = second.await.unwrap().unwrap();
@@ -223,7 +217,7 @@ async fn app_restarts_in_place_with_a_new_port_and_started_at() {
     ));
     tokio::select! {
         info = wait_for_rpc(second_port, "server.info") => {
-            assert_eq!(info["result"]["protocolVersion"], "1.0");
+            assert_eq!(info["p"]["apiVersion"], "1.0");
         }
         result = &mut third => panic!("third run stopped early: {result:?}"),
     }

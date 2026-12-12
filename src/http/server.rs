@@ -345,20 +345,42 @@ async fn rpc_handler(State(state): State<AppState>, headers: HeaderMap, body: By
         Err(error) => {
             let value: serde_json::Value = match serde_json::from_slice(&body) {
                 Ok(value) => value,
-                Err(_) => return (StatusCode::BAD_REQUEST, "invalid JSON").into_response(),
+                Err(_) => {
+                    return match rpc::encode_error(
+                        "",
+                        "",
+                        ApiError::new(ErrorCode::InvalidRequest, "invalid JSON"),
+                    ) {
+                        Ok(body) => {
+                            let mut response = json_response(body);
+                            *response.status_mut() = StatusCode::BAD_REQUEST;
+                            response
+                        }
+                        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                    };
+                }
             };
             let id = value
-                .get("id")
+                .get("i")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            let query = value
+                .get("q")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default();
             return match rpc::encode_error(
                 id,
+                query,
                 ApiError::new(
                     ErrorCode::InvalidRequest,
                     format!("invalid request: {error}"),
                 ),
             ) {
-                Ok(body) => json_response(body),
+                Ok(body) => {
+                    let mut response = json_response(body);
+                    *response.status_mut() = StatusCode::BAD_REQUEST;
+                    response
+                }
                 Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
             };
         }
@@ -451,7 +473,7 @@ async fn hook_handler(
     }
     let trigger_record = RunTrigger::Http(HttpRunTrigger {
         id: trigger.id.clone(),
-        method,
+        method: method.code(),
         path: uri.path().to_string(),
         query: uri.query().map(str::to_string),
         remote: remote.map(|Extension(address)| address.0.ip().to_string()),
@@ -459,7 +481,7 @@ async fn hook_handler(
         payload: (!body.is_empty()).then(|| Base64Bytes::from(body.as_ref())),
     });
     match engine::fire(&state, &task, trigger_record, engine::root_chain()) {
-        Ok(run_id) => (StatusCode::ACCEPTED, Json(json!({"runId": run_id}))).into_response(),
+        Ok(run_id) => (StatusCode::ACCEPTED, Json(json!({"id": run_id}))).into_response(),
         Err(FireError::TaskDisabled) => hook_error(StatusCode::CONFLICT, "taskDisabled"),
         Err(FireError::TaskBusy) => hook_error(StatusCode::CONFLICT, "taskBusy"),
         Err(FireError::TaskLimitExceeded | FireError::RateLimited) => {
@@ -582,6 +604,7 @@ mod tests {
     fn encodes_api_responses_as_json() {
         let reply = rpc::Reply {
             id: "1".to_string(),
+            query: "system.restart".to_string(),
             result: Ok(Box::new(json!({}))),
             restart: false,
         };

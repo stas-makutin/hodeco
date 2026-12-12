@@ -1,12 +1,13 @@
 //! State collector definitions, records, and runtime status DTOs.
 //!
-//! The same types are used by `states.yaml`, the JSON-RPC API, the UI, and the
+//! The same types are used by `states.yaml`, the JSON API, the UI, and the
 //! state history codec. The log stores raw payload bytes; parsing is left to
 //! clients and to display-only codecs.
 
 use crate::domain::ServiceRef;
-use crate::utils::{Base64Bytes, HumanDuration, Size};
+use crate::utils::{Base64Bytes, HumanDuration, Size, is_false};
 use chrono::{DateTime, Utc};
+use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -72,10 +73,6 @@ pub struct StateTarget {
     pub probes: Vec<StateProbe>,
 }
 
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct StateProbe {
@@ -90,11 +87,23 @@ pub struct StateProbe {
 }
 
 /// A request sent by the collector. `updates` uses the same shape.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
 pub enum StateRequest {
-    #[serde(rename = "zwave")]
     ZWave(StateZWaveCommand),
+}
+
+impl<'de> Deserialize<'de> for StateRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let mut value = serde_json::Value::deserialize(deserializer)?;
+        strip_legacy_state_tag::<D::Error>(&mut value, "zwave", "state request")?;
+        serde_json::from_value(value)
+            .map(Self::ZWave)
+            .map_err(de::Error::custom)
+    }
 }
 
 pub type StateUpdate = StateRequest;
@@ -118,11 +127,46 @@ pub struct StateZWaveCommand {
 }
 
 /// An expected incoming response.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
 pub enum StateResponse {
-    #[serde(rename = "zwave")]
     ZWave(StateZWaveResponse),
+}
+
+impl<'de> Deserialize<'de> for StateResponse {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let mut value = serde_json::Value::deserialize(deserializer)?;
+        strip_legacy_state_tag::<D::Error>(&mut value, "zwave", "state response")?;
+        serde_json::from_value(value)
+            .map(Self::ZWave)
+            .map_err(de::Error::custom)
+    }
+}
+
+/// Accepts the 0.6 `type: zwave` tag while 0.7 continues to serialize the
+/// untagged shape.
+fn strip_legacy_state_tag<E>(
+    value: &mut serde_json::Value,
+    expected: &str,
+    what: &str,
+) -> Result<(), E>
+where
+    E: de::Error,
+{
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| E::custom(format!("{what} must be an object")))?;
+    let Some(tag) = object.remove("type") else {
+        return Ok(());
+    };
+    match tag.as_str() {
+        Some(tag) if tag == expected => Ok(()),
+        Some(tag) => Err(E::custom(format!("unknown {what} type '{tag}'"))),
+        None => Err(E::custom(format!("{what} type must be a string"))),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,11 +184,12 @@ pub struct StateZWaveResponse {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(into = "u8", try_from = "u8")]
+#[repr(u8)]
 pub enum StateSource {
-    Polled,
-    Unsolicited,
-    Optimistic,
+    Polled = 0,
+    Unsolicited = 1,
+    Optimistic = 2,
 }
 
 impl StateSource {
@@ -159,11 +204,7 @@ impl StateSource {
     }
 
     pub const fn code(self) -> u8 {
-        match self {
-            Self::Polled => 0,
-            Self::Unsolicited => 1,
-            Self::Optimistic => 2,
-        }
+        self as u8
     }
 
     pub fn from_code(code: u8) -> Option<Self> {
@@ -173,6 +214,20 @@ impl StateSource {
             2 => Some(Self::Optimistic),
             _ => None,
         }
+    }
+}
+
+impl From<StateSource> for u8 {
+    fn from(source: StateSource) -> Self {
+        source as Self
+    }
+}
+
+impl TryFrom<u8> for StateSource {
+    type Error = String;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        Self::from_code(value).ok_or_else(|| format!("invalid state source code {value}"))
     }
 }
 
@@ -209,35 +264,6 @@ pub struct StateInfo {
     pub last_observed: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_poll: Option<DateTime<Utc>>,
-    pub rows: u64,
-    pub bytes: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct StateDetail {
-    pub state: StateInfo,
-    pub points: Vec<StatePointInfo>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct StatePointInfo {
-    pub target_id: String,
-    pub probe_id: String,
-    pub device: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_observed: Option<DateTime<Utc>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_polled: Option<DateTime<Utc>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next_poll: Option<DateTime<Utc>>,
-    pub in_flight: bool,
-    pub timeout_count: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_poll_reason: Option<StatePollReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -250,8 +276,6 @@ pub struct StateLatestPoint {
     pub service: ServiceRef,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record: Option<StateRecord>,
-    pub age_seconds: u64,
-    pub interval_seconds: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_poll: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -332,9 +356,30 @@ mod tests {
             mask: Base64Bytes::from(vec![0xff]),
         });
         let json = serde_json::to_value(&update).unwrap();
-        assert_eq!(json["type"], "zwave");
+        assert!(json.get("type").is_none());
+        assert_eq!(json["commandClass"], 0x20);
         assert_eq!(json["params"], "/w==");
         assert_eq!(json["mask"], "/w==");
+    }
+
+    #[test]
+    fn accepts_the_legacy_zwave_type_tag() {
+        let request: StateRequest =
+            serde_yaml_ng::from_str("type: zwave\ncommandClass: 37\ncommand: 2\n").unwrap();
+        let StateRequest::ZWave(request) = request;
+        assert_eq!(request.command_class, 0x25);
+        assert_eq!(request.command, 0x02);
+
+        let response: StateResponse =
+            serde_json::from_str(r#"{"type":"zwave","commandClass":37,"command":3}"#).unwrap();
+        let StateResponse::ZWave(response) = response;
+        assert_eq!(response.command_class, 0x25);
+        assert_eq!(response.command, 0x03);
+
+        assert!(
+            serde_yaml_ng::from_str::<StateRequest>("type: zigbee\ncommandClass: 37\ncommand: 2\n")
+                .is_err()
+        );
     }
 
     #[test]
@@ -348,15 +393,17 @@ mod tests {
             target_id: "switches".to_string(),
             probe_id: "switch".to_string(),
             device: "5".to_string(),
-            service: ServiceRef::Alias {
-                alias: "ZW".to_string(),
+            service: ServiceRef::Key {
+                protocol: crate::catalog::PROTOCOL_ZWAVE,
+                transport: crate::catalog::TRANSPORT_SERIAL,
+                entry: "COM4".to_string(),
             },
             source: StateSource::Optimistic,
             message_id: None,
             payload: Base64Bytes::from(vec![1, 2, 3]),
         };
         let value = serde_json::to_value(&record).unwrap();
-        assert_eq!(value["source"], "optimistic");
+        assert_eq!(value["source"], 2);
         assert_eq!(value["payload"], "AQID");
         assert_eq!(
             StateSource::from_code(StateSource::Unsolicited.code()),

@@ -1,5 +1,5 @@
-use crate::api::payloads::TaskRunNotification;
-use crate::domain::{DiscoveryInfo, Message, RunSummary, ServiceRef, ServiceStatus, StateRecord};
+use crate::api::payloads::{TaskRunFinishedNotification, TaskRunStartedNotification};
+use crate::domain::{DiscoveryInfo, Message, ServiceKey, ServiceStatus, StateRecord};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -62,27 +62,27 @@ impl NotificationMethod {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "method", content = "params")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "q", content = "p")]
 pub enum Notification {
     #[serde(rename = "events.discoveryStarted")]
-    DiscoveryStarted(DiscoveryNotification),
+    DiscoveryStarted(DiscoveryInfo),
     #[serde(rename = "events.discoveryFinished")]
-    DiscoveryFinished(DiscoveryNotification),
+    DiscoveryFinished(DiscoveryInfo),
     #[serde(rename = "events.messageNew")]
-    MessageNew(MessageNotification),
+    MessageNew(Message),
     #[serde(rename = "events.messageTrimmed")]
     MessageTrimmed(MessageTrimmedNotification),
     #[serde(rename = "events.messageStateChanged")]
-    MessageStateChanged(MessageNotification),
+    MessageStateChanged(MessageStateChangedNotification),
     #[serde(rename = "events.stateRecordNew")]
-    StateRecordNew(StateRecordNotification),
+    StateRecordNew(StateRecord),
     #[serde(rename = "events.stateTrimmed")]
     StateTrimmed(StateTrimmedNotification),
     #[serde(rename = "events.serviceStateChanged")]
     ServiceStateChanged(ServiceStateChangedNotification),
     #[serde(rename = "events.taskRunStarted")]
-    TaskRunStarted(TaskRunNotification),
+    TaskRunStarted(TaskRunStartedNotification),
     #[serde(rename = "events.taskRunFinished")]
     TaskRunFinished(TaskRunFinishedNotification),
     #[serde(rename = "events.taskRunDropped")]
@@ -109,27 +109,20 @@ impl Notification {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct DiscoveryNotification {
-    pub discovery: DiscoveryInfo,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct MessageNotification {
-    pub message: Message,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct MessageTrimmedNotification {
     pub before: DateTime<Utc>,
     pub store_total: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct StateRecordNotification {
-    pub record: StateRecord,
+#[serde(deny_unknown_fields)]
+pub struct MessageStateChangedNotification {
+    #[serde(rename = "i")]
+    pub id: Uuid,
+    #[serde(rename = "t")]
+    pub time: DateTime<Utc>,
+    #[serde(rename = "s")]
+    pub state: crate::domain::MessageState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,28 +136,21 @@ pub struct StateTrimmedNotification {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ServiceStateChangedNotification {
-    pub service: ServiceRef,
+    pub service: ServiceKey,
     pub status: ServiceStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct TaskRunFinishedNotification {
-    pub run: RunSummary,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct TaskRunDroppedNotification {
-    pub run_ids: Vec<Uuid>,
+    pub ids: Vec<Uuid>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::MessageState;
+    use crate::domain::{MessageState, ServiceRef};
     use crate::utils::Base64Bytes;
-    use chrono::{DateTime, Utc};
 
     fn message() -> Message {
         Message {
@@ -172,8 +158,10 @@ mod tests {
             time: DateTime::parse_from_rfc3339("2026-11-09T12:34:56.789Z")
                 .unwrap()
                 .with_timezone(&Utc),
-            service: ServiceRef::Alias {
-                alias: "ZW".to_string(),
+            service: ServiceRef::Key {
+                protocol: crate::catalog::PROTOCOL_ZWAVE,
+                transport: crate::catalog::TRANSPORT_SERIAL,
+                entry: "COM4".to_string(),
             },
             state: MessageState::Incoming,
             payload: Base64Bytes::from(vec![1, 2, 3]),
@@ -182,10 +170,12 @@ mod tests {
 
     #[test]
     fn serializes_message_notifications() {
-        let notification = Notification::MessageNew(MessageNotification { message: message() });
+        let notification = Notification::MessageNew(message());
         let value = serde_json::to_value(&notification).unwrap();
-        assert_eq!(value["method"], "events.messageNew");
-        assert_eq!(value["params"]["message"]["payload"], "AQID");
+        assert_eq!(value["q"], "events.messageNew");
+        assert_eq!(value["p"]["i"], "3f1d2c9a-8f7e-4a5b-9c0d-1e2f3a4b5c6d");
+        assert_eq!(value["p"]["p"], "AQID");
+        assert_eq!(value["p"]["service"]["protocol"], 1);
         assert_eq!(notification.method(), NotificationMethod::MessageNew);
     }
 
@@ -198,10 +188,9 @@ mod tests {
             store_total: 123_456,
         });
         let value = serde_json::to_value(&notification).unwrap();
-        assert_eq!(value["method"], "events.messageTrimmed");
-        assert_eq!(value["params"]["before"], "2026-11-26T12:00:00Z");
-        assert_eq!(value["params"]["storeTotal"], 123_456);
-        assert_eq!(notification.method(), NotificationMethod::MessageTrimmed);
+        assert_eq!(value["q"], "events.messageTrimmed");
+        assert_eq!(value["p"]["before"], "2026-11-26T12:00:00Z");
+        assert_eq!(value["p"]["storeTotal"], 123_456);
     }
 
     #[test]

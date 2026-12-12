@@ -3,6 +3,7 @@ use crate::paging::{empty_range, next_bounds};
 use chrono::{DateTime, TimeDelta, Utc};
 #[cfg(test)]
 use hodeco_contract::api::payloads::MessageTimeRange;
+use hodeco_contract::catalog::{ProtocolId, TransportId};
 #[cfg(test)]
 use hodeco_contract::domain::MessageOrder;
 use hodeco_contract::domain::{Message, MessageDirection, MessageState, PayloadExpr, ServiceKey};
@@ -20,7 +21,7 @@ fn message_entry_length(payload_length: usize) -> u64 {
 }
 
 fn service_entry_length(service: &ServiceKey) -> u64 {
-    4 + service.protocol.len() as u64 + service.transport.len() as u64 + service.entry.len() as u64
+    4 + 2 + 2 + service.entry.len() as u64
 }
 
 #[derive(Debug, Clone)]
@@ -33,8 +34,8 @@ pub enum StoreEvent {
 pub struct MessageFilter {
     pub states: Vec<MessageState>,
     pub directions: Vec<MessageDirection>,
-    pub protocols: Vec<String>,
-    pub transports: Vec<String>,
+    pub protocols: Vec<ProtocolId>,
+    pub transports: Vec<TransportId>,
     pub services: Vec<ServiceKey>,
     /// Candidate IDs. Empty means no ID restriction.
     pub ids: HashSet<Uuid>,
@@ -55,8 +56,8 @@ impl MessageFilter {
     /// total of the filtered list.
     pub(crate) fn matches_metadata(&self, key: &ServiceKey, message: &Message) -> bool {
         self.matches_parts(
-            key.protocol.as_bytes(),
-            key.transport.as_bytes(),
+            key.protocol,
+            key.transport,
             key.entry.as_bytes(),
             message.state,
             message.payload.as_slice(),
@@ -78,8 +79,8 @@ impl MessageFilter {
     /// every history row.
     pub(crate) fn matches_parts(
         &self,
-        protocol: &[u8],
-        transport: &[u8],
+        protocol: ProtocolId,
+        transport: TransportId,
         entry: &[u8],
         state: MessageState,
         payload: &[u8],
@@ -90,26 +91,16 @@ impl MessageFilter {
         if !self.directions.is_empty() && !self.directions.contains(&state.direction()) {
             return false;
         }
-        if !self.protocols.is_empty()
-            && !self
-                .protocols
-                .iter()
-                .any(|candidate| candidate.as_bytes() == protocol)
-        {
+        if !self.protocols.is_empty() && !self.protocols.contains(&protocol) {
             return false;
         }
-        if !self.transports.is_empty()
-            && !self
-                .transports
-                .iter()
-                .any(|candidate| candidate.as_bytes() == transport)
-        {
+        if !self.transports.is_empty() && !self.transports.contains(&transport) {
             return false;
         }
         if !self.services.is_empty()
             && !self.services.iter().any(|candidate| {
-                candidate.protocol.as_bytes() == protocol
-                    && candidate.transport.as_bytes() == transport
+                candidate.protocol == protocol
+                    && candidate.transport == transport
                     && candidate.entry.as_bytes() == entry
             })
         {
@@ -537,8 +528,8 @@ mod tests {
 
     fn key(entry: &str) -> ServiceKey {
         ServiceKey {
-            protocol: "zwave".to_string(),
-            transport: "serial".to_string(),
+            protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+            transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
             entry: entry.to_string(),
         }
     }
@@ -613,8 +604,8 @@ mod tests {
         let store = MessageStore::new(1024 * 1024);
         let zwave = key("COM4");
         let http = ServiceKey {
-            protocol: "http".to_string(),
-            transport: "tcp".to_string(),
+            protocol: hodeco_contract::catalog::PROTOCOL_HTTP,
+            transport: hodeco_contract::catalog::TRANSPORT_TCP,
             entry: "127.0.0.1:8080".to_string(),
         };
         store.register(&zwave, b"Hello", MessageState::Incoming);
@@ -622,8 +613,8 @@ mod tests {
 
         let filter = MessageFilter {
             directions: vec![MessageDirection::Outgoing],
-            protocols: vec!["http".to_string()],
-            transports: vec!["tcp".to_string()],
+            protocols: vec![hodeco_contract::catalog::PROTOCOL_HTTP],
+            transports: vec![hodeco_contract::catalog::TRANSPORT_TCP],
             payload: Some(PayloadExpr::anywhere(b"orl".to_vec())),
             ..Default::default()
         };

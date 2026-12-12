@@ -38,8 +38,8 @@ pub enum DiscoveryEvent {
 pub trait DiscoveryBackend: Send + Sync {
     fn discover(
         &self,
-        protocol: String,
-        transport: String,
+        protocol: hodeco_contract::catalog::ProtocolId,
+        transport: hodeco_contract::catalog::TransportId,
         params: ParamValues,
         cancel: CancellationToken,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<DiscoveryEntry>, ServiceError>> + Send + 'static>>;
@@ -63,8 +63,8 @@ impl SerialDiscoveryBackend {
 impl DiscoveryBackend for SerialDiscoveryBackend {
     fn discover(
         &self,
-        protocol: String,
-        _transport: String,
+        protocol: hodeco_contract::catalog::ProtocolId,
+        _transport: hodeco_contract::catalog::TransportId,
         params: ParamValues,
         cancel: CancellationToken,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<DiscoveryEntry>, ServiceError>> + Send + 'static>>
@@ -83,13 +83,7 @@ impl DiscoveryBackend for SerialDiscoveryBackend {
 
             let mut entries = Vec::with_capacity(ports.len());
             let mut probes = futures_util::stream::iter(ports.into_iter().map(|port| {
-                probe_port(
-                    protocol.clone(),
-                    opener.as_ref(),
-                    port,
-                    &cancel,
-                    settings.clone(),
-                )
+                probe_port(protocol, opener.as_ref(), port, &cancel, settings.clone())
             }))
             .buffered(4);
 
@@ -105,7 +99,7 @@ impl DiscoveryBackend for SerialDiscoveryBackend {
 }
 
 async fn probe_port(
-    protocol: String,
+    protocol: hodeco_contract::catalog::ProtocolId,
     opener: &dyn PortOpener,
     port: PortDescriptor,
     cancel: &CancellationToken,
@@ -120,7 +114,7 @@ async fn probe_port(
         _ = cancel.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "discovery cancelled")),
         result = tokio::time::timeout(
             timeout,
-            probe_port_version(&protocol, opener, &port.name, settings, timeout),
+            probe_port_version(protocol, opener, &port.name, settings, timeout),
         ) => {
             match result {
                 Ok(result) => result,
@@ -129,7 +123,7 @@ async fn probe_port(
         }
     };
 
-    match (protocol.as_str(), result) {
+    match (protocol, result) {
         (catalog::PROTOCOL_ZIGBEE, Ok(Some(ProbeVersion::ZigBee(version)))) => DiscoveryEntry {
             entry: port.name,
             available: true,
@@ -181,7 +175,7 @@ enum ProbeVersion {
 }
 
 async fn probe_port_version(
-    protocol: &str,
+    protocol: hodeco_contract::catalog::ProtocolId,
     opener: &dyn PortOpener,
     entry: &str,
     settings: SerialSettings,
@@ -260,8 +254,8 @@ impl DiscoveryRegistry {
 
     pub fn start(
         &self,
-        protocol: &str,
-        transport: &str,
+        protocol: hodeco_contract::catalog::ProtocolId,
+        transport: hodeco_contract::catalog::TransportId,
         params: &ParamValues,
     ) -> Result<DiscoveryInfo, ServiceError> {
         let parsed = catalog::validate_service(protocol, transport, params)?;
@@ -269,9 +263,10 @@ impl DiscoveryRegistry {
         let cancel = self.cancel.child_token();
         let info = DiscoveryInfo {
             id,
-            protocol: protocol.to_string(),
-            transport: transport.to_string(),
+            protocol,
+            transport,
             state: DiscoveryState::Running,
+            error: None,
             entries: Vec::new(),
         };
 
@@ -305,8 +300,6 @@ impl DiscoveryRegistry {
         let backend = self.backend.clone();
         let inner = self.inner.clone();
         let events = self.events.clone();
-        let protocol = protocol.to_string();
-        let transport = transport.to_string();
         let task_cancel = cancel.clone();
 
         let join = tokio::spawn(async move {
@@ -316,16 +309,16 @@ impl DiscoveryRegistry {
                     Some(result)
                 }
             };
-            let (state, entries) = match result {
-                None => (DiscoveryState::Cancelled, Vec::new()),
+            let (state, entries, error) = match result {
+                None => (DiscoveryState::Cancelled, Vec::new(), None),
                 Some(Ok(entries)) if !task_cancel.is_cancelled() => {
-                    (DiscoveryState::Finished, entries)
+                    (DiscoveryState::Finished, entries, None)
                 }
                 Some(Err(error)) if !task_cancel.is_cancelled() => {
                     crate::logging::warn!(error = %error, "service discovery failed");
-                    (DiscoveryState::Failed, Vec::new())
+                    (DiscoveryState::Failed, Vec::new(), Some(error.to_string()))
                 }
-                Some(_) => (DiscoveryState::Cancelled, Vec::new()),
+                Some(_) => (DiscoveryState::Cancelled, Vec::new(), None),
             };
 
             let mut inner = inner.lock();
@@ -335,6 +328,7 @@ impl DiscoveryRegistry {
                 };
                 record.info.state = state;
                 record.info.entries = entries;
+                record.info.error = error;
                 record.info.clone()
             };
             inner.active = inner.active.saturating_sub(1);
@@ -435,8 +429,8 @@ mod tests {
     impl DiscoveryBackend for MockBackend {
         fn discover(
             &self,
-            _protocol: String,
-            _transport: String,
+            _protocol: hodeco_contract::catalog::ProtocolId,
+            _transport: hodeco_contract::catalog::TransportId,
             _params: ParamValues,
             cancel: CancellationToken,
         ) -> Pin<Box<dyn Future<Output = Result<Vec<DiscoveryEntry>, ServiceError>> + Send>>
@@ -501,7 +495,11 @@ mod tests {
         let mut events = registry.subscribe();
 
         let info = registry
-            .start("zwave", "serial", &ParamValues::new())
+            .start(
+                catalog::PROTOCOL_ZWAVE,
+                catalog::TRANSPORT_SERIAL,
+                &ParamValues::new(),
+            )
             .unwrap();
         assert_eq!(info.state, DiscoveryState::Running);
         assert!(matches!(
@@ -533,13 +531,21 @@ mod tests {
         for _ in 0..DISCOVERY_MAX_ACTIVE {
             ids.push(
                 registry
-                    .start("zwave", "serial", &ParamValues::new())
+                    .start(
+                        catalog::PROTOCOL_ZWAVE,
+                        catalog::TRANSPORT_SERIAL,
+                        &ParamValues::new(),
+                    )
                     .unwrap()
                     .id,
             );
         }
         assert!(matches!(
-            registry.start("zwave", "serial", &ParamValues::new()),
+            registry.start(
+                catalog::PROTOCOL_ZWAVE,
+                catalog::TRANSPORT_SERIAL,
+                &ParamValues::new()
+            ),
             Err(ServiceError::DiscoveryBusy)
         ));
 
@@ -560,7 +566,11 @@ mod tests {
         let mut ids = Vec::new();
         for _ in 0..=DISCOVERY_MAX_COUNT {
             let id = registry
-                .start("zwave", "serial", &ParamValues::new())
+                .start(
+                    catalog::PROTOCOL_ZWAVE,
+                    catalog::TRANSPORT_SERIAL,
+                    &ParamValues::new(),
+                )
                 .unwrap()
                 .id;
             wait_state(&registry, id, DiscoveryState::Finished).await;
@@ -587,7 +597,11 @@ mod tests {
         let backend = MockBackend::new(Duration::from_secs(60), Vec::new());
         let (registry, cancel) = registry(backend);
         let info = registry
-            .start("zwave", "serial", &ParamValues::new())
+            .start(
+                catalog::PROTOCOL_ZWAVE,
+                catalog::TRANSPORT_SERIAL,
+                &ParamValues::new(),
+            )
             .unwrap();
 
         registry.cancel(info.id).unwrap();
@@ -612,11 +626,11 @@ mod tests {
     async fn rejects_unknown_protocols_and_transports() {
         let (registry, cancel) = registry(MockBackend::new(Duration::ZERO, Vec::new()));
         assert!(matches!(
-            registry.start("unknown", "serial", &ParamValues::new()),
+            registry.start(999, catalog::TRANSPORT_SERIAL, &ParamValues::new()),
             Err(ServiceError::UnknownProtocol(_))
         ));
         assert!(matches!(
-            registry.start("zwave", "unknown", &ParamValues::new()),
+            registry.start(catalog::PROTOCOL_ZWAVE, 999, &ParamValues::new()),
             Err(ServiceError::UnknownTransport(_))
         ));
         registry.shutdown().await;
@@ -679,8 +693,8 @@ mod tests {
         );
         let entries = backend
             .discover(
-                "zigbee".to_string(),
-                "serial".to_string(),
+                catalog::PROTOCOL_ZIGBEE,
+                catalog::TRANSPORT_SERIAL,
                 ParamValues::from([("baudRate".to_string(), json!(57_600))]),
                 CancellationToken::new(),
             )
@@ -729,8 +743,8 @@ mod tests {
         );
         let entries = backend
             .discover(
-                "zigbee".to_string(),
-                "serial".to_string(),
+                catalog::PROTOCOL_ZIGBEE,
+                catalog::TRANSPORT_SERIAL,
                 ParamValues::from([("baudRate".to_string(), json!(57_600))]),
                 CancellationToken::new(),
             )
@@ -770,8 +784,8 @@ mod tests {
 
         let entries = backend
             .discover(
-                "zwave".to_string(),
-                "serial".to_string(),
+                catalog::PROTOCOL_ZWAVE,
+                catalog::TRANSPORT_SERIAL,
                 ParamValues::new(),
                 CancellationToken::new(),
             )
@@ -821,8 +835,8 @@ mod tests {
 
         let entries = backend
             .discover(
-                "zwave".to_string(),
-                "serial".to_string(),
+                catalog::PROTOCOL_ZWAVE,
+                catalog::TRANSPORT_SERIAL,
                 params,
                 CancellationToken::new(),
             )
@@ -853,8 +867,8 @@ mod tests {
         );
         let error = backend
             .discover(
-                "zwave".to_string(),
-                "serial".to_string(),
+                catalog::PROTOCOL_ZWAVE,
+                catalog::TRANSPORT_SERIAL,
                 ParamValues::new(),
                 CancellationToken::new(),
             )

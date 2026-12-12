@@ -1,29 +1,26 @@
 //! Generated parameter examples for the RPC console.
-//!
-//! Examples are built from the contract DTOs and serialized with serde. This
-//! keeps the console in step with field names and optional fields; only the
-//! placeholder values (UUID, service alias, payload bytes) are chosen here.
 
 use super::Method;
-use super::payloads::{
-    CommandsAddParams, CommandsGetParams, CommandsRemoveParams, CommandsUpdateParams,
-    ConfigUpdateParams, DiscoveryCancelParams, DiscoveryGetParams, DiscoveryStartParams,
-    EventTopic, EventsSubscribeParams, EventsUnsubscribeParams, MessagesFindParams,
-    MessagesGetParams, MessagesListParams, ProtocolInfoParams, ProtocolParamsParams,
-    SchedulesAddParams, SchedulesGetParams, SchedulesPreviewParams, SchedulesRemoveParams,
-    SchedulesSetDefaultsParams, SchedulesSolarPreviewParams, SchedulesUpdateParams,
-    ServicesAddParams, ServicesAliasParams, ServicesParamsParams, ServicesRemoveParams,
-    ServicesSendParams, ServicesStatusParams, StatesAddParams, StatesGetParams, StatesLatestParams,
-    StatesLogParams, StatesPollParams, StatesPurgeLogParams, StatesRemoveParams,
-    StatesUpdateParams, TasksAddParams, TasksCancelRunParams, TasksFireParams, TasksGetParams,
-    TasksGetRunParams, TasksHistoryParams, TasksPurgeHistoryParams, TasksRemoveParams,
-    TasksRunFeedParams, TasksUpdateParams,
+use super::models::{
+    CommandDefinition, StateDefinition, StateHistoryDefinition, StateTargetDefinition,
+    TaskDefinition,
 };
+use super::payloads::{
+    CommandsGetParams, CommandsRemoveParams, ConfigUpdateParams, DiscoveryCancelParams,
+    DiscoveryGetParams, DiscoveryStartParams, EventsSubscribeParams, EventsUnsubscribeParams,
+    MessagesFindParams, MessagesGetParams, MessagesListParams, SchedulesGetParams,
+    SchedulesPreviewParams, SchedulesRemoveParams, SchedulesSetDefaultsParams,
+    SchedulesSolarPreviewParams, ServicesAddParams, ServicesAliasParams, ServicesParamsParams,
+    ServicesRemoveParams, ServicesSendParams, ServicesStatusParams, StatesGetParams,
+    StatesLatestParams, StatesLogParams, StatesPollParams, StatesPurgeLogParams,
+    StatesRemoveParams, TasksCancelRunParams, TasksFireParams, TasksGetParams, TasksGetRunParams,
+    TasksHistoryParams, TasksPurgeHistoryParams, TasksRemoveParams, TasksRunFeedParams,
+};
+use crate::catalog::{PROTOCOL_ZWAVE, TRANSPORT_SERIAL};
 use crate::config::Config;
 use crate::domain::{
-    AtSpec, CommandDefinition, Location, OneOrMany, ScheduleDefinition, ServiceRef,
-    StateDefinition, StateProbe, StateRequest, StateResponse, StateTarget, StateZWaveCommand,
-    StateZWaveResponse, TaskDefinition,
+    AtSpec, Location, OneOrMany, ScheduleDefinition, ServiceRef, StateProbe, StateRequest,
+    StateResponse, StateZWaveCommand, StateZWaveResponse,
 };
 use crate::utils::{Base64Bytes, HumanDuration};
 use chrono::NaiveDate;
@@ -33,15 +30,21 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 use uuid::Uuid;
 
-/// Returns a JSON object suitable for the console's `params` field.
 pub fn example_params(method: Method) -> Value {
     match method {
         Method::SystemRestart
         | Method::ServerInfo
         | Method::ConfigGet
-        | Method::ProtocolsList
-        | Method::TransportsList
-        | Method::ServicesList => json!({}),
+        | Method::ProtocolsCatalog
+        | Method::ServicesList
+        | Method::StatesList
+        | Method::StatesStatus
+        | Method::TasksList
+        | Method::TasksStatus
+        | Method::SchedulesList
+        | Method::SchedulesStatus
+        | Method::CommandsList
+        | Method::CommandsStatus => json!({}),
         Method::MessagesList => encode(MessagesListParams {
             limit: Some(50),
             ..MessagesListParams::default()
@@ -50,28 +53,19 @@ pub fn example_params(method: Method) -> Value {
         Method::ConfigUpdate => encode(ConfigUpdateParams {
             config: Config::default(),
         }),
-        Method::ProtocolsInfo => encode(ProtocolInfoParams {
-            protocol: "zwave".to_string(),
-        }),
-        Method::ProtocolsParams => encode(ProtocolParamsParams {
-            protocol: "zwave".to_string(),
-            transport: "serial".to_string(),
-        }),
         Method::DiscoveryStart => encode(DiscoveryStartParams {
-            protocol: "zwave".to_string(),
-            transport: "serial".to_string(),
+            protocol: PROTOCOL_ZWAVE,
+            transport: TRANSPORT_SERIAL,
             params: BTreeMap::new(),
         }),
         Method::DiscoveryGet => encode(DiscoveryGetParams {
-            discovery_id: Some(Uuid::nil()),
+            id: Some(Uuid::nil()),
         }),
-        Method::DiscoveryCancel => encode(DiscoveryCancelParams {
-            discovery_id: Uuid::nil(),
-        }),
+        Method::DiscoveryCancel => encode(DiscoveryCancelParams { id: Uuid::nil() }),
         Method::ServicesAdd => encode(ServicesAddParams {
             alias: Some("ZW".to_string()),
-            protocol: "zwave".to_string(),
-            transport: "serial".to_string(),
+            protocol: PROTOCOL_ZWAVE,
+            transport: TRANSPORT_SERIAL,
             entry: "COM3".to_string(),
             params: BTreeMap::new(),
         }),
@@ -92,23 +86,17 @@ pub fn example_params(method: Method) -> Value {
         Method::ServicesSend => encode(ServicesSendParams {
             service: service_ref(),
             payload: Base64Bytes::from(vec![0x01, 0x03, 0x00, 0x15]),
-            ttl: Some(HumanDuration::from_std(Duration::from_secs(10))),
+            ttl: Some(10_000),
         }),
         Method::MessagesGet => encode(MessagesGetParams { id: Uuid::nil() }),
-        Method::StatesList => json!({}),
         Method::StatesGet => encode(StatesGetParams {
-            state_id: "dashboards".to_string(),
+            id: "dashboards".to_string(),
         }),
-        Method::StatesAdd => encode(StatesAddParams {
-            state: state_example(),
-        }),
-        Method::StatesUpdate => encode(StatesUpdateParams {
-            state_id: "dashboards".to_string(),
-            state: state_example(),
-        }),
+        Method::StatesAdd | Method::StatesUpdate => encode(state_example()),
         Method::StatesRemove => encode(StatesRemoveParams {
-            state_id: "dashboards".to_string(),
+            id: "dashboards".to_string(),
         }),
+        Method::StatesFindRecord => json!({ "id": Uuid::nil() }),
         Method::StatesLatest => encode(StatesLatestParams {
             state_ids: vec!["dashboards".to_string()],
             ..StatesLatestParams::default()
@@ -119,39 +107,27 @@ pub fn example_params(method: Method) -> Value {
             ..StatesLogParams::default()
         }),
         Method::StatesPoll => encode(StatesPollParams {
-            state_id: "dashboards".to_string(),
+            id: "dashboards".to_string(),
             ..StatesPollParams::default()
         }),
         Method::StatesPurgeLog => encode(StatesPurgeLogParams {
-            state_id: "dashboards".to_string(),
+            id: "dashboards".to_string(),
         }),
-        Method::TasksList => json!({}),
         Method::TasksGet => encode(TasksGetParams {
-            task_id: "evening-lights".to_string(),
+            id: "evening-lights".to_string(),
         }),
         Method::TasksGetRun => encode(TasksGetRunParams {
             task_id: "evening-lights".to_string(),
             run_id: Uuid::nil(),
         }),
-        Method::TasksAdd => encode(TasksAddParams {
-            task: TaskDefinition {
-                id: "evening-lights".to_string(),
-                name: "Evening lights".to_string(),
-                labels: vec!["lighting".to_string()],
-                ..TaskDefinition::default()
-            },
-        }),
-        Method::TasksUpdate => encode(TasksUpdateParams {
-            task_id: "evening-lights".to_string(),
-            task: TaskDefinition {
-                id: "evening-lights".to_string(),
-                name: "Evening lights".to_string(),
-                labels: vec!["lighting".to_string()],
-                ..TaskDefinition::default()
-            },
+        Method::TasksAdd | Method::TasksUpdate => encode(TaskDefinition {
+            id: "evening-lights".to_string(),
+            name: "Evening lights".to_string(),
+            labels: vec!["lighting".to_string()],
+            ..TaskDefinition::default()
         }),
         Method::TasksRemove => encode(TasksRemoveParams {
-            task_id: "evening-lights".to_string(),
+            id: "evening-lights".to_string(),
         }),
         Method::TasksFire => encode(TasksFireParams {
             task_id: "evening-lights".to_string(),
@@ -171,42 +147,17 @@ pub fn example_params(method: Method) -> Value {
             ..TasksRunFeedParams::default()
         }),
         Method::TasksPurgeHistory => encode(TasksPurgeHistoryParams {
-            task_id: "evening-lights".to_string(),
+            id: "evening-lights".to_string(),
         }),
-        Method::SchedulesList => json!({}),
         Method::SchedulesGet => encode(SchedulesGetParams {
-            schedule_id: "before-sunset".to_string(),
+            id: "before-sunset".to_string(),
         }),
-        Method::SchedulesAdd => encode(SchedulesAddParams {
-            schedule: ScheduleDefinition {
-                id: "before-sunset".to_string(),
-                name: "Before sunset".to_string(),
-                at: OneOrMany::One(AtSpec::Text("09:00".to_string())),
-                repeat_at: OneOrMany::One(HumanDuration::from_std(Duration::from_secs(30 * 60))),
-                ..ScheduleDefinition::default()
-            },
-        }),
-        Method::SchedulesUpdate => encode(SchedulesUpdateParams {
-            schedule_id: "before-sunset".to_string(),
-            schedule: ScheduleDefinition {
-                id: "before-sunset".to_string(),
-                name: "Before sunset".to_string(),
-                at: OneOrMany::One(AtSpec::Text("09:00".to_string())),
-                repeat_at: OneOrMany::One(HumanDuration::from_std(Duration::from_secs(30 * 60))),
-                ..ScheduleDefinition::default()
-            },
-        }),
+        Method::SchedulesAdd | Method::SchedulesUpdate => encode(schedule_example()),
         Method::SchedulesRemove => encode(SchedulesRemoveParams {
-            schedule_id: "before-sunset".to_string(),
+            id: "before-sunset".to_string(),
         }),
         Method::SchedulesPreview => encode(SchedulesPreviewParams {
-            schedule: ScheduleDefinition {
-                id: "before-sunset".to_string(),
-                name: "Before sunset".to_string(),
-                at: OneOrMany::One(AtSpec::Text("09:00".to_string())),
-                repeat_at: OneOrMany::One(HumanDuration::from_std(Duration::from_secs(30 * 60))),
-                ..ScheduleDefinition::default()
-            },
+            schedule: schedule_example(),
             limit: Some(20),
         }),
         Method::SchedulesSetDefaults => encode(SchedulesSetDefaultsParams {
@@ -218,36 +169,34 @@ pub fn example_params(method: Method) -> Value {
             date: NaiveDate::from_ymd_opt(2026, 6, 21).unwrap(),
             timezone: Some("Europe/Berlin".to_string()),
         }),
-        Method::CommandsList => json!({}),
         Method::CommandsGet => encode(CommandsGetParams {
-            command_id: "meter".to_string(),
+            id: "meter".to_string(),
         }),
-        Method::CommandsAdd => encode(CommandsAddParams {
-            command: CommandDefinition {
-                id: "meter".to_string(),
-                name: "Meter poll".to_string(),
-                executable: std::path::PathBuf::from("/usr/local/bin/meter-poll"),
-                ..CommandDefinition::default()
-            },
-        }),
-        Method::CommandsUpdate => encode(CommandsUpdateParams {
-            command_id: "meter".to_string(),
-            command: CommandDefinition {
-                id: "meter".to_string(),
-                name: "Meter poll".to_string(),
-                executable: std::path::PathBuf::from("/usr/local/bin/meter-poll"),
-                ..CommandDefinition::default()
-            },
+        Method::CommandsAdd | Method::CommandsUpdate => encode(CommandDefinition {
+            id: "meter".to_string(),
+            name: "Meter poll".to_string(),
+            executable: std::path::PathBuf::from("/usr/local/bin/meter-poll"),
+            ..CommandDefinition::default()
         }),
         Method::CommandsRemove => encode(CommandsRemoveParams {
-            command_id: "meter".to_string(),
+            id: "meter".to_string(),
         }),
         Method::EventsSubscribe => encode(EventsSubscribeParams {
-            topics: vec![EventTopic::Messages],
+            topics: vec!["messages".to_string()],
         }),
         Method::EventsUnsubscribe => encode(EventsUnsubscribeParams {
-            topics: vec![EventTopic::Messages],
+            topics: vec!["messages".to_string()],
         }),
+    }
+}
+
+fn schedule_example() -> ScheduleDefinition {
+    ScheduleDefinition {
+        id: "before-sunset".to_string(),
+        name: "Before sunset".to_string(),
+        at: OneOrMany::One(AtSpec::Text("09:00".to_string())),
+        repeat_at: OneOrMany::One(HumanDuration::from_std(Duration::from_secs(30 * 60))),
+        ..ScheduleDefinition::default()
     }
 }
 
@@ -256,12 +205,14 @@ fn state_example() -> StateDefinition {
         id: "dashboards".to_string(),
         name: "Dashboard states".to_string(),
         description: "State cache for wall panels".to_string(),
-        targets: vec![StateTarget {
+        enabled: true,
+        history: StateHistoryDefinition::default(),
+        targets: vec![StateTargetDefinition {
             id: "switches".to_string(),
             name: "Binary switches".to_string(),
             service: service_ref(),
             addresses: vec!["5".to_string()],
-            interval: Some(HumanDuration::from_std(Duration::from_secs(15))),
+            interval: Some(15_000),
             deprioritize_on_update: false,
             probes: vec![StateProbe {
                 id: "switch".to_string(),
@@ -288,7 +239,6 @@ fn state_example() -> StateDefinition {
                 })],
             }],
         }],
-        ..StateDefinition::default()
     }
 }
 
@@ -326,16 +276,13 @@ mod tests {
         let send = example_params(Method::ServicesSend);
         assert_eq!(send["service"]["alias"], "ZW");
         assert_eq!(send["payload"], "AQMAFQ==");
-        assert_eq!(send["ttl"], "10 s");
+        assert_eq!(send["ttl"], 10_000);
 
         let subscribe = example_params(Method::EventsSubscribe);
         assert_eq!(subscribe["topics"], json!(["messages"]));
 
         let discovery = example_params(Method::DiscoveryGet);
-        assert_eq!(
-            discovery["discoveryId"],
-            "00000000-0000-0000-0000-000000000000"
-        );
+        assert_eq!(discovery["id"], "00000000-0000-0000-0000-000000000000");
 
         let config = example_params(Method::ConfigUpdate);
         assert!(config["config"]["services"].is_null());

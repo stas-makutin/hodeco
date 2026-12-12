@@ -676,7 +676,7 @@ fn read_summaries_file(
             break;
         }
         let body_start = file.stream_position()?;
-        let summary = match read_summary_body(&mut file) {
+        let summary = match read_summary_body(&mut file, length) {
             Ok(summary) => summary,
             Err(_) => break,
         };
@@ -684,36 +684,32 @@ fn read_summaries_file(
             .checked_add(length as u64)
             .ok_or_else(|| HistoryError::Corrupt("history record length overflows".to_string()))?;
         file.seek(SeekFrom::Start(next))?;
-        if let Some(summary) = summary
-            && let Some(time) = summary.time.timestamp_nanos_opt()
-            && from.is_none_or(|from| time >= from)
-            && until.is_none_or(|until| time < until)
-        {
-            summaries.push((time, summary));
+        if let Some(mut summary) = summary {
+            if let Some(task_id) = path
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+            {
+                summary.task_id = task_id.to_string();
+            }
+            if let Some(time) = summary.time.timestamp_nanos_opt()
+                && from.is_none_or(|from| time >= from)
+                && until.is_none_or(|until| time < until)
+            {
+                summaries.push((time, summary));
+            }
         }
     }
     Ok(())
 }
 
 fn read_summary_body(
-    file: &mut (impl std::io::Read + Seek),
+    file: &mut impl std::io::Read,
+    length: usize,
 ) -> Result<Option<RunSummary>, HistoryError> {
-    let mut count = [0_u8; 2];
-    file.read_exact(&mut count)?;
-    let blocks = u16::from_le_bytes(count) as usize;
-    for _ in 0..blocks {
-        let mut header = [0_u8; 6];
-        file.read_exact(&mut header)?;
-        let kind = u16::from_le_bytes(header[..2].try_into().unwrap());
-        let length = u32::from_le_bytes(header[2..].try_into().unwrap()) as usize;
-        if kind == crate::history::codec::RUN_CORE {
-            let mut body = vec![0_u8; length];
-            file.read_exact(&mut body)?;
-            return crate::history::codec::decode_core(&body).map(Some);
-        }
-        file.seek(SeekFrom::Current(length as i64))?;
-    }
-    Ok(None)
+    let mut body = vec![0_u8; length];
+    file.read_exact(&mut body)?;
+    Ok(crate::history::codec::decode_summary("", &body).ok())
 }
 
 fn read_segment_rows(
@@ -953,10 +949,11 @@ mod tests {
 
     fn record(time: i64) -> Vec<u8> {
         let mut body = Vec::new();
-        for value in ["zwave", "serial", "COM3"] {
-            body.extend_from_slice(&(value.len() as u32).to_le_bytes());
-            body.extend_from_slice(value.as_bytes());
-        }
+        body.extend_from_slice(&hodeco_contract::catalog::PROTOCOL_ZWAVE.to_le_bytes());
+        body.extend_from_slice(&hodeco_contract::catalog::TRANSPORT_SERIAL.to_le_bytes());
+        let value = "COM3";
+        body.extend_from_slice(&(value.len() as u32).to_le_bytes());
+        body.extend_from_slice(value.as_bytes());
         body.extend_from_slice(&[0_u8; 16]);
         body.extend_from_slice(&time.to_le_bytes());
         body.push(0);

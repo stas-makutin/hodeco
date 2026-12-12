@@ -812,6 +812,13 @@ impl MessageHistory {
         filter: &MessageFilter,
         hot: &[(ServiceKey, Message)],
     ) -> Result<MessageFind, HistoryError> {
+        if filter.ids.len() == 1
+            && from.is_none()
+            && until.is_none()
+            && let Some(found) = self.find_single_id(filter, hot)?
+        {
+            return Ok(found);
+        }
         if filter.ids.is_empty()
             && let Some(found) = self.fast_find(from, until, order, filter, hot)?
         {
@@ -861,6 +868,70 @@ impl MessageHistory {
             position: Some(index as u64),
             total: scanned.total,
         })
+    }
+
+    /// Exact-ID lookup with no time bounds. The unique ID makes `order`
+    /// irrelevant, so the position can be computed from the filtered row index
+    /// plus the unwritten overlay instead of scanning every history record.
+    fn find_single_id(
+        &self,
+        filter: &MessageFilter,
+        hot: &[(ServiceKey, Message)],
+    ) -> Result<Option<MessageFind>, HistoryError> {
+        let id = *filter
+            .ids
+            .iter()
+            .next()
+            .expect("single-ID lookup requires one ID");
+        let mut base = filter.clone();
+        base.ids.clear();
+        let (overlay, _) = self.overlay_rows(&base, hot);
+        let bits = if base.is_empty() {
+            None
+        } else {
+            Some(self.filter_bitset(&base)?)
+        };
+        let current_rows = self.partition.rows();
+        if bits.as_ref().is_some_and(|bits| bits.len() != current_rows) {
+            return Ok(None);
+        }
+        let history_total = self.history_count(bits.as_deref());
+        let total = history_total.saturating_add(overlay.len() as u64);
+        let no_hit = MessageFind {
+            message: None,
+            position: None,
+            total,
+        };
+
+        let message = if let Some((_, message)) = hot.iter().find(|(_, message)| message.id == id) {
+            Some(message.clone())
+        } else {
+            self.get(id)?
+        };
+        let Some(message) = message else {
+            return Ok(Some(no_hit));
+        };
+        let Some(key) = service_key(&message) else {
+            return Ok(Some(no_hit));
+        };
+        if !filter.matches_metadata(&key, &message) {
+            return Ok(Some(no_hit));
+        }
+
+        let position = if let Some(index) = overlay.iter().position(|message| message.id == id) {
+            self.history_upper_bound(bits.as_deref(), message.time)?
+                .saturating_add(index as u64)
+        } else {
+            self.history_lower_bound(bits.as_deref(), message.time)?
+                .saturating_add(
+                    overlay.partition_point(|candidate| candidate.time < message.time) as u64,
+                )
+        };
+        Ok(Some(MessageFind {
+            message: Some(message),
+            position: Some(position),
+            total,
+        }))
     }
 
     fn fast_find(
@@ -1075,8 +1146,8 @@ impl MessageHistory {
 
 fn encode_message(key: &ServiceKey, message: &Message) -> Result<Vec<u8>, HistoryError> {
     let mut body = Vec::new();
-    write_string(&mut body, &key.protocol)?;
-    write_string(&mut body, &key.transport)?;
+    body.extend_from_slice(&key.protocol.to_le_bytes());
+    body.extend_from_slice(&key.transport.to_le_bytes());
     write_string(&mut body, &key.entry)?;
     body.extend_from_slice(message.id.as_bytes());
     let time = message
@@ -1103,8 +1174,8 @@ pub(crate) fn message_time(body: &[u8]) -> Option<i64> {
 
 struct MessageMeta<'a> {
     id: Uuid,
-    protocol: &'a [u8],
-    transport: &'a [u8],
+    protocol: hodeco_contract::catalog::ProtocolId,
+    transport: hodeco_contract::catalog::TransportId,
     entry: &'a [u8],
     time: DateTime<Utc>,
     state: MessageState,
@@ -1113,8 +1184,16 @@ struct MessageMeta<'a> {
 
 fn decode_message_meta(body: &[u8]) -> Result<MessageMeta<'_>, HistoryError> {
     let mut offset = 0_usize;
-    let protocol = read_borrowed_string(body, &mut offset)?;
-    let transport = read_borrowed_string(body, &mut offset)?;
+    let protocol = body
+        .get(offset..offset + 2)
+        .ok_or_else(|| HistoryError::Corrupt("a message protocol is truncated".to_string()))?;
+    let protocol = u16::from_le_bytes(protocol.try_into().unwrap());
+    offset += 2;
+    let transport = body
+        .get(offset..offset + 2)
+        .ok_or_else(|| HistoryError::Corrupt("a message transport is truncated".to_string()))?;
+    let transport = u16::from_le_bytes(transport.try_into().unwrap());
+    offset += 2;
     let entry = read_borrowed_string(body, &mut offset)?;
     let id = body
         .get(offset..offset + 16)
@@ -1207,8 +1286,8 @@ fn service_key(message: &Message) -> Option<ServiceKey> {
             transport,
             entry,
         } => Some(ServiceKey {
-            protocol: protocol.clone(),
-            transport: transport.clone(),
+            protocol: *protocol,
+            transport: *transport,
             entry: entry.clone(),
         }),
         hodeco_contract::domain::ServiceRef::Alias { .. } => None,
@@ -1221,8 +1300,8 @@ fn service_key_from_meta(meta: &MessageMeta<'_>) -> Result<ServiceKey, HistoryEr
             .map_err(|_| HistoryError::Corrupt("a history string is not valid UTF-8".to_string()))
     };
     Ok(ServiceKey {
-        protocol: text(meta.protocol)?,
-        transport: text(meta.transport)?,
+        protocol: meta.protocol,
+        transport: meta.transport,
         entry: text(meta.entry)?,
     })
 }
@@ -1264,8 +1343,8 @@ mod tests {
 
     fn key() -> ServiceKey {
         ServiceKey {
-            protocol: "zwave".to_string(),
-            transport: "serial".to_string(),
+            protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+            transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
             entry: "COM3".to_string(),
         }
     }
@@ -1827,6 +1906,62 @@ mod tests {
     }
 
     #[test]
+    fn exact_id_find_reports_the_filtered_position() {
+        let config = config("find-id", 1024 * 1024, 1024 * 1024);
+        let history = MessageHistory::open(
+            &config,
+            None,
+            hodeco_contract::config::CorruptPolicy::Ignore,
+        )
+        .unwrap();
+        let base = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let mut messages = Vec::new();
+        for index in 0_u8..100 {
+            let state = if index % 2 == 0 {
+                MessageState::Incoming
+            } else {
+                MessageState::Outgoing
+            };
+            let message = message(
+                base + TimeDelta::milliseconds(i64::from(index)),
+                state,
+                &[index],
+            );
+            messages.push(message.clone());
+            history.append(&new_event(message)).unwrap();
+        }
+
+        let filter = MessageFilter {
+            states: vec![MessageState::Incoming],
+            ids: HashSet::from([messages[50].id]),
+            ..MessageFilter::default()
+        };
+        let found = history
+            .find(None, None, MessageOrder::NewestFirst, &filter, &[])
+            .unwrap();
+        assert_eq!(
+            found.message.as_ref().map(|message| message.id),
+            Some(messages[50].id)
+        );
+        assert_eq!(found.position, Some(25));
+        assert_eq!(found.total, 50);
+
+        let missing = MessageFilter {
+            states: vec![MessageState::Incoming],
+            ids: HashSet::from([Uuid::new_v4()]),
+            ..MessageFilter::default()
+        };
+        let found = history
+            .find(None, None, MessageOrder::OldestFirst, &missing, &[])
+            .unwrap();
+        assert!(found.message.is_none());
+        assert_eq!(found.position, None);
+        assert_eq!(found.total, 50);
+
+        std::fs::remove_dir_all(config.dir).unwrap();
+    }
+
+    #[test]
     fn id_restricted_windows_keep_the_filtered_total() {
         let config = config("ids-total", 1024 * 1024, 64 * 1024);
         let history = MessageHistory::open(
@@ -2028,6 +2163,20 @@ mod tests {
             )
             .unwrap();
         assert_eq!(middle.messages[0].id, pending.id);
+
+        let pending_id = MessageFilter {
+            ids: HashSet::from([pending.id]),
+            ..MessageFilter::default()
+        };
+        let found = history
+            .find(None, None, MessageOrder::OldestFirst, &pending_id, &[])
+            .unwrap();
+        assert_eq!(
+            found.message.as_ref().map(|message| message.id),
+            Some(pending.id)
+        );
+        assert_eq!(found.position, Some(1));
+        assert_eq!(found.total, 3);
         std::fs::remove_dir_all(config.dir).unwrap();
     }
 

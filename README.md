@@ -5,7 +5,7 @@ network.**
 
 hodeco is a local gateway for Z-Wave and ZigBee serial controllers. It owns the
 serial port once, keeps the device state and message history, and gives the
-bundled web UI, your scripts, and your own automation the same typed JSON-RPC
+bundled web UI, your scripts, and your own automation the same typed JSON
 API and live WebSocket stream.
 
 No more fighting over the serial port: connect the controller once, then let
@@ -251,7 +251,7 @@ static frontend:
 
 | Route | Purpose |
 | --- | --- |
-| `POST /api/rpc` | JSON-RPC-style request/response. |
+| `POST /api/rpc` | Compact JSON request/response. |
 | `GET /api/ws` | WebSocket for RPC calls and live notifications. |
 | `GET /api/health` | Health check. |
 | `GET/POST /api/hooks/{task}` | Starts a task's HTTP trigger. |
@@ -262,24 +262,28 @@ A first request is intentionally boring:
 ```sh
 curl -s http://127.0.0.1:8180/api/rpc \
   -H 'content-type: application/json' \
-  -d '{"id":"1","method":"server.info","params":{}}'
+  -d '{"i":"1","q":"server.info"}'
 ```
 
-The envelope is JSON-RPC-flavored but minimal: `id` is a string, `method` is a
-known method name, and `params` is an object. Omit the standard `jsonrpc` field;
-unknown request fields are rejected.
+The v0.7 envelope is compact: `i` is the request ID string, `q` is the method
+name, and `p` is an optional params object. Success responses echo `i` and `q`
+and add `p`; errors use `{"i","q","e":{"c","m","p"}}` with numeric error codes.
+`p` is omitted when empty. Unknown envelope fields are rejected with HTTP 400
+and error code `1`.
 
 The method surface is grouped by job:
 
 | Area | Methods |
 | --- | --- |
 | Server and config | `server.info`, `system.restart`, `config.get`, `config.update` |
-| Metadata | `protocols.*`, `transports.list` |
+| Metadata | `protocols.catalog` |
 | Discovery | `discovery.start`, `discovery.get`, `discovery.cancel` |
 | Services | `services.list`, `services.add`, `services.remove`, `services.alias`, `services.status`, `services.params`, `services.send` |
 | Messages | `messages.list`, `messages.get`, `messages.find` |
-| States | `states.list`, `states.get`, `states.latest`, `states.log`, `states.poll`, `states.add`, `states.update`, `states.remove`, `states.purgeLog` |
-| Automation | `tasks.*`, `schedules.*`, `commands.*` |
+| States | `states.list`, `states.get`, `states.add`, `states.update`, `states.remove`, `states.status`, `states.latest`, `states.log`, `states.findRecord`, `states.poll`, `states.purgeLog` |
+| Tasks | `tasks.list`, `tasks.get`, `tasks.getRun`, `tasks.add`, `tasks.update`, `tasks.remove`, `tasks.fire`, `tasks.cancelRun`, `tasks.status`, `tasks.history`, `tasks.runFeed`, `tasks.purgeHistory` |
+| Schedules | `schedules.list`, `schedules.get`, `schedules.add`, `schedules.update`, `schedules.remove`, `schedules.status`, `schedules.preview`, `schedules.setDefaults`, `schedules.solarPreview` |
+| Commands | `commands.list`, `commands.get`, `commands.add`, `commands.update`, `commands.remove`, `commands.status` |
 | Events | `events.subscribe`, `events.unsubscribe` |
 
 `system.restart` tears down and rebuilds the gateway runtime in the same
@@ -289,19 +293,27 @@ the process ID does not change.
 `messages.list` is the workhorse: a filtered, time-bounded window selected by
 `order`, `offset`, and `limit`, with metadata and ID filters and
 protocol-neutral masked `PayloadExpr` trees evaluated by the gateway, not the
-browser. The result reports the matching `total` and the page's `position`;
-`messages.find` locates a single matching row for search.
+browser. List rows are compact (`{i,t,f,s,p}`) and index a response-local
+`services` table; `total` is the filtered count. `messages.find` locates one
+row, and its exact-ID mode (`id`) reports the absolute oldest-first `index` for
+history navigation.
 
 On the WebSocket, no events are delivered until the client subscribes:
 
 ```json
-{"id":"1","method":"events.subscribe","params":{"topics":["messages","services"]}}
+{"i":"1","q":"events.subscribe","p":{"topics":["messages","services"]}}
 ```
 
-Topics are `messages`, `discovery`, `services`, `tasks`, and `states`. Each
+Topics are `messages`, `discovery`, `services`, `tasks`, and `states`. Unknown
+topics are returned in `p.invalid`; the valid ones are still applied. Each
 connection has a bounded outgoing queue; a slow consumer, or a lagging
 server-side event stream, closes the connection with `1013`. Reconnect,
 resubscribe, and resynchronize with the list methods.
+
+Protocol and transport IDs are numeric in the API (`1` = Z-Wave, `2` = ZigBee;
+`1` = serial). YAML configuration accepts either names or numeric IDs and
+prefers names when it writes files. User-defined catalog IDs remain strings,
+and runtime IDs remain UUIDs.
 
 The included UI is an egui app compiled to WASM. It covers services, discovery,
 message history, state collectors and latest values, tasks, schedules, commands,

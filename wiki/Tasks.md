@@ -132,7 +132,9 @@ Tools that create tasks through `tasks.add` should pass a label such as
 
 ```json
 {
-  "task": {
+  "i": "1",
+  "q": "tasks.add",
+  "p": {
     "name": "Imported porch rule",
     "labels": ["automated", "n8n"]
   }
@@ -220,9 +222,10 @@ triggers:
 
 The hook URL is `/api/hooks/{taskId}` and remains stable because task IDs are
 immutable. The optional shared secret is sent in `X-Hodeco-Secret`. A successful
-start returns `202` with a `runId`; `401` means a bad secret, `409` means the
-task is disabled or busy, `413` means the payload is too large, and `429` means a
-rate or concurrency limit. See [HTTP API](HTTP-API) for the request shapes.
+start returns `202` with `{"id":"<run uuid>"}`; `401` means a bad secret, `409`
+means the task is disabled or busy, `413` means the payload is too large, and
+`429` means a rate or concurrency limit. See [HTTP API](HTTP-API) for the
+request shapes.
 
 ### Manual and API runs
 

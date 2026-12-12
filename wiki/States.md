@@ -180,7 +180,11 @@ collector also has its own full-page **Log** view:
   point, not for the whole collector. While the view is open it refreshes
   silently once per second so age and next-poll estimates stay current.
   Selecting a row opens a resizable context pane with the same Summary, Hex,
-  Parsed, and JSON views as Messages.
+  Parsed, and JSON views as Messages. The pane shows the state record ID and the
+  linked message ID separately. In the Latest pane the record ID opens the
+  record in the state log; in the log pane it is plain text because the pane is
+  already showing that record. The message ID opens the message in the Messages
+  list.
 - **Log** — opened from a collector row and scoped to that collector. The page
   has a keyboard-selectable table of saved records. The device filter accepts
   multiple addresses, and there are source and fixed time-window filters.
@@ -193,44 +197,51 @@ collector also has its own full-page **Log** view:
 ## API
 
 ```text
-states.list       definitions and runtime summary
-states.get        definition plus per-point status
+states.list        definitions
+states.get         one definition
 states.add
 states.update
 states.remove
-states.latest     fast current values from memory
-states.log        paged record history
-states.poll       queue an immediate refresh
+states.status      runtime state without log rows
+states.latest      fast current values from memory
+states.log         paged record history
+states.findRecord  locate one record for exact navigation
+states.poll        queue an immediate refresh
 states.purgeLog
 ```
 
-`states.latest` is the fast read path. It returns `now` and a `points` array with
-one entry per runtime point, and never reads the log files. It accepts the same
-`stateIds`, `targetIds`, `probeIds`, `devices`, and `sources` filters. Each entry
-has the latest raw `record` (`null` before the first observation),
-`ageSeconds`, `intervalSeconds`, `nextPoll`, and `lastError`; the record carries
-its own `source`. `intervalSeconds` is the normal per-node target-cycle estimate
-(target interval × polling node count). `nextPoll` includes the point's open
-report window, node/point backoff, and the service circuit cooldown.
+`states.latest` is the fast read path. It returns `states`, `services`, and
+`probes` tables plus a `points` array with one entry per runtime point, and never
+reads the log files. It accepts the same `stateIds`, `targetIds`, `probeIds`,
+`devices`, and `sources` filters. Each point indexes a probe and carries the
+latest record fields (`time`, `source`, `messageId`, `payload`), plus `nextPoll`
+and `lastError`. There is no `now`, `ageSeconds`, or `intervalSeconds`; compute
+age from `time`.
 
-`states.get` and `states.latest` keep their existing shapes. `inFlight` means the
-point still has an outstanding report window, not that a SendData is currently
-on the wire. Send-side failures appear as free-form `lastError` strings.
+`states.get` returns the stored definition. `states.status` reports runtime state
+(`probes`, `errorCount`, `lastObserved`, `nextPoll`) without log rows, and
+`nextPoll` includes the point's open report window, node/point backoff, and the
+service circuit cooldown.
 
-`source` is one of:
+`source` is a numeric code:
 
-- `polled` — a response received while the point had an outstanding report
+- `0` (`polled`) — a response received while the point had an outstanding report
   window;
-- `unsolicited` — a listen-only report, or a report received after that window
-  expired;
-- `optimistic` — a successful outgoing command matched by `probes[].updates`.
+- `1` (`unsolicited`) — a listen-only report, or a report received after that
+  window expired;
+- `2` (`optimistic`) — a successful outgoing command matched by
+  `probes[].updates`.
 
 Optimistic values are assumptions. A later report replaces them.
 
 `states.log` supports `stateIds`, `targetIds`, `probeIds`, `devices`, `sources`,
 `from`, `until`, `order`, `offset`, `limit`, and a raw `payload` expression. It
-returns `records`, the matching `total`, and `storeTotals` with the retained rows
-and bytes per state. There is no `next` cursor; `offset` selects the window.
+returns `states`, `services`, and `probes` tables plus compact
+`{i,t,p,d,s,m?,b}` records, the matching `total`, and an optional `invalid`
+filter report. There is no `next` cursor; `offset` selects the window.
+`states.findRecord` takes one record UUID with the same filters and returns the
+same tables plus `record`, `index`, and `total`, or just `total` when the record
+is not found.
 
 State records are raw frames. Applications parse the payload locally. The UI
 can render a decoded summary for display without changing the stored bytes.

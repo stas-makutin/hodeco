@@ -135,8 +135,8 @@ mod tests {
         store.update(|services| {
             services.push(ServiceConfig {
                 alias: Some("ZW".to_string()),
-                protocol: "zwave".to_string(),
-                transport: "serial".to_string(),
+                protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+                transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
                 entry: "COM4".to_string(),
                 params: Default::default(),
             });

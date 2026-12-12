@@ -6,6 +6,7 @@
 
 mod bitset;
 pub mod codec;
+pub(crate) mod compact;
 pub mod format;
 mod index;
 pub mod messages;

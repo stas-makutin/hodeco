@@ -22,7 +22,10 @@ use hodeco::services::discovery::{DiscoveryBackend, DiscoveryRegistry};
 use hodeco::services::registry::ServiceRegistry;
 use hodeco::states::{CompiledStates, StateRuntime};
 use hodeco_contract::config::{Config, ServicesFile};
-use hodeco_contract::domain::{DiscoveryEntry, Message, MessageState, ParamValues, ServiceKey};
+use hodeco_contract::domain::{
+    DiscoveryEntry, Message, MessageState, ParamValues, ServiceKey, ServiceRef, StateRecord,
+    StateSource,
+};
 use hodeco_contract::utils::{Base64Bytes, HumanDuration};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -37,8 +40,8 @@ struct EmptyDiscovery;
 impl DiscoveryBackend for EmptyDiscovery {
     fn discover(
         &self,
-        _protocol: String,
-        _transport: String,
+        _protocol: hodeco_contract::catalog::ProtocolId,
+        _transport: hodeco_contract::catalog::TransportId,
         _params: ParamValues,
         _cancel: CancellationToken,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<DiscoveryEntry>, ServiceError>> + Send + 'static>>
@@ -187,12 +190,39 @@ fn body_json(body: &[u8]) -> Value {
 }
 
 async fn rpc_json(state: &AppState, method: &str, params: Value) -> Value {
-    let request = json!({ "id": "test", "method": method, "params": params });
+    // The catalog add/update methods take a definition directly. Keep old test
+    // fixtures readable by unwrapping a single definition wrapper here.
+    let mut params = if (method.ends_with(".add") || method.ends_with(".update"))
+        && params.as_object().is_some_and(|object| object.len() == 1)
+    {
+        ["task", "state", "schedule", "command"]
+            .into_iter()
+            .find_map(|key| params.get(key).cloned())
+            .unwrap_or(params)
+    } else {
+        params
+    };
+    if let Some(object) = params.as_object_mut() {
+        let rename = match method {
+            "tasks.get" | "tasks.remove" | "tasks.purgeHistory" => Some("taskId"),
+            "states.remove" => Some("stateId"),
+            "schedules.get" | "schedules.remove" => Some("scheduleId"),
+            "commands.get" | "commands.remove" => Some("commandId"),
+            "discovery.get" | "discovery.cancel" => Some("discoveryId"),
+            _ => None,
+        };
+        if let Some(key) = rename
+            && let Some(value) = object.remove(key)
+        {
+            object.insert("id".to_string(), value);
+        }
+    }
+    let request = json!({ "i": "test", "q": method, "p": params });
     let (status, _headers, body) = send(state, rpc_request(request.to_string())).await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert!(body["error"].is_null(), "{body}");
-    body["result"].clone()
+    assert!(body.get("e").is_none(), "{body}");
+    body.get("p").cloned().unwrap_or_else(|| json!({}))
 }
 
 async fn poll_feed(state: &AppState, expected: usize) -> Vec<Value> {
@@ -210,8 +240,8 @@ async fn poll_feed(state: &AppState, expected: usize) -> Vec<Value> {
 
 async fn poll_task_idle(state: &AppState, task_id: &str) {
     for _ in 0..80 {
-        let result = rpc_json(state, "tasks.get", json!({ "taskId": task_id })).await;
-        if result["task"]["runningRunId"].is_null() {
+        let result = rpc_json(state, "tasks.status", json!({ "taskIds": [task_id] })).await;
+        if result["tasks"][0]["runningRunId"].is_null() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -242,20 +272,28 @@ async fn state_collectors_crud_and_empty_views() {
         &state,
         "states.add",
         json!({
-            "state": {
-                "id": "dashboard",
-                "name": "Dashboard",
-                "enabled": true,
-                "targets": []
-            }
+            "id": "dashboard",
+            "name": "Dashboard",
+            "enabled": true,
+            "targets": []
         }),
     )
     .await;
-    assert_eq!(added["state"]["state"]["id"], "dashboard");
-    assert_eq!(added["state"]["pointCount"], 0);
+    assert_eq!(added, json!({}));
 
     let listed = rpc_json(&state, "states.list", json!({})).await;
-    assert_eq!(listed["states"][0]["state"]["name"], "Dashboard");
+    assert_eq!(listed["states"][0]["name"], "Dashboard");
+
+    let status = rpc_json(
+        &state,
+        "states.status",
+        json!({"stateIds": ["missing", "dashboard"]}),
+    )
+    .await;
+    assert_eq!(status["states"][0]["id"], "missing");
+    assert_eq!(status["states"][0]["valid"], false);
+    assert_eq!(status["states"][1]["id"], "dashboard");
+    assert!(status["states"][1].get("valid").is_none());
 
     let latest = rpc_json(&state, "states.latest", json!({"stateIds": ["dashboard"]})).await;
     assert_eq!(latest["points"], json!([]));
@@ -263,9 +301,62 @@ async fn state_collectors_crud_and_empty_views() {
     let log = rpc_json(&state, "states.log", json!({"stateIds": ["dashboard"]})).await;
     assert_eq!(log["records"], json!([]));
 
-    rpc_json(&state, "states.remove", json!({"stateId": "dashboard"})).await;
+    rpc_json(&state, "states.remove", json!({"id": "dashboard"})).await;
     let listed = rpc_json(&state, "states.list", json!({})).await;
     assert_eq!(listed["states"], json!([]));
+}
+
+#[tokio::test]
+async fn state_find_record_returns_log_index() {
+    let (state, _cancel) = app(Config::default());
+    let record = StateRecord {
+        id: uuid::Uuid::new_v4(),
+        time: Utc::now(),
+        state_id: "dashboards".to_string(),
+        target_id: "switches".to_string(),
+        probe_id: "switch".to_string(),
+        device: "5".to_string(),
+        service: ServiceRef::Key {
+            protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+            transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
+            entry: "COM3".to_string(),
+        },
+        source: StateSource::Polled,
+        message_id: None,
+        payload: Base64Bytes::from(vec![1, 2, 3]),
+    };
+    state
+        .state_history
+        .set_limits(std::collections::BTreeMap::from([(
+            "dashboards".to_string(),
+            hodeco_contract::domain::StateHistoryConfig::default(),
+        )]));
+    state.state_history.append(&record).unwrap();
+    state.state_history.flush().unwrap();
+
+    let found = rpc_json(
+        &state,
+        "states.findRecord",
+        json!({"id": record.id, "stateIds": ["dashboards"]}),
+    )
+    .await;
+    assert_eq!(found["index"], 0, "{found}");
+    assert_eq!(found["total"], 1, "{found}");
+    assert_eq!(found["record"]["i"], record.id.to_string(), "{found}");
+    assert_eq!(found["record"]["b"], "AQID", "{found}");
+    assert_eq!(found["states"][0]["id"], "dashboards", "{found}");
+    assert_eq!(found["probes"][0]["probeId"], "switch", "{found}");
+    assert_eq!(found["services"][0]["entry"], "COM3", "{found}");
+
+    let missing = rpc_json(
+        &state,
+        "states.findRecord",
+        json!({"id": uuid::Uuid::new_v4(), "stateIds": ["dashboards"]}),
+    )
+    .await;
+    assert_eq!(missing["total"], 1, "{missing}");
+    assert!(missing.get("record").is_none(), "{missing}");
+    assert!(missing.get("index").is_none(), "{missing}");
 }
 
 #[tokio::test]
@@ -294,7 +385,7 @@ async fn wrong_content_type_returns_unsupported_media_type() {
         .method("POST")
         .uri("/api/rpc")
         .header(header::CONTENT_TYPE, "text/plain")
-        .body(Body::from(r#"{"id":"1","method":"server.info"}"#))
+        .body(Body::from(r#"{"i":"1","q":"server.info"}"#))
         .unwrap();
 
     let (status, _headers, _body) = send(&state, request).await;
@@ -316,25 +407,22 @@ async fn invalid_envelope_returns_invalid_request_with_http_ok() {
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(r#"{"id":"6","method":"server.info","unknown":true}"#),
+        rpc_request(r#"{"i":"6","q":"server.info","unknown":true}"#),
     )
     .await;
 
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     let value = body_json(&body);
-    assert_eq!(value["id"], "6");
-    assert_eq!(value["error"]["code"], "invalidRequest");
+    assert_eq!(value["i"], "6");
+    assert_eq!(value["e"]["c"], 1);
 }
 
 #[tokio::test]
 async fn unknown_method_returns_an_rpc_error_with_http_ok() {
     let (state, _cancel) = app(Config::default());
 
-    let (status, headers, body) = send(
-        &state,
-        rpc_request(r#"{"id":"1","method":"unknown.method"}"#),
-    )
-    .await;
+    let (status, headers, body) =
+        send(&state, rpc_request(r#"{"i":"1","q":"unknown.method"}"#)).await;
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
@@ -342,8 +430,8 @@ async fn unknown_method_returns_an_rpc_error_with_http_ok() {
         "application/json"
     );
     let value = body_json(&body);
-    assert_eq!(value["id"], "1");
-    assert_eq!(value["error"]["code"], "unknownMethod");
+    assert_eq!(value["i"], "1");
+    assert_eq!(value["e"]["c"], 2);
 }
 
 #[tokio::test]
@@ -351,14 +439,14 @@ async fn server_info_reports_version_and_start_time() {
     let (state, _cancel) = app(Config::default());
 
     let (status, _headers, body) =
-        send(&state, rpc_request(r#"{"id":"2","method":"server.info"}"#)).await;
+        send(&state, rpc_request(r#"{"i":"2","q":"server.info"}"#)).await;
 
     assert_eq!(status, StatusCode::OK);
     let value = body_json(&body);
-    assert_eq!(value["id"], "2");
-    assert_eq!(value["result"]["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(value["result"]["protocolVersion"], "1.0");
-    assert!(value["result"]["startedAt"].is_string());
+    assert_eq!(value["i"], "2");
+    assert_eq!(value["p"]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(value["p"]["apiVersion"], "1.0");
+    assert!(value["p"]["startedAt"].is_string());
 }
 
 #[tokio::test]
@@ -367,24 +455,24 @@ async fn invalid_params_return_an_rpc_error() {
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(r#"{"id":"3","method":"services.status","params":{}}"#),
+        rpc_request(r#"{"i":"3","q":"services.status","p":{}}"#),
     )
     .await;
 
     assert_eq!(status, StatusCode::OK);
     let value = body_json(&body);
-    assert_eq!(value["error"]["code"], "invalidParams");
+    assert_eq!(value["e"]["c"], 3);
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(r#"{"id":"3","method":"messages.list","params":{"order":2}}"#),
+        rpc_request(r#"{"i":"3","q":"messages.list","p":{"order":2}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let value = body_json(&body);
-    assert_eq!(value["error"]["code"], "invalidParams");
+    assert_eq!(value["e"]["c"], 3);
     assert!(
-        value["error"]["message"]
+        value["e"]["m"]
             .as_str()
             .unwrap()
             .contains("invalid message order code 2")
@@ -398,37 +486,34 @@ async fn missing_service_errors_include_the_reference() {
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"4","method":"services.send","params":{"service":{"alias":"MISSING"},"payload":"AQ=="}}"#,
+            r#"{"i":"4","q":"services.send","p":{"service":{"alias":"MISSING"},"payload":"AQ=="}}"#,
         ),
     )
     .await;
 
     assert_eq!(status, StatusCode::OK);
     let value = body_json(&body);
-    assert_eq!(value["error"]["code"], "serviceNotFound");
-    assert_eq!(value["error"]["details"]["alias"], "MISSING");
+    assert_eq!(value["e"]["c"], 10);
+    assert_eq!(value["e"]["p"]["alias"], "MISSING");
 }
 
 #[tokio::test]
 async fn services_list_starts_empty() {
     let (state, _cancel) = app(Config::default());
 
-    let (status, _headers, body) = send(
-        &state,
-        rpc_request(r#"{"id":"5","method":"services.list"}"#),
-    )
-    .await;
+    let (status, _headers, body) =
+        send(&state, rpc_request(r#"{"i":"5","q":"services.list"}"#)).await;
 
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body_json(&body)["result"], json!({"services": []}));
+    assert_eq!(body_json(&body)["p"], json!({"services": []}));
 }
 
 #[tokio::test]
 async fn message_list_returns_windows_and_find_returns_position() {
     let (state, _cancel) = app(Config::default());
     let key = ServiceKey {
-        protocol: "zwave".to_string(),
-        transport: "serial".to_string(),
+        protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+        transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
         entry: "COM3".to_string(),
     };
     let first = state.store.register(&key, &[1], MessageState::Incoming);
@@ -437,68 +522,88 @@ async fn message_list_returns_windows_and_find_returns_position() {
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(r#"{"id":"20","method":"messages.list","params":{"order":0,"limit":2}}"#),
+        rpc_request(r#"{"i":"20","q":"messages.list","p":{"order":0,"limit":2}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let value = body_json(&body);
-    assert_eq!(value["result"]["storeTotal"], 3);
-    assert_eq!(value["result"]["messages"][0]["id"], third.id.to_string());
-    assert_eq!(
-        value["result"]["messages"][0]["state"],
-        serde_json::json!(0)
-    );
-    assert_eq!(value["result"]["messages"][1]["id"], second.id.to_string());
-    assert_eq!(
-        value["result"]["messages"][1]["state"],
-        serde_json::json!(1)
-    );
-    assert_eq!(value["result"]["total"], 3);
-    assert_eq!(value["result"]["position"], 1);
+    assert_eq!(value["p"]["storeTotal"], 3);
+    assert_eq!(value["p"]["messages"][0]["i"], third.id.to_string());
+    assert_eq!(value["p"]["messages"][0]["s"], serde_json::json!(0));
+    assert_eq!(value["p"]["messages"][1]["i"], second.id.to_string());
+    assert_eq!(value["p"]["messages"][1]["s"], serde_json::json!(1));
+    assert_eq!(value["p"]["total"], 3);
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(
-            r#"{"id":"22","method":"messages.list","params":{"order":1,"limit":2,"offset":1}}"#,
-        ),
+        rpc_request(r#"{"i":"22","q":"messages.list","p":{"order":1,"limit":2,"offset":1}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let value = body_json(&body);
-    assert_eq!(value["result"]["total"], 3);
-    assert_eq!(value["result"]["position"], 1);
-    assert_eq!(value["result"]["messages"][0]["id"], second.id.to_string());
-    assert_eq!(value["result"]["messages"][1]["id"], third.id.to_string());
+    assert_eq!(value["p"]["total"], 3);
+    assert_eq!(value["p"]["messages"][0]["i"], second.id.to_string());
+    assert_eq!(value["p"]["messages"][1]["i"], third.id.to_string());
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(r#"{"id":"23","method":"messages.find","params":{"order":1}}"#),
+        rpc_request(r#"{"i":"23","q":"messages.find","p":{"order":1}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let value = body_json(&body);
-    assert_eq!(value["result"]["total"], 3);
-    assert_eq!(value["result"]["position"], 0);
-    assert_eq!(value["result"]["message"]["id"], first.id.to_string());
+    assert_eq!(value["p"]["total"], 3);
+    assert_eq!(value["p"]["index"], 0);
+    assert_eq!(value["p"]["message"]["i"], first.id.to_string());
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(r#"{"id":"24","method":"messages.find","params":{"order":0}}"#),
+        rpc_request(r#"{"i":"24","q":"messages.find","p":{"order":0}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let value = body_json(&body);
-    assert_eq!(value["result"]["total"], 3);
-    assert_eq!(value["result"]["position"], 2);
-    assert_eq!(value["result"]["message"]["id"], third.id.to_string());
+    assert_eq!(value["p"]["total"], 3);
+    assert_eq!(value["p"]["index"], 2);
+    assert_eq!(value["p"]["message"]["i"], third.id.to_string());
+
+    // Exact-ID mode ignores order for location and reports the absolute
+    // oldest-first index, while the filter still applies.
+    let (status, _headers, body) = send(
+        &state,
+        rpc_request(format!(
+            r#"{{"i":"24b","q":"messages.find","p":{{"id":"{}","order":0}}}}"#,
+            second.id
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let value = body_json(&body);
+    assert_eq!(value["p"]["index"], 1);
+    assert_eq!(value["p"]["total"], 3);
+    assert_eq!(value["p"]["message"]["i"], second.id.to_string());
+
+    let (status, _headers, body) = send(
+        &state,
+        rpc_request(format!(
+            r#"{{"i":"24c","q":"messages.find","p":{{"id":"{}","directions":[0]}}}}"#,
+            second.id
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let value = body_json(&body);
+    assert_eq!(value["p"]["total"], 2);
+    assert!(value["p"].get("message").is_none());
+    assert!(value["p"].get("index").is_none());
 }
 
 #[tokio::test]
 async fn message_list_filters_payload_and_metadata() {
     let (state, _cancel) = app(Config::default());
     let key = ServiceKey {
-        protocol: "zwave".to_string(),
-        transport: "serial".to_string(),
+        protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+        transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
         entry: "COM3".to_string(),
     };
     let incoming = state
@@ -511,10 +616,10 @@ async fn message_list_filters_payload_and_metadata() {
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"25","method":"messages.list","params":{
+            r#"{"i":"25","q":"messages.list","p":{
                 "directions":[0],
-                "protocols":["zwave"],
-                "transports":["serial"],
+                "protocols":[1],
+                "transports":[1],
                 "payload":{"offset":0,"bytes":"AQoA"}
             }}"#,
         ),
@@ -522,32 +627,26 @@ async fn message_list_filters_payload_and_metadata() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let value = body_json(&body);
-    assert_eq!(value["result"]["storeTotal"], 2);
-    assert_eq!(value["result"]["messages"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        value["result"]["messages"][0]["id"],
-        incoming.id.to_string()
-    );
+    assert_eq!(value["p"]["storeTotal"], 2);
+    assert_eq!(value["p"]["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(value["p"]["messages"][0]["i"], incoming.id.to_string());
 
     let (status, _headers, body) = send(
         &state,
         rpc_request(Body::from(format!(
-            r#"{{"id":"26","method":"messages.list","params":{{"ids":["{}","00000000-0000-0000-0000-000000000000"]}}}}"#,
+            r#"{{"i":"26","q":"messages.list","p":{{"ids":["{}","00000000-0000-0000-0000-000000000000"]}}}}"#,
             incoming.id
         ))),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let value = body_json(&body);
-    assert_eq!(value["result"]["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(value["p"]["messages"].as_array().unwrap().len(), 1);
     assert_eq!(
-        value["result"]["total"], 2,
+        value["p"]["total"], 2,
         "ids restrict rows, not the matching total"
     );
-    assert_eq!(
-        value["result"]["messages"][0]["id"],
-        incoming.id.to_string()
-    );
+    assert_eq!(value["p"]["messages"][0]["i"], incoming.id.to_string());
 }
 
 #[tokio::test]
@@ -557,8 +656,8 @@ async fn message_history_survives_restart() {
     let (state, _cancel) =
         app_with_state_in(ConfigStore::new(None, config.clone()), None, dir.clone());
     let key = ServiceKey {
-        protocol: "zwave".to_string(),
-        transport: "serial".to_string(),
+        protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+        transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
         entry: "COM3".to_string(),
     };
     let message = Message::from_key(
@@ -582,11 +681,11 @@ async fn message_history_survives_restart() {
     let history = rpc_json(&state, "messages.list", json!({ "ids": [message.id] })).await;
     assert_eq!(history["storeTotal"], 1, "{history}");
     assert_eq!(
-        history["messages"][0]["id"],
+        history["messages"][0]["i"],
         message.id.to_string(),
         "{history}"
     );
-    assert_eq!(history["messages"][0]["payload"], "AQID", "{history}");
+    assert_eq!(history["messages"][0]["p"], "AQID", "{history}");
 }
 
 #[tokio::test]
@@ -596,12 +695,12 @@ async fn removed_snapshot_methods_are_unknown() {
         let (status, _headers, body) = send(
             &state,
             rpc_request(Body::from(format!(
-                r#"{{"id":"30","method":"{method}","params":{{}}}}"#
+                r#"{{"i":"30","q":"{method}","p":{{}}}}"#
             ))),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body_json(&body)["error"]["code"], "unknownMethod");
+        assert_eq!(body_json(&body)["e"]["c"], 2);
     }
 }
 
@@ -611,29 +710,24 @@ async fn read_only_methods_return_expected_shapes() {
 
     let cases = [
         (
-            r#"{"id":"10","method":"protocols.list"}"#,
-            json!("zwave"),
-            json!("/result/protocols/0/id"),
+            r#"{"i":"10","q":"protocols.catalog"}"#,
+            json!("Z-Wave"),
+            json!("/p/protocols/0/name"),
         ),
         (
-            r#"{"id":"11","method":"transports.list"}"#,
-            json!("serial"),
-            json!("/result/transports/0/id"),
+            r#"{"i":"11","q":"protocols.catalog"}"#,
+            json!("Serial"),
+            json!("/p/transports/0/name"),
         ),
         (
-            r#"{"id":"15","method":"protocols.list"}"#,
-            json!(["serial"]),
-            json!("/result/protocols/0/transports"),
+            r#"{"i":"15","q":"protocols.catalog"}"#,
+            json!(1),
+            json!("/p/protocols/0/transports/0/id"),
         ),
         (
-            r#"{"id":"12","method":"protocols.info","params":{"protocol":"zwave"}}"#,
-            json!("zwave"),
-            json!("/result/protocol/id"),
-        ),
-        (
-            r#"{"id":"13","method":"config.get"}"#,
+            r#"{"i":"13","q":"config.get"}"#,
             json!(8180),
-            json!("/result/httpServer/port"),
+            json!("/p/httpServer/port"),
         ),
     ];
 
@@ -645,41 +739,40 @@ async fn read_only_methods_return_expected_shapes() {
     }
 
     let (status, _headers, body) =
-        send(&state, rpc_request(r#"{"id":"13b","method":"config.get"}"#)).await;
+        send(&state, rpc_request(r#"{"i":"13b","q":"config.get"}"#)).await;
     assert_eq!(status, StatusCode::OK);
     assert!(
-        body_json(&body)["result"]["stateEngine"]["maxBackoff"].is_string(),
+        body_json(&body)["p"]["stateEngine"]["maxBackoff"].is_string(),
         "config.get should include stateEngine.maxBackoff"
     );
 
-    let (status, _headers, body) = send(
-        &state,
-        rpc_request(r#"{"id":"14","method":"messages.list"}"#),
-    )
-    .await;
+    let (status, _headers, body) =
+        send(&state, rpc_request(r#"{"i":"14","q":"messages.list"}"#)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        body_json(&body)["result"],
-        json!({"messages": [], "total": 0, "position": 0, "storeTotal": 0})
+        body_json(&body)["p"],
+        json!({
+            "services": [],
+            "messages": [],
+            "total": 0,
+            "storeTotal": 0
+        })
     );
 
-    let (status, _headers, body) = send(
-        &state,
-        rpc_request(r#"{"id":"15","method":"discovery.get"}"#),
-    )
-    .await;
+    let (status, _headers, body) =
+        send(&state, rpc_request(r#"{"i":"15","q":"discovery.get"}"#)).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body_json(&body)["error"]["code"], "discoveryNotFound");
+    assert_eq!(body_json(&body)["e"]["c"], 15);
 
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"16","method":"messages.get","params":{"id":"3f1d2c9a-8f7e-4a5b-9c0d-1e2f3a4b5c6d"}}"#,
+            r#"{"i":"16","q":"messages.get","p":{"id":"3f1d2c9a-8f7e-4a5b-9c0d-1e2f3a4b5c6d"}}"#,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body_json(&body)["error"]["code"], "messageNotFound");
+    assert_eq!(body_json(&body)["e"]["c"], 17);
 }
 
 #[tokio::test]
@@ -688,27 +781,19 @@ async fn exposes_zigbee_protocol_defaults() {
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(r#"{"id":"1","method":"protocols.info","params":{"protocol":"zigbee"}}"#),
+        rpc_request(r#"{"i":"1","q":"protocols.catalog","p":{"protocols":[2]}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let value = body_json(&body);
-    assert_eq!(value["result"]["protocol"]["id"], "zigbee");
+    assert_eq!(value["p"]["protocols"][0]["id"], 2);
     assert_eq!(
-        value["result"]["protocol"]["description"],
+        value["p"]["protocols"][0]["description"],
         "Ember EZSP serial frame relay"
     );
-    assert_eq!(value["result"]["protocol"]["transports"], json!(["serial"]));
+    assert_eq!(value["p"]["protocols"][0]["transports"][0]["id"], 1);
 
-    let (status, _headers, body) = send(
-        &state,
-        rpc_request(
-            r#"{"id":"2","method":"protocols.params","params":{"protocol":"zigbee","transport":"serial"}}"#,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let params = body_json(&body)["result"]["params"]
+    let params = value["p"]["protocols"][0]["transports"][0]["params"]
         .as_array()
         .unwrap()
         .clone();
@@ -722,7 +807,11 @@ async fn exposes_zigbee_protocol_defaults() {
             .iter()
             .any(|param| { param["name"] == "flowControl" && param["default"] == json!("none") })
     );
-    assert!(params.iter().any(|param| param["name"] == "ashAckTimeout"));
+    assert!(
+        params
+            .iter()
+            .any(|param| { param["name"] == "ashAckTimeout" && param["default"] == json!(1600) })
+    );
     assert!(params.iter().any(|param| param["name"] == "ashMaxRetries"));
 }
 
@@ -879,10 +968,10 @@ async fn returns_server_shutting_down_for_new_requests() {
     state.shutting_down.store(true, Ordering::SeqCst);
 
     let (status, _headers, body) =
-        send(&state, rpc_request(r#"{"id":"1","method":"server.info"}"#)).await;
+        send(&state, rpc_request(r#"{"i":"1","q":"server.info"}"#)).await;
 
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body_json(&body)["error"]["code"], "serverShuttingDown");
+    assert_eq!(body_json(&body)["e"]["c"], 31);
 }
 
 #[tokio::test]
@@ -894,12 +983,12 @@ async fn service_mutations_are_written_to_the_configuration_file() {
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"1","method":"services.add","params":{"alias":"ZW","protocol":"zwave","transport":"serial","entry":"COM99"}}"#,
+            r#"{"i":"1","q":"services.add","p":{"alias":"ZW","protocol":"zwave","transport":"serial","entry":"COM99"}}"#,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null());
+    assert!(body_json(&body).get("e").is_none());
 
     let services_path = dir.path().join("services.yaml");
     let saved: ServicesFile = hodeco::config::read_yaml(&services_path).unwrap();
@@ -907,39 +996,31 @@ async fn service_mutations_are_written_to_the_configuration_file() {
     assert_eq!(saved.services[0].alias.as_deref(), Some("ZW"));
     assert_eq!(saved.services[0].entry, "COM99");
 
-    let (status, _headers, body) = send(
-        &state,
-        rpc_request(r#"{"id":"2","method":"services.list"}"#),
-    )
-    .await;
+    let (status, _headers, body) =
+        send(&state, rpc_request(r#"{"i":"2","q":"services.list"}"#)).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        body_json(&body)["result"]["services"][0]["alias"],
-        json!("ZW")
-    );
+    assert_eq!(body_json(&body)["p"]["services"][0]["alias"], json!("ZW"));
 
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"3","method":"services.alias","params":{"service":{"alias":"ZW"},"alias":"NEW"}}"#,
+            r#"{"i":"3","q":"services.alias","p":{"service":{"alias":"ZW"},"alias":"NEW"}}"#,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null());
+    assert!(body_json(&body).get("e").is_none());
 
     let saved: ServicesFile = hodeco::config::read_yaml(&services_path).unwrap();
     assert_eq!(saved.services[0].alias.as_deref(), Some("NEW"));
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(
-            r#"{"id":"4","method":"services.remove","params":{"service":{"alias":"NEW"}}}"#,
-        ),
+        rpc_request(r#"{"i":"4","q":"services.remove","p":{"service":{"alias":"NEW"}}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null());
+    assert!(body_json(&body).get("e").is_none());
 
     let saved: ServicesFile = hodeco::config::read_yaml(&services_path).unwrap();
     assert!(saved.services.is_empty());
@@ -950,14 +1031,12 @@ async fn exposes_pair_specific_parameter_definitions() {
     let (state, _cancel) = app(Config::default());
     let (status, _headers, body) = send(
         &state,
-        rpc_request(
-            r#"{"id":"1","method":"protocols.params","params":{"protocol":"zwave","transport":"serial"}}"#,
-        ),
+        rpc_request(r#"{"i":"1","q":"protocols.catalog","p":{"protocols":[1]}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let response = body_json(&body);
-    let params = response["result"]["params"]
+    let params = response["p"]["protocols"][0]["transports"][0]["params"]
         .as_array()
         .expect("parameter definitions");
     let data_bits = params
@@ -973,13 +1052,13 @@ async fn exposes_pair_specific_parameter_definitions() {
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(
-            r#"{"id":"2","method":"protocols.params","params":{"protocol":"missing","transport":"serial"}}"#,
-        ),
+        rpc_request(r#"{"i":"2","q":"protocols.catalog","p":{"protocols":[999]}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body_json(&body)["error"]["code"], "unknownProtocol");
+    let value = body_json(&body);
+    assert_eq!(value["p"]["protocols"][0]["id"], 999);
+    assert_eq!(value["p"]["protocols"][0]["valid"], false);
 }
 
 #[tokio::test]
@@ -996,9 +1075,8 @@ async fn updates_configuration_without_restarting_runtime_services() {
         &state,
         rpc_request(
             json!({
-                "id": "1",
-                "method": "config.update",
-                "params": {"config": next.clone()}
+                "i": "1", "q": "config.update",
+                "p": {"config": next.clone()}
             })
             .to_string(),
         ),
@@ -1006,11 +1084,9 @@ async fn updates_configuration_without_restarting_runtime_services() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert!(body["error"].is_null(), "{body}");
-    assert_eq!(body["result"]["config"]["httpServer"]["port"], 9999);
-    assert_eq!(body["result"]["config"]["stateEngine"]["maxBackoff"], "2 m");
+    assert!(body.get("e").is_none(), "{body}");
     assert_eq!(
-        body["result"]["restartRequired"],
+        body["p"]["restartRequired"],
         json!(["log", "httpServer", "stateEngine"])
     );
 
@@ -1022,10 +1098,9 @@ async fn updates_configuration_without_restarting_runtime_services() {
         next.state_engine.max_backoff
     );
 
-    let (status, _headers, body) =
-        send(&state, rpc_request(r#"{"id":"2","method":"config.get"}"#)).await;
+    let (status, _headers, body) = send(&state, rpc_request(r#"{"i":"2","q":"config.get"}"#)).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body_json(&body)["result"]["httpServer"]["port"], 9999);
+    assert_eq!(body_json(&body)["p"]["httpServer"]["port"], 9999);
 
     let mut invalid = next;
     invalid.http_server.port = 0;
@@ -1033,16 +1108,15 @@ async fn updates_configuration_without_restarting_runtime_services() {
         &state,
         rpc_request(
             json!({
-                "id": "3",
-                "method": "config.update",
-                "params": {"config": invalid}
+                "i": "3", "q": "config.update",
+                "p": {"config": invalid}
             })
             .to_string(),
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body_json(&body)["error"]["code"], "configInvalid");
+    assert_eq!(body_json(&body)["e"]["c"], 5);
     assert_eq!(hodeco::config::load(&path).unwrap().http_server.port, 9999);
 }
 
@@ -1055,12 +1129,12 @@ async fn config_update_preserves_configured_services() {
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"1","method":"services.add","params":{"protocol":"zwave","transport":"serial","entry":"COM98"}}"#,
+            r#"{"i":"1","q":"services.add","p":{"protocol":"zwave","transport":"serial","entry":"COM98"}}"#,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null(), "{body:?}");
+    assert!(body_json(&body).get("e").is_none(), "{body:?}");
 
     let mut next = Config::default();
     next.log.file = "updated.log".to_string();
@@ -1068,9 +1142,8 @@ async fn config_update_preserves_configured_services() {
         &state,
         rpc_request(
             json!({
-                "id": "2",
-                "method": "config.update",
-                "params": {"config": next}
+                "i": "2", "q": "config.update",
+                "p": {"config": next}
             })
             .to_string(),
         ),
@@ -1078,12 +1151,8 @@ async fn config_update_preserves_configured_services() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert!(body["error"].is_null(), "{body}");
-    // Services are managed through services.* and are not part of config.get.
-    assert!(body["result"]["config"]["services"].is_null());
-    // The service was added through services.add, so it is already live and
-    // must not be reported as restart-required.
-    assert_eq!(body["result"]["restartRequired"], json!(["log"]));
+    assert!(body.get("e").is_none(), "{body}");
+    assert_eq!(body["p"]["restartRequired"], json!(["log"]));
 
     let saved = hodeco::config::load(&path).unwrap();
     assert_eq!(saved.log.file, "updated.log");
@@ -1102,39 +1171,46 @@ async fn updates_service_parameter_overrides_and_writes_them_back() {
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"1","method":"services.add","params":{"alias":"ZW","protocol":"zwave","transport":"serial","entry":"COM98","params":{"baudRate":57600}}}"#,
+            r#"{"i":"1","q":"services.add","p":{"alias":"ZW","protocol":"zwave","transport":"serial","entry":"COM98","params":{"baudRate":57600}}}"#,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null(), "{body:?}");
+    assert!(body_json(&body).get("e").is_none(), "{body:?}");
 
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"2","method":"services.params","params":{"service":{"alias":"ZW"},"params":{"baudRate":9600}}}"#,
+            r#"{"i":"2","q":"services.params","p":{"service":{"alias":"ZW"},"params":{"baudRate":9600,"readTimeout":5000}}}"#,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert!(body["error"].is_null(), "{body}");
-    assert_eq!(body["result"]["service"]["params"]["baudRate"], 9600);
+    assert!(body.get("e").is_none(), "{body}");
+    assert!(body.get("p").is_none(), "{body}");
 
     let saved: ServicesFile = hodeco::config::read_yaml(&dir.path().join("services.yaml")).unwrap();
     assert_eq!(saved.services[0].params.get("baudRate"), Some(&json!(9600)));
+    assert_eq!(
+        saved.services[0].params.get("readTimeout"),
+        Some(&json!("5 s"))
+    );
+
+    let listed = rpc_json(&state, "services.list", json!({})).await;
+    assert_eq!(listed["services"][0]["params"]["readTimeout"], 5000);
 
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"3","method":"services.params","params":{"service":{"alias":"ZW"},"params":{}}}"#,
+            r#"{"i":"3","q":"services.params","p":{"service":{"alias":"ZW"},"params":{}}}"#,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert!(body["error"].is_null(), "{body}");
-    assert!(body["result"]["service"]["params"].is_null());
+    assert!(body.get("e").is_none(), "{body}");
+    assert!(body.get("p").is_none(), "{body}");
 
     let saved: ServicesFile = hodeco::config::read_yaml(&dir.path().join("services.yaml")).unwrap();
     assert!(saved.services[0].params.is_empty());
@@ -1151,20 +1227,17 @@ async fn rolls_back_service_add_when_config_write_fails() {
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"1","method":"services.add","params":{"alias":"ZW","protocol":"zwave","transport":"serial","entry":"COM99"}}"#,
+            r#"{"i":"1","q":"services.add","p":{"alias":"ZW","protocol":1,"transport":1,"entry":"COM99"}}"#,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body_json(&body)["error"]["code"], "configWriteFailed");
+    assert_eq!(body_json(&body)["e"]["c"], 6);
 
-    let (status, _headers, body) = send(
-        &state,
-        rpc_request(r#"{"id":"2","method":"services.list"}"#),
-    )
-    .await;
+    let (status, _headers, body) =
+        send(&state, rpc_request(r#"{"i":"2","q":"services.list"}"#)).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body_json(&body)["result"], json!({"services": []}));
+    assert_eq!(body_json(&body)["p"], json!({"services": []}));
 }
 
 #[tokio::test]
@@ -1185,13 +1258,13 @@ async fn serves_http_and_websocket_connections() {
         .expect("websocket connects");
     socket
         .send(WsMessage::Text(
-            json!({"id":"1","method":"server.info"}).to_string().into(),
+            json!({"i":"1","q":"server.info"}).to_string().into(),
         ))
         .await
         .unwrap();
     let response = next_json(&mut socket).await;
-    assert_eq!(response["id"], "1");
-    assert_eq!(response["result"]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(response["i"], "1");
+    assert_eq!(response["p"]["version"], env!("CARGO_PKG_VERSION"));
 
     let mut stream = tokio::net::TcpStream::connect(&address).await.unwrap();
     stream
@@ -1389,12 +1462,12 @@ async fn websocket_closes_when_a_resync_is_requested() {
         .expect("websocket connects");
     socket
         .send(WsMessage::Text(
-            json!({"id":"1","method":"server.info"}).to_string().into(),
+            json!({"i":"1","q":"server.info"}).to_string().into(),
         ))
         .await
         .unwrap();
     let response = next_json(&mut socket).await;
-    assert_eq!(response["id"], "1");
+    assert_eq!(response["i"], "1");
 
     resync.send(()).unwrap();
     let message = tokio::time::timeout(Duration::from_secs(2), socket.next())
@@ -1435,9 +1508,8 @@ async fn websocket_notifications_follow_topic_subscriptions() {
     socket
         .send(WsMessage::Text(
             json!({
-                "id": "1",
-                "method": "events.subscribe",
-                "params": {"topics": ["messages"]}
+                "i": "1", "q": "events.subscribe",
+                "p": {"topics": ["messages"]}
             })
             .to_string()
             .into(),
@@ -1445,30 +1517,26 @@ async fn websocket_notifications_follow_topic_subscriptions() {
         .await
         .unwrap();
     let response = next_json(&mut socket).await;
-    assert_eq!(response["id"], "1");
-    assert_eq!(response["result"], json!({}));
+    assert_eq!(response["i"], "1");
+    assert!(response.get("p").is_none(), "{response}");
 
     let key = ServiceKey {
-        protocol: "zwave".to_string(),
-        transport: "serial".to_string(),
+        protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+        transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
         entry: "COM3".to_string(),
     };
     let message = store.register(&key, &[1, 2, 3], MessageState::Incoming);
     events.send(Event::MessageNew(message.clone())).unwrap();
 
     let notification = next_json(&mut socket).await;
-    assert_eq!(notification["method"], "events.messageNew");
-    assert_eq!(
-        notification["params"]["message"]["id"],
-        message.id.to_string()
-    );
+    assert_eq!(notification["q"], "events.messageNew");
+    assert_eq!(notification["p"]["i"], message.id.to_string());
 
     socket
         .send(WsMessage::Text(
             json!({
-                "id": "2",
-                "method": "events.unsubscribe",
-                "params": {"topics": ["messages"]}
+                "i": "2", "q": "events.unsubscribe",
+                "p": {"topics": ["messages"]}
             })
             .to_string()
             .into(),
@@ -1476,7 +1544,7 @@ async fn websocket_notifications_follow_topic_subscriptions() {
         .await
         .unwrap();
     let response = next_json(&mut socket).await;
-    assert_eq!(response["id"], "2");
+    assert_eq!(response["i"], "2");
 
     let message = store.register(&key, &[4, 5, 6], MessageState::Incoming);
     events.send(Event::MessageNew(message)).unwrap();
@@ -1516,102 +1584,95 @@ async fn task_crud_fire_and_history_round_trip() {
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"1","method":"tasks.add","params":{"task":{"id":"test-task","name":"Test task","history":{"maxRows":1000,"maxSize":"100 KiB"}}}}"#,
+            r#"{"i":"1","q":"tasks.add","p":{"id":"test-task","name":"Test task","history":{"maxBytes":102400,"maxRows":1000}}}"#,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert!(body["error"].is_null(), "{body}");
-    assert_eq!(body["result"]["task"]["task"]["id"], "test-task");
+    assert!(body.get("e").is_none(), "{body}");
+    assert!(body.get("p").is_none(), "{body}");
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(r#"{"id":"1b","method":"tasks.get","params":{"taskId":"test-task"}}"#),
+        rpc_request(r#"{"i":"1b","q":"tasks.get","p":{"id":"test-task"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert!(body["error"].is_null(), "{body}");
-    assert_eq!(body["result"]["task"]["task"]["id"], "test-task");
-    assert!(body["result"]["task"].get("run").is_none());
+    assert!(body.get("e").is_none(), "{body}");
+    assert_eq!(body["p"]["id"], "test-task");
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(r#"{"id":"2","method":"tasks.fire","params":{"taskId":"test-task"}}"#),
+        rpc_request(r#"{"i":"2","q":"tasks.fire","p":{"taskId":"test-task"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert!(body["error"].is_null(), "{body}");
-    let run_id = body["result"]["runId"].as_str().unwrap().to_string();
+    assert!(body.get("e").is_none(), "{body}");
+    let run_id = body["p"]["id"].as_str().unwrap().to_string();
 
     let mut runs = Vec::new();
     for _ in 0..40 {
         let (status, _headers, body) = send(
             &state,
-            rpc_request(
-                r#"{"id":"3","method":"tasks.history","params":{"taskIds":["test-task"]}}"#,
-            ),
+            rpc_request(r#"{"i":"3","q":"tasks.history","p":{"taskIds":["test-task"]}}"#),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
         let body = body_json(&body);
-        runs = body["result"]["runs"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+        runs = body["p"]["runs"].as_array().cloned().unwrap_or_default();
         if !runs.is_empty() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert_eq!(runs.len(), 1);
-    assert_eq!(runs[0]["trigger"]["type"], "manual");
-    assert_eq!(runs[0]["outcome"], "succeeded");
+    assert_eq!(runs[0]["o"], 0);
+    assert_eq!(runs[0]["tg"], 0);
 
     let (status, _headers, body) = send(
         &state,
         rpc_request(format!(
-            r#"{{"id":"4","method":"tasks.getRun","params":{{"taskId":"test-task","runId":"{run_id}"}}}}"#
+            r#"{{"i":"4","q":"tasks.getRun","p":{{"taskId":"test-task","runId":"{run_id}"}}}}"#
         )),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert!(body["error"].is_null(), "{body}");
-    assert_eq!(body["result"]["run"]["summary"]["id"], run_id);
+    assert!(body.get("e").is_none(), "{body}");
+    assert_eq!(body["p"]["id"], run_id);
 
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"5","method":"tasks.update","params":{"taskId":"test-task","task":{"id":"test-task","name":"Test task","enabled":false}}}"#,
+            r#"{"i":"5","q":"tasks.update","p":{"id":"test-task","name":"Test task","enabled":false}}"#,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null());
+    assert!(body_json(&body).get("e").is_none());
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(r#"{"id":"6","method":"tasks.fire","params":{"taskId":"test-task"}}"#),
+        rpc_request(r#"{"i":"6","q":"tasks.fire","p":{"taskId":"test-task"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body_json(&body)["error"]["code"], "taskDisabled");
+    assert_eq!(body_json(&body)["e"]["c"], 21);
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(r#"{"id":"7","method":"tasks.remove","params":{"taskId":"test-task"}}"#),
+        rpc_request(r#"{"i":"7","q":"tasks.remove","p":{"id":"test-task"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null());
+    assert!(body_json(&body).get("e").is_none());
 
-    let (status, _headers, body) =
-        send(&state, rpc_request(r#"{"id":"8","method":"tasks.list"}"#)).await;
+    let (status, _headers, body) = send(&state, rpc_request(r#"{"i":"8","q":"tasks.list"}"#)).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body_json(&body)["result"]["tasks"], json!([]));
+    assert_eq!(body_json(&body)["p"]["tasks"], json!([]));
 }
 
 #[tokio::test]
@@ -1621,52 +1682,47 @@ async fn task_labels_round_trip_and_validate() {
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"1","method":"tasks.add","params":{"task":{"id":"labeled","name":"Labeled","labels":[" automated ","Lighting"]}}}"#,
+            r#"{"i":"1","q":"tasks.add","p":{"id":"labeled","name":"Labeled","labels":[" automated ","Lighting"]}}"#,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert!(body["error"].is_null(), "{body}");
-    assert_eq!(
-        body["result"]["task"]["task"]["labels"],
-        json!(["automated", "Lighting"])
-    );
+    assert!(body.get("e").is_none(), "{body}");
+    assert!(body.get("p").is_none(), "{body}");
 
-    let (status, _headers, body) =
-        send(&state, rpc_request(r#"{"id":"2","method":"tasks.list"}"#)).await;
+    let (status, _headers, body) = send(&state, rpc_request(r#"{"i":"2","q":"tasks.list"}"#)).await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert!(body["error"].is_null(), "{body}");
+    assert!(body.get("e").is_none(), "{body}");
     assert_eq!(
-        body["result"]["tasks"][0]["task"]["labels"],
+        body["p"]["tasks"][0]["labels"],
         json!(["automated", "Lighting"])
     );
 
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"3","method":"tasks.update","params":{"taskId":"labeled","task":{"id":"labeled","name":"Labeled","labels":["n8n"]}}}"#,
+            r#"{"i":"3","q":"tasks.update","p":{"id":"labeled","name":"Labeled","labels":["n8n"]}}"#,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert!(body["error"].is_null(), "{body}");
-    assert_eq!(body["result"]["task"]["task"]["labels"], json!(["n8n"]));
+    assert!(body.get("e").is_none(), "{body}");
 
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"4","method":"tasks.update","params":{"taskId":"labeled","task":{"id":"labeled","name":"Labeled","labels":["Automated","automated"]}}}"#,
+            r#"{"i":"4","q":"tasks.update","p":{"id":"labeled","name":"Labeled","labels":["Automated","automated"]}}"#,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert_eq!(body["error"]["code"], "configInvalid");
+    assert_eq!(body["e"]["c"], 3);
     assert!(
-        body["error"]["message"]
+        body["e"]["m"]
             .as_str()
             .is_some_and(|message| message.contains("duplicate label")),
         "{body}"
@@ -1679,23 +1735,23 @@ async fn task_start_delay_is_applied_and_recorded() {
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"1","method":"tasks.add","params":{"task":{"id":"delayed-task","name":"Delayed","actions":[{"id":"wait","delay":"150ms"}],"history":{"maxRows":1000,"maxSize":"100 KiB"}}}}"#,
+            r#"{"i":"1","q":"tasks.add","p":{"id":"delayed-task","name":"Delayed","actions":[{"id":"wait","delay":150}],"history":{"maxBytes":102400,"maxRows":1000}}}"#,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null(), "{body:?}");
+    assert!(body_json(&body).get("e").is_none(), "{body:?}");
 
     let fired_at = Instant::now();
     let (status, _headers, body) = send(
         &state,
-        rpc_request(r#"{"id":"2","method":"tasks.fire","params":{"taskId":"delayed-task"}}"#),
+        rpc_request(r#"{"i":"2","q":"tasks.fire","p":{"taskId":"delayed-task"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert!(body["error"].is_null(), "{body}");
-    let run_id = body["result"]["runId"].as_str().unwrap().to_string();
+    assert!(body.get("e").is_none(), "{body}");
+    let run_id = body["p"]["id"].as_str().unwrap().to_string();
 
     let mut run = Value::Null;
     for _ in 0..80 {
@@ -1703,9 +1759,8 @@ async fn task_start_delay_is_applied_and_recorded() {
             &state,
             rpc_request(
                 json!({
-                    "id": "3",
-                    "method": "tasks.getRun",
-                    "params": {"taskId": "delayed-task", "runId": run_id.clone()}
+                    "i": "3", "q": "tasks.getRun",
+                    "p": {"taskId": "delayed-task", "runId": run_id.clone()}
                 })
                 .to_string(),
             ),
@@ -1713,27 +1768,24 @@ async fn task_start_delay_is_applied_and_recorded() {
         .await;
         assert_eq!(status, StatusCode::OK);
         let body = body_json(&body);
-        if body["error"].is_null() {
-            run = body["result"]["run"].clone();
+        if body.get("e").is_none() {
+            run = body["p"].clone();
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert!(fired_at.elapsed() >= Duration::from_millis(120), "{run}");
-    assert_eq!(run["summary"]["outcome"], "succeeded", "{run}");
+    assert_eq!(run["outcome"], 0, "{run}");
     assert_eq!(run["actions"].as_array().map(Vec::len), Some(1), "{run}");
     assert_eq!(run["actions"][0]["id"], "wait", "{run}");
-    assert_eq!(run["actions"][0]["delay"]["duration"], "150 ms", "{run}");
+    assert_eq!(run["actions"][0]["delay"]["duration"], 150, "{run}");
 
     let started_at =
-        chrono::DateTime::parse_from_rfc3339(run["summary"]["startedAt"].as_str().unwrap())
-            .unwrap();
+        chrono::DateTime::parse_from_rfc3339(run["startedAt"].as_str().unwrap()).unwrap();
     let delayed_until =
-        chrono::DateTime::parse_from_rfc3339(run["summary"]["delayedUntil"].as_str().unwrap())
-            .unwrap();
+        chrono::DateTime::parse_from_rfc3339(run["delayedUntil"].as_str().unwrap()).unwrap();
     let finished_at =
-        chrono::DateTime::parse_from_rfc3339(run["summary"]["finishedAt"].as_str().unwrap())
-            .unwrap();
+        chrono::DateTime::parse_from_rfc3339(run["finishedAt"].as_str().unwrap()).unwrap();
     assert!(delayed_until - started_at >= chrono::TimeDelta::milliseconds(145));
     assert!(finished_at >= delayed_until);
 }
@@ -1776,7 +1828,7 @@ async fn http_hook_starts_a_task_and_checks_the_secret() {
         .unwrap();
     let (status, _headers, body) = send(&state, request).await;
     assert_eq!(status, StatusCode::ACCEPTED);
-    assert!(body_json(&body)["runId"].is_string());
+    assert!(body_json(&body)["id"].is_string());
 
     let request = Request::builder()
         .method("GET")
@@ -1801,43 +1853,40 @@ async fn schedule_crud_and_preview_round_trip() {
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"1","method":"schedules.add","params":{"schedule":{"id":"morning","name":"Morning","timezone":"UTC","at":"09:00"}}}"#,
+            r#"{"i":"1","q":"schedules.add","p":{"id":"morning","name":"Morning","timezone":"UTC","at":"09:00"}}"#,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert!(body["error"].is_null(), "{body}");
+    assert!(body.get("e").is_none(), "{body}");
 
-    let (status, _headers, body) = send(
-        &state,
-        rpc_request(r#"{"id":"2","method":"schedules.list"}"#),
-    )
-    .await;
+    let (status, _headers, body) =
+        send(&state, rpc_request(r#"{"i":"2","q":"schedules.list"}"#)).await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert_eq!(body["result"]["schedules"][0]["schedule"]["id"], "morning");
-    assert!(body["result"]["schedules"][0]["next"].is_object());
+    assert_eq!(body["p"]["schedules"][0]["id"], "morning");
+    assert!(body["p"]["defaults"].is_object());
 
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"3","method":"schedules.preview","params":{"schedule":{"id":"morning","name":"Morning","timezone":"UTC","at":"09:00"},"limit":3}}"#,
+            r#"{"i":"3","q":"schedules.preview","p":{"schedule":{"id":"morning","name":"Morning","timezone":"UTC","at":"09:00"},"limit":3}}"#,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert!(body["error"].is_null(), "{body}");
-    assert_eq!(body["result"]["occurrences"].as_array().unwrap().len(), 3);
+    assert!(body.get("e").is_none(), "{body}");
+    assert_eq!(body["p"]["occurrences"].as_array().unwrap().len(), 3);
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(r#"{"id":"4","method":"schedules.remove","params":{"scheduleId":"morning"}}"#),
+        rpc_request(r#"{"i":"4","q":"schedules.remove","p":{"id":"morning"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null());
+    assert!(body_json(&body).get("e").is_none());
 }
 
 #[tokio::test]
@@ -1846,34 +1895,30 @@ async fn schedule_defaults_round_trip_and_validate_timezone() {
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"1","method":"schedules.setDefaults","params":{"timezone":"Europe/Berlin","location":[52.52,13.405,34]}}"#,
+            r#"{"i":"1","q":"schedules.setDefaults","p":{"timezone":"Europe/Berlin","location":[52.52,13.405,34]}}"#,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert!(body["error"].is_null(), "{body}");
-    assert_eq!(body["result"]["timezone"], "Europe/Berlin");
-    assert_eq!(body["result"]["location"][2], 34.0);
+    assert!(body.get("e").is_none(), "{body}");
+    assert!(body.get("p").is_none(), "{body}");
 
-    let (_status, _headers, body) = send(
-        &state,
-        rpc_request(r#"{"id":"2","method":"schedules.list"}"#),
-    )
-    .await;
+    let (_status, _headers, body) =
+        send(&state, rpc_request(r#"{"i":"2","q":"schedules.list"}"#)).await;
     let body = body_json(&body);
-    assert_eq!(body["result"]["timezone"], "Europe/Berlin");
-    assert_eq!(body["result"]["location"][0], 52.52);
+    assert_eq!(body["p"]["defaults"]["timezone"], "Europe/Berlin");
+    assert_eq!(body["p"]["defaults"]["location"][0], 52.52);
 
     let (_status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"3","method":"schedules.setDefaults","params":{"timezone":"Mars/Olympus"}}"#,
+            r#"{"i":"3","q":"schedules.setDefaults","p":{"timezone":"Mars/Olympus","location":null}}"#,
         ),
     )
     .await;
     let body = body_json(&body);
-    assert_eq!(body["error"]["code"], "configInvalid");
+    assert_eq!(body["e"]["c"], 3);
 }
 
 #[tokio::test]
@@ -1882,16 +1927,16 @@ async fn solar_preview_reports_events_for_a_local_date() {
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"1","method":"schedules.solarPreview","params":{"location":[52.52,13.405,34],"date":"2026-06-21","timezone":"Europe/Berlin"}}"#,
+            r#"{"i":"1","q":"schedules.solarPreview","p":{"location":[52.52,13.405,34],"date":"2026-06-21","timezone":"Europe/Berlin"}}"#,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert!(body["error"].is_null(), "{body}");
-    assert_eq!(body["result"]["timezone"], "Europe/Berlin");
-    assert_eq!(body["result"]["date"], "2026-06-21");
-    let events = body["result"]["events"].as_array().unwrap();
+    assert!(body.get("e").is_none(), "{body}");
+    assert_eq!(body["p"]["timezone"], "Europe/Berlin");
+    assert_eq!(body["p"]["date"], "2026-06-21");
+    let events = body["p"]["events"].as_array().unwrap();
     assert_eq!(events.len(), 6);
     assert_eq!(events[0]["event"], "sunrise");
     assert!(
@@ -1906,37 +1951,36 @@ async fn cancelling_a_delayed_run_stops_it_and_reports_the_reason() {
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"1","method":"tasks.add","params":{"task":{"id":"delayed-cancel","name":"Delayed cancel","actions":[{"id":"wait","delay":"30s"}],"history":{"maxRows":1000,"maxSize":"100 KiB"}}}}"#,
+            r#"{"i":"1","q":"tasks.add","p":{"id":"delayed-cancel","name":"Delayed cancel","actions":[{"id":"wait","delay":30000}],"history":{"maxBytes":102400,"maxRows":1000}}}"#,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null(), "{body:?}");
+    assert!(body_json(&body).get("e").is_none(), "{body:?}");
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(r#"{"id":"2","method":"tasks.fire","params":{"taskId":"delayed-cancel"}}"#),
+        rpc_request(r#"{"i":"2","q":"tasks.fire","p":{"taskId":"delayed-cancel"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert!(body["error"].is_null(), "{body}");
-    let run_id = body["result"]["runId"].as_str().unwrap().to_string();
+    assert!(body.get("e").is_none(), "{body}");
+    let run_id = body["p"]["id"].as_str().unwrap().to_string();
 
     let (status, _headers, body) = send(
         &state,
         rpc_request(
             json!({
-                "id": "3",
-                "method": "tasks.cancelRun",
-                "params": {"taskId": "delayed-cancel", "runId": run_id}
+                "i": "3", "q": "tasks.cancelRun",
+                "p": {"taskId": "delayed-cancel", "runId": run_id}
             })
             .to_string(),
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null(), "{body:?}");
+    assert!(body_json(&body).get("e").is_none(), "{body:?}");
 
     let mut run = Value::Null;
     for _ in 0..80 {
@@ -1944,9 +1988,8 @@ async fn cancelling_a_delayed_run_stops_it_and_reports_the_reason() {
             &state,
             rpc_request(
                 json!({
-                    "id": "4",
-                    "method": "tasks.getRun",
-                    "params": {"taskId": "delayed-cancel", "runId": run_id}
+                    "i": "4", "q": "tasks.getRun",
+                    "p": {"taskId": "delayed-cancel", "runId": run_id}
                 })
                 .to_string(),
             ),
@@ -1954,15 +1997,15 @@ async fn cancelling_a_delayed_run_stops_it_and_reports_the_reason() {
         .await;
         assert_eq!(status, StatusCode::OK);
         let body = body_json(&body);
-        if body["error"].is_null() {
-            run = body["result"]["run"].clone();
+        if body.get("e").is_none() {
+            run = body["p"].clone();
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    assert_eq!(run["summary"]["outcome"], "cancelled", "{run}");
+    assert_eq!(run["outcome"], 2, "{run}");
     assert!(
-        run["summary"]["error"]
+        run["error"]["message"]
             .as_str()
             .is_some_and(|error| error.contains("cancelled by user")),
         "{run}"
@@ -1972,31 +2015,29 @@ async fn cancelling_a_delayed_run_stops_it_and_reports_the_reason() {
         &state,
         rpc_request(
             json!({
-                "id": "5",
-                "method": "tasks.cancelRun",
-                "params": {"taskId": "delayed-cancel", "runId": run_id}
+                "i": "5", "q": "tasks.cancelRun",
+                "p": {"taskId": "delayed-cancel", "runId": run_id}
             })
             .to_string(),
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body_json(&body)["error"]["code"], "runNotFound", "{body:?}");
+    assert_eq!(body_json(&body)["e"]["c"], 30, "{body:?}");
 
     let (status, _headers, body) = send(
         &state,
         rpc_request(
             json!({
-                "id": "6",
-                "method": "tasks.cancelRun",
-                "params": {"taskId": "delayed-cancel", "runId": uuid::Uuid::new_v4()}
+                "i": "6", "q": "tasks.cancelRun",
+                "p": {"taskId": "delayed-cancel", "runId": uuid::Uuid::new_v4()}
             })
             .to_string(),
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body_json(&body)["error"]["code"], "runNotFound", "{body:?}");
+    assert_eq!(body_json(&body)["e"]["c"], 30, "{body:?}");
 }
 
 #[tokio::test]
@@ -2033,7 +2074,7 @@ async fn task_enabled_action_persists_target_state() {
     .await;
 
     let fired = rpc_json(&state, "tasks.fire", json!({"taskId": "toggler"})).await;
-    let run_id = fired["runId"].as_str().unwrap().to_string();
+    let run_id = fired["id"].as_str().unwrap().to_string();
     let runs = poll_feed(&state, 1).await;
     assert_eq!(runs.len(), 1, "{runs:?}");
     let run = rpc_json(
@@ -2042,7 +2083,7 @@ async fn task_enabled_action_persists_target_state() {
         json!({"taskId": "toggler", "runId": run_id}),
     )
     .await;
-    let actions = run["run"]["actions"].as_array().unwrap();
+    let actions = run["actions"].as_array().unwrap();
     assert_eq!(actions.len(), 2, "{run}");
     assert_eq!(actions[0]["taskEnabled"]["taskId"], "target-a", "{run}");
     assert_eq!(actions[0]["taskEnabled"]["enabled"], false, "{run}");
@@ -2053,8 +2094,8 @@ async fn task_enabled_action_persists_target_state() {
 
     let target_a = rpc_json(&state, "tasks.get", json!({"taskId": "target-a"})).await;
     let target_b = rpc_json(&state, "tasks.get", json!({"taskId": "target-b"})).await;
-    assert_eq!(target_a["task"]["task"]["enabled"], false, "{target_a}");
-    assert_eq!(target_b["task"]["task"]["enabled"], true, "{target_b}");
+    assert_eq!(target_a["enabled"], false, "{target_a}");
+    assert_eq!(target_b["enabled"], true, "{target_b}");
 
     let yaml = std::fs::read_to_string(dir.join("tasks.yaml")).unwrap();
     let tasks: hodeco_contract::config::TasksFile = serde_yaml_ng::from_str(&yaml).unwrap();
@@ -2097,7 +2138,7 @@ async fn next_skips_record_disabled_targets() {
     .await;
 
     let fired = rpc_json(&state, "tasks.fire", json!({"taskId": "parent"})).await;
-    let run_id = fired["runId"].as_str().unwrap().to_string();
+    let run_id = fired["id"].as_str().unwrap().to_string();
     let runs = poll_feed(&state, 1).await;
     assert_eq!(runs.len(), 1, "{runs:?}");
     let run = rpc_json(
@@ -2106,12 +2147,12 @@ async fn next_skips_record_disabled_targets() {
         json!({"taskId": "parent", "runId": run_id}),
     )
     .await;
-    let run = &run["run"];
+    let run = &run;
     assert_eq!(run["nextTasks"].as_array().map(Vec::len), Some(0), "{run}");
     let skipped = run["skippedNext"].as_array().unwrap();
     assert_eq!(skipped.len(), 1, "{run}");
     assert_eq!(skipped[0]["taskId"], "disabled-target", "{run}");
-    assert_eq!(skipped[0]["reason"], "taskDisabled", "{run}");
+    assert_eq!(skipped[0]["reason"], 1, "{run}");
 }
 
 #[tokio::test]
@@ -2133,7 +2174,7 @@ async fn next_skips_record_fan_out_limits() {
     )
     .await;
     let fired = rpc_json(&state, "tasks.fire", json!({"taskId": "fan-parent"})).await;
-    let run_id = fired["runId"].as_str().unwrap().to_string();
+    let run_id = fired["id"].as_str().unwrap().to_string();
     let runs = poll_feed(&state, 2).await;
     assert_eq!(runs.len(), 2, "{runs:?}");
     let run = rpc_json(
@@ -2142,12 +2183,12 @@ async fn next_skips_record_fan_out_limits() {
         json!({"taskId": "fan-parent", "runId": run_id}),
     )
     .await;
-    let run = &run["run"];
+    let run = &run;
     assert_eq!(run["nextTasks"].as_array().map(Vec::len), Some(1), "{run}");
     let skipped = run["skippedNext"].as_array().unwrap();
     assert_eq!(skipped.len(), 1, "{run}");
     assert_eq!(skipped[0]["taskId"], "second-target", "{run}");
-    assert_eq!(skipped[0]["reason"], "fanOutLimit", "{run}");
+    assert_eq!(skipped[0]["reason"], 2, "{run}");
 }
 
 #[tokio::test]
@@ -2165,7 +2206,7 @@ async fn delay_action_between_commands_is_reflected_in_timestamps() {
             "name": "Noop",
             "executable": executable,
             "args": args,
-            "timeout": "5s"
+            "timeout": 5000
         }}),
     )
     .await;
@@ -2177,14 +2218,14 @@ async fn delay_action_between_commands_is_reflected_in_timestamps() {
             "name": "Spaced",
             "actions": [
                 {"id": "first", "command": "noop"},
-                {"id": "pause", "delay": "150ms"},
+                {"id": "pause", "delay": 150},
                 {"id": "second", "command": "noop"}
             ]
         }}),
     )
     .await;
     let fired = rpc_json(&state, "tasks.fire", json!({"taskId": "spaced"})).await;
-    let run_id = fired["runId"].as_str().unwrap().to_string();
+    let run_id = fired["id"].as_str().unwrap().to_string();
     let runs = poll_feed(&state, 1).await;
     assert_eq!(runs.len(), 1, "{runs:?}");
     let run = rpc_json(
@@ -2193,8 +2234,8 @@ async fn delay_action_between_commands_is_reflected_in_timestamps() {
         json!({"taskId": "spaced", "runId": run_id}),
     )
     .await;
-    let run = &run["run"];
-    assert!(run["summary"].get("delayedUntil").is_none(), "{run}");
+    let run = &run;
+    assert!(run.get("delayedUntil").is_none(), "{run}");
     let actions = run["actions"].as_array().unwrap();
     assert_eq!(actions.len(), 3, "{run}");
     let first_finished =
@@ -2211,20 +2252,19 @@ async fn delay_action_between_commands_is_reflected_in_timestamps() {
 async fn next_rules_reject_direct_self_targets() {
     let (state, _cancel) = app(Config::default());
     let request = json!({
-        "id": "1",
-        "method": "tasks.add",
-        "params": {"task": {
+        "i": "1", "q": "tasks.add",
+        "p": {
             "id": "self-target",
             "name": "Self target",
             "next": [{"when": "always", "tasks": ["self-target"]}]
-        }}
+        }
     });
     let (status, _headers, body) = send(&state, rpc_request(request.to_string())).await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert_eq!(body["error"]["code"], "configInvalid", "{body}");
+    assert_eq!(body["e"]["c"], 3, "{body}");
     assert!(
-        body["error"]["message"]
+        body["e"]["m"]
             .as_str()
             .is_some_and(|message| message.contains("cannot target itself")),
         "{body}"
@@ -2243,83 +2283,83 @@ async fn cancelling_a_running_command_kills_it_and_skips_remaining_actions() {
         &state,
         rpc_request(
             json!({
-                "id": "1",
-                "method": "commands.add",
-                "params": {"command": {
+                "i": "1", "q": "commands.add",
+                "p": {
                     "id": "slow-command",
                     "name": "Slow",
                     "executable": executable,
                     "args": args,
-                    "timeout": "60s"
-                }}
+                    "timeout": 60000
+                }
             })
             .to_string(),
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null(), "{body:?}");
+    assert!(body_json(&body).get("e").is_none(), "{body:?}");
 
     let (status, _headers, body) = send(
         &state,
         rpc_request(
             json!({
-                "id": "2",
-                "method": "tasks.add",
-                "params": {"task": {"id": "child-task", "name": "Child"}}
+                "i": "2", "q": "tasks.add",
+                "p": {"id": "child-task", "name": "Child"}
             })
             .to_string(),
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null(), "{body:?}");
+    assert!(body_json(&body).get("e").is_none(), "{body:?}");
 
     let (status, _headers, body) = send(
         &state,
         rpc_request(
             json!({
-                "id": "2b",
-                "method": "tasks.add",
-                "params": {"task": {
+                "i": "2b", "q": "tasks.add",
+                "p": {
                     "id": "slow-task",
                     "name": "Slow task",
                     "failFast": false,
-                    "history": {"maxRows": 1000, "maxSize": "100 KiB"},
+                    "history": {"maxRows": 1000, "maxBytes": 102400},
                     "actions": [
                         {"id": "slow", "command": "slow-command"},
                         {"id": "unreachable", "command": "slow-command"}
                     ],
                     "next": [{"when": "always", "tasks": "child-task"}]
-                }}
+                }
             })
             .to_string(),
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null(), "{body:?}");
+    assert!(body_json(&body).get("e").is_none(), "{body:?}");
 
     let fired_at = Instant::now();
     let (status, _headers, body) = send(
         &state,
-        rpc_request(r#"{"id":"3","method":"tasks.fire","params":{"taskId":"slow-task"}}"#),
+        rpc_request(r#"{"i":"3","q":"tasks.fire","p":{"taskId":"slow-task"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert!(body["error"].is_null(), "{body}");
-    let run_id = body["result"]["runId"].as_str().unwrap().to_string();
+    assert!(body.get("e").is_none(), "{body}");
+    let run_id = body["p"]["id"].as_str().unwrap().to_string();
 
     let mut running_run_id = None;
     for _ in 0..80 {
-        let (status, _headers, body) =
-            send(&state, rpc_request(r#"{"id":"4","method":"tasks.list"}"#)).await;
+        let (status, _headers, body) = send(
+            &state,
+            rpc_request(r#"{"i":"4","q":"tasks.status","p":{"taskIds":["slow-task"]}}"#),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         let body = body_json(&body);
-        running_run_id = body["result"]["tasks"]
+        running_run_id = body["p"]["tasks"]
             .as_array()
-            .and_then(|tasks| tasks.iter().find(|task| task["task"]["id"] == "slow-task"))
+            .and_then(|tasks| tasks.iter().find(|task| task["id"] == "slow-task"))
             .and_then(|task| task["runningRunId"].as_str())
             .map(str::to_string);
         if running_run_id.as_deref() == Some(run_id.as_str()) {
@@ -2334,16 +2374,15 @@ async fn cancelling_a_running_command_kills_it_and_skips_remaining_actions() {
         &state,
         rpc_request(
             json!({
-                "id": "5",
-                "method": "tasks.cancelRun",
-                "params": {"taskId": "slow-task", "runId": run_id}
+                "i": "5", "q": "tasks.cancelRun",
+                "p": {"taskId": "slow-task", "runId": run_id}
             })
             .to_string(),
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null(), "{body:?}");
+    assert!(body_json(&body).get("e").is_none(), "{body:?}");
 
     let mut run = Value::Null;
     for _ in 0..120 {
@@ -2351,9 +2390,8 @@ async fn cancelling_a_running_command_kills_it_and_skips_remaining_actions() {
             &state,
             rpc_request(
                 json!({
-                    "id": "6",
-                    "method": "tasks.getRun",
-                    "params": {"taskId": "slow-task", "runId": run_id}
+                    "i": "6", "q": "tasks.getRun",
+                    "p": {"taskId": "slow-task", "runId": run_id}
                 })
                 .to_string(),
             ),
@@ -2361,17 +2399,17 @@ async fn cancelling_a_running_command_kills_it_and_skips_remaining_actions() {
         .await;
         assert_eq!(status, StatusCode::OK);
         let body = body_json(&body);
-        if body["error"].is_null() {
-            run = body["result"]["run"].clone();
+        if body.get("e").is_none() {
+            run = body["p"].clone();
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    assert_eq!(run["summary"]["outcome"], "cancelled", "{run}");
-    assert_eq!(run["summary"]["actionCount"], 1, "{run}");
-    assert_eq!(run["summary"]["nextCount"], 0, "{run}");
+    assert_eq!(run["outcome"], 2, "{run}");
+    assert_eq!(run["actions"].as_array().map(Vec::len), Some(1), "{run}");
+    assert_eq!(run["nextTasks"].as_array().map(Vec::len), Some(0), "{run}");
     assert_eq!(run["nextTasks"], json!([]), "{run}");
-    assert_eq!(run["actions"][0]["status"], "failed", "{run}");
+    assert_eq!(run["actions"][0]["status"], 1, "{run}");
     assert!(
         run["actions"][0]["error"]
             .as_str()
@@ -2379,7 +2417,7 @@ async fn cancelling_a_running_command_kills_it_and_skips_remaining_actions() {
         "{run}"
     );
     assert!(
-        run["summary"]["error"]
+        run["error"]["message"]
             .as_str()
             .is_some_and(|error| error.contains("cancelled by user")),
         "{run}"
@@ -2388,12 +2426,12 @@ async fn cancelling_a_running_command_kills_it_and_skips_remaining_actions() {
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(r#"{"id":"7","method":"tasks.history","params":{"taskIds":["child-task"]}}"#),
+        rpc_request(r#"{"i":"7","q":"tasks.history","p":{"taskIds":["child-task"]}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert_eq!(body["result"]["runs"], json!([]), "{body}");
+    assert_eq!(body["p"]["runs"], json!([]), "{body}");
 }
 
 #[tokio::test]
@@ -2405,69 +2443,54 @@ async fn task_command_action_captures_output_and_history() {
     let (executable, args) = ("sh", vec!["-c", "echo hello"]);
 
     let command = json!({
-        "command": {
-            "id": "echo",
-            "name": "Echo",
-            "executable": executable,
-            "args": args,
-            "timeout": "5s"
-        }
+        "id": "echo",
+        "name": "Echo",
+        "executable": executable,
+        "args": args,
+        "timeout": 5000
     });
     let (status, _headers, body) = send(
         &state,
-        rpc_request(json!({"id": "1", "method": "commands.add", "params": command}).to_string()),
+        rpc_request(json!({"i": "1", "q": "commands.add", "p": command}).to_string()),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null(), "{body:?}");
+    assert!(body_json(&body).get("e").is_none(), "{body:?}");
 
-    let task = json!({
-        "task": {
-            "id": "echo-task",
-            "name": "Echo task",
-            "history": {"maxRows": 1000, "maxSize": "100 KiB"},
-            "actions": [{"id": "run", "command": "echo", "output": "capture"}]
-        }
-    });
+    let task = json!({ "id": "echo-task", "name": "Echo task", "history": {"maxRows": 1000, "maxBytes": 102400}, "actions": [{"id": "run", "command": "echo", "output": "capture"}] });
     let (status, _headers, body) = send(
         &state,
-        rpc_request(json!({"id": "2", "method": "tasks.add", "params": task}).to_string()),
+        rpc_request(json!({"i": "2", "q": "tasks.add", "p": task}).to_string()),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null(), "{body:?}");
+    assert!(body_json(&body).get("e").is_none(), "{body:?}");
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(r#"{"id":"3","method":"tasks.fire","params":{"taskId":"echo-task"}}"#),
+        rpc_request(r#"{"i":"3","q":"tasks.fire","p":{"taskId":"echo-task"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null());
+    assert!(body_json(&body).get("e").is_none());
 
     let mut run = Value::Null;
     for _ in 0..80 {
         let (status, _headers, body) = send(
             &state,
-            rpc_request(
-                r#"{"id":"4","method":"tasks.history","params":{"taskIds":["echo-task"]}}"#,
-            ),
+            rpc_request(r#"{"i":"4","q":"tasks.history","p":{"taskIds":["echo-task"]}}"#),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
         let body = body_json(&body);
-        if let Some(first) = body["result"]["runs"]
-            .as_array()
-            .and_then(|runs| runs.first())
-        {
-            let run_id = first["id"].as_str().unwrap();
+        if let Some(first) = body["p"]["runs"].as_array().and_then(|runs| runs.first()) {
+            let run_id = first["i"].as_str().unwrap();
             let (status, _headers, body) = send(
                 &state,
                 rpc_request(
                     json!({
-                        "id": "5",
-                        "method": "tasks.getRun",
-                        "params": {"taskId": "echo-task", "runId": run_id}
+                        "i": "5", "q": "tasks.getRun",
+                        "p": {"taskId": "echo-task", "runId": run_id}
                     })
                     .to_string(),
                 ),
@@ -2475,15 +2498,15 @@ async fn task_command_action_captures_output_and_history() {
             .await;
             assert_eq!(status, StatusCode::OK);
             let body = body_json(&body);
-            if body["error"].is_null() {
-                run = body["result"]["run"].clone();
+            if body.get("e").is_none() {
+                run = body["p"].clone();
                 break;
             }
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    assert_eq!(run["summary"]["outcome"], "succeeded", "{run}");
-    assert_eq!(run["actions"][0]["status"], "succeeded", "{run}");
+    assert_eq!(run["outcome"], 0, "{run}");
+    assert_eq!(run["actions"][0]["status"], 0, "{run}");
     let encoded = run["actions"][0]["command"]["stdout"]
         .as_str()
         .unwrap_or("");
@@ -2503,68 +2526,60 @@ async fn next_rule_starts_a_child_task_and_records_the_chain() {
         (
             "1",
             json!({
-                "id": "child",
-                "method": "tasks.add",
-                "params": {"task": {
+                "i": "child", "q": "tasks.add",
+                "p": {
                     "id": "child-task",
                     "name": "Child",
-                    "history": {"maxRows": 1000, "maxSize": "100 KiB"}
-                }}
+                    "history": {"maxRows": 1000, "maxBytes": 102400}
+                }
             }),
         ),
         (
             "2",
             json!({
-                "id": "parent",
-                "method": "tasks.add",
-                "params": {"task": {
+                "i": "parent", "q": "tasks.add",
+                "p": {
                     "id": "parent-task",
                     "name": "Parent",
-                    "history": {"maxRows": 1000, "maxSize": "100 KiB"},
+                    "history": {"maxRows": 1000, "maxBytes": 102400},
                     "next": [{"when": "always", "tasks": "child-task"}]
-                }}
+                }
             }),
         ),
     ] {
         let (status, _headers, response) = send(&state, rpc_request(body.to_string())).await;
         assert_eq!(status, StatusCode::OK);
         assert!(
-            body_json(&response)["error"].is_null(),
+            body_json(&response).get("e").is_none(),
             "{id}: {response:?}"
         );
     }
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(r#"{"id":"3","method":"tasks.fire","params":{"taskId":"parent-task"}}"#),
+        rpc_request(r#"{"i":"3","q":"tasks.fire","p":{"taskId":"parent-task"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null());
+    assert!(body_json(&body).get("e").is_none());
 
     let mut parent = Value::Null;
     for _ in 0..80 {
         let (status, _headers, body) = send(
             &state,
-            rpc_request(
-                r#"{"id":"4","method":"tasks.history","params":{"taskIds":["parent-task"]}}"#,
-            ),
+            rpc_request(r#"{"i":"4","q":"tasks.history","p":{"taskIds":["parent-task"]}}"#),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
         let body = body_json(&body);
-        if let Some(first) = body["result"]["runs"]
-            .as_array()
-            .and_then(|runs| runs.first())
-        {
-            let run_id = first["id"].as_str().unwrap();
+        if let Some(first) = body["p"]["runs"].as_array().and_then(|runs| runs.first()) {
+            let run_id = first["i"].as_str().unwrap();
             let (status, _headers, body) = send(
                 &state,
                 rpc_request(
                     json!({
-                        "id": "5",
-                        "method": "tasks.getRun",
-                        "params": {"taskId": "parent-task", "runId": run_id}
+                        "i": "5", "q": "tasks.getRun",
+                        "p": {"taskId": "parent-task", "runId": run_id}
                     })
                     .to_string(),
                 ),
@@ -2572,25 +2587,29 @@ async fn next_rule_starts_a_child_task_and_records_the_chain() {
             .await;
             assert_eq!(status, StatusCode::OK);
             let body = body_json(&body);
-            if body["error"].is_null() {
-                parent = body["result"]["run"].clone();
+            if body.get("e").is_none() {
+                parent = body["p"].clone();
                 break;
             }
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    assert_eq!(parent["summary"]["nextCount"], 1, "{parent}");
+    assert_eq!(
+        parent["nextTasks"].as_array().map(Vec::len),
+        Some(1),
+        "{parent}"
+    );
     assert_eq!(parent["nextTasks"][0]["taskId"], "child-task", "{parent}");
-    assert_eq!(parent["nextTasks"][0]["rule"], "always", "{parent}");
+    assert_eq!(parent["nextTasks"][0]["rule"], 0, "{parent}");
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(r#"{"id":"6","method":"tasks.history","params":{"taskIds":["child-task"]}}"#),
+        rpc_request(r#"{"i":"6","q":"tasks.history","p":{"taskIds":["child-task"]}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert_eq!(body["result"]["runs"][0]["trigger"]["type"], "task");
+    assert_eq!(body["p"]["triggers"][0]["type"], 4);
 }
 
 #[tokio::test]
@@ -2599,17 +2618,17 @@ async fn schedule_preview_exposes_repeat_occurrences() {
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"1","method":"schedules.preview","params":{"schedule":{"id":"repeat","name":"Repeat","timezone":"UTC","at":"09:00","repeatAt":["30m","1h"]},"limit":3}}"#,
+            r#"{"i":"1","q":"schedules.preview","p":{"schedule":{"id":"repeat","name":"Repeat","timezone":"UTC","at":"09:00","repeatAt":["30m","1h"]},"limit":3}}"#,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert!(body["error"].is_null(), "{body}");
-    let occurrences = body["result"]["occurrences"].as_array().unwrap();
+    assert!(body.get("e").is_none(), "{body}");
+    let occurrences = body["p"]["occurrences"].as_array().unwrap();
     assert_eq!(occurrences.len(), 3, "{body}");
-    assert_eq!(occurrences[0]["kind"], "scheduled", "{body}");
-    assert_eq!(occurrences[1]["kind"], "repeat", "{body}");
+    assert_eq!(occurrences[0]["kind"], 0, "{body}");
+    assert_eq!(occurrences[1]["kind"], 1, "{body}");
     assert_eq!(occurrences[1]["repeatIndex"], 1, "{body}");
     assert!(
         occurrences[1]["local"]
@@ -2633,37 +2652,28 @@ async fn scheduler_fires_a_second_interval_schedule() {
     let (state, _cancel) = app(Config::default());
     let from = (Utc::now() - chrono::Duration::seconds(1)).to_rfc3339();
     let schedule = json!({
-        "schedule": {
-            "id": "tick",
-            "name": "Tick",
-            "timezone": "UTC",
-            "from": from,
-            "every": "1s"
-        }
+        "id": "tick",
+        "name": "Tick",
+        "timezone": "UTC",
+        "from": from,
+        "every": "1s"
     });
     let (status, _headers, body) = send(
         &state,
-        rpc_request(json!({"id":"1","method":"schedules.add","params":schedule}).to_string()),
+        rpc_request(json!({"i":"1","q":"schedules.add","p":schedule}).to_string()),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null(), "{body:?}");
+    assert!(body_json(&body).get("e").is_none(), "{body:?}");
 
-    let task = json!({
-        "task": {
-            "id": "tick-task",
-            "name": "Tick task",
-            "history": {"maxRows": 1000, "maxSize": "100 KiB"},
-            "triggers": [{"id": "tick-trigger", "type": "schedule", "schedule": "tick"}]
-        }
-    });
+    let task = json!({ "id": "tick-task", "name": "Tick task", "history": {"maxRows": 1000, "maxBytes": 102400}, "triggers": [{"id": "tick-trigger", "type": "schedule", "schedule": "tick"}] });
     let (status, _headers, body) = send(
         &state,
-        rpc_request(json!({"id":"2","method":"tasks.add","params":task}).to_string()),
+        rpc_request(json!({"i":"2","q":"tasks.add","p":task}).to_string()),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null(), "{body:?}");
+    assert!(body_json(&body).get("e").is_none(), "{body:?}");
 
     let scheduler_cancel = CancellationToken::new();
     let scheduler = tokio::spawn(hodeco::automation::scheduler::run(
@@ -2675,14 +2685,12 @@ async fn scheduler_fires_a_second_interval_schedule() {
     for _ in 0..120 {
         let (status, _headers, body) = send(
             &state,
-            rpc_request(
-                r#"{"id":"3","method":"tasks.history","params":{"taskIds":["tick-task"]}}"#,
-            ),
+            rpc_request(r#"{"i":"3","q":"tasks.history","p":{"taskIds":["tick-task"]}}"#),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
         let body = body_json(&body);
-        if body["result"]["runs"]
+        if body["p"]["runs"]
             .as_array()
             .is_some_and(|runs| !runs.is_empty())
         {
@@ -2702,29 +2710,29 @@ async fn task_history_can_be_disabled_with_max_rows_zero() {
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"1","method":"tasks.add","params":{"task":{"id":"no-history","name":"No history","history":{"maxRows":0,"maxSize":"0 B"}}}}"#,
+            r#"{"i":"1","q":"tasks.add","p":{"id":"no-history","name":"No history","history":{"maxBytes":0,"maxRows":0}}}"#,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null(), "{body:?}");
+    assert!(body_json(&body).get("e").is_none(), "{body:?}");
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(r#"{"id":"2","method":"tasks.fire","params":{"taskId":"no-history"}}"#),
+        rpc_request(r#"{"i":"2","q":"tasks.fire","p":{"taskId":"no-history"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null());
+    assert!(body_json(&body).get("e").is_none());
 
     tokio::time::sleep(Duration::from_millis(100)).await;
     let (status, _headers, body) = send(
         &state,
-        rpc_request(r#"{"id":"3","method":"tasks.history","params":{"taskIds":["no-history"]}}"#),
+        rpc_request(r#"{"i":"3","q":"tasks.history","p":{"taskIds":["no-history"]}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body_json(&body)["result"]["runs"], json!([]));
+    assert_eq!(body_json(&body)["p"]["runs"], json!([]));
 
     let live = rpc_json(
         &state,
@@ -2737,13 +2745,16 @@ async fn task_history_can_be_disabled_with_max_rows_zero() {
         Some(1),
         "recent in-memory run should be visible: {live}"
     );
-    assert_eq!(live["runs"][0]["taskId"], "no-history", "{live}");
+    assert_eq!(live["runs"][0]["ti"], 0, "{live}");
 
-    let (status, _headers, body) =
-        send(&state, rpc_request(r#"{"id":"4","method":"tasks.list"}"#)).await;
+    let (status, _headers, body) = send(
+        &state,
+        rpc_request(r#"{"i":"4","q":"tasks.status","p":{"taskIds":["no-history"]}}"#),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert!(
-        body_json(&body)["result"]["tasks"][0]["lastRun"].is_object(),
+        body_json(&body)["p"]["tasks"][0]["lastRun"].is_object(),
         "runtime last run should still be visible"
     );
 }
@@ -2754,48 +2765,46 @@ async fn task_history_is_disabled_by_default() {
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"id":"1","method":"tasks.add","params":{"task":{"id":"default-history","name":"Default history"}}}"#,
+            r#"{"i":"1","q":"tasks.add","p":{"id":"default-history","name":"Default history"}}"#,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null(), "{body:?}");
+    assert!(body_json(&body).get("e").is_none(), "{body:?}");
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(r#"{"id":"2","method":"tasks.get","params":{"taskId":"default-history"}}"#),
+        rpc_request(r#"{"i":"2","q":"tasks.get","p":{"id":"default-history"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let body = body_json(&body);
-    assert_eq!(
-        body["result"]["task"]["task"]["history"]["maxRows"], 0,
-        "{body}"
-    );
+    assert_eq!(body["p"]["history"]["maxRows"], 0, "{body}");
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(r#"{"id":"3","method":"tasks.fire","params":{"taskId":"default-history"}}"#),
+        rpc_request(r#"{"i":"3","q":"tasks.fire","p":{"taskId":"default-history"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["error"].is_null());
+    assert!(body_json(&body).get("e").is_none());
 
     tokio::time::sleep(Duration::from_millis(100)).await;
     let (status, _headers, body) = send(
         &state,
-        rpc_request(
-            r#"{"id":"4","method":"tasks.history","params":{"taskIds":["default-history"]}}"#,
-        ),
+        rpc_request(r#"{"i":"4","q":"tasks.history","p":{"taskIds":["default-history"]}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body_json(&body)["result"]["runs"], json!([]));
+    assert_eq!(body_json(&body)["p"]["runs"], json!([]));
 
-    let (status, _headers, body) =
-        send(&state, rpc_request(r#"{"id":"5","method":"tasks.list"}"#)).await;
+    let (status, _headers, body) = send(
+        &state,
+        rpc_request(r#"{"i":"5","q":"tasks.status","p":{"taskIds":["default-history"]}}"#),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body_json(&body)["result"]["tasks"][0]["lastRun"].is_object());
+    assert!(body_json(&body)["p"]["tasks"][0]["lastRun"].is_object());
 }
 
 #[tokio::test]
@@ -2805,7 +2814,7 @@ async fn run_feed_pages_and_serves_recent_detail() {
         rpc_json(
             &state,
             "tasks.add",
-            json!({ "task": { "id": task_id, "name": task_id } }),
+            json!({ "id": task_id, "name": task_id }),
         )
         .await;
         rpc_json(&state, "tasks.fire", json!({ "taskId": task_id })).await;
@@ -2817,9 +2826,6 @@ async fn run_feed_pages_and_serves_recent_detail() {
     let newest = rpc_json(&state, "tasks.runFeed", json!({ "limit": 2 })).await;
     let newest_runs = newest["runs"].as_array().unwrap();
     assert_eq!(newest_runs.len(), 2, "{newest}");
-    assert_eq!(newest["feed"]["rows"], 3, "{newest}");
-    assert_eq!(newest["feed"]["maxRows"], 1000, "{newest}");
-    assert_eq!(newest["feed"]["maxSize"], 4 * 1024 * 1024, "{newest}");
     let next = newest["next"].clone();
     assert!(next.is_object(), "{newest}");
 
@@ -2836,25 +2842,22 @@ async fn run_feed_pages_and_serves_recent_detail() {
     assert_eq!(older["runs"].as_array().unwrap().len(), 1, "{older}");
 
     let run = &newest_runs[0];
-    let task_id = run["taskId"].as_str().unwrap();
-    let run_id = run["id"].as_str().unwrap();
+    let task_id = newest["tasks"][run["ti"].as_u64().unwrap() as usize]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let run_id = run["i"].as_str().unwrap();
     let detail = rpc_json(
         &state,
         "tasks.getRun",
         json!({ "taskId": task_id, "runId": run_id }),
     )
     .await;
-    assert_eq!(detail["run"]["summary"]["id"], run["id"], "{detail}");
+    assert_eq!(detail["id"], run["i"], "{detail}");
 
-    rpc_json(&state, "tasks.purgeHistory", json!({ "taskId": task_id })).await;
+    rpc_json(&state, "tasks.purgeHistory", json!({ "id": task_id })).await;
     let after = rpc_json(&state, "tasks.runFeed", json!({})).await;
-    assert_eq!(after["feed"]["rows"], 2, "{after}");
-    assert!(
-        after["runs"]
-            .as_array()
-            .is_some_and(|runs| runs.iter().all(|run| run["taskId"] != task_id)),
-        "{after}"
-    );
+    assert_eq!(after["runs"].as_array().unwrap().len(), 2, "{after}");
 }
 
 #[tokio::test]
@@ -2867,7 +2870,7 @@ async fn task_history_paging_matches_messages_list() {
             json!({ "task": {
                 "id": task_id,
                 "name": task_id,
-                "history": { "maxRows": 1000, "maxSize": "100 KiB" }
+                "history": { "maxRows": 1000, "maxBytes": 102400 }
             }}),
         )
         .await;
@@ -2916,14 +2919,14 @@ async fn task_history_keeps_the_newest_rows_within_max_rows() {
         json!({ "task": {
             "id": "bounded-task",
             "name": "Bounded",
-            "history": { "maxRows": 2, "maxSize": "100 KiB" }
+            "history": { "maxRows": 2, "maxBytes": 102400 }
         }}),
     )
     .await;
     let mut ids = Vec::new();
     for index in 0..5 {
         let fired = rpc_json(&state, "tasks.fire", json!({ "taskId": "bounded-task" })).await;
-        ids.push(fired["runId"].as_str().unwrap().to_string());
+        ids.push(fired["id"].as_str().unwrap().to_string());
         poll_feed(&state, index + 1).await;
         poll_task_idle(&state, "bounded-task").await;
     }
@@ -2939,7 +2942,6 @@ async fn task_history_keeps_the_newest_rows_within_max_rows() {
         if history["runs"]
             .as_array()
             .is_some_and(|runs| runs.len() == 2)
-            && history["storeTotals"][0]["rows"] == 2
         {
             break;
         }
@@ -2949,12 +2951,11 @@ async fn task_history_keeps_the_newest_rows_within_max_rows() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|run| run["id"].as_str().unwrap().to_string())
+        .map(|run| run["i"].as_str().unwrap().to_string())
         .collect::<Vec<_>>();
     let mut expected = ids[ids.len() - 2..].to_vec();
     expected.reverse();
     assert_eq!(run_ids, expected, "{history}");
-    assert_eq!(history["storeTotals"][0]["rows"], 2, "{history}");
 }
 
 #[tokio::test]
@@ -2967,7 +2968,7 @@ async fn run_feed_eviction_emits_dropped_event() {
         rpc_json(
             &state,
             "tasks.add",
-            json!({ "task": { "id": task_id, "name": task_id } }),
+            json!({ "id": task_id, "name": task_id }),
         )
         .await;
         rpc_json(&state, "tasks.fire", json!({ "taskId": task_id })).await;
@@ -2981,7 +2982,9 @@ async fn run_feed_eviction_emits_dropped_event() {
         if feed["runs"]
             .as_array()
             .and_then(|runs| runs.first())
-            .is_some_and(|run| run["taskId"] == "evict-b")
+            .is_some_and(|run| {
+                feed["tasks"][run["ti"].as_u64().unwrap() as usize]["id"] == "evict-b"
+            })
         {
             break;
         }
@@ -3009,36 +3012,27 @@ async fn only_persistent_history_survives_restart() {
     let config = Config::default();
     let (state, cancel) =
         app_with_state_in(ConfigStore::new(None, config.clone()), None, dir.clone());
+    let mut fired = std::collections::HashMap::new();
     for (task_id, history) in [
-        ("memory-task", json!({ "maxRows": 0, "maxSize": "0 B" })),
-        (
-            "file-task",
-            json!({ "maxRows": 1000, "maxSize": "100 KiB" }),
-        ),
+        ("memory-task", json!({ "maxRows": 0, "maxBytes": 0 })),
+        ("file-task", json!({ "maxRows": 1000, "maxBytes": 102400 })),
     ] {
         rpc_json(
             &state,
             "tasks.add",
-            json!({ "task": {
+            json!({
                 "id": task_id,
                 "name": task_id,
                 "history": history
-            }}),
+            }),
         )
         .await;
-        rpc_json(&state, "tasks.fire", json!({ "taskId": task_id })).await;
+        let result = rpc_json(&state, "tasks.fire", json!({ "taskId": task_id })).await;
+        fired.insert(task_id, result["id"].clone());
     }
-    let runs = poll_feed(&state, 2).await;
-    let memory_run = runs
-        .iter()
-        .find(|run| run["taskId"] == "memory-task")
-        .unwrap()["id"]
-        .clone();
-    let file_run = runs
-        .iter()
-        .find(|run| run["taskId"] == "file-task")
-        .unwrap()["id"]
-        .clone();
+    let _runs = poll_feed(&state, 2).await;
+    let memory_run = fired["memory-task"].as_str().unwrap().to_string();
+    let file_run = fired["file-task"].as_str().unwrap().to_string();
 
     let live_memory = rpc_json(
         &state,
@@ -3051,7 +3045,7 @@ async fn only_persistent_history_survives_restart() {
         Some(1),
         "{live_memory}"
     );
-    assert_eq!(live_memory["runs"][0]["id"], memory_run, "{live_memory}");
+    assert_eq!(live_memory["runs"][0]["i"], memory_run, "{live_memory}");
 
     for _ in 0..80 {
         let history = rpc_json(&state, "tasks.history", json!({ "taskIds": ["file-task"] })).await;
@@ -3068,11 +3062,8 @@ async fn only_persistent_history_survives_restart() {
 
     let (state, _cancel) = app_with_state_in(ConfigStore::new(None, config), None, dir);
     for (task_id, history) in [
-        ("memory-task", json!({ "maxRows": 0, "maxSize": "0 B" })),
-        (
-            "file-task",
-            json!({ "maxRows": 1000, "maxSize": "100 KiB" }),
-        ),
+        ("memory-task", json!({ "maxRows": 0, "maxBytes": 0 })),
+        ("file-task", json!({ "maxRows": 1000, "maxBytes": 102400 })),
     ] {
         rpc_json(
             &state,
@@ -3117,16 +3108,15 @@ async fn only_persistent_history_survives_restart() {
         &state,
         rpc_request(
             json!({
-                "id": "memory-get",
-                "method": "tasks.getRun",
-                "params": { "taskId": "memory-task", "runId": memory_run }
+                "i": "memory-get", "q": "tasks.getRun",
+                "p": { "taskId": "memory-task", "runId": memory_run }
             })
             .to_string(),
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body_json(&body)["error"]["code"], "runNotFound");
+    assert_eq!(body_json(&body)["e"]["c"], 30);
 
     let detail = rpc_json(
         &state,
@@ -3134,7 +3124,7 @@ async fn only_persistent_history_survives_restart() {
         json!({ "taskId": "file-task", "runId": file_run }),
     )
     .await;
-    assert_eq!(detail["run"]["summary"]["id"], file_run, "{detail}");
+    assert_eq!(detail["id"], file_run, "{detail}");
 }
 
 #[tokio::test]
@@ -3161,14 +3151,17 @@ async fn message_trigger_fires_for_switch_report() {
                 ]
             }
         }],
-        "actions": [{"id": "wait", "delay": "1ms"}]
+        "actions": [{"id": "wait", "delay": 1}]
     });
     let added = rpc_json(&state, "tasks.add", json!({ "task": task })).await;
-    assert_eq!(added["task"]["task"]["id"], "switch-off", "{added}");
+    assert!(
+        added.as_object().is_some_and(serde_json::Map::is_empty),
+        "{added}"
+    );
 
     let key = ServiceKey {
-        protocol: "zwave".to_string(),
-        transport: "serial".to_string(),
+        protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+        transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
         entry: "COM3".to_string(),
     };
     let mut frame = vec![0x01, 0x09, 0x00, 0x04, 0x00, 5, 0x03, 0x25, 0x03, 0x00];

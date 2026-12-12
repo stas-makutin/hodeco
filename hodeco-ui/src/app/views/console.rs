@@ -19,7 +19,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         ui,
         theme,
         "Console",
-        Some("Raw JSON-RPC diagnostics"),
+        Some("Raw JSON API diagnostics"),
         |ui| {
             if ui.button("Clear history").clicked() {
                 app.console.entries.clear();

@@ -1,10 +1,11 @@
 //! File-backed per-task run history.
 
+use crate::history::compact::RunFilter;
 use crate::history::format::SegmentKind;
 use crate::history::partition::Partition;
 use crate::history::{HistoryError, HistoryLoadReport};
 use crate::paging::{page_limit, window_sorted_by_time};
-use hodeco_contract::api::payloads::{TaskStoreTotal, TasksHistoryParams, TasksHistoryResult};
+use hodeco_contract::api::payloads::TasksHistoryParams;
 use hodeco_contract::domain::{RunSummary, TaskHistoryConfig, TaskRun};
 use hodeco_contract::utils::FileMode;
 use parking_lot::RwLock;
@@ -13,6 +14,12 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use uuid::Uuid;
+
+#[derive(Debug, Clone, Default)]
+pub struct TaskHistoryPage {
+    pub runs: Vec<RunSummary>,
+    pub total: u64,
+}
 
 #[derive(Debug, Clone, Default)]
 struct TaskMeta {
@@ -65,7 +72,7 @@ impl TaskHistory {
             }
             match store.open_partition(task_id, limits) {
                 Ok(partition) => {
-                    let meta = load_meta(&partition);
+                    let meta = load_meta(&partition, task_id);
                     store.partitions.write().insert(task_id.clone(), partition);
                     store.meta.write().insert(task_id.clone(), meta);
                     report.loaded += 1;
@@ -93,7 +100,7 @@ impl TaskHistory {
             Err(HistoryError::Closed) => return Ok(()),
             Err(error) => return Err(error),
         };
-        let loaded = load_meta(&partition);
+        let loaded = load_meta(&partition, task_id);
         // Keep the map read guard across the metadata insert so a concurrent
         // purge cannot remove the partition and then be overwritten by stale
         // metadata.
@@ -214,9 +221,9 @@ impl TaskHistory {
         for meta in partition.segment_metas().iter().rev() {
             let mut found = None;
             partition.for_each_record_in(meta, None, None, |_, body| {
-                match crate::history::codec::decode_summary(body) {
+                match crate::history::codec::decode_summary(task_id, body) {
                     Ok(summary) if summary.id == run_id => {
-                        found = Some(crate::history::codec::decode_run(body)?);
+                        found = Some(crate::history::codec::decode_run(task_id, body)?);
                         Ok(false)
                     }
                     Ok(_) | Err(_) => Ok(true),
@@ -233,7 +240,7 @@ impl TaskHistory {
         self: &Arc<Self>,
         params: &TasksHistoryParams,
         feed_runs: Vec<RunSummary>,
-    ) -> Result<TasksHistoryResult, HistoryError> {
+    ) -> Result<TaskHistoryPage, HistoryError> {
         let store = self.clone();
         let params = params.clone();
         tokio::task::spawn_blocking(move || store.list_with_feed_sync(&params, feed_runs))
@@ -245,7 +252,7 @@ impl TaskHistory {
         &self,
         params: &TasksHistoryParams,
         feed_runs: Vec<RunSummary>,
-    ) -> Result<TasksHistoryResult, HistoryError> {
+    ) -> Result<TaskHistoryPage, HistoryError> {
         let task_ids: Vec<String> = if params.task_ids.is_empty() {
             self.partitions.read().keys().cloned().collect()
         } else {
@@ -253,29 +260,26 @@ impl TaskHistory {
         };
         let from_nanos = params.from.and_then(|time| time.timestamp_nanos_opt());
         let until_nanos = params.until.and_then(|time| time.timestamp_nanos_opt());
+        let filter = RunFilter::new(
+            &params.task_ids,
+            &params.trigger_ids,
+            &params.types,
+            &params.outcomes,
+        );
         let mut history_ids = HashSet::new();
         let mut sorted_runs = Vec::new();
-        let mut store_totals = Vec::new();
         for task_id in &task_ids {
             let Some(partition) = self.partition_if_exists(task_id) else {
-                store_totals.push(TaskStoreTotal {
-                    task_id: task_id.clone(),
-                    rows: 0,
-                    bytes: 0,
-                });
                 continue;
             };
-            let (rows, bytes) = partition.stats();
-            store_totals.push(TaskStoreTotal {
-                task_id: task_id.clone(),
-                rows,
-                bytes,
-            });
             let summaries = partition
                 .read_run_summaries(from_nanos, until_nanos)?
                 .into_iter()
-                .map(|(_, summary)| summary)
-                .filter(|summary| summary_matches(summary, params))
+                .map(|(_, mut summary)| {
+                    summary.task_id = task_id.clone();
+                    summary
+                })
+                .filter(|summary| filter.matches(summary) && within_bounds(summary, params))
                 .collect::<Vec<_>>();
             history_ids.extend(summaries.iter().map(|summary| summary.id));
             if !summaries.is_empty() {
@@ -284,7 +288,9 @@ impl TaskHistory {
         }
         let feed = feed_runs
             .into_iter()
-            .filter(|run| !history_ids.contains(&run.id) && summary_matches(run, params))
+            .filter(|run| {
+                !history_ids.contains(&run.id) && filter.matches(run) && within_bounds(run, params)
+            })
             .collect::<Vec<_>>();
         if !feed.is_empty() {
             sorted_runs.push(feed);
@@ -292,10 +298,9 @@ impl TaskHistory {
         let runs = merge_run_summaries(sorted_runs);
         let window =
             window_sorted_by_time(runs, params.order, params.offset, page_limit(params.limit));
-        Ok(TasksHistoryResult {
+        Ok(TaskHistoryPage {
             runs: window.items,
             total: window.total,
-            store_totals,
         })
     }
 
@@ -429,12 +434,12 @@ impl TaskHistory {
     }
 }
 
-fn load_meta(partition: &Partition) -> TaskMeta {
+fn load_meta(partition: &Partition, task_id: &str) -> TaskMeta {
     let last_run = partition
         .last_record()
         .ok()
         .flatten()
-        .and_then(|body| crate::history::codec::decode_summary(&body).ok());
+        .and_then(|body| crate::history::codec::decode_summary(task_id, &body).ok());
     TaskMeta {
         latest_time: last_run.as_ref().map(|run| run.time),
         last_run,
@@ -473,25 +478,9 @@ fn merge_run_summaries(mut runs: Vec<Vec<RunSummary>>) -> Vec<RunSummary> {
     merged
 }
 
-fn summary_matches(run: &RunSummary, params: &TasksHistoryParams) -> bool {
-    if !params.task_ids.is_empty() && !params.task_ids.contains(&run.task_id) {
-        return false;
-    }
-    if !params.trigger_ids.is_empty() && !params.trigger_ids.contains(&run.trigger.id) {
-        return false;
-    }
-    if !params.types.is_empty() && !params.types.contains(&run.trigger.kind) {
-        return false;
-    }
-    if !params.outcomes.is_empty() && !params.outcomes.contains(&run.outcome) {
-        return false;
-    }
-    if params.from.is_some_and(|from| run.time < from)
-        || params.until.is_some_and(|until| run.time >= until)
-    {
-        return false;
-    }
-    true
+fn within_bounds(run: &RunSummary, params: &TasksHistoryParams) -> bool {
+    !params.from.is_some_and(|from| run.time < from)
+        && !params.until.is_some_and(|until| run.time >= until)
 }
 
 #[cfg(test)]
@@ -640,7 +629,6 @@ mod tests {
             result.runs.iter().map(|run| run.id).collect::<Vec<_>>(),
             expected
         );
-        assert_eq!(result.store_totals[0].rows, 3);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -704,8 +692,8 @@ mod tests {
         let mut core_end = 0_usize;
         for index in 0..blocks {
             let length =
-                u32::from_le_bytes(encoded[offset + 2..offset + 6].try_into().unwrap()) as usize;
-            let end = offset + 6 + length;
+                u32::from_le_bytes(encoded[offset + 1..offset + 5].try_into().unwrap()) as usize;
+            let end = offset + 5 + length;
             if index == 0 {
                 core_end = end;
             }
@@ -713,8 +701,8 @@ mod tests {
         }
         // Corrupt the byte immediately after RUN_CORE, which belongs to CHAIN.
         encoded[core_end] ^= 0xFF;
-        assert!(decode_run(&encoded).is_err());
-        assert_eq!(decode_summary(&encoded).unwrap().id, run.summary.id);
+        assert!(decode_run("task", &encoded).is_err());
+        assert_eq!(decode_summary("task", &encoded).unwrap().id, run.summary.id);
         append(&history, &run, &encoded, limits);
         let params = TasksHistoryParams {
             task_ids: vec!["task".to_string()],

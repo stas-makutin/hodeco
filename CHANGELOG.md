@@ -1,8 +1,57 @@
 # Changelog
 
 All notable changes to hodeco are recorded here. The project follows semantic
-versioning for the application release. The JSON-RPC protocol version is listed
-separately because it can stay compatible across releases.
+versioning for the application release. The API version is listed separately
+because it can stay compatible across releases.
+
+## 0.7.0 - 2026-12-11
+
+This release reshapes the JSON/WebSocket API into a compact Go-style envelope
+and cleans up history storage. It is intentionally breaking; the API version
+stays `1.0` because there is no compatibility promise yet. No migration is
+provided: older history files are rejected and regenerated.
+
+### Changed
+
+- **Compact envelope.** Requests use `{i,q,p}`; success responses use
+  `{i,q,p}` and omit empty `p`; errors use `{i,q,e:{c,m,p}}`; notifications use
+  `{q,p}`. Error codes are contiguous numbers `1..35`.
+- **Numeric component IDs.** Protocol and transport IDs are `u16` in the API
+  and internal service keys (`1` Z-Wave, `2` ZigBee; `1` serial). YAML accepts
+  names or numbers and writes names. User-defined IDs stay strings and runtime
+  IDs stay UUIDs.
+- **Configuration compatibility.** `config.yaml` and the service, task,
+  schedule, and command catalogs keep their 0.6.x shape. `states.yaml` also
+  accepts the old `type: zwave` probe tag on requests, responses, and updates;
+  0.7 writes the untagged probe shape. Old history files are still not
+  migrated.
+- **Compact message rows.** All message representations use
+  `{i,t,service,s,p}`. List responses add `{services,messages:[{i,t,f,s,p}]}`
+  and use `f` to index the service table. `messages.find` exact-ID mode returns
+  an absolute oldest-first `index`.
+- **CRUD/runtime split.** `services.list`, `states.list`, `tasks.list`,
+  `schedules.list`, and `commands.list` return definitions; status methods
+  return runtime state. Mutations return empty success. Add/update take the
+  definition directly.
+- **Status and lookup methods.** Added `protocols.catalog`, `states.status`,
+  `states.findRecord`, `tasks.status`, `schedules.status`, and
+  `commands.status`. Removed `protocols.list`, `protocols.info`,
+  `protocols.params`, and `transports.list`.
+- **Compact history.** Task history and run feed use `{tasks,triggers,runs}`
+  tables and `{i,t,s,e,d?,ti,tg,o,a,n,x?}` rows. State logs and latest values
+  use `states/services/probes` tables. `storeTotals` and `feed` statistics are
+  gone. `server.info.protocolVersion` is now `apiVersion`.
+- **TLOG v2.** Run records use numeric service keys, a single trigger ID in
+  `RUN_CORE`, `u8` block kinds, optional-field bitmasks, derived action/next
+  counts, and no per-run dictionaries. History segment version is `4`.
+- **State pane navigation.** State record message links now locate the message
+  in the Messages list instead of opening a modal. The state detail pane shows
+  the record ID and linked message ID separately. In the Latest pane the record
+  ID opens that record in the collector's state log; in the log pane it is plain
+  text. The message ID opens the message in the Messages list.
+- **Z-Wave state poll callback range.** State polls use the reserved
+  `0xE0..=0xEF` callback range; manual tracked sends use the remaining non-zero
+  IDs.
 
 ## 0.6.3 - 2026-12-10
 

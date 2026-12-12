@@ -15,7 +15,7 @@ use crate::services::registry::ServiceRegistry;
 use crate::states::{CompiledStates, PointKey, StateRuntime};
 use chrono::{DateTime, Utc};
 use hodeco_contract::config::Config;
-use hodeco_contract::domain::{ServiceKey, ServiceRef};
+use hodeco_contract::domain::ServiceKey;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -201,7 +201,7 @@ impl Gateway {
                             // its state polls without waiting for the idle tick.
                             state.state_runtime.wake();
                             let _ = state.events.send(Event::ServiceStateChanged {
-                                service: ServiceRef::from(service),
+                                service,
                                 status,
                             });
                         }
@@ -403,8 +403,8 @@ pub async fn run(
     }
     for service in &services_store.snapshot() {
         let key = ServiceKey {
-            protocol: service.protocol.clone(),
-            transport: service.transport.clone(),
+            protocol: service.protocol,
+            transport: service.transport,
             entry: service.entry.clone(),
         };
         match registry.add(key, &service.params, service.alias.clone()) {

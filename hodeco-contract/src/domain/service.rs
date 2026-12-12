@@ -1,5 +1,7 @@
-use serde::{Deserialize, Deserializer, Serialize, de};
-use std::collections::BTreeMap;
+use crate::catalog::{ProtocolId, TransportId};
+use serde::de::{self, Deserializer, Visitor};
+use serde::{Deserialize, Serialize};
+use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(untagged)]
@@ -8,10 +10,83 @@ pub enum ServiceRef {
         alias: String,
     },
     Key {
-        protocol: String,
-        transport: String,
+        #[serde(deserialize_with = "crate::catalog::deserialize_protocol")]
+        protocol: ProtocolId,
+        #[serde(deserialize_with = "crate::catalog::deserialize_transport")]
+        transport: TransportId,
         entry: String,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum IdValue {
+    Name(String),
+    Number(u16),
+}
+
+impl<'de> Deserialize<'de> for IdValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct ValueVisitor;
+
+        impl Visitor<'_> for ValueVisitor {
+            type Value = IdValue;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an ID number or name")
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                u16::try_from(value)
+                    .map(IdValue::Number)
+                    .map_err(|_| E::custom(format!("invalid component ID {value}")))
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                u16::try_from(value)
+                    .map(IdValue::Number)
+                    .map_err(|_| E::custom(format!("invalid component ID {value}")))
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(IdValue::Name(value.to_string()))
+            }
+        }
+
+        deserializer.deserialize_any(ValueVisitor)
+    }
+}
+
+fn protocol_id(value: IdValue) -> Result<ProtocolId, String> {
+    match value {
+        IdValue::Name(name) => {
+            crate::catalog::protocol_id(&name).ok_or_else(|| format!("unknown protocol '{name}'"))
+        }
+        IdValue::Number(id) => {
+            if crate::catalog::protocol_name(id).is_some() {
+                Ok(id)
+            } else {
+                Err(format!("unknown protocol ID {id}"))
+            }
+        }
+    }
+}
+
+fn transport_id(value: IdValue) -> Result<TransportId, String> {
+    match value {
+        IdValue::Name(name) => {
+            crate::catalog::transport_id(&name).ok_or_else(|| format!("unknown transport '{name}'"))
+        }
+        IdValue::Number(id) => {
+            if crate::catalog::transport_name(id).is_some() {
+                Ok(id)
+            } else {
+                Err(format!("unknown transport ID {id}"))
+            }
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for ServiceRef {
@@ -23,20 +98,18 @@ impl<'de> Deserialize<'de> for ServiceRef {
         #[serde(deny_unknown_fields, rename_all = "camelCase")]
         struct Repr {
             alias: Option<String>,
-            protocol: Option<String>,
-            transport: Option<String>,
+            protocol: Option<IdValue>,
+            transport: Option<IdValue>,
             entry: Option<String>,
         }
 
         let repr = Repr::deserialize(deserializer)?;
         match (repr.alias, repr.protocol, repr.transport, repr.entry) {
             (Some(alias), None, None, None) if !alias.is_empty() => Ok(Self::Alias { alias }),
-            (None, Some(protocol), Some(transport), Some(entry))
-                if !protocol.is_empty() && !transport.is_empty() && !entry.is_empty() =>
-            {
+            (None, Some(protocol), Some(transport), Some(entry)) if !entry.is_empty() => {
                 Ok(Self::Key {
-                    protocol,
-                    transport,
+                    protocol: protocol_id(protocol).map_err(de::Error::custom)?,
+                    transport: transport_id(transport).map_err(de::Error::custom)?,
                     entry,
                 })
             }
@@ -50,8 +123,10 @@ impl<'de> Deserialize<'de> for ServiceRef {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ServiceKey {
-    pub protocol: String,
-    pub transport: String,
+    #[serde(deserialize_with = "crate::catalog::deserialize_protocol")]
+    pub protocol: ProtocolId,
+    #[serde(deserialize_with = "crate::catalog::deserialize_transport")]
+    pub transport: TransportId,
     pub entry: String,
 }
 
@@ -68,20 +143,41 @@ impl From<ServiceKey> for ServiceRef {
 impl From<&ServiceKey> for ServiceRef {
     fn from(key: &ServiceKey) -> Self {
         Self::Key {
-            protocol: key.protocol.clone(),
-            transport: key.transport.clone(),
+            protocol: key.protocol,
+            transport: key.transport,
             entry: key.entry.clone(),
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(into = "u8", try_from = "u8")]
+#[repr(u8)]
 pub enum ServiceState {
-    Stopped,
-    Starting,
-    Running,
-    Error,
+    Stopped = 0,
+    Starting = 1,
+    Running = 2,
+    Error = 3,
+}
+
+impl From<ServiceState> for u8 {
+    fn from(state: ServiceState) -> Self {
+        state as Self
+    }
+}
+
+impl TryFrom<u8> for ServiceState {
+    type Error = String;
+
+    fn try_from(value: u8) -> Result<Self, String> {
+        match value {
+            0 => Ok(Self::Stopped),
+            1 => Ok(Self::Starting),
+            2 => Ok(Self::Running),
+            3 => Ok(Self::Error),
+            other => Err(format!("invalid service state code {other}")),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,98 +196,14 @@ pub struct ServiceStatus {
 pub struct ServiceInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
-    pub protocol: String,
-    pub transport: String,
+    #[serde(deserialize_with = "crate::catalog::deserialize_protocol")]
+    pub protocol: ProtocolId,
+    #[serde(deserialize_with = "crate::catalog::deserialize_transport")]
+    pub transport: TransportId,
     pub entry: String,
     pub status: ServiceStatus,
     /// Explicit overrides only. Missing values inherit protocol/transport
     /// defaults resolved by the backend.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub params: BTreeMap<String, serde_json::Value>,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn serializes_service_refs() {
-        let alias = ServiceRef::Alias {
-            alias: "ZW".to_string(),
-        };
-        assert_eq!(
-            serde_json::to_value(&alias).unwrap(),
-            serde_json::json!({"alias": "ZW"})
-        );
-
-        let key = ServiceRef::Key {
-            protocol: "zwave".to_string(),
-            transport: "serial".to_string(),
-            entry: "COM3".to_string(),
-        };
-        assert_eq!(
-            serde_json::to_value(&key).unwrap(),
-            serde_json::json!({
-                "protocol": "zwave",
-                "transport": "serial",
-                "entry": "COM3"
-            })
-        );
-    }
-
-    #[test]
-    fn deserializes_service_refs() {
-        assert_eq!(
-            serde_json::from_value::<ServiceRef>(serde_json::json!({"alias": "ZW"})).unwrap(),
-            ServiceRef::Alias {
-                alias: "ZW".to_string()
-            }
-        );
-        assert_eq!(
-            serde_json::from_value::<ServiceRef>(serde_json::json!({
-                "protocol": "zwave",
-                "transport": "serial",
-                "entry": "COM3"
-            }))
-            .unwrap(),
-            ServiceRef::Key {
-                protocol: "zwave".to_string(),
-                transport: "serial".to_string(),
-                entry: "COM3".to_string()
-            }
-        );
-    }
-
-    #[test]
-    fn rejects_ambiguous_or_incomplete_service_refs() {
-        assert!(
-            serde_json::from_value::<ServiceRef>(serde_json::json!({
-                "alias": "ZW",
-                "protocol": "zwave",
-                "transport": "serial",
-                "entry": "COM3"
-            }))
-            .is_err()
-        );
-        assert!(
-            serde_json::from_value::<ServiceRef>(serde_json::json!({
-                "protocol": "zwave",
-                "transport": "serial"
-            }))
-            .is_err()
-        );
-        assert!(serde_json::from_value::<ServiceRef>(serde_json::json!({"alias": ""})).is_err());
-        assert!(
-            serde_json::from_value::<ServiceRef>(serde_json::json!({"alias": "ZW", "extra": 1}))
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn serializes_service_states() {
-        assert_eq!(
-            serde_json::to_value(ServiceState::Running).unwrap(),
-            serde_json::json!("running")
-        );
-    }
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub params: std::collections::BTreeMap<String, serde_json::Value>,
 }

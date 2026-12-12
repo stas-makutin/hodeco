@@ -40,12 +40,12 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 let protocol = app
                     .protocols
                     .first()
-                    .map(|protocol| protocol.id.clone())
+                    .map(|protocol| protocol.id)
                     .unwrap_or_default();
                 let transport = app
                     .transports
                     .first()
-                    .map(|transport| transport.id.clone())
+                    .map(|transport| transport.id)
                     .unwrap_or_default();
                 app.open_add_service(protocol, transport, "");
             }
@@ -158,10 +158,10 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                             }
                         });
                         row.col(|ui| {
-                            ui.label(&service.protocol);
+                            ui.label(crate::model::protocol_id_label(service.protocol));
                         });
                         row.col(|ui| {
-                            ui.label(&service.transport);
+                            ui.label(crate::model::transport_id_label(service.transport));
                         });
                         row.col(|ui| {
                             ui.label(&service.entry);

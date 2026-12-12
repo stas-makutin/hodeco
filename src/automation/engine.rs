@@ -6,8 +6,7 @@ use crate::automation::runtime::{AdmitError, RunCancelReason, RunControl};
 use crate::logging::{debug, warn};
 use crate::messages::StoreEvent;
 use chrono::{DateTime, TimeDelta, Utc};
-use hodeco_contract::api::notifications::TaskRunFinishedNotification;
-use hodeco_contract::api::payloads::TaskRunNotification;
+use hodeco_contract::api::payloads::{TaskRunFinishedNotification, TaskRunStartedNotification};
 use hodeco_contract::domain::{
     ActionKind, ActionOutcome, DelayAction, MessageState, MessageTrigger, NextCondition,
     NextSkipReason, NextSkipRecord, NextTaskRecord, RunAction, RunChain, RunCommandAction,
@@ -166,15 +165,15 @@ pub fn fire(
         id: trigger.id().to_string(),
         kind: trigger.kind(),
     };
-    let _ = state
-        .events
-        .send(crate::events::Event::TaskRunStarted(TaskRunNotification {
-            run_id,
+    let _ = state.events.send(crate::events::Event::TaskRunStarted(
+        TaskRunStartedNotification {
+            id: run_id,
             task_id: task.id.clone(),
             trigger: trigger_ref,
             started_at,
             delayed_until,
-        }));
+        },
+    ));
 
     let state = state.clone();
     let task = task.clone();
@@ -307,7 +306,19 @@ async fn run_task(
     }
     state.runtime.set_last_run(&task.id, summary.clone());
     let _ = state.events.send(crate::events::Event::TaskRunFinished(
-        TaskRunFinishedNotification { run: summary },
+        TaskRunFinishedNotification {
+            id: summary.id,
+            task_id: summary.task_id.clone(),
+            time: summary.time,
+            started_at: summary.started_at,
+            finished_at: summary.finished_at,
+            delayed_until: summary.delayed_until,
+            trigger: summary.trigger.clone(),
+            outcome: summary.outcome,
+            action_count: summary.action_count,
+            next_count: summary.next_count,
+            error: summary.error.clone(),
+        },
     ));
     drop(guard);
 }
@@ -529,7 +540,7 @@ async fn execute(
             debug!(task = %task.id, target = %target, "task fan-out limit reached");
             skipped_next.push(NextSkipRecord {
                 task_id: target,
-                rule,
+                rule: rule.code(),
                 selector_exit_code,
                 reason: NextSkipReason::FanOutLimit,
             });
@@ -544,7 +555,7 @@ async fn execute(
             );
             skipped_next.push(NextSkipRecord {
                 task_id: target,
-                rule,
+                rule: rule.code(),
                 selector_exit_code,
                 reason: NextSkipReason::ChainDepth,
             });
@@ -554,7 +565,7 @@ async fn execute(
             warn!(task = %task.id, target = %target, "next task no longer exists");
             skipped_next.push(NextSkipRecord {
                 task_id: target,
-                rule,
+                rule: rule.code(),
                 selector_exit_code,
                 reason: NextSkipReason::TaskMissing,
             });
@@ -564,7 +575,7 @@ async fn execute(
             debug!(task = %task.id, target = %target, "next task is disabled");
             skipped_next.push(NextSkipRecord {
                 task_id: target,
-                rule,
+                rule: rule.code(),
                 selector_exit_code,
                 reason: NextSkipReason::TaskDisabled,
             });
@@ -572,10 +583,7 @@ async fn execute(
         }
         let child_trigger = RunTrigger::Task(TaskRunTrigger {
             id: "task".to_string(),
-            parent_run_id: run_id,
-            chain_id: chain.chain_id,
-            depth: chain.depth + 1,
-            rule,
+            rule: rule.code(),
             payload: trigger.payload().cloned(),
         });
         let child_chain = RunChain {
@@ -589,7 +597,7 @@ async fn execute(
                 next_tasks.push(NextTaskRecord {
                     task_id: target,
                     run_id: child_run,
-                    rule,
+                    rule: rule.code(),
                     selector_exit_code,
                 });
             }
@@ -597,7 +605,7 @@ async fn execute(
                 debug!(task = %task.id, target = %target, reason = error.reason(), "next task suppressed");
                 skipped_next.push(NextSkipRecord {
                     task_id: target,
-                    rule,
+                    rule: rule.code(),
                     selector_exit_code,
                     reason: next_skip_reason(error),
                 });
@@ -946,9 +954,6 @@ fn trigger_metadata(trigger: &RunTrigger) -> Value {
             "messageId": trigger.message_id,
             "time": trigger.time,
             "service": trigger.service,
-            "protocol": trigger.protocol,
-            "transport": trigger.transport,
-            "entry": trigger.entry,
             "state": trigger.state.name(),
         }),
         RunTrigger::Schedule(trigger) => json!({
@@ -956,7 +961,7 @@ fn trigger_metadata(trigger: &RunTrigger) -> Value {
             "occurrenceAt": trigger.occurrence_at,
         }),
         RunTrigger::Http(trigger) => json!({
-            "method": trigger.method.as_str(),
+            "method": crate::automation::engine::http_method_name(trigger.method),
             "path": trigger.path,
             "query": trigger.query,
             "remote": trigger.remote,
@@ -970,11 +975,15 @@ fn trigger_metadata(trigger: &RunTrigger) -> Value {
                 .collect(),
         ),
         RunTrigger::Task(trigger) => json!({
-            "parentRunId": trigger.parent_run_id,
-            "chainId": trigger.chain_id,
-            "depth": trigger.depth,
             "rule": trigger.rule,
         }),
+    }
+}
+
+fn http_method_name(method: hodeco_contract::domain::HttpMethodCode) -> &'static str {
+    match method {
+        hodeco_contract::domain::HttpMethodCode::Get => "GET",
+        hodeco_contract::domain::HttpMethodCode::Post => "POST",
     }
 }
 
@@ -1111,9 +1120,6 @@ pub fn handle_store_event(state: &AppState, event: &StoreEvent) {
                 message_id: message.id,
                 time: message.time,
                 service: message.service.clone(),
-                protocol: key.protocol.clone(),
-                transport: key.transport.clone(),
-                entry: key.entry.clone(),
                 state: message.state,
                 payload: Some(message.payload.clone()),
             });
@@ -1165,10 +1171,19 @@ fn message_trigger_matches(
     if !trigger.directions.is_empty() && !trigger.directions.contains(&message.state.direction()) {
         return false;
     }
-    if !trigger.protocols.is_empty() && !trigger.protocols.contains(&key.protocol) {
+    if !trigger.protocols.is_empty()
+        && !trigger
+            .protocols
+            .iter()
+            .any(|protocol| hodeco_contract::catalog::protocol_id(protocol) == Some(key.protocol))
+    {
         return false;
     }
-    if !trigger.transports.is_empty() && !trigger.transports.contains(&key.transport) {
+    if !trigger.transports.is_empty()
+        && !trigger.transports.iter().any(|transport| {
+            hodeco_contract::catalog::transport_id(transport) == Some(key.transport)
+        })
+    {
         return false;
     }
     if !trigger.services.is_empty() {

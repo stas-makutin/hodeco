@@ -1,5 +1,6 @@
 use super::ServiceError;
 use hodeco_contract::catalog as shared;
+use hodeco_contract::catalog::{ProtocolId, TransportId};
 use hodeco_contract::domain::{
     ParamDef, ParamValues, ProtocolInfo, TransportInfo, parse_param_values,
 };
@@ -13,48 +14,47 @@ pub use hodeco_contract::catalog::{
 };
 
 /// Transport IDs a protocol can use. `None` means the protocol is unknown.
-pub fn supported_transports(protocol: &str) -> Option<&'static [&'static str]> {
+pub fn supported_transports(protocol: ProtocolId) -> Option<&'static [TransportId]> {
     match protocol {
         PROTOCOL_ZWAVE | PROTOCOL_ZIGBEE => Some(&[TRANSPORT_SERIAL]),
         _ => None,
     }
 }
 
-pub fn supports_transport(protocol: &str, transport: &str) -> bool {
+pub fn supports_transport(protocol: ProtocolId, transport: TransportId) -> bool {
     supported_transports(protocol).is_some_and(|transports| transports.contains(&transport))
 }
 
 pub fn protocol_transport_params(
-    protocol: &str,
-    transport: &str,
+    protocol: ProtocolId,
+    transport: TransportId,
 ) -> Result<Vec<ParamDef>, ServiceError> {
     if supported_transports(protocol).is_none() {
-        return Err(ServiceError::UnknownProtocol(protocol.to_string()));
+        return Err(ServiceError::UnknownProtocol(protocol));
     }
     if transport_info(transport).is_none() {
-        return Err(ServiceError::UnknownTransport(transport.to_string()));
+        return Err(ServiceError::UnknownTransport(transport));
     }
     if !supports_transport(protocol, transport) {
         return Err(ServiceError::UnsupportedTransport {
-            protocol: protocol.to_string(),
-            transport: transport.to_string(),
+            protocol,
+            transport,
         });
     }
 
-    shared::serial_protocol_params(protocol)
-        .ok_or_else(|| ServiceError::UnknownProtocol(protocol.to_string()))
+    shared::serial_protocol_params(protocol).ok_or(ServiceError::UnknownProtocol(protocol))
 }
 
 pub fn validate_service(
-    protocol: &str,
-    transport: &str,
+    protocol: ProtocolId,
+    transport: TransportId,
     params: &ParamValues,
 ) -> Result<ParamValues, ServiceError> {
     let definitions = protocol_transport_params(protocol, transport)?;
     Ok(parse_param_values(&definitions, params)?)
 }
 
-pub fn transport_info(id: &str) -> Option<TransportInfo> {
+pub fn transport_info(id: TransportId) -> Option<TransportInfo> {
     (id == TRANSPORT_SERIAL).then(shared::serial_transport_info)
 }
 
@@ -62,7 +62,7 @@ pub fn transport_infos() -> Vec<TransportInfo> {
     vec![transport_info(TRANSPORT_SERIAL).expect("serial transport is defined")]
 }
 
-pub fn protocol_info(id: &str) -> Option<ProtocolInfo> {
+pub fn protocol_info(id: ProtocolId) -> Option<ProtocolInfo> {
     match id {
         PROTOCOL_ZWAVE => Some(shared::zwave_protocol_info()),
         PROTOCOL_ZIGBEE => Some(shared::zigbee_protocol_info()),
@@ -70,6 +70,7 @@ pub fn protocol_info(id: &str) -> Option<ProtocolInfo> {
     }
 }
 
+#[cfg(test)]
 pub fn protocol_infos() -> Vec<ProtocolInfo> {
     vec![
         protocol_info(PROTOCOL_ZWAVE).expect("zwave protocol is defined"),
@@ -103,16 +104,16 @@ mod tests {
     #[test]
     fn rejects_unknown_protocols_and_transports() {
         assert!(matches!(
-            protocol_transport_params("unknown", TRANSPORT_SERIAL),
-            Err(ServiceError::UnknownProtocol(_))
+            protocol_transport_params(999, TRANSPORT_SERIAL),
+            Err(ServiceError::UnknownProtocol(999))
         ));
         assert!(matches!(
-            protocol_transport_params(PROTOCOL_ZWAVE, "unknown"),
-            Err(ServiceError::UnknownTransport(_))
+            protocol_transport_params(PROTOCOL_ZWAVE, 999),
+            Err(ServiceError::UnknownTransport(999))
         ));
         assert!(supports_transport(PROTOCOL_ZWAVE, TRANSPORT_SERIAL));
         assert!(supports_transport(PROTOCOL_ZIGBEE, TRANSPORT_SERIAL));
-        assert!(!supports_transport("unknown", TRANSPORT_SERIAL));
+        assert!(!supports_transport(999, TRANSPORT_SERIAL));
     }
 
     #[test]

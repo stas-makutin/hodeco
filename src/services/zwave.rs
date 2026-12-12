@@ -204,8 +204,20 @@ fn validate_payload(payload: &[u8]) -> Result<(), ServiceError> {
 
 #[derive(Debug, Default)]
 struct CallbackState {
-    next: u8,
+    next_manual: u8,
+    next_poll: u8,
     pending: HashMap<u8, oneshot::Sender<TxOutcome>>,
+}
+
+const POLL_CALLBACK_MIN: u8 = 0xE0;
+const POLL_CALLBACK_MAX: u8 = 0xEF;
+const MANUAL_CALLBACK_COUNT: usize = 0xDF + (0xFF - 0xF0 + 1);
+const POLL_CALLBACK_COUNT: usize = (POLL_CALLBACK_MAX - POLL_CALLBACK_MIN + 1) as usize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CallbackKind {
+    Manual,
+    Poll,
 }
 
 struct CallbackTracker {
@@ -216,18 +228,47 @@ impl CallbackTracker {
     fn new() -> Self {
         Self {
             state: Mutex::new(CallbackState {
-                next: 1,
+                next_manual: 1,
+                next_poll: POLL_CALLBACK_MIN,
                 pending: HashMap::new(),
             }),
         }
     }
 
-    fn reserve(self: &Arc<Self>) -> Option<CallbackReservation> {
+    #[cfg(test)]
+    fn reserve_manual(self: &Arc<Self>) -> Option<CallbackReservation> {
+        self.reserve(CallbackKind::Manual)
+    }
+
+    #[cfg(test)]
+    fn reserve_poll(self: &Arc<Self>) -> Option<CallbackReservation> {
+        self.reserve(CallbackKind::Poll)
+    }
+
+    fn reserve(self: &Arc<Self>, kind: CallbackKind) -> Option<CallbackReservation> {
         let (sender, receiver) = oneshot::channel();
         let mut state = self.state.lock();
-        for _ in 0..255 {
-            let id = state.next.max(1);
-            state.next = if id == 255 { 1 } else { id + 1 };
+        let attempts = match kind {
+            CallbackKind::Manual => MANUAL_CALLBACK_COUNT,
+            CallbackKind::Poll => POLL_CALLBACK_COUNT,
+        };
+        for _ in 0..attempts {
+            let id = match kind {
+                CallbackKind::Manual => {
+                    let id = state.next_manual.max(1);
+                    state.next_manual = next_manual_callback(id);
+                    id
+                }
+                CallbackKind::Poll => {
+                    let id = state.next_poll.clamp(POLL_CALLBACK_MIN, POLL_CALLBACK_MAX);
+                    state.next_poll = if id == POLL_CALLBACK_MAX {
+                        POLL_CALLBACK_MIN
+                    } else {
+                        id + 1
+                    };
+                    id
+                }
+            };
             if let std::collections::hash_map::Entry::Vacant(entry) = state.pending.entry(id) {
                 entry.insert(sender);
                 return Some(CallbackReservation {
@@ -262,6 +303,16 @@ impl CallbackTracker {
         for sender in pending {
             let _ = sender.send(TxOutcome::Cancelled);
         }
+    }
+}
+
+fn next_manual_callback(id: u8) -> u8 {
+    match id {
+        0 => 1,
+        0xDF => 0xF0,
+        0xFF => 1,
+        id if (POLL_CALLBACK_MIN..=POLL_CALLBACK_MAX).contains(&id) => 0xF0,
+        id => id + 1,
     }
 }
 
@@ -436,7 +487,35 @@ impl ZWaveHandle {
     where
         F: FnOnce(u8) -> Option<Vec<u8>>,
     {
-        let reservation = self.callbacks.reserve().ok_or(ServiceError::SendFailed)?;
+        self.send_tracked_with(CallbackKind::Manual, ttl, build)
+            .await
+    }
+
+    /// Enqueues a state-poll frame from the reserved poll callback range.
+    pub async fn send_tracked_poll<F>(
+        &self,
+        ttl: Option<Duration>,
+        build: F,
+    ) -> Result<TrackedSend, ServiceError>
+    where
+        F: FnOnce(u8) -> Option<Vec<u8>>,
+    {
+        self.send_tracked_with(CallbackKind::Poll, ttl, build).await
+    }
+
+    async fn send_tracked_with<F>(
+        &self,
+        kind: CallbackKind,
+        ttl: Option<Duration>,
+        build: F,
+    ) -> Result<TrackedSend, ServiceError>
+    where
+        F: FnOnce(u8) -> Option<Vec<u8>>,
+    {
+        let reservation = self
+            .callbacks
+            .reserve(kind)
+            .ok_or(ServiceError::SendFailed)?;
         let Some(payload) = build(reservation.id()) else {
             return Err(ServiceError::InvalidPayload);
         };
@@ -938,8 +1017,8 @@ mod tests {
 
     fn service_key() -> ServiceKey {
         ServiceKey {
-            protocol: "zwave".to_string(),
-            transport: "serial".to_string(),
+            protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+            transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
             entry: "TEST".to_string(),
         }
     }
@@ -1290,26 +1369,69 @@ mod tests {
     }
 
     #[test]
-    fn rotates_callback_ids_and_skips_outstanding_ones() {
+    fn rotates_manual_callback_ids_around_the_poll_range() {
         let tracker = Arc::new(CallbackTracker::new());
-        let first = tracker.reserve().unwrap();
+        let first = tracker.reserve_manual().unwrap();
         assert_eq!(first.id(), 1);
-        let second = tracker.reserve().unwrap();
+        let second = tracker.reserve_manual().unwrap();
         assert_eq!(second.id(), 2);
         drop(first);
-        let third = tracker.reserve().unwrap();
+        let third = tracker.reserve_manual().unwrap();
         assert_eq!(third.id(), 3);
         drop(second);
-        tracker.state.lock().next = 2;
-        let reused = tracker.reserve().unwrap();
+        tracker.state.lock().next_manual = 2;
+        let reused = tracker.reserve_manual().unwrap();
         assert_eq!(reused.id(), 2);
-        drop(third);
-        drop(reused);
-        tracker.state.lock().next = 255;
-        let last = tracker.reserve().unwrap();
-        assert_eq!(last.id(), 255);
-        let wrapped = tracker.reserve().unwrap();
+
+        tracker.state.lock().next_manual = 0xDF;
+        let last_low = tracker.reserve_manual().unwrap();
+        assert_eq!(last_low.id(), 0xDF);
+        let high = tracker.reserve_manual().unwrap();
+        assert_eq!(high.id(), 0xF0);
+        tracker.state.lock().next_manual = 0xFF;
+        let last = tracker.reserve_manual().unwrap();
+        assert_eq!(last.id(), 0xFF);
+        let wrapped = tracker.reserve_manual().unwrap();
         assert_eq!(wrapped.id(), 1);
+    }
+
+    #[test]
+    fn poll_callback_ids_stay_in_the_reserved_range() {
+        let tracker = Arc::new(CallbackTracker::new());
+        for expected in POLL_CALLBACK_MIN..=POLL_CALLBACK_MAX {
+            let reservation = tracker.reserve_poll().unwrap();
+            assert_eq!(reservation.id(), expected);
+        }
+        // The range wraps after 0xEF and reuses ids as reservations are dropped.
+        let reservations: Vec<_> = (0..POLL_CALLBACK_COUNT)
+            .map(|_| tracker.reserve_poll().unwrap())
+            .collect();
+        assert!(tracker.reserve_poll().is_none());
+        drop(reservations);
+        assert_eq!(tracker.reserve_poll().unwrap().id(), POLL_CALLBACK_MIN);
+    }
+
+    #[test]
+    fn manual_and_poll_ranges_do_not_overlap() {
+        let tracker = Arc::new(CallbackTracker::new());
+        let manual: Vec<_> = (0..MANUAL_CALLBACK_COUNT)
+            .map(|_| tracker.reserve_manual().unwrap())
+            .collect();
+        assert!(tracker.reserve_manual().is_none());
+        for reservation in &manual {
+            assert!(
+                !(POLL_CALLBACK_MIN..=POLL_CALLBACK_MAX).contains(&reservation.id()),
+                "manual reservation {} entered the poll range",
+                reservation.id()
+            );
+        }
+        let poll: Vec<_> = (0..POLL_CALLBACK_COUNT)
+            .map(|_| tracker.reserve_poll().unwrap())
+            .collect();
+        assert!(tracker.reserve_poll().is_none());
+        for reservation in &poll {
+            assert!((POLL_CALLBACK_MIN..=POLL_CALLBACK_MAX).contains(&reservation.id()));
+        }
     }
 
     #[tokio::test]

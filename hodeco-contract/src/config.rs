@@ -2,6 +2,7 @@ use crate::domain::command::CommandDefinition;
 use crate::domain::schedule::{Location, ScheduleDefinition};
 use crate::domain::task::TaskDefinition;
 use crate::utils::{FileMode, HumanDuration, Size};
+use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -229,22 +230,64 @@ pub enum CorruptPolicy {
     Fail,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ServiceConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
-    pub protocol: String,
-    pub transport: String,
+    #[serde(deserialize_with = "crate::catalog::deserialize_protocol")]
+    pub protocol: crate::catalog::ProtocolId,
+    #[serde(deserialize_with = "crate::catalog::deserialize_transport")]
+    pub transport: crate::catalog::TransportId,
     pub entry: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, serde_json::Value>,
+}
+
+impl Serialize for ServiceConfig {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let mut map = serializer.serialize_map(None)?;
+        if let Some(alias) = &self.alias {
+            map.serialize_entry("alias", alias)?;
+        }
+        match crate::catalog::protocol_name(self.protocol) {
+            Some(name) => map.serialize_entry("protocol", name)?,
+            None => map.serialize_entry("protocol", &self.protocol)?,
+        }
+        match crate::catalog::transport_name(self.transport) {
+            Some(name) => map.serialize_entry("transport", name)?,
+            None => map.serialize_entry("transport", &self.transport)?,
+        }
+        map.serialize_entry("entry", &self.entry)?;
+        if !self.params.is_empty() {
+            map.serialize_entry("params", &self.params)?;
+        }
+        map.end()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::utils::HumanDuration;
+
+    #[test]
+    fn service_config_serializes_protocol_names() {
+        let config = ServiceConfig {
+            alias: Some("ZW".to_string()),
+            protocol: crate::catalog::PROTOCOL_ZWAVE,
+            transport: crate::catalog::TRANSPORT_SERIAL,
+            entry: "COM4".to_string(),
+            params: BTreeMap::new(),
+        };
+        let yaml = serde_yaml_ng::to_string(&config).unwrap();
+        assert!(yaml.contains("protocol: zwave"), "{yaml}");
+        assert!(yaml.contains("transport: serial"), "{yaml}");
+        assert!(!yaml.contains("protocol: 1"), "{yaml}");
+    }
 
     #[test]
     fn effective_max_backoff_never_drops_below_twice_the_response_timeout() {

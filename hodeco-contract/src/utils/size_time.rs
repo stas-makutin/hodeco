@@ -161,6 +161,11 @@ impl HumanDuration {
     pub const fn as_std(self) -> StdDuration {
         self.0
     }
+
+    /// Whole milliseconds, clamped to `u64` for API fields.
+    pub fn as_millis(self) -> u64 {
+        self.0.as_millis().min(u128::from(u64::MAX)) as u64
+    }
 }
 
 impl FromStr for HumanDuration {
@@ -285,13 +290,22 @@ impl<'de> Deserialize<'de> for HumanDuration {
             type Value = HumanDuration;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a duration string or an integer number of seconds")
+                formatter.write_str(
+                    "a duration string, a bare millisecond string, or an integer number of milliseconds",
+                )
             }
 
             fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
             where
                 E: de::Error,
             {
+                let trimmed = value.trim();
+                if !trimmed.is_empty() && trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
+                    let millis = trimmed
+                        .parse::<u64>()
+                        .map_err(|_| E::custom(format!("invalid duration '{value}'")))?;
+                    return Ok(HumanDuration(StdDuration::from_millis(millis)));
+                }
                 value.parse().map_err(E::custom)
             }
 
@@ -299,7 +313,7 @@ impl<'de> Deserialize<'de> for HumanDuration {
             where
                 E: de::Error,
             {
-                Ok(HumanDuration(StdDuration::from_secs(value)))
+                Ok(HumanDuration(StdDuration::from_millis(value)))
             }
 
             fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
@@ -309,7 +323,7 @@ impl<'de> Deserialize<'de> for HumanDuration {
                 if value < 0 {
                     return Err(E::custom("duration cannot be negative"));
                 }
-                Ok(HumanDuration(StdDuration::from_secs(value as u64)))
+                Ok(HumanDuration(StdDuration::from_millis(value as u64)))
             }
         }
 
@@ -506,6 +520,14 @@ mod tests {
         );
         assert_eq!(
             serde_json::from_str::<HumanDuration>("21600").unwrap(),
+            HumanDuration::from_std(StdDuration::from_millis(21_600))
+        );
+        assert_eq!(
+            serde_json::from_str::<HumanDuration>("\"21600000\"").unwrap(),
+            duration
+        );
+        assert_eq!(
+            serde_json::from_str::<HumanDuration>("21600000").unwrap(),
             duration
         );
     }

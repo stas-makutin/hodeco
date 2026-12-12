@@ -10,13 +10,37 @@ use hodeco_codec::hex::spaced_hex;
 use hodeco_codec::parsed::FrameOrigin;
 use hodeco_codec::zigbee;
 use hodeco_codec::zwave;
-use hodeco_contract::domain::{
-    Message, MessageState, PayloadExpr, PayloadOffset, ProtocolInfo, ServiceInfo, ServiceRef,
-    TransportInfo,
+use hodeco_contract::api::models::{
+    CommandDefinition as ApiCommandDefinition, StateListRow, TaskActionListRow, TaskListRow,
+    TaskTriggerListRow,
 };
-/// Protocol version this UI was built against; the gateway reports the same
-/// value through `server.info`.
-pub const EXPECTED_PROTOCOL_VERSION: &str = hodeco_contract::api::PROTOCOL_VERSION;
+use hodeco_contract::api::rows::{
+    CommandStatusRow, RunRow, ScheduleStatusRow, StateLogRow, StateStatusRow, TaskRow,
+    TaskStatusRow, TriggerRow,
+};
+use hodeco_contract::catalog::{self, ProtocolId, TransportId};
+use hodeco_contract::domain::{
+    ActionKind, CommandAction, CommandDefinition, CommandInfo, DelayAction, Message, MessageAction,
+    MessageActionPayload, MessageState, MessageTrigger, PayloadExpr, PayloadOffset, ProtocolInfo,
+    RunSummary, ScheduleDefinition, ScheduleInfo, ServiceInfo, ServiceRef, StateDefinition,
+    StateHistoryConfig, StateInfo, StateLatestPoint, StateRecord, StateTarget, TaskAction,
+    TaskDefinition, TaskEnabledAction, TaskHistoryConfig, TaskInfo, TaskTrigger, TransportInfo,
+    TriggerRef,
+};
+use hodeco_contract::utils::{HumanDuration, Size};
+use std::collections::HashMap;
+use std::time::Duration;
+/// API version this UI was built against; the gateway reports the same value
+/// through `server.info`.
+pub const EXPECTED_API_VERSION: &str = hodeco_contract::api::API_VERSION;
+
+pub fn protocol_id_label(id: ProtocolId) -> &'static str {
+    catalog::protocol_name(id).unwrap_or("unknown")
+}
+
+pub fn transport_id_label(id: TransportId) -> &'static str {
+    catalog::transport_name(id).unwrap_or("unknown")
+}
 /// Rows fetched per window for the virtualized message list. The window is a
 /// data cache only; list navigation and the scrollbar use the absolute total.
 pub const MESSAGE_WINDOW_ROWS: u32 = 500;
@@ -340,8 +364,8 @@ pub fn service_ref(service: &ServiceInfo) -> ServiceRef {
             alias: alias.clone(),
         },
         None => ServiceRef::Key {
-            protocol: service.protocol.clone(),
-            transport: service.transport.clone(),
+            protocol: service.protocol,
+            transport: service.transport,
             entry: service.entry.clone(),
         },
     }
@@ -353,7 +377,7 @@ pub fn service_ref_label(reference: &ServiceRef) -> String {
         ServiceRef::Alias { alias } => alias.clone(),
         ServiceRef::Key {
             protocol, entry, ..
-        } => format!("{protocol}/{entry}"),
+        } => format!("{}/{}", protocol_id_label(*protocol), entry),
     }
 }
 
@@ -361,7 +385,9 @@ pub fn service_ref_label(reference: &ServiceRef) -> String {
 pub fn service_key_label(service: &ServiceInfo) -> String {
     format!(
         "{}/{}/{}",
-        service.protocol, service.transport, service.entry
+        protocol_id_label(service.protocol),
+        transport_id_label(service.transport),
+        service.entry
     )
 }
 
@@ -372,7 +398,12 @@ pub fn composite_key(reference: &ServiceRef) -> String {
             protocol,
             transport,
             entry,
-        } => format!("{protocol}/{transport}/{entry}"),
+        } => format!(
+            "{}/{}/{}",
+            protocol_id_label(*protocol),
+            transport_id_label(*transport),
+            entry
+        ),
     }
 }
 
@@ -445,7 +476,7 @@ pub fn display_service(services: &[ServiceInfo], reference: &ServiceRef) -> Stri
         {
             return alias.clone();
         }
-        format!("{protocol}/{entry}")
+        format!("{}/{}", protocol_id_label(*protocol), entry)
     } else {
         service_ref_label(reference)
     }
@@ -455,44 +486,41 @@ pub fn display_service(services: &[ServiceInfo], reference: &ServiceRef) -> Stri
 /// are treated as unrestricted.
 pub fn protocol_supports_transport(
     protocols: &[ProtocolInfo],
-    protocol: &str,
-    transport: &str,
+    protocol: ProtocolId,
+    transport: TransportId,
 ) -> bool {
     protocols
         .iter()
         .find(|candidate| candidate.id == protocol)
         .is_none_or(|candidate| {
-            candidate.transports.is_empty() || candidate.transports.iter().any(|id| id == transport)
+            candidate.transports.is_empty() || candidate.transports.contains(&transport)
         })
 }
 
 pub fn supported_transports<'a>(
     protocols: &[ProtocolInfo],
-    protocol: &str,
+    protocol: ProtocolId,
     transports: &'a [TransportInfo],
 ) -> Vec<&'a TransportInfo> {
     transports
         .iter()
-        .filter(|transport| protocol_supports_transport(protocols, protocol, &transport.id))
+        .filter(|transport| protocol_supports_transport(protocols, protocol, transport.id))
         .collect()
 }
 
 /// Resolves the protocol of a service reference without assuming a specific
 /// protocol. Composite keys carry the protocol directly; aliases are resolved
 /// against the current service list.
-pub fn service_protocol<'a>(
-    services: &'a [ServiceInfo],
-    reference: &'a ServiceRef,
-) -> Option<&'a str> {
+pub fn service_protocol(services: &[ServiceInfo], reference: &ServiceRef) -> Option<ProtocolId> {
     match reference {
-        ServiceRef::Key { protocol, .. } => Some(protocol.as_str()),
+        ServiceRef::Key { protocol, .. } => Some(*protocol),
         ServiceRef::Alias { .. } => {
-            find_service(services, reference).map(|service| service.protocol.as_str())
+            find_service(services, reference).map(|service| service.protocol)
         }
     }
 }
 
-pub fn message_protocol<'a>(services: &'a [ServiceInfo], message: &'a Message) -> Option<&'a str> {
+pub fn message_protocol(services: &[ServiceInfo], message: &Message) -> Option<ProtocolId> {
     service_protocol(services, &message.service)
 }
 
@@ -506,12 +534,464 @@ fn decode_zigbee(payload: &[u8], _origin: FrameOrigin) -> hodeco_codec::parsed::
     zigbee::decode(payload)
 }
 
-/// Finds the protocol-specific decoder for a protocol name.
-pub fn parser_for_protocol(protocol: &str) -> Option<MessageParser> {
+/// Finds the protocol-specific decoder for a protocol ID.
+pub fn parser_for_protocol(protocol: ProtocolId) -> Option<MessageParser> {
     match protocol {
-        "zwave" => Some(decode_zwave),
-        "zigbee" => Some(decode_zigbee),
+        catalog::PROTOCOL_ZWAVE => Some(decode_zwave),
+        catalog::PROTOCOL_ZIGBEE => Some(decode_zigbee),
         _ => None,
+    }
+}
+
+/// Converts a list-response message row into the inline compact message using
+/// the response-local service table.
+pub fn message_from_row(
+    row: hodeco_contract::api::rows::MessageRow,
+    services: &[hodeco_contract::domain::ServiceKey],
+) -> Option<Message> {
+    let service = services.get(row.service)?;
+    Some(Message {
+        id: row.id,
+        time: row.time,
+        service: ServiceRef::from(service),
+        state: row.state,
+        payload: row.payload,
+    })
+}
+
+pub fn messages_from_rows(
+    rows: Vec<hodeco_contract::api::rows::MessageRow>,
+    services: &[hodeco_contract::domain::ServiceKey],
+) -> Vec<Message> {
+    rows.into_iter()
+        .filter_map(|row| message_from_row(row, services))
+        .collect()
+}
+
+fn millis_duration(value: u64) -> HumanDuration {
+    HumanDuration::from_std(Duration::from_millis(value))
+}
+
+pub fn service_info_from_definition(
+    definition: hodeco_contract::api::models::ServiceDefinition,
+) -> ServiceInfo {
+    ServiceInfo {
+        alias: definition.alias,
+        protocol: definition.protocol,
+        transport: definition.transport,
+        entry: definition.entry,
+        status: hodeco_contract::domain::ServiceStatus {
+            state: hodeco_contract::domain::ServiceState::Stopped,
+            error: None,
+            detail: None,
+        },
+        params: definition.params,
+    }
+}
+
+#[allow(clippy::type_complexity)]
+pub fn catalog_to_infos(
+    catalog: hodeco_contract::api::payloads::ProtocolsCatalogResult,
+) -> (
+    Vec<ProtocolInfo>,
+    Vec<TransportInfo>,
+    HashMap<(ProtocolId, TransportId), Vec<hodeco_contract::domain::ParamDef>>,
+) {
+    let mut transports = Vec::new();
+    for transport in &catalog.transports {
+        transports.push(TransportInfo {
+            id: transport.id,
+            name: transport
+                .name
+                .clone()
+                .unwrap_or_else(|| transport_id_label(transport.id).to_string()),
+            description: transport.description.clone(),
+            params: Vec::new(),
+        });
+    }
+    let mut protocols = Vec::new();
+    let mut params = HashMap::new();
+    for protocol in &catalog.protocols {
+        let mut protocol_transports = Vec::new();
+        let mut merged = Vec::new();
+        for transport in &protocol.transports {
+            protocol_transports.push(transport.id);
+            params.insert((protocol.id, transport.id), transport.params.clone());
+            for param in &transport.params {
+                if !merged
+                    .iter()
+                    .any(|candidate: &hodeco_contract::domain::ParamDef| {
+                        candidate.name == param.name
+                    })
+                {
+                    merged.push(param.clone());
+                }
+            }
+        }
+        protocols.push(ProtocolInfo {
+            id: protocol.id,
+            name: protocol
+                .name
+                .clone()
+                .unwrap_or_else(|| protocol_id_label(protocol.id).to_string()),
+            description: protocol.description.clone(),
+            transports: protocol_transports,
+            params: merged,
+        });
+    }
+    (protocols, transports, params)
+}
+
+pub fn state_info_from_row(
+    row: StateListRow,
+    services: &[hodeco_contract::domain::ServiceKey],
+) -> Option<StateInfo> {
+    let point_count = row
+        .targets
+        .iter()
+        .map(|target| (target.addresses.len() * target.probes.len().max(1)) as u32)
+        .sum();
+    let targets = row
+        .targets
+        .into_iter()
+        .filter_map(|target| {
+            let service = services.get(target.service)?;
+            Some(StateTarget {
+                id: target.id,
+                name: target.name,
+                service: ServiceRef::from(service),
+                addresses: target.addresses,
+                interval: target.interval.map(millis_duration),
+                deprioritize_on_update: target.deprioritize_on_update,
+                probes: target.probes,
+            })
+        })
+        .collect();
+    Some(StateInfo {
+        state: StateDefinition {
+            id: row.id,
+            name: row.name,
+            description: row.description,
+            enabled: row.enabled,
+            history: StateHistoryConfig {
+                max_size: Size::from_bytes(row.history.max_bytes),
+                max_rows: row.history.max_rows,
+            },
+            targets,
+        },
+        point_count,
+        error_count: 0,
+        last_observed: None,
+        next_poll: None,
+    })
+}
+
+pub fn apply_state_status(info: &mut StateInfo, status: &StateStatusRow) {
+    info.point_count = status.probes;
+    info.error_count = status.error_count;
+    info.last_observed = status.last_observed;
+    info.next_poll = status.next_poll;
+}
+
+pub fn state_record_from_log_row(
+    row: StateLogRow,
+    states: &[hodeco_contract::api::rows::StateRow],
+    services: &[hodeco_contract::domain::ServiceKey],
+    probes: &[hodeco_contract::api::rows::ProbeRow],
+) -> Option<StateRecord> {
+    let probe = probes.get(row.probe)?;
+    let state = states.get(probe.state)?;
+    let service = services.get(probe.service)?;
+    Some(StateRecord {
+        id: row.id,
+        time: row.time,
+        state_id: state.id.clone(),
+        target_id: probe.target_id.clone(),
+        probe_id: probe.probe_id.clone(),
+        device: row.device,
+        service: ServiceRef::from(service),
+        source: row.source,
+        message_id: row.message_id,
+        payload: row.payload,
+    })
+}
+
+pub fn state_latest_points(
+    latest: hodeco_contract::api::payloads::StatesLatestResult,
+) -> Vec<StateLatestPoint> {
+    latest
+        .points
+        .into_iter()
+        .filter_map(|point| {
+            let probe = latest.probes.get(point.probe)?;
+            let state = latest.states.get(probe.state)?;
+            let service = latest.services.get(probe.service)?;
+            let record = point.id.map(|id| StateRecord {
+                id,
+                time: point.time.unwrap_or_else(Utc::now),
+                state_id: state.id.clone(),
+                target_id: probe.target_id.clone(),
+                probe_id: probe.probe_id.clone(),
+                device: point.device.clone(),
+                service: ServiceRef::from(service),
+                source: point
+                    .source
+                    .unwrap_or(hodeco_contract::domain::StateSource::Polled),
+                message_id: point.message_id,
+                payload: point.payload.unwrap_or_default(),
+            });
+            Some(StateLatestPoint {
+                state_id: state.id.clone(),
+                target_id: probe.target_id.clone(),
+                probe_id: probe.probe_id.clone(),
+                device: point.device,
+                service: ServiceRef::from(service),
+                record,
+                next_poll: point.next_poll,
+                last_error: point.last_error,
+            })
+        })
+        .collect()
+}
+
+fn message_trigger_from_row(
+    row: hodeco_contract::api::models::MessageTriggerListRow,
+    services: &[hodeco_contract::domain::ServiceKey],
+) -> MessageTrigger {
+    MessageTrigger {
+        id: row.id,
+        when: row.when,
+        states: row.states,
+        directions: row.directions,
+        protocols: row
+            .protocols
+            .into_iter()
+            .filter_map(catalog::protocol_name)
+            .map(str::to_string)
+            .collect(),
+        transports: row
+            .transports
+            .into_iter()
+            .filter_map(catalog::transport_name)
+            .map(str::to_string)
+            .collect(),
+        services: row
+            .services
+            .into_iter()
+            .filter_map(|index| services.get(index).map(ServiceRef::from))
+            .collect(),
+        payload: row.payload,
+    }
+}
+
+fn task_action_from_row(
+    row: TaskActionListRow,
+    services: &[hodeco_contract::domain::ServiceKey],
+) -> TaskAction {
+    let kind = if let Some(command) = row.command {
+        ActionKind::Command(CommandAction {
+            command,
+            args: row.args,
+            output: row.output,
+        })
+    } else if let Some(message) = row.message {
+        ActionKind::Message(MessageAction {
+            message: MessageActionPayload {
+                service: services
+                    .get(message.service)
+                    .map(ServiceRef::from)
+                    .unwrap_or(ServiceRef::Alias {
+                        alias: String::new(),
+                    }),
+                payload: message.payload,
+                ttl: message.ttl.map(millis_duration),
+            },
+        })
+    } else if let Some(delay) = row.delay {
+        ActionKind::Delay(DelayAction {
+            delay: millis_duration(delay),
+            jitter: row.jitter.map(millis_duration),
+        })
+    } else {
+        ActionKind::TaskEnabled(row.task_enabled.unwrap_or(TaskEnabledAction {
+            task: String::new(),
+            enabled: false,
+        }))
+    };
+    TaskAction { id: row.id, kind }
+}
+
+pub fn task_info_from_row(
+    row: TaskListRow,
+    services: &[hodeco_contract::domain::ServiceKey],
+) -> TaskInfo {
+    let triggers = row
+        .triggers
+        .into_iter()
+        .map(|trigger| match trigger {
+            TaskTriggerListRow::Message(trigger) => {
+                TaskTrigger::Message(message_trigger_from_row(trigger, services))
+            }
+            TaskTriggerListRow::Schedule(trigger) => TaskTrigger::Schedule(trigger),
+            TaskTriggerListRow::Http(trigger) => TaskTrigger::Http(trigger),
+        })
+        .collect();
+    TaskInfo {
+        task: TaskDefinition {
+            id: row.id,
+            name: row.name,
+            description: row.description,
+            labels: row.labels,
+            enabled: row.enabled,
+            fail_fast: row.fail_fast,
+            run_timeout: millis_duration(row.run_timeout),
+            max_runs_per_minute: row.max_runs_per_minute,
+            history: TaskHistoryConfig {
+                max_size: Size::from_bytes(row.history.max_bytes),
+                max_rows: row.history.max_rows,
+            },
+            triggers,
+            actions: row
+                .actions
+                .into_iter()
+                .map(|action| task_action_from_row(action, services))
+                .collect(),
+            next: row.next,
+        },
+        running: false,
+        running_run_id: None,
+        last_run: None,
+        next: None,
+        suppressed_runs: 0,
+        last_suppressed_reason: None,
+    }
+}
+
+pub fn apply_task_status(info: &mut TaskInfo, status: &TaskStatusRow) {
+    info.running = status.running;
+    info.running_run_id = status.running_run_id;
+    info.last_run = status.last_run.clone();
+    info.next = status.next.clone();
+    info.suppressed_runs = status.suppressed_runs;
+    info.last_suppressed_reason = status.last_suppressed_reason.clone();
+}
+
+pub fn run_summary_from_row(
+    row: RunRow,
+    tasks: &[TaskRow],
+    triggers: &[TriggerRow],
+) -> Option<RunSummary> {
+    let task = tasks.get(row.task)?;
+    let trigger = triggers.get(row.trigger)?;
+    Some(RunSummary {
+        id: row.id,
+        task_id: task.id.clone(),
+        time: row.time,
+        started_at: row.started_at,
+        delayed_until: row.delayed_until,
+        finished_at: row.finished_at,
+        trigger: TriggerRef {
+            id: trigger.id.clone(),
+            kind: trigger.kind,
+        },
+        outcome: row.outcome,
+        action_count: row.action_count,
+        next_count: row.next_count,
+        error: row.error,
+    })
+}
+
+pub fn run_summaries(
+    rows: Vec<RunRow>,
+    tasks: &[TaskRow],
+    triggers: &[TriggerRow],
+) -> Vec<RunSummary> {
+    rows.into_iter()
+        .filter_map(|row| run_summary_from_row(row, tasks, triggers))
+        .collect()
+}
+
+pub fn schedule_info_from_definition(definition: ScheduleDefinition) -> ScheduleInfo {
+    ScheduleInfo {
+        schedule: definition,
+        next: None,
+        used_by: Vec::new(),
+    }
+}
+
+pub fn apply_schedule_status(info: &mut ScheduleInfo, status: &ScheduleStatusRow) {
+    info.next = status.next.clone();
+    info.used_by = status.used_by.clone();
+}
+
+pub fn command_info_from_definition(definition: CommandDefinition) -> CommandInfo {
+    CommandInfo {
+        command: definition,
+        used_by: Vec::new(),
+    }
+}
+
+pub fn apply_command_status(info: &mut CommandInfo, status: &CommandStatusRow) {
+    info.used_by = status.used_by.clone();
+}
+
+pub fn api_command_definition(definition: ApiCommandDefinition) -> CommandDefinition {
+    CommandDefinition::from(definition)
+}
+
+pub fn api_task_run_to_domain(
+    run: hodeco_contract::api::models::TaskRun,
+) -> hodeco_contract::domain::TaskRun {
+    use hodeco_contract::domain as d;
+    let action_count = run.actions.len() as u32;
+    let next_count = run.next_tasks.len() as u32;
+    let actions = run
+        .actions
+        .into_iter()
+        .map(|action| d::RunAction {
+            id: action.id,
+            started_at: action.started_at,
+            finished_at: action.finished_at,
+            status: action.status,
+            command: action.command,
+            message: action.message.map(|message| d::RunMessageAction {
+                service: message.service,
+                payload: message.payload,
+                message_id: message.message_id,
+                ttl: message.ttl.map(millis_duration),
+            }),
+            delay: action.delay.map(|delay| d::RunDelayAction {
+                duration: millis_duration(delay.duration),
+                jitter: delay.jitter.map(millis_duration),
+            }),
+            task_enabled: action.task_enabled,
+            error: action.error,
+        })
+        .collect();
+    d::TaskRun {
+        summary: d::RunSummary {
+            id: run.id,
+            task_id: run.task_id,
+            time: run.time,
+            started_at: run.started_at,
+            delayed_until: run.delayed_until,
+            finished_at: run.finished_at,
+            trigger: d::TriggerRef {
+                id: run.trigger.id().to_string(),
+                kind: run.trigger.kind(),
+            },
+            outcome: run.outcome,
+            action_count,
+            next_count,
+            error: run.error.as_ref().map(|error| error.message.clone()),
+        },
+        trigger: run.trigger,
+        actions,
+        selector: run.selector,
+        next_tasks: run.next_tasks,
+        skipped_next: run.skipped_next,
+        chain: run.chain,
+        error: run.error,
     }
 }
 
@@ -543,9 +1023,17 @@ pub fn entity_service_keys(services: &[ServiceInfo], reference: &ServiceRef) -> 
             protocol,
             transport,
             entry,
-        } => Some(entities::composite_service_key(protocol, transport, entry)),
+        } => Some(entities::composite_service_key(
+            protocol_id_label(*protocol),
+            transport_id_label(*transport),
+            entry,
+        )),
         ServiceRef::Alias { .. } => service.map(|service| {
-            entities::composite_service_key(&service.protocol, &service.transport, &service.entry)
+            entities::composite_service_key(
+                protocol_id_label(service.protocol),
+                transport_id_label(service.transport),
+                &service.entry,
+            )
         }),
     };
     if let Some(key) = composite {
@@ -871,8 +1359,8 @@ mod tests {
     fn service(alias: Option<&str>, entry: &str) -> ServiceInfo {
         ServiceInfo {
             alias: alias.map(str::to_string),
-            protocol: "zwave".to_string(),
-            transport: "serial".to_string(),
+            protocol: catalog::PROTOCOL_ZWAVE,
+            transport: catalog::TRANSPORT_SERIAL,
             entry: entry.to_string(),
             status: hodeco_contract::domain::ServiceStatus {
                 state: hodeco_contract::domain::ServiceState::Running,
@@ -991,8 +1479,8 @@ mod tests {
     fn resolves_aliases_for_composite_message_refs() {
         let services = vec![service(Some("ZW"), "COM4")];
         let reference = ServiceRef::Key {
-            protocol: "zwave".to_string(),
-            transport: "serial".to_string(),
+            protocol: catalog::PROTOCOL_ZWAVE,
+            transport: catalog::TRANSPORT_SERIAL,
             entry: "COM4".to_string(),
         };
         assert_eq!(display_service(&services, &reference), "ZW");
@@ -1022,8 +1510,8 @@ mod tests {
             entity_service_keys(
                 &services,
                 &ServiceRef::Key {
-                    protocol: "zwave".to_string(),
-                    transport: "serial".to_string(),
+                    protocol: catalog::PROTOCOL_ZWAVE,
+                    transport: catalog::TRANSPORT_SERIAL,
                     entry: "COM4".to_string(),
                 },
             ),
@@ -1060,8 +1548,8 @@ mod tests {
     fn non_zwave_messages_use_raw_summaries() {
         let services = vec![ServiceInfo {
             alias: Some("HTTP".to_string()),
-            protocol: "http".to_string(),
-            transport: "tcp".to_string(),
+            protocol: catalog::PROTOCOL_HTTP,
+            transport: catalog::TRANSPORT_TCP,
             entry: "api.example.test:443".to_string(),
             status: hodeco_contract::domain::ServiceStatus {
                 state: hodeco_contract::domain::ServiceState::Running,
@@ -1079,7 +1567,10 @@ mod tests {
             state: MessageState::Incoming,
             payload: Base64Bytes::from(vec![0x04, 0x00, 0x04, 0x03, 0x20, 0x01, 0x2d]),
         };
-        assert_eq!(message_protocol(&services, &message), Some("http"));
+        assert_eq!(
+            message_protocol(&services, &message),
+            Some(catalog::PROTOCOL_HTTP)
+        );
         assert_eq!(
             message_summary(&services, &message),
             "Raw payload · 7 bytes"
@@ -1098,8 +1589,8 @@ mod tests {
     fn zigbee_messages_use_the_zigbee_parser() {
         let services = vec![ServiceInfo {
             alias: Some("ZB".to_string()),
-            protocol: "zigbee".to_string(),
-            transport: "serial".to_string(),
+            protocol: catalog::PROTOCOL_ZIGBEE,
+            transport: catalog::TRANSPORT_SERIAL,
             entry: "COM5".to_string(),
             status: hodeco_contract::domain::ServiceStatus {
                 state: hodeco_contract::domain::ServiceState::Running,
@@ -1117,7 +1608,10 @@ mod tests {
             state: MessageState::Incoming,
             payload: Base64Bytes::from(vec![0x00, 0x80, 0x01, 0x00, 0x00, 0x04, 0x02, 0x10, 0x54]),
         };
-        assert_eq!(message_protocol(&services, &version), Some("zigbee"));
+        assert_eq!(
+            message_protocol(&services, &version),
+            Some(catalog::PROTOCOL_ZIGBEE)
+        );
         assert!(message_summary(&services, &version).contains("EZSP v4"));
 
         let ack = Message {

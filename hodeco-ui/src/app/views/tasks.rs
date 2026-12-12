@@ -2918,12 +2918,26 @@ fn trigger_detail(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor, selected_
     let protocols: Vec<(String, String)> = app
         .protocols
         .iter()
-        .map(|protocol| (protocol.id.clone(), protocol.name.clone()))
+        .map(|protocol| {
+            (
+                hodeco_contract::catalog::protocol_name(protocol.id)
+                    .unwrap_or_default()
+                    .to_string(),
+                protocol.name.clone(),
+            )
+        })
         .collect();
     let transports: Vec<(String, String)> = app
         .transports
         .iter()
-        .map(|transport| (transport.id.clone(), transport.name.clone()))
+        .map(|transport| {
+            (
+                hodeco_contract::catalog::transport_name(transport.id)
+                    .unwrap_or_default()
+                    .to_string(),
+                transport.name.clone(),
+            )
+        })
         .collect();
     let mut remove = None;
     let mut open_payload_filter = None;

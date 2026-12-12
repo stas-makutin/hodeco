@@ -1,10 +1,10 @@
 //! Tasks, triggers, actions, next rules, and run history DTOs.
 //!
-//! The same types are used by the YAML catalogs, the JSON-RPC API, and the
+//! The same types are used by the YAML catalogs, the JSON API, and the
 //! UI. Optional fields are omitted on the wire so the shapes stay compact.
 
 use crate::domain::{MessageDirection, MessageState, PayloadExpr, ServiceRef};
-use crate::utils::{Base64Bytes, HumanDuration, Size};
+use crate::utils::{Base64Bytes, HumanDuration, Size, is_false, is_zero_u64};
 use chrono::{DateTime, Utc};
 use serde::de;
 use serde::ser::SerializeMap;
@@ -176,13 +176,35 @@ pub fn validate_task_labels(labels: &[String]) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(into = "u8", try_from = "u8")]
+#[repr(u8)]
 pub enum TriggerType {
-    Message,
-    Schedule,
-    Http,
-    Manual,
-    Task,
+    Message = 0,
+    Schedule = 1,
+    Http = 2,
+    Manual = 3,
+    Task = 4,
+}
+
+impl From<TriggerType> for u8 {
+    fn from(kind: TriggerType) -> Self {
+        kind as Self
+    }
+}
+
+impl TryFrom<u8> for TriggerType {
+    type Error = String;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Message),
+            1 => Ok(Self::Schedule),
+            2 => Ok(Self::Http),
+            3 => Ok(Self::Manual),
+            4 => Ok(Self::Task),
+            other => Err(format!("invalid trigger type code {other}")),
+        }
+    }
 }
 
 impl TriggerType {
@@ -319,6 +341,39 @@ impl HttpMethod {
         match self {
             Self::Get => "GET",
             Self::Post => "POST",
+        }
+    }
+
+    pub const fn code(self) -> HttpMethodCode {
+        match self {
+            Self::Get => HttpMethodCode::Get,
+            Self::Post => HttpMethodCode::Post,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "u8", try_from = "u8")]
+#[repr(u8)]
+pub enum HttpMethodCode {
+    Get = 0,
+    Post = 1,
+}
+
+impl From<HttpMethodCode> for u8 {
+    fn from(method: HttpMethodCode) -> Self {
+        method as Self
+    }
+}
+
+impl TryFrom<u8> for HttpMethodCode {
+    type Error = String;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Get),
+            1 => Ok(Self::Post),
+            other => Err(format!("invalid HTTP method code {other}")),
         }
     }
 }
@@ -543,6 +598,16 @@ impl NextCondition {
         Self::CommandResult,
     ];
 
+    pub const fn code(self) -> NextConditionCode {
+        match self {
+            Self::Always => NextConditionCode::Always,
+            Self::AllSucceeded => NextConditionCode::AllSucceeded,
+            Self::AnyFailed => NextConditionCode::AnyFailed,
+            Self::AllFailed => NextConditionCode::AllFailed,
+            Self::CommandResult => NextConditionCode::CommandResult,
+        }
+    }
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::Always => "Always",
@@ -550,6 +615,38 @@ impl NextCondition {
             Self::AnyFailed => "Any action failed",
             Self::AllFailed => "All actions failed",
             Self::CommandResult => "Command result",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "u8", try_from = "u8")]
+#[repr(u8)]
+pub enum NextConditionCode {
+    Always = 0,
+    AllSucceeded = 1,
+    AnyFailed = 2,
+    AllFailed = 3,
+    CommandResult = 4,
+}
+
+impl From<NextConditionCode> for u8 {
+    fn from(condition: NextConditionCode) -> Self {
+        condition as Self
+    }
+}
+
+impl TryFrom<u8> for NextConditionCode {
+    type Error = String;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Always),
+            1 => Ok(Self::AllSucceeded),
+            2 => Ok(Self::AnyFailed),
+            3 => Ok(Self::AllFailed),
+            4 => Ok(Self::CommandResult),
+            other => Err(format!("invalid next condition code {other}")),
         }
     }
 }
@@ -668,18 +765,10 @@ pub struct TaskInfo {
     pub last_run: Option<RunSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<NextFire>,
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub suppressed_runs: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_suppressed_reason: Option<String>,
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
-fn is_zero(value: &u64) -> bool {
-    *value == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -691,11 +780,31 @@ pub struct TriggerRef {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(into = "u8", try_from = "u8")]
+#[repr(u8)]
 pub enum RunOutcome {
-    Succeeded,
-    Failed,
-    Cancelled,
+    Succeeded = 0,
+    Failed = 1,
+    Cancelled = 2,
+}
+
+impl From<RunOutcome> for u8 {
+    fn from(outcome: RunOutcome) -> Self {
+        outcome as Self
+    }
+}
+
+impl TryFrom<u8> for RunOutcome {
+    type Error = String;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Succeeded),
+            1 => Ok(Self::Failed),
+            2 => Ok(Self::Cancelled),
+            other => Err(format!("invalid run outcome code {other}")),
+        }
+    }
 }
 
 impl RunOutcome {
@@ -738,14 +847,79 @@ pub struct RunChain {
     pub depth: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RunTrigger {
     Message(MessageRunTrigger),
     Schedule(ScheduleRunTrigger),
     Http(HttpRunTrigger),
     Manual(ManualRunTrigger),
     Task(TaskRunTrigger),
+}
+
+impl Serialize for RunTrigger {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("type", &u8::from(self.kind()))?;
+        match self {
+            Self::Message(value) => serialize_fields(&mut map, value)?,
+            Self::Schedule(value) => serialize_fields(&mut map, value)?,
+            Self::Http(value) => serialize_fields(&mut map, value)?,
+            Self::Manual(value) => serialize_fields(&mut map, value)?,
+            Self::Task(value) => serialize_fields(&mut map, value)?,
+        }
+        map.end()
+    }
+}
+
+/// Flattens a trigger payload's object fields into the tagged trigger map.
+fn serialize_fields<M>(map: &mut M, value: &impl Serialize) -> Result<(), M::Error>
+where
+    M: serde::ser::SerializeMap,
+{
+    let fields = serde_json::to_value(value).map_err(serde::ser::Error::custom)?;
+    if let serde_json::Value::Object(fields) = fields {
+        for (key, value) in fields {
+            map.serialize_entry(&key, &value)?;
+        }
+    }
+    Ok(())
+}
+
+impl<'de> Deserialize<'de> for RunTrigger {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let mut value = serde_json::Value::deserialize(deserializer)?;
+        let object = value
+            .as_object_mut()
+            .ok_or_else(|| serde::de::Error::custom("run trigger must be an object"))?;
+        let kind = object
+            .remove("type")
+            .ok_or_else(|| serde::de::Error::missing_field("type"))?;
+        let kind: u8 = serde_json::from_value(kind).map_err(serde::de::Error::custom)?;
+        match TriggerType::try_from(kind).map_err(serde::de::Error::custom)? {
+            TriggerType::Message => serde_json::from_value(value)
+                .map(Self::Message)
+                .map_err(serde::de::Error::custom),
+            TriggerType::Schedule => serde_json::from_value(value)
+                .map(Self::Schedule)
+                .map_err(serde::de::Error::custom),
+            TriggerType::Http => serde_json::from_value(value)
+                .map(Self::Http)
+                .map_err(serde::de::Error::custom),
+            TriggerType::Manual => serde_json::from_value(value)
+                .map(Self::Manual)
+                .map_err(serde::de::Error::custom),
+            TriggerType::Task => serde_json::from_value(value)
+                .map(Self::Task)
+                .map_err(serde::de::Error::custom),
+        }
+    }
 }
 
 impl RunTrigger {
@@ -784,14 +958,14 @@ impl RunTrigger {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct MessageRunTrigger {
     pub id: String,
+    #[serde(rename = "m")]
     pub message_id: Uuid,
+    #[serde(rename = "at")]
     pub time: DateTime<Utc>,
     pub service: ServiceRef,
-    pub protocol: String,
-    pub transport: String,
-    pub entry: String,
+    #[serde(rename = "s")]
     pub state: MessageState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "p", default, skip_serializing_if = "Option::is_none")]
     pub payload: Option<Base64Bytes>,
 }
 
@@ -799,7 +973,9 @@ pub struct MessageRunTrigger {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ScheduleRunTrigger {
     pub id: String,
+    #[serde(rename = "schedule")]
     pub schedule_id: String,
+    #[serde(rename = "at")]
     pub occurrence_at: DateTime<Utc>,
 }
 
@@ -807,7 +983,7 @@ pub struct ScheduleRunTrigger {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct HttpRunTrigger {
     pub id: String,
-    pub method: HttpMethod,
+    pub method: HttpMethodCode,
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
@@ -815,7 +991,7 @@ pub struct HttpRunTrigger {
     pub remote: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "p", default, skip_serializing_if = "Option::is_none")]
     pub payload: Option<Base64Bytes>,
 }
 
@@ -823,7 +999,7 @@ pub struct HttpRunTrigger {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ManualRunTrigger {
     pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "p", default, skip_serializing_if = "Option::is_none")]
     pub payload: Option<Base64Bytes>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, serde_json::Value>,
@@ -833,19 +1009,35 @@ pub struct ManualRunTrigger {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct TaskRunTrigger {
     pub id: String,
-    pub parent_run_id: Uuid,
-    pub chain_id: Uuid,
-    pub depth: u32,
-    pub rule: NextCondition,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: NextConditionCode,
+    #[serde(rename = "p", default, skip_serializing_if = "Option::is_none")]
     pub payload: Option<Base64Bytes>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(into = "u8", try_from = "u8")]
+#[repr(u8)]
 pub enum ActionOutcome {
-    Succeeded,
-    Failed,
+    Succeeded = 0,
+    Failed = 1,
+}
+
+impl From<ActionOutcome> for u8 {
+    fn from(outcome: ActionOutcome) -> Self {
+        outcome as Self
+    }
+}
+
+impl TryFrom<u8> for ActionOutcome {
+    type Error = String;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Succeeded),
+            1 => Ok(Self::Failed),
+            other => Err(format!("invalid action outcome code {other}")),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -917,11 +1109,31 @@ pub struct RunTaskEnabledAction {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(into = "u8", try_from = "u8")]
+#[repr(u8)]
 pub enum SelectorOutcome {
-    Matched,
-    NoMatch,
-    Error,
+    Matched = 0,
+    NoMatch = 1,
+    Error = 2,
+}
+
+impl From<SelectorOutcome> for u8 {
+    fn from(outcome: SelectorOutcome) -> Self {
+        outcome as Self
+    }
+}
+
+impl TryFrom<u8> for SelectorOutcome {
+    type Error = String;
+
+    fn try_from(value: u8) -> Result<Self, String> {
+        match value {
+            0 => Ok(Self::Matched),
+            1 => Ok(Self::NoMatch),
+            2 => Ok(Self::Error),
+            other => Err(format!("invalid selector outcome code {other}")),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -943,23 +1155,49 @@ pub struct SelectorResult {
 pub struct NextTaskRecord {
     pub task_id: String,
     pub run_id: Uuid,
-    pub rule: NextCondition,
+    pub rule: NextConditionCode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selector_exit_code: Option<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(into = "u8", try_from = "u8")]
+#[repr(u8)]
 pub enum NextSkipReason {
-    TaskMissing,
-    TaskDisabled,
-    FanOutLimit,
-    ChainDepth,
-    TaskBusy,
-    RateLimited,
-    TaskLimitExceeded,
-    PayloadTooLarge,
-    TriggerNotFound,
+    TaskMissing = 0,
+    TaskDisabled = 1,
+    FanOutLimit = 2,
+    ChainDepth = 3,
+    TaskBusy = 4,
+    RateLimited = 5,
+    TaskLimitExceeded = 6,
+    PayloadTooLarge = 7,
+    TriggerNotFound = 8,
+}
+
+impl From<NextSkipReason> for u8 {
+    fn from(reason: NextSkipReason) -> Self {
+        reason as Self
+    }
+}
+
+impl TryFrom<u8> for NextSkipReason {
+    type Error = String;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::TaskMissing),
+            1 => Ok(Self::TaskDisabled),
+            2 => Ok(Self::FanOutLimit),
+            3 => Ok(Self::ChainDepth),
+            4 => Ok(Self::TaskBusy),
+            5 => Ok(Self::RateLimited),
+            6 => Ok(Self::TaskLimitExceeded),
+            7 => Ok(Self::PayloadTooLarge),
+            8 => Ok(Self::TriggerNotFound),
+            other => Err(format!("invalid next skip reason code {other}")),
+        }
+    }
 }
 
 impl NextSkipReason {
@@ -982,19 +1220,40 @@ impl NextSkipReason {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct NextSkipRecord {
     pub task_id: String,
-    pub rule: NextCondition,
+    pub rule: NextConditionCode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selector_exit_code: Option<u8>,
     pub reason: NextSkipReason,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(into = "u8", try_from = "u8")]
+#[repr(u8)]
 pub enum RunStage {
-    Trigger,
-    Actions,
-    Selector,
-    Internal,
+    Trigger = 0,
+    Actions = 1,
+    Selector = 2,
+    Internal = 3,
+}
+
+impl From<RunStage> for u8 {
+    fn from(stage: RunStage) -> Self {
+        stage as Self
+    }
+}
+
+impl TryFrom<u8> for RunStage {
+    type Error = String;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Trigger),
+            1 => Ok(Self::Actions),
+            2 => Ok(Self::Selector),
+            3 => Ok(Self::Internal),
+            other => Err(format!("invalid run stage code {other}")),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1256,8 +1515,8 @@ next:
             error: None,
         };
         let value = serde_json::to_value(&summary).unwrap();
-        assert_eq!(value["trigger"]["type"], "schedule");
-        assert_eq!(value["outcome"], "succeeded");
+        assert_eq!(value["trigger"]["type"], 1);
+        assert_eq!(value["outcome"], 0);
         assert!(value.get("delayedUntil").is_some());
         assert!(value.get("error").is_none());
     }
@@ -1277,5 +1536,32 @@ mod serialization_tests {
         .unwrap();
         assert_eq!(rule.case_targets(0), vec!["ok"]);
         assert_eq!(rule.case_targets(1), vec!["notify", "retry"]);
+    }
+
+    #[test]
+    fn serializes_compact_run_triggers() {
+        let trigger = RunTrigger::Message(MessageRunTrigger {
+            id: "motion".to_string(),
+            message_id: Uuid::nil(),
+            time: DateTime::parse_from_rfc3339("2026-12-11T10:00:00Z")
+                .unwrap()
+                .with_timezone(&Utc),
+            service: ServiceRef::Key {
+                protocol: crate::catalog::PROTOCOL_ZWAVE,
+                transport: crate::catalog::TRANSPORT_SERIAL,
+                entry: "COM4".to_string(),
+            },
+            state: MessageState::Incoming,
+            payload: Some(crate::utils::Base64Bytes::from(vec![1, 2])),
+        });
+        let value = serde_json::to_value(&trigger).unwrap();
+        assert_eq!(value["type"], 0);
+        assert_eq!(value["id"], "motion");
+        assert_eq!(value["m"], Uuid::nil().to_string());
+        assert_eq!(value["s"], 0);
+        assert_eq!(value["p"], "AQI=");
+        assert_eq!(value["service"]["protocol"], 1);
+        assert!(value.get("messageId").is_none());
+        assert!(value.get("time").is_none());
     }
 }

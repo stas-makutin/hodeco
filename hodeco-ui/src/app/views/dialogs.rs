@@ -154,18 +154,18 @@ fn show_add_service(
     let theme = app.theme;
     let palette = app.palette();
     let ready = app.gateway.phase() == Phase::Ready;
-    let protocols: Vec<(String, String)> = app
+    let protocols: Vec<(hodeco_contract::catalog::ProtocolId, String)> = app
         .protocols
         .iter()
-        .map(|protocol| (protocol.id.clone(), protocol.name.clone()))
+        .map(|protocol| (protocol.id, protocol.name.clone()))
         .collect();
-    let transports: Vec<(String, String)> = app
+    let transports: Vec<(hodeco_contract::catalog::TransportId, String)> = app
         .transports
         .iter()
-        .map(|transport| (transport.id.clone(), transport.name.clone()))
+        .map(|transport| (transport.id, transport.name.clone()))
         .collect();
 
-    let key = (dialog.protocol.clone(), dialog.transport.clone());
+    let key = (dialog.protocol, dialog.transport);
     if dialog
         .editor_key
         .as_ref()
@@ -174,8 +174,8 @@ fn show_add_service(
         dialog.editor = None;
         dialog.editor_key = None;
     }
-    if !key.0.is_empty() && !key.1.is_empty() {
-        app.ensure_protocol_params(&key.0, &key.1);
+    if key.0 != 0 && key.1 != 0 {
+        app.ensure_protocol_params(key.0, key.1);
     }
     let definitions = app.protocol_params.get(&key).cloned();
     let definition_error = app.protocol_params_errors.get(&key).cloned();
@@ -186,7 +186,7 @@ fn show_add_service(
             definitions,
             &hodeco_contract::domain::ParamValues::new(),
         ));
-        dialog.editor_key = Some(key.clone());
+        dialog.editor_key = Some(key);
     }
 
     let mut cancel = false;
@@ -218,42 +218,39 @@ fn show_add_service(
             ui.label(RichText::new("Protocol").strong());
             let protocol_text = protocols
                 .iter()
-                .find(|(id, _)| id == &dialog.protocol)
+                .find(|(id, _)| *id == dialog.protocol)
                 .map(|(_, label)| label.clone())
                 .unwrap_or_else(|| "Select protocol".to_string());
             ComboBox::from_id_salt("add-service-protocol")
                 .selected_text(protocol_text)
                 .show_ui(ui, |ui| {
                     for (id, label) in &protocols {
-                        ui.selectable_value(&mut dialog.protocol, id.clone(), label);
+                        ui.selectable_value(&mut dialog.protocol, *id, label);
                     }
                 });
 
             ui.add_space(8.0);
             ui.label(RichText::new("Transport").strong());
-            let supported: Vec<(String, String)> = transports
+            let supported: Vec<(hodeco_contract::catalog::TransportId, String)> = transports
                 .iter()
                 .filter(|(id, _)| {
-                    model::protocol_supports_transport(&app.protocols, &dialog.protocol, id)
+                    model::protocol_supports_transport(&app.protocols, dialog.protocol, *id)
                 })
                 .cloned()
                 .collect();
-            if !supported.iter().any(|(id, _)| id == &dialog.transport) {
-                dialog.transport = supported
-                    .first()
-                    .map(|(id, _)| id.clone())
-                    .unwrap_or_default();
+            if !supported.iter().any(|(id, _)| *id == dialog.transport) {
+                dialog.transport = supported.first().map(|(id, _)| *id).unwrap_or_default();
             }
             let transport_text = supported
                 .iter()
-                .find(|(id, _)| id == &dialog.transport)
+                .find(|(id, _)| *id == dialog.transport)
                 .map(|(_, label)| label.clone())
                 .unwrap_or_else(|| "No compatible transport".to_string());
             ComboBox::from_id_salt("add-service-transport")
                 .selected_text(transport_text)
                 .show_ui(ui, |ui| {
                     for (id, label) in &supported {
-                        ui.selectable_value(&mut dialog.transport, id.clone(), label);
+                        ui.selectable_value(&mut dialog.transport, *id, label);
                     }
                 });
 
@@ -305,15 +302,15 @@ fn show_add_service(
 
         let can_submit = ready
             && !dialog.pending
-            && !dialog.protocol.is_empty()
-            && !dialog.transport.is_empty()
+            && dialog.protocol != 0
+            && dialog.transport != 0
             && !dialog.entry.trim().is_empty()
             && (definitions.is_some() || definition_error.is_some());
         let submit_hint = if !ready {
             "Wait for the gateway to finish loading."
         } else if dialog.pending {
             "Waiting for the gateway to add the service."
-        } else if dialog.protocol.is_empty() || dialog.transport.is_empty() {
+        } else if dialog.protocol == 0 || dialog.transport == 0 {
             "Choose a protocol and transport."
         } else if dialog.entry.trim().is_empty() {
             "Enter the transport entry, for example COM4 or /dev/ttyUSB0."
@@ -684,11 +681,8 @@ fn show_service_params(
 ) {
     let theme = app.theme;
     let palette = app.palette();
-    let key = (
-        dialog.service.protocol.clone(),
-        dialog.service.transport.clone(),
-    );
-    app.ensure_protocol_params(&key.0, &key.1);
+    let key = (dialog.service.protocol, dialog.service.transport);
+    app.ensure_protocol_params(key.0, key.1);
     let definitions = app.protocol_params.get(&key).cloned();
     let definition_error = app.protocol_params_errors.get(&key).cloned();
     if let Some(defs) = &definitions
@@ -698,7 +692,7 @@ fn show_service_params(
             defs,
             &dialog.service.params,
         ));
-        dialog.editor_key = Some(key.clone());
+        dialog.editor_key = Some(key);
     }
 
     let mut close = false;
@@ -717,10 +711,16 @@ fn show_service_params(
                     );
                     ui.end_row();
                     ui.label(RichText::new("Protocol").size(13.5).color(palette.muted));
-                    ui.label(RichText::new(&dialog.service.protocol).monospace());
+                    ui.label(
+                        RichText::new(model::protocol_id_label(dialog.service.protocol))
+                            .monospace(),
+                    );
                     ui.end_row();
                     ui.label(RichText::new("Transport").size(13.5).color(palette.muted));
-                    ui.label(RichText::new(&dialog.service.transport).monospace());
+                    ui.label(
+                        RichText::new(model::transport_id_label(dialog.service.transport))
+                            .monospace(),
+                    );
                     ui.end_row();
                     ui.label(RichText::new("Entry").size(13.5).color(palette.muted));
                     ui.label(RichText::new(&dialog.service.entry).monospace());

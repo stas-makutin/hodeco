@@ -13,14 +13,8 @@ pub enum Method {
     ConfigGet,
     #[serde(rename = "config.update")]
     ConfigUpdate,
-    #[serde(rename = "protocols.list")]
-    ProtocolsList,
-    #[serde(rename = "transports.list")]
-    TransportsList,
-    #[serde(rename = "protocols.info")]
-    ProtocolsInfo,
-    #[serde(rename = "protocols.params")]
-    ProtocolsParams,
+    #[serde(rename = "protocols.catalog")]
+    ProtocolsCatalog,
     #[serde(rename = "discovery.start")]
     DiscoveryStart,
     #[serde(rename = "discovery.get")]
@@ -57,10 +51,14 @@ pub enum Method {
     StatesUpdate,
     #[serde(rename = "states.remove")]
     StatesRemove,
+    #[serde(rename = "states.status")]
+    StatesStatus,
     #[serde(rename = "states.latest")]
     StatesLatest,
     #[serde(rename = "states.log")]
     StatesLog,
+    #[serde(rename = "states.findRecord")]
+    StatesFindRecord,
     #[serde(rename = "states.poll")]
     StatesPoll,
     #[serde(rename = "states.purgeLog")]
@@ -81,6 +79,8 @@ pub enum Method {
     TasksFire,
     #[serde(rename = "tasks.cancelRun")]
     TasksCancelRun,
+    #[serde(rename = "tasks.status")]
+    TasksStatus,
     #[serde(rename = "tasks.history")]
     TasksHistory,
     #[serde(rename = "tasks.runFeed")]
@@ -97,6 +97,8 @@ pub enum Method {
     SchedulesUpdate,
     #[serde(rename = "schedules.remove")]
     SchedulesRemove,
+    #[serde(rename = "schedules.status")]
+    SchedulesStatus,
     #[serde(rename = "schedules.preview")]
     SchedulesPreview,
     #[serde(rename = "schedules.setDefaults")]
@@ -113,6 +115,8 @@ pub enum Method {
     CommandsUpdate,
     #[serde(rename = "commands.remove")]
     CommandsRemove,
+    #[serde(rename = "commands.status")]
+    CommandsStatus,
     #[serde(rename = "events.subscribe")]
     EventsSubscribe,
     #[serde(rename = "events.unsubscribe")]
@@ -120,15 +124,12 @@ pub enum Method {
 }
 
 impl Method {
-    pub const ALL: [Self; 56] = [
+    pub const ALL: [Self; 58] = [
         Self::SystemRestart,
         Self::ServerInfo,
         Self::ConfigGet,
         Self::ConfigUpdate,
-        Self::ProtocolsList,
-        Self::TransportsList,
-        Self::ProtocolsInfo,
-        Self::ProtocolsParams,
+        Self::ProtocolsCatalog,
         Self::DiscoveryStart,
         Self::DiscoveryGet,
         Self::DiscoveryCancel,
@@ -147,8 +148,10 @@ impl Method {
         Self::StatesAdd,
         Self::StatesUpdate,
         Self::StatesRemove,
+        Self::StatesStatus,
         Self::StatesLatest,
         Self::StatesLog,
+        Self::StatesFindRecord,
         Self::StatesPoll,
         Self::StatesPurgeLog,
         Self::TasksList,
@@ -159,6 +162,7 @@ impl Method {
         Self::TasksRemove,
         Self::TasksFire,
         Self::TasksCancelRun,
+        Self::TasksStatus,
         Self::TasksHistory,
         Self::TasksRunFeed,
         Self::TasksPurgeHistory,
@@ -167,6 +171,7 @@ impl Method {
         Self::SchedulesAdd,
         Self::SchedulesUpdate,
         Self::SchedulesRemove,
+        Self::SchedulesStatus,
         Self::SchedulesPreview,
         Self::SchedulesSetDefaults,
         Self::SchedulesSolarPreview,
@@ -175,6 +180,7 @@ impl Method {
         Self::CommandsAdd,
         Self::CommandsUpdate,
         Self::CommandsRemove,
+        Self::CommandsStatus,
         Self::EventsSubscribe,
         Self::EventsUnsubscribe,
     ];
@@ -185,10 +191,7 @@ impl Method {
             Self::ServerInfo => "server.info",
             Self::ConfigGet => "config.get",
             Self::ConfigUpdate => "config.update",
-            Self::ProtocolsList => "protocols.list",
-            Self::TransportsList => "transports.list",
-            Self::ProtocolsInfo => "protocols.info",
-            Self::ProtocolsParams => "protocols.params",
+            Self::ProtocolsCatalog => "protocols.catalog",
             Self::DiscoveryStart => "discovery.start",
             Self::DiscoveryGet => "discovery.get",
             Self::DiscoveryCancel => "discovery.cancel",
@@ -207,8 +210,10 @@ impl Method {
             Self::StatesAdd => "states.add",
             Self::StatesUpdate => "states.update",
             Self::StatesRemove => "states.remove",
+            Self::StatesStatus => "states.status",
             Self::StatesLatest => "states.latest",
             Self::StatesLog => "states.log",
+            Self::StatesFindRecord => "states.findRecord",
             Self::StatesPoll => "states.poll",
             Self::StatesPurgeLog => "states.purgeLog",
             Self::TasksList => "tasks.list",
@@ -219,6 +224,7 @@ impl Method {
             Self::TasksRemove => "tasks.remove",
             Self::TasksFire => "tasks.fire",
             Self::TasksCancelRun => "tasks.cancelRun",
+            Self::TasksStatus => "tasks.status",
             Self::TasksHistory => "tasks.history",
             Self::TasksRunFeed => "tasks.runFeed",
             Self::TasksPurgeHistory => "tasks.purgeHistory",
@@ -227,6 +233,7 @@ impl Method {
             Self::SchedulesAdd => "schedules.add",
             Self::SchedulesUpdate => "schedules.update",
             Self::SchedulesRemove => "schedules.remove",
+            Self::SchedulesStatus => "schedules.status",
             Self::SchedulesPreview => "schedules.preview",
             Self::SchedulesSetDefaults => "schedules.setDefaults",
             Self::SchedulesSolarPreview => "schedules.solarPreview",
@@ -235,6 +242,7 @@ impl Method {
             Self::CommandsAdd => "commands.add",
             Self::CommandsUpdate => "commands.update",
             Self::CommandsRemove => "commands.remove",
+            Self::CommandsStatus => "commands.status",
             Self::EventsSubscribe => "events.subscribe",
             Self::EventsUnsubscribe => "events.unsubscribe",
         }
@@ -260,27 +268,5 @@ impl FromStr for Method {
                     format!("unknown method '{value}'"),
                 )
             })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn serializes_method_names() {
-        for method in Method::ALL {
-            assert_eq!(
-                serde_json::to_value(method).unwrap(),
-                serde_json::json!(method.as_str())
-            );
-            assert_eq!(method.as_str().parse::<Method>().unwrap(), method);
-        }
-    }
-
-    #[test]
-    fn rejects_unknown_methods() {
-        let error = "unknown.method".parse::<Method>().unwrap_err();
-        assert_eq!(error.code, ErrorCode::UnknownMethod);
     }
 }

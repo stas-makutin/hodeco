@@ -306,7 +306,7 @@ services:
 | `protocol` | `zwave` or `zigbee`. |
 | `transport` | `serial` today. |
 | `entry` | Serial port. Use a stable by-id path on Linux when possible. |
-| `params` | Protocol and transport parameters. The exact set is exposed by `protocols.params`. |
+| `params` | Protocol and transport parameters. The exact set is exposed by `protocols.catalog`. |
 
 The parameters that usually matter:
 

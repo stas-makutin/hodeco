@@ -138,7 +138,7 @@ async fn send_selection(state: &AppState, selection: StateSelection, cancel: &Ca
         };
         let tracked = state
             .registry
-            .send_tracked(&service_ref, None, |callback_id| {
+            .send_tracked_poll(&service_ref, None, |callback_id| {
                 zwave::build_send_data(node, command_class, command, params, endpoint, callback_id)
             })
             .await;

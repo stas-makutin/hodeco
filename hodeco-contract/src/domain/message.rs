@@ -222,13 +222,23 @@ impl<'de> Deserialize<'de> for MessageDirection {
     }
 }
 
+/// Compact message row shared by every API representation.
+///
+/// The service key is inline for single-message responses. List responses use
+/// [`crate::api::models::MessageRow`] instead, where the service is replaced by
+/// an index into a response-local service table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct Message {
+    #[serde(rename = "i")]
     pub id: Uuid,
+    #[serde(rename = "t")]
     pub time: DateTime<Utc>,
+    #[serde(rename = "service")]
     pub service: ServiceRef,
+    #[serde(rename = "s")]
     pub state: MessageState,
+    #[serde(rename = "p")]
     pub payload: Base64Bytes,
 }
 
@@ -290,19 +300,22 @@ mod tests {
             time: DateTime::parse_from_rfc3339("2026-11-09T12:34:56.789Z")
                 .unwrap()
                 .with_timezone(&Utc),
-            service: ServiceRef::Alias {
-                alias: "ZW".to_string(),
+            service: ServiceRef::Key {
+                protocol: crate::catalog::PROTOCOL_ZWAVE,
+                transport: crate::catalog::TRANSPORT_SERIAL,
+                entry: "COM4".to_string(),
             },
             state: MessageState::OutgoingPending,
             payload: Base64Bytes::from(vec![1, 2, 3]),
         };
 
         let value = serde_json::to_value(&message).unwrap();
-        assert_eq!(value["id"], "3f1d2c9a-8f7e-4a5b-9c0d-1e2f3a4b5c6d");
-        assert_eq!(value["time"], "2026-11-09T12:34:56.789Z");
-        assert_eq!(value["service"], serde_json::json!({"alias": "ZW"}));
-        assert_eq!(value["state"], serde_json::json!(2));
-        assert_eq!(value["payload"], "AQID");
+        assert_eq!(value["i"], "3f1d2c9a-8f7e-4a5b-9c0d-1e2f3a4b5c6d");
+        assert_eq!(value["t"], "2026-11-09T12:34:56.789Z");
+        assert_eq!(value["service"]["protocol"], 1);
+        assert_eq!(value["service"]["transport"], 1);
+        assert_eq!(value["s"], serde_json::json!(2));
+        assert_eq!(value["p"], "AQID");
 
         let reparsed: Message = serde_json::from_value(value).unwrap();
         assert_eq!(reparsed, message);

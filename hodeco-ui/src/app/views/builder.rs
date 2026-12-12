@@ -252,8 +252,12 @@ pub fn new_builder(
     let protocol = selected_service
         .as_ref()
         .and_then(|reference| model::find_service(services, reference))
-        .map(|service| service.protocol.clone())
-        .or_else(|| protocols.first().map(|protocol| protocol.id.clone()))
+        .map(|service| model::protocol_id_label(service.protocol).to_string())
+        .or_else(|| {
+            protocols
+                .first()
+                .map(|protocol| model::protocol_id_label(protocol.id).to_string())
+        })
         .unwrap_or_else(|| "zwave".to_string());
     BuilderDialog {
         purpose: BuilderPurpose::Send,
@@ -3042,7 +3046,7 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                     });
                 if let Some(reference) = service_choice {
                     let protocol = model::find_service(&app.services, &reference)
-                        .map(|service| service.protocol.clone());
+                        .map(|service| model::protocol_id_label(service.protocol).to_string());
                     dialog.service = Some(reference);
                     if let Some(protocol) = protocol
                         && protocol != dialog.protocol
@@ -4878,8 +4882,8 @@ mod tests {
 
         let services = vec![ServiceInfo {
             alias: Some("ZB".to_string()),
-            protocol: "zigbee".to_string(),
-            transport: "serial".to_string(),
+            protocol: hodeco_contract::catalog::PROTOCOL_ZIGBEE,
+            transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
             entry: "COM5".to_string(),
             status: ServiceStatus {
                 state: ServiceState::Running,
@@ -5061,7 +5065,7 @@ mod tests {
         use hodeco_contract::domain::{ParamDef, ParamType, ServiceState, ServiceStatus};
 
         let protocol = ProtocolInfo {
-            id: "zwave".to_string(),
+            id: hodeco_contract::catalog::PROTOCOL_ZWAVE,
             name: "Z-Wave".to_string(),
             description: None,
             transports: Vec::new(),
@@ -5074,8 +5078,8 @@ mod tests {
         };
         let mut service = ServiceInfo {
             alias: None,
-            protocol: "zwave".to_string(),
-            transport: "serial".to_string(),
+            protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+            transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
             entry: "COM4".to_string(),
             status: ServiceStatus {
                 state: ServiceState::Running,

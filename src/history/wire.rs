@@ -41,6 +41,12 @@ pub(crate) fn read_u8(cursor: &mut Cursor<&[u8]>) -> Result<u8, HistoryError> {
     Ok(value[0])
 }
 
+pub(crate) fn read_u16(cursor: &mut Cursor<&[u8]>) -> Result<u16, HistoryError> {
+    let mut value = [0_u8; 2];
+    cursor.read_exact(&mut value)?;
+    Ok(u16::from_le_bytes(value))
+}
+
 pub(crate) fn read_u32(cursor: &mut Cursor<&[u8]>) -> Result<u32, HistoryError> {
     let mut value = [0_u8; 4];
     cursor.read_exact(&mut value)?;

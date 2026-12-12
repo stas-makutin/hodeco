@@ -384,7 +384,7 @@ fn state_time(body: &[u8]) -> Option<i64> {
 }
 
 fn run_time(body: &[u8]) -> Option<i64> {
-    crate::history::codec::decode_summary(body)
+    crate::history::codec::decode_summary("", body)
         .ok()
         .and_then(|summary| summary.time.timestamp_nanos_opt())
 }

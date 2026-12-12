@@ -240,12 +240,6 @@ fn validate_services(file: &ServicesFile, errors: &mut Vec<String>) {
     let mut aliases = BTreeSet::new();
     let mut keys = BTreeSet::new();
     for (index, service) in file.services.iter().enumerate() {
-        if service.protocol.trim().is_empty() {
-            errors.push(format!("services[{index}].protocol must not be empty"));
-        }
-        if service.transport.trim().is_empty() {
-            errors.push(format!("services[{index}].transport must not be empty"));
-        }
         if service.entry.trim().is_empty() {
             errors.push(format!("services[{index}].entry must not be empty"));
         }
@@ -256,11 +250,7 @@ fn validate_services(file: &ServicesFile, errors: &mut Vec<String>) {
                 errors.push(format!("duplicate service alias '{alias}'"));
             }
         }
-        let key = (
-            service.protocol.clone(),
-            service.transport.clone(),
-            service.entry.clone(),
-        );
+        let key = (service.protocol, service.transport, service.entry.clone());
         if !keys.insert(key.clone()) {
             errors.push(format!(
                 "duplicate service key '{}:{}:{}'",
@@ -268,7 +258,7 @@ fn validate_services(file: &ServicesFile, errors: &mut Vec<String>) {
             ));
         }
         if let Err(error) =
-            catalog::validate_service(&service.protocol, &service.transport, &service.params)
+            catalog::validate_service(service.protocol, service.transport, &service.params)
         {
             errors.push(format!("services[{index}]: {error}"));
         }
@@ -278,23 +268,26 @@ fn validate_services(file: &ServicesFile, errors: &mut Vec<String>) {
 /// Builds the key and alias references used by task and state validation.
 pub(crate) fn service_references(
     services: &[ServiceConfig],
-) -> (BTreeSet<ServiceRef>, BTreeMap<ServiceRef, String>) {
+) -> (
+    BTreeSet<ServiceRef>,
+    BTreeMap<ServiceRef, hodeco_contract::catalog::ProtocolId>,
+) {
     let mut keys = BTreeSet::new();
     let mut protocols = BTreeMap::new();
     for service in services {
         let key = ServiceRef::Key {
-            protocol: service.protocol.clone(),
-            transport: service.transport.clone(),
+            protocol: service.protocol,
+            transport: service.transport,
             entry: service.entry.clone(),
         };
         keys.insert(key.clone());
-        protocols.insert(key, service.protocol.clone());
+        protocols.insert(key, service.protocol);
         if let Some(alias) = &service.alias {
             let reference = ServiceRef::Alias {
                 alias: alias.clone(),
             };
             keys.insert(reference.clone());
-            protocols.insert(reference, service.protocol.clone());
+            protocols.insert(reference, service.protocol);
         }
     }
     (keys, protocols)
@@ -303,7 +296,7 @@ pub(crate) fn service_references(
 pub fn validate_state(
     state: &StateDefinition,
     services: &BTreeSet<ServiceRef>,
-    service_protocols: &BTreeMap<ServiceRef, String>,
+    service_protocols: &BTreeMap<ServiceRef, hodeco_contract::catalog::ProtocolId>,
 ) -> Result<(), String> {
     let mut errors = Vec::new();
     validate_state_at(state, services, service_protocols, 0, &mut errors);
@@ -313,7 +306,7 @@ pub fn validate_state(
 fn validate_state_at(
     state: &StateDefinition,
     service_keys: &BTreeSet<ServiceRef>,
-    service_protocols: &BTreeMap<ServiceRef, String>,
+    service_protocols: &BTreeMap<ServiceRef, hodeco_contract::catalog::ProtocolId>,
     index: usize,
     errors: &mut Vec<String>,
 ) {
@@ -353,7 +346,7 @@ fn validate_state_at(
         }
         validate_service_ref(&target.service, service_keys, &target_prefix, errors);
         match service_protocols.get(&target.service) {
-            Some(protocol) if protocol != crate::services::catalog::PROTOCOL_ZWAVE => {
+            Some(protocol) if *protocol != crate::services::catalog::PROTOCOL_ZWAVE => {
                 errors.push(format!(
                     "{target_prefix}.service uses protocol '{protocol}'; state collector supports Z-Wave only"
                 ));
@@ -1439,12 +1432,12 @@ mod automation_tests {
         }
     }
 
-    fn state_bundle(protocol: &str) -> ConfigBundle {
+    fn state_bundle(protocol: hodeco_contract::catalog::ProtocolId) -> ConfigBundle {
         let mut bundle = bundle();
         bundle.services.services.push(ServiceConfig {
             alias: Some("ZW".to_string()),
-            protocol: protocol.to_string(),
-            transport: "serial".to_string(),
+            protocol,
+            transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
             entry: "COM3".to_string(),
             params: Default::default(),
         });
@@ -1454,19 +1447,19 @@ mod automation_tests {
 
     #[test]
     fn validates_state_targets_and_rejects_non_zwave_services() {
-        validate_bundle(&state_bundle("zwave")).unwrap();
+        validate_bundle(&state_bundle(crate::services::catalog::PROTOCOL_ZWAVE)).unwrap();
 
-        let error = validate_bundle(&state_bundle("zigbee"))
+        let error = validate_bundle(&state_bundle(crate::services::catalog::PROTOCOL_ZIGBEE))
             .unwrap_err()
             .to_string();
         assert!(error.contains("supports Z-Wave only"), "{error}");
 
-        let mut invalid = state_bundle("zwave");
+        let mut invalid = state_bundle(crate::services::catalog::PROTOCOL_ZWAVE);
         invalid.states.states[0].targets[0].addresses = vec!["0".to_string()];
         let error = validate_bundle(&invalid).unwrap_err().to_string();
         assert!(error.contains("expected a Z-Wave node ID"), "{error}");
 
-        let mut invalid = state_bundle("zwave");
+        let mut invalid = state_bundle(crate::services::catalog::PROTOCOL_ZWAVE);
         invalid.states.states[0].targets[0].probes[0]
             .responses
             .clear();
@@ -1476,7 +1469,7 @@ mod automation_tests {
 
     #[test]
     fn validates_update_masks() {
-        let mut bundle = state_bundle("zwave");
+        let mut bundle = state_bundle(crate::services::catalog::PROTOCOL_ZWAVE);
         bundle.states.states[0].targets[0].probes[0]
             .updates
             .push(StateRequest::ZWave(StateZWaveCommand {

@@ -12,14 +12,17 @@ Connect to `GET /api/ws` with `ws://` or `wss://`. The browser UI connects to
 ## Connect and subscribe
 
 No events are delivered until the client subscribes. The envelope matches the
-HTTP RPC endpoint: a string `id`, a `method`, and an object of `params`.
+HTTP RPC endpoint: a string `i`, a `q` method name, and an optional object of
+`p` params.
 
 ```json
-{"id":"1","method":"events.subscribe","params":{"topics":["messages","services"]}}
+{"i":"1","q":"events.subscribe","p":{"topics":["messages","services"]}}
 ```
 
 `events.unsubscribe` takes the same `topics` array. Valid topics are `messages`,
-`discovery`, `services`, `tasks`, and `states`.
+`discovery`, `services`, `tasks`, and `states`. Unknown topics are returned in
+`p.invalid`; valid topics are still applied. Notifications have only `q` and
+`p`.
 
 A typical client does four things after connecting:
 
@@ -46,26 +49,34 @@ The `messages` topic includes both application frames and raw ZigBee ASH link
 frames (ACK/NAK/RST/RSTACK/ERROR). Task message triggers ignore ASH link frames;
 only EZSP and other protocol data messages can start a task.
 
+`events.messageNew` carries the compact message row `{i,t,service,s,p}` with
+an inline numeric service key. `events.messageStateChanged` is a delta
+`{i,t,s}`; apply it to the existing row without refetching the payload.
+
 `events.messageTrimmed` carries `{ before, storeTotal }` after history retention
 deletes old segments. `before` is the oldest retained message time; drop local
 rows older than it and replace the local total with `storeTotal`.
 
-`events.stateRecordNew` carries a full state record with raw payload, source,
-target, probe, device, and message ID. `events.stateTrimmed` carries
-`{ stateId, before, storeTotal }` after state-log retention removes old rows.
-Use `states.latest` for the current value and `states.log` for history.
+`events.stateRecordNew` carries a full state record with raw payload, numeric
+source and service, target, probe, device, and message ID.
+`events.stateTrimmed` carries `{ stateId, before, storeTotal }` after state-log
+retention removes old rows. Use `states.latest` for the current value and
+`states.log` for history.
 
-`events.taskRunStarted` carries `{ runId, taskId, trigger, startedAt }` plus
-`delayedUntil` when the run starts with a Delay action.
+`events.taskRunStarted` carries `{ id, taskId, trigger:{id,type}, startedAt }`
+plus `delayedUntil` when the run starts with a Delay action.
 
-`events.taskRunFinished` carries the run summary, including outcome, action and
-next counts, and the error. Fetch `tasks.getRun` for full action output.
+`events.taskRunFinished` carries a compact summary
+`{i,taskId,t,s,e,d?,trigger:{id,type},o,a,n,x?}`. Fetch `tasks.getRun` for full
+action output.
 
-`events.taskRunDropped` carries `{ runIds }` when the bounded in-memory run feed
+`events.taskRunDropped` carries `{ ids }` when the bounded in-memory run feed
 evicts rows or a task's feed rows are purged or removed.
 
-`events.serviceStateChanged` reports runtime state only and never triggers a
-config reload. After reconnecting, refresh with `services.list` rather than
+`events.serviceStateChanged` carries
+`{ service:{protocol,transport,entry}, status:{state,error?,detail?} }` and
+reports runtime state only; it never triggers a config reload. After
+reconnecting, refresh with `services.list` and `services.status` rather than
 assuming you missed nothing.
 
 ## Backpressure and liveness
@@ -85,8 +96,9 @@ Treat `1013` as a resubscribe signal, not a fatal error.
 
 1. Reconnect to `/api/ws`.
 2. Send `events.subscribe` with the topics you need.
-3. Refresh state with the list methods (`services.list`, `messages.list`,
-   `states.latest`, `tasks.list`, and discovery results if relevant).
+3. Refresh state with the list methods (`services.list`, `services.status`,
+   `messages.list`, `states.latest`, `states.status`, `tasks.status`), and
+   discovery results if relevant.
 4. Continue consuming notifications.
 
 This is exactly what the bundled UI does; keeping the same sequence in your own

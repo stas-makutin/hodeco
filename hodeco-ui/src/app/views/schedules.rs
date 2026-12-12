@@ -1751,13 +1751,6 @@ fn location_dialog(app: &mut App, ui: &mut Ui) {
                                             .monospace(),
                                     );
                                     ui.end_row();
-                                    if let Some(reason) = &event.reason {
-                                        ui.label("");
-                                        ui.label(
-                                            RichText::new(reason).small().color(palette.muted),
-                                        );
-                                        ui.end_row();
-                                    }
                                 }
                             });
                         ui.label(
@@ -2975,9 +2968,11 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
                                             .small()
                                             .color(color),
                                     );
-                                    if let Some(reason) = &occurrence.reason {
+                                    if let Some(reason) = occurrence.reason {
                                         ui.label(
-                                            RichText::new(reason).small().color(palette.muted),
+                                            RichText::new(reason.label())
+                                                .small()
+                                                .color(palette.muted),
                                         );
                                     }
                                 }

@@ -49,14 +49,16 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
 
     ui.horizontal(|ui| {
         ui.label("Protocol");
-        let selected_protocol = if app.discovery.protocol.is_empty() {
+        let selected_protocol = if app.discovery.protocol == 0 {
             "Select protocol".to_string()
         } else {
             protocols
                 .iter()
                 .find(|protocol| protocol.id == app.discovery.protocol)
                 .map(|protocol| protocol.name.clone())
-                .unwrap_or_else(|| app.discovery.protocol.clone())
+                .unwrap_or_else(|| {
+                    crate::model::protocol_id_label(app.discovery.protocol).to_string()
+                })
         };
         ComboBox::from_id_salt("discovery-protocol")
             .selected_text(selected_protocol)
@@ -64,32 +66,34 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 for protocol in &protocols {
                     ui.selectable_value(
                         &mut app.discovery.protocol,
-                        protocol.id.clone(),
+                        protocol.id,
                         protocol.name.clone(),
                     );
                 }
             });
         let supported: Vec<&TransportInfo> =
-            crate::model::supported_transports(&protocols, &app.discovery.protocol, &transports);
+            crate::model::supported_transports(&protocols, app.discovery.protocol, &transports);
         if !supported
             .iter()
             .any(|transport| transport.id == app.discovery.transport)
         {
             app.discovery.transport = supported
                 .first()
-                .map(|transport| transport.id.clone())
+                .map(|transport| transport.id)
                 .unwrap_or_default();
         }
         ui.add_space(12.0);
         ui.label("Transport");
-        let selected_transport = if app.discovery.transport.is_empty() {
+        let selected_transport = if app.discovery.transport == 0 {
             "No compatible transport".to_string()
         } else {
             supported
                 .iter()
                 .find(|transport| transport.id == app.discovery.transport)
                 .map(|transport| transport.name.clone())
-                .unwrap_or_else(|| app.discovery.transport.clone())
+                .unwrap_or_else(|| {
+                    crate::model::transport_id_label(app.discovery.transport).to_string()
+                })
         };
         ComboBox::from_id_salt("discovery-transport")
             .selected_text(selected_transport)
@@ -97,16 +101,13 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 for transport in &supported {
                     ui.selectable_value(
                         &mut app.discovery.transport,
-                        transport.id.clone(),
+                        transport.id,
                         transport.name.clone(),
                     );
                 }
             });
     });
-    let key = (
-        app.discovery.protocol.clone(),
-        app.discovery.transport.clone(),
-    );
+    let key = (app.discovery.protocol, app.discovery.transport);
     if app
         .discovery
         .editor_key
@@ -116,8 +117,8 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         app.discovery.editor = None;
         app.discovery.editor_key = None;
     }
-    if !key.0.is_empty() && !key.1.is_empty() {
-        app.ensure_protocol_params(&key.0, &key.1);
+    if key.0 != 0 && key.1 != 0 {
+        app.ensure_protocol_params(key.0, key.1);
     }
     let definitions = app.protocol_params.get(&key).cloned();
     let definition_error = app.protocol_params_errors.get(&key).cloned();
@@ -128,10 +129,10 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             definitions,
             &hodeco_contract::domain::ParamValues::new(),
         ));
-        app.discovery.editor_key = Some(key.clone());
+        app.discovery.editor_key = Some(key);
     }
 
-    if !key.0.is_empty() && !key.1.is_empty() {
+    if key.0 != 0 && key.1 != 0 {
         ui.add_space(6.0);
         egui::CollapsingHeader::new("Probe parameters")
             .default_open(false)
@@ -216,8 +217,12 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         Some(discovery) => {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(format!("{} / {}", discovery.protocol, discovery.transport))
-                        .strong(),
+                    RichText::new(format!(
+                        "{} / {}",
+                        crate::model::protocol_id_label(discovery.protocol),
+                        crate::model::transport_id_label(discovery.transport)
+                    ))
+                    .strong(),
                 );
                 let (tone, label) = match discovery.state {
                     DiscoveryState::Running => (Tone::Info, "Running"),
@@ -285,11 +290,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 if let Some(entry) = activate
                     && entry.available
                 {
-                    app.open_add_service(
-                        discovery.protocol.clone(),
-                        discovery.transport.clone(),
-                        entry.entry,
-                    );
+                    app.open_add_service(discovery.protocol, discovery.transport, entry.entry);
                 }
                 ui.data_mut(|data| {
                     if let Some(selected) = selected {
@@ -376,8 +377,8 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                                         }
                                         if response.clicked() {
                                             app.open_add_service(
-                                                discovery.protocol.clone(),
-                                                discovery.transport.clone(),
+                                                discovery.protocol,
+                                                discovery.transport,
                                                 entry.entry.clone(),
                                             );
                                         }
@@ -444,7 +445,8 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                         ui.label(
                             RichText::new(format!(
                                 "{} / {}",
-                                discovery.protocol, discovery.transport
+                                crate::model::protocol_id_label(discovery.protocol),
+                                crate::model::transport_id_label(discovery.transport)
                             ))
                             .monospace(),
                         );

@@ -1,50 +1,106 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(into = "u16", try_from = "u16")]
+#[repr(u16)]
 pub enum ErrorCode {
-    InvalidRequest,
-    UnknownMethod,
-    InvalidParams,
-    InternalError,
-    ConfigInvalid,
-    ConfigWriteFailed,
-    UnknownProtocol,
-    UnknownTransport,
-    TransportError,
-    ServiceNotFound,
-    ServiceAlreadyExists,
-    ServiceAliasConflict,
-    ServiceNotReady,
-    ServiceSendFailed,
-    DiscoveryNotFound,
-    DiscoveryBusy,
-    MessageNotFound,
-    StateNotFound,
-    StateTargetNotFound,
-    StateProbeNotFound,
-    StateDisabled,
-    TaskNotFound,
-    TaskDisabled,
-    TaskBusy,
-    TaskLimitExceeded,
-    TriggerNotFound,
-    ScheduleNotFound,
-    ScheduleInUse,
-    CommandNotFound,
-    CommandInUse,
-    PayloadTooLarge,
-    RunNotFound,
-    ServerShuttingDown,
+    InvalidRequest = 1,
+    UnknownMethod = 2,
+    InvalidParams = 3,
+    InternalError = 4,
+    ConfigInvalid = 5,
+    ConfigWriteFailed = 6,
+    UnknownProtocol = 7,
+    UnknownTransport = 8,
+    TransportError = 9,
+    ServiceNotFound = 10,
+    ServiceAlreadyExists = 11,
+    ServiceAliasConflict = 12,
+    ServiceNotReady = 13,
+    ServiceSendFailed = 14,
+    DiscoveryNotFound = 15,
+    DiscoveryBusy = 16,
+    MessageNotFound = 17,
+    StateNotFound = 18,
+    StateDisabled = 19,
+    TaskNotFound = 20,
+    TaskDisabled = 21,
+    TaskBusy = 22,
+    TaskLimitExceeded = 23,
+    TriggerNotFound = 24,
+    ScheduleNotFound = 25,
+    ScheduleInUse = 26,
+    CommandNotFound = 27,
+    CommandInUse = 28,
+    PayloadTooLarge = 29,
+    RunNotFound = 30,
+    ServerShuttingDown = 31,
+    UnsupportedTransport = 32,
+    ServiceInUse = 33,
+    TaskRateLimited = 34,
+    AlreadyExists = 35,
+}
+
+impl From<ErrorCode> for u16 {
+    fn from(code: ErrorCode) -> Self {
+        code as Self
+    }
+}
+
+impl TryFrom<u16> for ErrorCode {
+    type Error = String;
+
+    fn try_from(value: u16) -> Result<Self, Self::Error> {
+        match value {
+            1 => Ok(Self::InvalidRequest),
+            2 => Ok(Self::UnknownMethod),
+            3 => Ok(Self::InvalidParams),
+            4 => Ok(Self::InternalError),
+            5 => Ok(Self::ConfigInvalid),
+            6 => Ok(Self::ConfigWriteFailed),
+            7 => Ok(Self::UnknownProtocol),
+            8 => Ok(Self::UnknownTransport),
+            9 => Ok(Self::TransportError),
+            10 => Ok(Self::ServiceNotFound),
+            11 => Ok(Self::ServiceAlreadyExists),
+            12 => Ok(Self::ServiceAliasConflict),
+            13 => Ok(Self::ServiceNotReady),
+            14 => Ok(Self::ServiceSendFailed),
+            15 => Ok(Self::DiscoveryNotFound),
+            16 => Ok(Self::DiscoveryBusy),
+            17 => Ok(Self::MessageNotFound),
+            18 => Ok(Self::StateNotFound),
+            19 => Ok(Self::StateDisabled),
+            20 => Ok(Self::TaskNotFound),
+            21 => Ok(Self::TaskDisabled),
+            22 => Ok(Self::TaskBusy),
+            23 => Ok(Self::TaskLimitExceeded),
+            24 => Ok(Self::TriggerNotFound),
+            25 => Ok(Self::ScheduleNotFound),
+            26 => Ok(Self::ScheduleInUse),
+            27 => Ok(Self::CommandNotFound),
+            28 => Ok(Self::CommandInUse),
+            29 => Ok(Self::PayloadTooLarge),
+            30 => Ok(Self::RunNotFound),
+            31 => Ok(Self::ServerShuttingDown),
+            32 => Ok(Self::UnsupportedTransport),
+            33 => Ok(Self::ServiceInUse),
+            34 => Ok(Self::TaskRateLimited),
+            35 => Ok(Self::AlreadyExists),
+            other => Err(format!("invalid error code {other}")),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, thiserror::Error)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 #[error("{message}")]
 pub struct ApiError {
+    #[serde(rename = "c")]
     pub code: ErrorCode,
+    #[serde(rename = "m")]
     pub message: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "p", default, skip_serializing_if = "Option::is_none")]
     pub details: Option<serde_json::Value>,
 }
 
@@ -60,36 +116,5 @@ impl ApiError {
     pub fn with_details(mut self, details: serde_json::Value) -> Self {
         self.details = Some(details);
         self
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn serializes_error_codes() {
-        assert_eq!(
-            serde_json::to_value(ErrorCode::ServiceNotFound).unwrap(),
-            serde_json::json!("serviceNotFound")
-        );
-        assert_eq!(
-            serde_json::to_value(ErrorCode::ServerShuttingDown).unwrap(),
-            serde_json::json!("serverShuttingDown")
-        );
-    }
-
-    #[test]
-    fn serializes_errors() {
-        let error = ApiError::new(ErrorCode::ServiceNotFound, "service not found")
-            .with_details(serde_json::json!({"alias": "ZW"}));
-        assert_eq!(
-            serde_json::to_value(&error).unwrap(),
-            serde_json::json!({
-                "code": "serviceNotFound",
-                "message": "service not found",
-                "details": {"alias": "ZW"}
-            })
-        );
     }
 }

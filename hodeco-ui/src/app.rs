@@ -12,8 +12,8 @@ use crate::client::{
     TaskHistoryPageKind, Wake,
 };
 use crate::model::{
-    self, EXPECTED_PROTOCOL_VERSION, MESSAGE_NOTIFICATION_BATCH, MESSAGE_STATES,
-    MESSAGE_WINDOW_ROWS, STATE_LOG_WINDOW_ROWS,
+    self, EXPECTED_API_VERSION, MESSAGE_NOTIFICATION_BATCH, MESSAGE_STATES, MESSAGE_WINDOW_ROWS,
+    STATE_LOG_WINDOW_ROWS,
 };
 use crate::startup::Startup;
 use crate::theme::{UiTheme, palette};
@@ -26,26 +26,26 @@ use hodeco_codec::definitions::{
 };
 use hodeco_codec::filter;
 use hodeco_codec::zigbee;
+use hodeco_contract::api::models::{
+    CommandDefinition as ApiCommandDefinition, StateDefinition as ApiStateDefinition,
+    TaskDefinition as ApiTaskDefinition, TaskRun as ApiTaskRun,
+};
 use hodeco_contract::api::notifications::Notification;
 use hodeco_contract::api::payloads::{
-    CommandsAddResult, CommandsListResult, CommandsUpdateResult, ConfigUpdateResult,
-    DiscoveryGetResult, DiscoveryStartResult, MessagesFindResult, MessagesGetResult,
-    MessagesListResult, ProtocolParamsResult, ProtocolsListResult, SchedulesAddResult,
-    SchedulesListResult, SchedulesPreviewResult, SchedulesSetDefaultsResult,
-    SchedulesSolarPreviewResult, SchedulesUpdateResult, ServerInfoResult, ServicesAddResult,
-    ServicesAliasResult, ServicesListResult, ServicesParamsResult, ServicesSendResult,
-    ServicesStatusResult, StatesAddResult, StatesLatestResult, StatesListResult, StatesLogResult,
-    StatesPollResult, StatesUpdateResult, TasksAddResult, TasksFireResult, TasksGetRunResult,
-    TasksHistoryResult, TasksListResult, TasksRunFeedResult, TasksUpdateResult,
-    TransportsListResult,
+    CommandsListResult, ConfigUpdateResult, DiscoveryStartResult, MessagesFindResult,
+    MessagesListResult, ProtocolsCatalogResult, SchedulesListResult, SchedulesPreviewResult,
+    SchedulesSolarPreviewResult, ServerInfoResult, ServicesListResult, ServicesSendResult,
+    StatesFindRecordResult, StatesLatestResult, StatesListResult, StatesLogResult,
+    StatesPollResult, TasksFireResult, TasksHistoryResult, TasksListResult, TasksRunFeedResult,
 };
 use hodeco_contract::api::{ApiError, ErrorCode, Method};
+use hodeco_contract::catalog::{ProtocolId, TransportId};
 use hodeco_contract::config::Config;
 use hodeco_contract::domain::{
     ActionKind, CommandDefinition, DiscoveryInfo, DiscoveryState, Location, Message,
     MessageDirection, MessageOrder, MessageState, ParamDef, ParamValues, PayloadExpr,
-    PayloadOffset, PayloadOp, ProtocolInfo, ScheduleDefinition, ServiceInfo, ServiceRef,
-    ServiceState, StateDefinition, TaskDefinition, TransportInfo,
+    PayloadOffset, PayloadOp, ProtocolInfo, RunSummary, ScheduleDefinition, ServiceInfo,
+    ServiceRef, ServiceState, StateDefinition, TaskDefinition, TransportInfo,
 };
 use hodeco_contract::utils::{Base64Bytes, HumanDuration};
 use serde::de::DeserializeOwned;
@@ -190,8 +190,8 @@ impl MessageView {
 pub struct MessageFilters {
     pub states: Vec<MessageState>,
     pub directions: Vec<MessageDirection>,
-    pub protocols: Vec<String>,
-    pub transports: Vec<String>,
+    pub protocols: Vec<ProtocolId>,
+    pub transports: Vec<TransportId>,
     pub services: Vec<ServiceRef>,
     pub payload_conditions: Vec<PayloadConditionDraft>,
 }
@@ -1195,8 +1195,8 @@ impl RawLeafDraft {
 pub struct FilterDraft {
     pub states: Vec<MessageState>,
     pub directions: Vec<MessageDirection>,
-    pub protocols: Vec<String>,
-    pub transports: Vec<String>,
+    pub protocols: Vec<ProtocolId>,
+    pub transports: Vec<TransportId>,
     pub services: Vec<ServiceRef>,
     pub service_query: String,
     pub payload_conditions: Vec<PayloadConditionDraft>,
@@ -1634,10 +1634,10 @@ pub struct DiscoveryHistoryEntry {
 
 #[derive(Debug, Clone, Default)]
 pub struct DiscoveryUi {
-    pub protocol: String,
-    pub transport: String,
+    pub protocol: ProtocolId,
+    pub transport: TransportId,
     pub editor: Option<crate::ui::params::ParamEditor>,
-    pub editor_key: Option<(String, String)>,
+    pub editor_key: Option<(ProtocolId, TransportId)>,
     pub current: Option<DiscoveryInfo>,
     pub history: Vec<DiscoveryHistoryEntry>,
     /// History entry being shown; `None` follows `current` and live updates.
@@ -1710,11 +1710,11 @@ pub struct ConnectDialog {
 #[derive(Debug, Clone)]
 pub struct AddServiceDialog {
     pub alias: String,
-    pub protocol: String,
-    pub transport: String,
+    pub protocol: ProtocolId,
+    pub transport: TransportId,
     pub entry: String,
     pub editor: Option<crate::ui::params::ParamEditor>,
-    pub editor_key: Option<(String, String)>,
+    pub editor_key: Option<(ProtocolId, TransportId)>,
     pub error: Option<String>,
     pub pending: bool,
 }
@@ -1732,7 +1732,7 @@ pub struct EditAliasDialog {
 pub struct ServiceParamsDialog {
     pub service: ServiceInfo,
     pub editor: Option<crate::ui::params::ParamEditor>,
-    pub editor_key: Option<(String, String)>,
+    pub editor_key: Option<(ProtocolId, TransportId)>,
     pub pending: bool,
     pub error: Option<String>,
 }
@@ -1821,9 +1821,9 @@ pub struct App {
     pub(crate) states: views::states::StatesUi,
     pub(crate) console: ConsoleUi,
     pub(crate) config_ui: views::config_ui::ConfigUi,
-    pub(crate) protocol_params: HashMap<(String, String), Vec<ParamDef>>,
-    pub(crate) protocol_params_requested: HashSet<(String, String)>,
-    pub(crate) protocol_params_errors: HashMap<(String, String), String>,
+    pub(crate) protocol_params: HashMap<(ProtocolId, TransportId), Vec<ParamDef>>,
+    pub(crate) protocol_params_errors: HashMap<(ProtocolId, TransportId), String>,
+    catalog_params: HashMap<(ProtocolId, TransportId), Vec<ParamDef>>,
 
     pub(crate) dialog: Option<Dialog>,
     pub(crate) pending_tab: Option<Tab>,
@@ -1877,8 +1877,8 @@ impl App {
             console: ConsoleUi::default(),
             config_ui: views::config_ui::ConfigUi::default(),
             protocol_params: HashMap::new(),
-            protocol_params_requested: HashSet::new(),
             protocol_params_errors: HashMap::new(),
+            catalog_params: HashMap::new(),
             dialog: None,
             pending_tab: None,
             toasts: Vec::new(),
@@ -1936,14 +1936,14 @@ impl App {
 
     pub(crate) fn open_add_service(
         &mut self,
-        protocol: impl Into<String>,
-        transport: impl Into<String>,
+        protocol: ProtocolId,
+        transport: TransportId,
         entry: impl Into<String>,
     ) {
         self.dialog = Some(Dialog::AddService(AddServiceDialog {
             alias: String::new(),
-            protocol: protocol.into(),
-            transport: transport.into(),
+            protocol,
+            transport,
             entry: entry.into(),
             editor: None,
             editor_key: None,
@@ -2039,11 +2039,7 @@ impl App {
             return;
         }
         self.messages.locating = Some(id);
-        if !self.rpc(
-            RequestTag::MessageLocate { id },
-            Method::MessagesGet,
-            json!({"id": id}),
-        ) {
+        if !self.send_locate_find(id, false) {
             self.messages.locating = None;
             self.messages.notice = Some(MessageNotice {
                 tone: Tone::Error,
@@ -2053,7 +2049,38 @@ impl App {
         }
     }
 
-    fn finish_message_locate(&mut self, message: Message) {
+    fn send_locate_find(&mut self, id: Uuid, retried: bool) -> bool {
+        let payload = match self.messages.filters.payload_expr() {
+            Ok(payload) => payload,
+            Err(error) => {
+                self.messages.search_error = Some(error);
+                return false;
+            }
+        };
+        let mut params = match self.message_find_params(
+            &self.messages.filters,
+            payload.as_ref(),
+            None,
+            None,
+            MessageOrder::OldestFirst,
+        ) {
+            Ok(params) => params,
+            Err(error) => {
+                self.messages.search_error = Some(error);
+                return false;
+            }
+        };
+        if let Some(object) = params.as_object_mut() {
+            object.insert("id".to_string(), json!(id));
+        }
+        self.rpc(
+            RequestTag::MessageLocateFind { id, retried },
+            Method::MessagesFind,
+            params,
+        )
+    }
+
+    fn finish_message_locate(&mut self, message: Message, index: Option<u64>) {
         self.messages.search_error = None;
         self.messages.search_status = None;
         if self.messages.message_by_id(message.id).is_some() {
@@ -2065,19 +2092,27 @@ impl App {
             self.messages.list_keyboard = true;
             return;
         }
-        let had_filters = self.messages.filters != MessageFilters::default();
-        self.messages.filters = MessageFilters::default();
-        self.messages.draft = FilterDraft::default();
-        self.messages.search.clear();
-        self.messages.invalidate_search();
-        if had_filters {
-            self.messages.notice = Some(MessageNotice {
-                tone: Tone::Info,
-                title: "Message filters cleared".to_string(),
-                detail: Some("Filters were reset so the linked message can be shown.".to_string()),
-            });
+        self.messages.selected = Some(message.id);
+        self.messages.selected_message = Some(message);
+        self.messages.cursor_row = index;
+        self.messages.scroll_to_selected = true;
+        self.messages.scroll_to_top = false;
+        self.messages.list_keyboard = true;
+        if let Some(index) = index {
+            self.messages.total = self.messages.total.max(index.saturating_add(1));
+            let page = u64::from(MESSAGE_WINDOW_ROWS);
+            let offset = index
+                .saturating_sub(page / 2)
+                .min(self.messages.total.saturating_sub(page));
+            self.request_message_page(MessagePageKind::Window(offset));
+        } else {
+            self.request_message_anchor(
+                self.messages
+                    .selected_message()
+                    .cloned()
+                    .expect("linked message is set"),
+            );
         }
-        self.request_message_anchor(message);
     }
 
     fn finish_message_locate_error(&mut self, error: ApiError) {
@@ -2098,7 +2133,7 @@ impl App {
             self.messages.notice = Some(MessageNotice {
                 tone: Tone::Error,
                 title: "Could not locate message".to_string(),
-                detail: Some(error.message),
+                detail: Some(api_error_label(&error)),
             });
         }
     }
@@ -2170,7 +2205,7 @@ impl App {
     }
 
     pub(crate) fn open_service_params(&mut self, service: &ServiceInfo) {
-        self.ensure_protocol_params(&service.protocol, &service.transport);
+        self.ensure_protocol_params(service.protocol, service.transport);
         self.dialog = Some(Dialog::ServiceParams(ServiceParamsDialog {
             service: service.clone(),
             editor: None,
@@ -2194,6 +2229,98 @@ impl App {
 
     pub(crate) fn refresh_services(&mut self) {
         self.rpc(RequestTag::ServiceList, Method::ServicesList, json!({}));
+    }
+
+    fn apply_service_definitions(
+        &mut self,
+        definitions: Vec<hodeco_contract::api::models::ServiceDefinition>,
+    ) {
+        self.services = definitions
+            .into_iter()
+            .map(model::service_info_from_definition)
+            .collect();
+        self.refresh_service_statuses();
+    }
+
+    fn refresh_service_statuses(&mut self) {
+        let services: Vec<ServiceRef> = self.services.iter().map(model::service_ref).collect();
+        for service in services {
+            self.rpc(
+                RequestTag::ServiceStatus {
+                    service: service.clone(),
+                },
+                Method::ServicesStatus,
+                json!({ "service": service }),
+            );
+        }
+    }
+
+    fn refresh_state_statuses(&mut self) {
+        let state_ids: Vec<String> = self
+            .states
+            .states
+            .iter()
+            .map(|info| info.state.id.clone())
+            .collect();
+        if state_ids.is_empty() {
+            return;
+        }
+        self.rpc(
+            RequestTag::StateStatus,
+            Method::StatesStatus,
+            json!({ "stateIds": state_ids }),
+        );
+    }
+
+    fn refresh_task_statuses(&mut self) {
+        let task_ids: Vec<String> = self
+            .tasks
+            .tasks
+            .iter()
+            .map(|info| info.task.id.clone())
+            .collect();
+        if task_ids.is_empty() {
+            return;
+        }
+        self.rpc(
+            RequestTag::TaskStatus,
+            Method::TasksStatus,
+            json!({ "taskIds": task_ids }),
+        );
+    }
+
+    fn refresh_schedule_statuses(&mut self) {
+        let schedule_ids: Vec<String> = self
+            .schedules
+            .schedules
+            .iter()
+            .map(|info| info.schedule.id.clone())
+            .collect();
+        if schedule_ids.is_empty() {
+            return;
+        }
+        self.rpc(
+            RequestTag::ScheduleStatus,
+            Method::SchedulesStatus,
+            json!({ "scheduleIds": schedule_ids }),
+        );
+    }
+
+    fn refresh_command_statuses(&mut self) {
+        let command_ids: Vec<String> = self
+            .commands
+            .commands
+            .iter()
+            .map(|info| info.command.id.clone())
+            .collect();
+        if command_ids.is_empty() {
+            return;
+        }
+        self.rpc(
+            RequestTag::CommandStatus,
+            Method::CommandsStatus,
+            json!({ "commandIds": command_ids }),
+        );
     }
 
     pub(crate) fn refresh_config(&mut self) {
@@ -2338,6 +2465,67 @@ impl App {
         self.states.close_log();
     }
 
+    /// Opens the collector log and locates one state record by ID. The first
+    /// attempt uses the active log filters; if the record is hidden by them,
+    /// a second attempt clears the filters and retries.
+    pub(crate) fn locate_state_record(&mut self, state_id: &str, record_id: Uuid) {
+        self.states_tab = StatesTab::Collectors;
+        if self.states.log_state_filter.as_deref() != Some(state_id) {
+            self.states.log_filters.devices.clear();
+        }
+        self.states.log_state_filter = Some(state_id.to_string());
+        self.states.log_open = true;
+        self.states.log_generation = self.states.log_generation.wrapping_add(1);
+        self.states.log_from = self.state_log_from();
+        self.states.log.clear();
+        self.states.log_total = 0;
+        self.states.log_window_offset = 0;
+        self.states.log_loading = false;
+        self.states.log_window_loading = false;
+        self.states.log_error = None;
+        self.states.log_selected = None;
+        self.states.context = None;
+        self.request_state_record_find(state_id, record_id, false);
+    }
+
+    fn request_state_record_find(&mut self, state_id: &str, record_id: Uuid, retried: bool) {
+        if retried {
+            self.states.log_filters.devices.clear();
+            self.states.log_filters.source = None;
+            self.states.log_filters.period_hours = 0;
+            self.states.log_from = None;
+        }
+        let generation = self.states.log_generation;
+        let mut params = json!({
+            "id": record_id,
+            "stateIds": [state_id],
+            "order": MessageOrder::NewestFirst,
+        });
+        if !retried {
+            if let Some(from) = self.states.log_from {
+                params["from"] = json!(from);
+            }
+            if !self.states.log_filters.devices.is_empty() {
+                params["devices"] = json!(self.states.log_filters.devices);
+            }
+            if let Some(source) = self.states.log_filters.source {
+                params["sources"] = json!([source]);
+            }
+        }
+        if !self.rpc(
+            RequestTag::StateFindRecord {
+                generation,
+                state_id: state_id.to_string(),
+                record_id,
+                retried,
+            },
+            Method::StatesFindRecord,
+            params,
+        ) {
+            self.states.log_error = Some("not connected to the gateway".to_string());
+        }
+    }
+
     pub(crate) fn refresh_states(&mut self) {
         if self.rpc(RequestTag::StatesList, Method::StatesList, json!({})) {
             self.states.loading = true;
@@ -2346,11 +2534,7 @@ impl App {
     }
 
     pub(crate) fn save_state(&mut self, state: StateDefinition, is_new: bool) -> bool {
-        let params = if is_new {
-            json!({ "state": state })
-        } else {
-            json!({ "stateId": state.id, "state": state })
-        };
+        let params = json!(&ApiStateDefinition::from(&state));
         let method = if is_new {
             Method::StatesAdd
         } else {
@@ -2375,7 +2559,7 @@ impl App {
         if self.rpc(
             RequestTag::StateUpdate,
             Method::StatesUpdate,
-            json!({ "stateId": updated.id, "state": updated }),
+            json!(&ApiStateDefinition::from(&updated)),
         ) {
             self.refresh_states();
         }
@@ -2387,7 +2571,7 @@ impl App {
                 state_id: state_id.to_string(),
             },
             Method::StatesRemove,
-            json!({ "stateId": state_id }),
+            json!({ "id": state_id }),
         ) {
             self.states.confirm_delete = None;
         }
@@ -2397,7 +2581,7 @@ impl App {
         self.rpc(
             RequestTag::StatePoll,
             Method::StatesPoll,
-            json!({ "stateId": state_id }),
+            json!({ "id": state_id }),
         );
     }
 
@@ -2412,7 +2596,7 @@ impl App {
             RequestTag::StatePoll,
             Method::StatesPoll,
             json!({
-                "stateId": state_id,
+                "id": state_id,
                 "targetIds": [target_id],
                 "probeIds": [probe_id],
                 "devices": [device],
@@ -2426,7 +2610,7 @@ impl App {
                 state_id: state_id.to_string(),
             },
             Method::StatesPurgeLog,
-            json!({ "stateId": state_id }),
+            json!({ "id": state_id }),
         ) {
             self.states.confirm_purge_log = None;
         }
@@ -2562,11 +2746,7 @@ impl App {
     }
 
     pub(crate) fn save_task(&mut self, task: TaskDefinition, is_new: bool) -> bool {
-        let params = if is_new {
-            json!({ "task": task })
-        } else {
-            json!({ "taskId": task.id, "task": task })
-        };
+        let params = json!(&ApiTaskDefinition::from(&task));
         let method = if is_new {
             Method::TasksAdd
         } else {
@@ -2586,7 +2766,7 @@ impl App {
         if self.rpc(
             RequestTag::TaskUpdate,
             Method::TasksUpdate,
-            json!({ "taskId": updated.id, "task": updated }),
+            json!(&ApiTaskDefinition::from(&updated)),
         ) {
             self.refresh_tasks();
         }
@@ -2598,7 +2778,7 @@ impl App {
                 task_id: task_id.to_string(),
             },
             Method::TasksRemove,
-            json!({ "taskId": task_id }),
+            json!({ "id": task_id }),
         ) {
             self.tasks.confirm_delete = None;
         }
@@ -2646,7 +2826,7 @@ impl App {
                 task_id: task_id.to_string(),
             },
             Method::TasksPurgeHistory,
-            json!({ "taskId": task_id }),
+            json!({ "id": task_id }),
         );
     }
 
@@ -2677,11 +2857,7 @@ impl App {
     }
 
     pub(crate) fn save_schedule(&mut self, schedule: ScheduleDefinition, is_new: bool) -> bool {
-        let params = if is_new {
-            json!({ "schedule": schedule })
-        } else {
-            json!({ "scheduleId": schedule.id, "schedule": schedule })
-        };
+        let params = json!(&schedule);
         let method = if is_new {
             Method::SchedulesAdd
         } else {
@@ -2701,7 +2877,7 @@ impl App {
                 schedule_id: schedule_id.to_string(),
             },
             Method::SchedulesRemove,
-            json!({ "scheduleId": schedule_id }),
+            json!({ "id": schedule_id }),
         ) {
             self.schedules.confirm_delete = None;
         }
@@ -2781,19 +2957,10 @@ impl App {
         location: Option<Location>,
         timezone: Option<String>,
     ) -> bool {
-        let mut params = serde_json::Map::new();
-        if let Some(location) = location
-            && let Ok(value) = serde_json::to_value(location)
-        {
-            params.insert("location".to_string(), value);
-        }
-        if let Some(timezone) = timezone {
-            params.insert("timezone".to_string(), Value::String(timezone));
-        }
         self.rpc(
             RequestTag::ScheduleSetDefaults,
             Method::SchedulesSetDefaults,
-            Value::Object(params),
+            json!({ "location": location, "timezone": timezone }),
         )
     }
 
@@ -2837,11 +3004,7 @@ impl App {
     }
 
     pub(crate) fn save_command(&mut self, command: CommandDefinition, is_new: bool) -> bool {
-        let params = if is_new {
-            json!({ "command": command })
-        } else {
-            json!({ "commandId": command.id, "command": command })
-        };
+        let params = json!(&ApiCommandDefinition::from(&command));
         let method = if is_new {
             Method::CommandsAdd
         } else {
@@ -2861,7 +3024,7 @@ impl App {
                 command_id: command_id.to_string(),
             },
             Method::CommandsRemove,
-            json!({ "commandId": command_id }),
+            json!({ "id": command_id }),
         ) {
             self.commands.confirm_delete = None;
         }
@@ -2920,19 +3083,17 @@ impl App {
     }
 
     fn apply_run_feed_page(&mut self, kind: RunPageKind, page: TasksRunFeedResult) {
-        for run in &page.runs {
+        let runs = model::run_summaries(page.runs, &page.tasks, &page.triggers);
+        let next = page.next;
+        for run in &runs {
             self.runs.running.retain(|running| running.id != run.id);
         }
-        self.runs.feed_rows = page.feed.rows;
-        self.runs.feed_bytes = page.feed.bytes;
-        self.runs.feed_max_rows = page.feed.max_rows;
-        self.runs.feed_max_size = page.feed.max_size;
         let cap = views::runs::RUN_LIST_CAP.min(self.runs.feed_max_rows.max(1) as usize);
 
         match kind {
             RunPageKind::Refresh => {
-                self.runs.runs = views::runs::sorted_runs(page.runs);
-                self.runs.older_next = page.next;
+                self.runs.runs = views::runs::sorted_runs(runs);
+                self.runs.older_next = next;
                 self.runs.newer_next = None;
                 self.runs.scroll_anchor = None;
                 self.runs.scroll_to_bottom =
@@ -2944,19 +3105,19 @@ impl App {
                 views::runs::window_prepend_older(
                     &mut self.runs.runs,
                     &mut self.runs.newer_next,
-                    page.runs,
+                    runs,
                     cap,
                 );
-                self.runs.older_next = page.next;
+                self.runs.older_next = next;
             }
             RunPageKind::Newer => {
                 views::runs::window_append_newer(
                     &mut self.runs.runs,
                     &mut self.runs.older_next,
-                    page.runs,
+                    runs,
                     cap,
                 );
-                self.runs.newer_next = page.next;
+                self.runs.newer_next = next;
                 if self.runs.selected.is_none() {
                     self.runs.scroll_to_bottom = true;
                 }
@@ -3118,31 +3279,33 @@ impl App {
         self.tab = tab;
     }
 
-    pub(crate) fn ensure_protocol_params(&mut self, protocol: &str, transport: &str) {
-        let key = (protocol.to_string(), transport.to_string());
-        if self.protocol_params.contains_key(&key)
-            || self.protocol_params_requested.contains(&key)
-            || self.protocol_params_errors.contains_key(&key)
+    pub(crate) fn ensure_protocol_params(&mut self, protocol: ProtocolId, transport: TransportId) {
+        let key = (protocol, transport);
+        if self.protocol_params.contains_key(&key) || self.protocol_params_errors.contains_key(&key)
         {
             return;
         }
-        let tag = RequestTag::ProtocolParams {
-            protocol: key.0.clone(),
-            transport: key.1.clone(),
-        };
-        if self.rpc(
-            tag,
-            Method::ProtocolsParams,
-            json!({"protocol": protocol, "transport": transport}),
-        ) {
-            self.protocol_params_requested.insert(key);
+        match self.catalog_params.get(&key) {
+            Some(params) => {
+                self.protocol_params.insert(key, params.clone());
+            }
+            None => {
+                self.protocol_params_errors.insert(
+                    key,
+                    "No parameter definitions are available for this protocol and transport."
+                        .to_string(),
+                );
+            }
         }
     }
 
     pub(crate) fn refresh_server(&mut self) {
         self.rpc(RequestTag::ServerInfo, Method::ServerInfo, json!({}));
-        self.rpc(RequestTag::ProtocolList, Method::ProtocolsList, json!({}));
-        self.rpc(RequestTag::TransportList, Method::TransportsList, json!({}));
+        self.rpc(
+            RequestTag::ProtocolCatalog,
+            Method::ProtocolsCatalog,
+            json!({}),
+        );
     }
 
     pub(crate) fn refresh_messages(&mut self) {
@@ -3347,12 +3510,13 @@ impl App {
     fn apply_message_page(&mut self, kind: MessagePageKind, result: MessagesListResult) {
         let total = result.total;
         let store_total = result.store_total;
+        let messages = model::messages_from_rows(result.messages, &result.services);
         match kind {
             MessagePageKind::Refresh => {
                 let selected = self.messages.selected;
-                let offset = total.saturating_sub(result.messages.len() as u64);
+                let offset = total.saturating_sub(messages.len() as u64);
                 self.messages
-                    .replace_window(offset, result.messages, total, store_total);
+                    .replace_window(offset, messages, total, store_total);
                 if selected.is_some_and(|id| self.messages.message_by_id(id).is_some()) {
                     self.messages.selected = selected;
                     self.messages.selected_message =
@@ -3367,7 +3531,7 @@ impl App {
             }
             MessagePageKind::Window(offset) => {
                 self.messages
-                    .replace_window(offset, result.messages, total, store_total);
+                    .replace_window(offset, messages, total, store_total);
             }
         }
         self.messages.error = None;
@@ -3549,7 +3713,7 @@ impl App {
         self.messages.selected = Some(hit.id);
         self.messages.selected_message = Some(hit.clone());
         // Keep the absolute cursor even before the anchor window loads.
-        self.messages.cursor_row = result.position;
+        self.messages.cursor_row = result.index;
         self.messages.scroll_to_selected = true;
         if self.messages.message_by_id(hit.id).is_some() {
             self.messages.searching = false;
@@ -3612,7 +3776,8 @@ impl App {
     }
 
     fn apply_message_anchor(&mut self, hit: Uuid, result: MessagesListResult) {
-        if !result.messages.iter().any(|message| message.id == hit) {
+        let messages = model::messages_from_rows(result.messages, &result.services);
+        let Some(local) = messages.iter().position(|message| message.id == hit) else {
             self.messages.loading = false;
             self.messages.searching = false;
             self.messages.search_status = None;
@@ -3623,10 +3788,11 @@ impl App {
                 detail: Some("It may have been trimmed from message history.".to_string()),
             });
             return;
-        }
-        let total = self.messages.total;
+        };
+        let total = result.total;
+        let offset = total.saturating_sub(messages.len() as u64) + local as u64;
         self.messages
-            .replace_window(result.position, result.messages, total, result.store_total);
+            .replace_window(offset, messages, total, result.store_total);
         self.messages.selected = Some(hit);
         let selected_message = self.messages.message_by_id(hit).cloned();
         self.messages.selected_message = selected_message;
@@ -3747,7 +3913,8 @@ impl App {
     }
 
     fn apply_notification_batch(&mut self, result: MessagesListResult) {
-        let returned: HashSet<Uuid> = result.messages.iter().map(|message| message.id).collect();
+        let messages = model::messages_from_rows(result.messages, &result.services);
+        let returned: HashSet<Uuid> = messages.iter().map(|message| message.id).collect();
         let was_at_bottom = self.messages.at_bottom;
         let missing: Vec<Uuid> = self
             .messages
@@ -3761,7 +3928,7 @@ impl App {
         }
         if was_at_bottom {
             let pin_to_bottom = self.messages.selected.is_none();
-            self.messages.upsert_messages(&result.messages);
+            self.messages.upsert_messages(&messages);
             let window = MESSAGE_WINDOW_ROWS as usize;
             if self.messages.messages.len() > window {
                 let excess = self.messages.messages.len() - window;
@@ -3778,7 +3945,7 @@ impl App {
             // contiguous and let the total grow. State updates can change a
             // row's final timestamp, so update and reorder only rows that are
             // already loaded.
-            self.messages.update_existing_messages(&result.messages);
+            self.messages.update_existing_messages(&messages);
         }
         // Never let a notification batch report a total smaller than the rows
         // already loaded in the window. Older gateways counted only the batch
@@ -3818,7 +3985,7 @@ impl App {
             "payload": Base64Bytes::from(payload),
         });
         if let Some(ttl) = ttl {
-            params["ttl"] = json!(ttl);
+            params["ttl"] = json!(ttl.as_std().as_millis() as u64);
         }
         self.rpc(RequestTag::ServiceSend, Method::ServicesSend, params);
     }
@@ -3870,7 +4037,7 @@ impl App {
     }
 
     pub(crate) fn start_discovery(&mut self) {
-        if self.discovery.protocol.is_empty() || self.discovery.transport.is_empty() {
+        if self.discovery.protocol == 0 || self.discovery.transport == 0 {
             self.discovery.error =
                 Some("select a protocol and transport before starting discovery".to_string());
             return;
@@ -3909,7 +4076,7 @@ impl App {
         self.rpc(
             RequestTag::DiscoveryCancel,
             Method::DiscoveryCancel,
-            json!({"discoveryId": id}),
+            json!({"id": id}),
         );
     }
 
@@ -3935,11 +4102,12 @@ impl App {
 
     pub(crate) fn save_alias(&mut self, dialog: &EditAliasDialog) -> bool {
         let alias = dialog.alias.trim();
-        let mut params = json!({"service": dialog.service});
-        if !alias.is_empty() {
-            params["alias"] = json!(alias);
-        }
-        self.rpc(RequestTag::ServiceAlias, Method::ServicesAlias, params)
+        let alias = (!alias.is_empty()).then_some(alias);
+        self.rpc(
+            RequestTag::ServiceAlias,
+            Method::ServicesAlias,
+            json!({"service": dialog.service, "alias": alias}),
+        )
     }
 
     pub(crate) fn restart_server(&mut self) {
@@ -3991,18 +4159,6 @@ impl App {
         self.discovery_poll_at = None;
     }
 
-    fn upsert_service(&mut self, service: ServiceInfo) {
-        if let Some(existing) = self.services.iter_mut().find(|existing| {
-            existing.protocol == service.protocol
-                && existing.transport == service.transport
-                && existing.entry == service.entry
-        }) {
-            *existing = service;
-        } else {
-            self.services.push(service);
-        }
-    }
-
     fn upsert_discovery(&mut self, discovery: DiscoveryInfo) {
         if let Some(existing) = self
             .discovery
@@ -4039,21 +4195,18 @@ impl App {
             self.discovery.protocol = self
                 .protocols
                 .first()
-                .map(|protocol| protocol.id.clone())
+                .map(|protocol| protocol.id)
                 .unwrap_or_default();
         }
-        let supported = model::supported_transports(
-            &self.protocols,
-            &self.discovery.protocol,
-            &self.transports,
-        );
+        let supported =
+            model::supported_transports(&self.protocols, self.discovery.protocol, &self.transports);
         if !supported
             .iter()
             .any(|transport| transport.id == self.discovery.transport)
         {
             self.discovery.transport = supported
                 .first()
-                .map(|transport| transport.id.clone())
+                .map(|transport| transport.id)
                 .unwrap_or_default();
         }
     }
@@ -4137,7 +4290,6 @@ impl App {
                 }
                 self.discovery_poll_at = None;
                 self.console.pending = false;
-                self.protocol_params_requested.clear();
                 self.protocol_params_errors.clear();
                 self.config_ui.saving = false;
                 self.finish_console(ConsoleOutcome::Timeout);
@@ -4168,21 +4320,19 @@ impl App {
             RequestTag::Subscribe => {}
             RequestTag::ServerInfo => match parse_result::<ServerInfoResult>(result) {
                 Ok(server) => {
-                    self.protocol_mismatch = server.protocol_version != EXPECTED_PROTOCOL_VERSION;
+                    self.protocol_mismatch = server.api_version != EXPECTED_API_VERSION;
                     self.server = Some(server);
                 }
                 Err(error) => self.toast(Tone::Error, error),
             },
-            RequestTag::ProtocolList => match parse_result::<ProtocolsListResult>(result) {
-                Ok(list) => {
-                    self.protocols = list.protocols;
-                    self.ensure_selection_defaults();
-                }
-                Err(error) => self.toast(Tone::Error, error),
-            },
-            RequestTag::TransportList => match parse_result::<TransportsListResult>(result) {
-                Ok(list) => {
-                    self.transports = list.transports;
+            RequestTag::ProtocolCatalog => match parse_result::<ProtocolsCatalogResult>(result) {
+                Ok(catalog) => {
+                    let (protocols, transports, params) = model::catalog_to_infos(catalog);
+                    self.protocols = protocols;
+                    self.transports = transports;
+                    self.catalog_params = params;
+                    self.protocol_params.clear();
+                    self.protocol_params_errors.clear();
                     self.ensure_selection_defaults();
                 }
                 Err(error) => self.toast(Tone::Error, error),
@@ -4198,9 +4348,14 @@ impl App {
             },
             RequestTag::ConfigUpdate => match parse_result::<ConfigUpdateResult>(result) {
                 Ok(update) => {
-                    self.config = Some(update.config.clone());
-                    self.config_ui
-                        .apply_saved(&update.config, update.restart_required);
+                    let saved = self.config_ui.build().ok();
+                    if let Some(config) = &saved {
+                        self.config = Some(config.clone());
+                        self.config_ui.apply_saved(config, update.restart_required);
+                    } else {
+                        self.config_ui.saving = false;
+                        self.refresh_config();
+                    }
                     if matches!(&self.dialog, Some(Dialog::ConfigDirty)) {
                         self.dialog = None;
                     }
@@ -4221,69 +4376,58 @@ impl App {
                 }
             },
             RequestTag::ServiceList => match parse_result::<ServicesListResult>(result) {
-                Ok(list) => self.services = list.services,
+                Ok(list) => self.apply_service_definitions(list.services),
                 Err(error) => self.toast(Tone::Error, error),
             },
             RequestTag::StatesList => match parse_result::<StatesListResult>(result) {
                 Ok(list) => {
                     self.states.loading = false;
                     self.states.error = None;
-                    self.states.states = list.states;
+                    self.states.states = list
+                        .states
+                        .into_iter()
+                        .filter_map(|row| model::state_info_from_row(row, &list.services))
+                        .collect();
                     self.states
                         .states
                         .sort_by(|left, right| left.state.name.cmp(&right.state.name));
+                    self.refresh_state_statuses();
                 }
                 Err(error) => {
                     self.states.loading = false;
                     self.states.error = Some(error);
                 }
             },
-            RequestTag::StateAdd => match parse_result::<StatesAddResult>(result) {
-                Ok(added) => {
-                    self.states
-                        .states
-                        .retain(|info| info.state.id != added.state.state.id);
-                    self.states.states.push(added.state);
-                    self.states
-                        .states
-                        .sort_by(|left, right| left.state.name.cmp(&right.state.name));
-                    self.states.editor = None;
-                    self.toast(Tone::Success, "State collector created.");
-                }
-                Err(error) => {
-                    if let Some(editor) = self.states.editor.as_mut() {
-                        editor.saving = false;
-                        editor.error = Some(error.clone());
+            RequestTag::StateStatus => {
+                match parse_result::<hodeco_contract::api::payloads::StatesStatusResult>(result) {
+                    Ok(statuses) => {
+                        for status in statuses.states {
+                            if let Some(info) = self
+                                .states
+                                .states
+                                .iter_mut()
+                                .find(|info| info.state.id == status.id)
+                            {
+                                model::apply_state_status(info, &status);
+                            }
+                        }
                     }
-                    self.toast(Tone::Error, error);
+                    Err(error) => self.toast(Tone::Error, error),
                 }
-            },
-            RequestTag::StateUpdate => match parse_result::<StatesUpdateResult>(result) {
-                Ok(updated) => {
-                    let saved = updated.state.state.clone();
-                    self.states
-                        .states
-                        .retain(|info| info.state.id != updated.state.state.id);
-                    self.states.states.push(updated.state);
-                    self.states
-                        .states
-                        .sort_by(|left, right| left.state.name.cmp(&right.state.name));
-                    if let Some(editor) = self.states.editor.as_mut()
-                        && editor.saving
-                        && editor.draft.id == saved.id
-                    {
-                        editor.apply_saved(saved);
-                    }
-                    self.toast(Tone::Success, "State collector saved.");
+            }
+            RequestTag::StateAdd => {
+                self.states.editor = None;
+                self.refresh_states();
+                self.toast(Tone::Success, "State collector created.");
+            }
+            RequestTag::StateUpdate => {
+                if let Some(editor) = self.states.editor.as_mut() {
+                    let saved = editor.draft.clone();
+                    editor.apply_saved(saved);
                 }
-                Err(error) => {
-                    if let Some(editor) = self.states.editor.as_mut() {
-                        editor.saving = false;
-                        editor.error = Some(error.clone());
-                    }
-                    self.toast(Tone::Error, error);
-                }
-            },
+                self.refresh_states();
+                self.toast(Tone::Success, "State collector saved.");
+            }
             RequestTag::StateRemove { state_id } => {
                 self.states.states.retain(|info| info.state.id != state_id);
                 self.states
@@ -4320,7 +4464,7 @@ impl App {
                         Ok(latest) => {
                             self.states.latest_loading = false;
                             self.states.latest_error = None;
-                            self.states.latest = latest.points;
+                            self.states.latest = model::state_latest_points(latest);
                             self.states.latest_selected = self
                                 .states
                                 .latest_selected
@@ -4349,11 +4493,62 @@ impl App {
                                     self.states.log_window_offset = offset;
                                 }
                             }
-                            self.states.log = log.records;
+                            self.states.log = log
+                                .records
+                                .into_iter()
+                                .filter_map(|row| {
+                                    model::state_record_from_log_row(
+                                        row,
+                                        &log.states,
+                                        &log.services,
+                                        &log.probes,
+                                    )
+                                })
+                                .collect();
                         }
                         Err(error) => {
                             self.states.log_error = Some(error);
                         }
+                    }
+                }
+            }
+            RequestTag::StateFindRecord {
+                generation,
+                state_id,
+                record_id,
+                retried,
+            } => {
+                if generation == self.states.log_generation {
+                    match parse_result::<StatesFindRecordResult>(result) {
+                        Ok(found) => {
+                            let found_row =
+                                found.record.zip(found.index).and_then(|(row, index)| {
+                                    model::state_record_from_log_row(
+                                        row,
+                                        &found.states,
+                                        &found.services,
+                                        &found.probes,
+                                    )
+                                    .map(|record| (record, index))
+                                });
+                            if let Some((record, index)) = found_row {
+                                self.states.log_total = found.total;
+                                self.states.log.clear();
+                                self.states.log_window_offset = 0;
+                                self.states.log_loading = false;
+                                self.states.log_window_loading = false;
+                                self.states.log_error = None;
+                                self.states.log_selected = Some(index as usize);
+                                self.states.context = Some(record);
+                                self.request_states_log_window(index);
+                            } else if !retried {
+                                self.request_state_record_find(&state_id, record_id, true);
+                            } else {
+                                self.open_state_log(&state_id);
+                                self.toast(Tone::Warning, "State record is no longer retained.");
+                            }
+                        }
+                        Err(error) => self.states.log_error = Some(error),
                     }
                 }
             }
@@ -4374,15 +4569,6 @@ impl App {
                 self.states.log.retain(|record| record.state_id != state_id);
                 self.states.context = None;
                 self.states.log_selected = None;
-                if let Some(info) = self
-                    .states
-                    .states
-                    .iter_mut()
-                    .find(|info| info.state.id == state_id)
-                {
-                    info.rows = 0;
-                    info.bytes = 0;
-                }
                 self.toast(Tone::Success, "State log purged.");
                 if self.states.log_state_filter.as_deref() == Some(state_id.as_str()) {
                     self.refresh_states_log();
@@ -4392,10 +4578,15 @@ impl App {
                 Ok(list) => {
                     self.tasks.loading = false;
                     self.tasks.error = None;
-                    self.tasks.tasks = list.tasks;
+                    self.tasks.tasks = list
+                        .tasks
+                        .into_iter()
+                        .map(|row| model::task_info_from_row(row, &list.services))
+                        .collect();
                     self.tasks
                         .tasks
                         .sort_by(|left, right| left.task.name.cmp(&right.task.name));
+                    self.refresh_task_statuses();
                     if self.gateway.is_demo() {
                         let running: Vec<String> = self
                             .tasks
@@ -4430,50 +4621,38 @@ impl App {
                     self.tasks.error = Some(error);
                 }
             },
-            RequestTag::TaskAdd => match parse_result::<TasksAddResult>(result) {
-                Ok(added) => {
-                    replace_sorted(
-                        &mut self.tasks.tasks,
-                        added.task,
-                        |info| info.task.id.as_str(),
-                        |info| info.task.name.as_str(),
-                    );
-                    self.tasks.editor = None;
-                    self.toast(Tone::Success, "Task created.");
-                }
-                Err(error) => {
-                    if let Some(editor) = self.tasks.editor.as_mut() {
-                        editor.saving = false;
-                        editor.error = Some(error.clone());
+            RequestTag::TaskStatus => {
+                match parse_result::<hodeco_contract::api::payloads::TasksStatusResult>(result) {
+                    Ok(statuses) => {
+                        for status in statuses.tasks {
+                            if let Some(info) = self
+                                .tasks
+                                .tasks
+                                .iter_mut()
+                                .find(|info| info.task.id == status.id)
+                            {
+                                model::apply_task_status(info, &status);
+                            }
+                        }
                     }
-                    self.toast(Tone::Error, error);
+                    Err(error) => self.toast(Tone::Error, error),
                 }
-            },
-            RequestTag::TaskUpdate => match parse_result::<TasksUpdateResult>(result) {
-                Ok(updated) => {
-                    replace_sorted(
-                        &mut self.tasks.tasks,
-                        updated.task.clone(),
-                        |info| info.task.id.as_str(),
-                        |info| info.task.name.as_str(),
-                    );
-                    if let Some(editor) = self.tasks.editor.as_mut() {
-                        editor.saving = false;
-                        editor.original = Some(updated.task.task.clone());
-                        editor.draft = updated.task.task;
-                        editor.sync_action_delays();
-                        editor.error = None;
-                    }
-                    self.toast(Tone::Success, "Task saved.");
+            }
+            RequestTag::TaskAdd => {
+                self.tasks.editor = None;
+                self.refresh_tasks();
+                self.toast(Tone::Success, "Task created.");
+            }
+            RequestTag::TaskUpdate => {
+                if let Some(editor) = self.tasks.editor.as_mut() {
+                    editor.saving = false;
+                    editor.original = Some(editor.draft.clone());
+                    editor.sync_action_delays();
+                    editor.error = None;
                 }
-                Err(error) => {
-                    if let Some(editor) = self.tasks.editor.as_mut() {
-                        editor.saving = false;
-                        editor.error = Some(error.clone());
-                    }
-                    self.toast(Tone::Error, error);
-                }
-            },
+                self.refresh_tasks();
+                self.toast(Tone::Success, "Task saved.");
+            }
             RequestTag::TaskRemove { task_id } => {
                 self.tasks.tasks.retain(|info| info.task.id != task_id);
                 if self
@@ -4543,17 +4722,17 @@ impl App {
                 dialog.window_loading = false;
                 match parse_result::<TasksHistoryResult>(result) {
                     Ok(page) => {
+                        let runs = model::run_summaries(page.runs, &page.tasks, &page.triggers);
                         dialog.total = page.total;
                         match kind {
                             TaskHistoryPageKind::Refresh => {
-                                dialog.window_offset =
-                                    page.total.saturating_sub(page.runs.len() as u64);
-                                dialog.runs = views::runs::sorted_runs(page.runs);
+                                dialog.window_offset = page.total.saturating_sub(runs.len() as u64);
+                                dialog.runs = views::runs::sorted_runs(runs);
                                 dialog.scroll_to_bottom = dialog.selected.is_none();
                             }
                             TaskHistoryPageKind::Window(offset) => {
                                 dialog.window_offset = offset;
-                                dialog.runs = views::runs::sorted_runs(page.runs);
+                                dialog.runs = views::runs::sorted_runs(runs);
                             }
                         }
                         if dialog
@@ -4576,9 +4755,9 @@ impl App {
                     return;
                 }
                 dialog.detail_loading = false;
-                match parse_result::<TasksGetRunResult>(result) {
+                match parse_result::<ApiTaskRun>(result) {
                     Ok(result) => {
-                        dialog.detail = Some(result.run);
+                        dialog.detail = Some(model::api_task_run_to_domain(result));
                         dialog.detail_error = None;
                     }
                     Err(error) => dialog.detail_error = Some(error),
@@ -4594,9 +4773,9 @@ impl App {
                     return;
                 }
                 self.runs.detail_loading = false;
-                match parse_result::<TasksGetRunResult>(result) {
+                match parse_result::<ApiTaskRun>(result) {
                     Ok(fetched) => {
-                        self.runs.detail = Some(fetched.run);
+                        self.runs.detail = Some(model::api_task_run_to_domain(fetched));
                         self.runs.detail_error = None;
                     }
                     Err(error) => self.runs.detail_error = Some(error),
@@ -4606,63 +4785,57 @@ impl App {
                 Ok(list) => {
                     self.schedules.loading = false;
                     self.schedules.error = None;
-                    self.schedules.schedules = list.schedules;
-                    self.schedules.defaults_location = list.location;
-                    self.schedules.defaults_timezone = list.timezone;
-                    self.schedules.system_timezone = list.system_timezone;
+                    self.schedules.schedules = list
+                        .schedules
+                        .into_iter()
+                        .map(model::schedule_info_from_definition)
+                        .collect();
+                    self.schedules.defaults_location = list.defaults.location;
+                    self.schedules.defaults_timezone = list.defaults.timezone;
+                    self.schedules.system_timezone = list.defaults.system_timezone;
                     self.schedules
                         .schedules
                         .sort_by(|left, right| left.schedule.name.cmp(&right.schedule.name));
+                    self.refresh_schedule_statuses();
                 }
                 Err(error) => {
                     self.schedules.loading = false;
                     self.schedules.error = Some(error);
                 }
             },
-            RequestTag::ScheduleAdd => match parse_result::<SchedulesAddResult>(result) {
-                Ok(added) => {
-                    replace_sorted(
-                        &mut self.schedules.schedules,
-                        added.schedule,
-                        |info| info.schedule.id.as_str(),
-                        |info| info.schedule.name.as_str(),
-                    );
-                    self.schedules.editor = None;
-                    self.toast(Tone::Success, "Schedule created.");
-                }
-                Err(error) => {
-                    if let Some(editor) = self.schedules.editor.as_mut() {
-                        editor.saving = false;
-                        editor.error = Some(error.clone());
+            RequestTag::ScheduleStatus => {
+                match parse_result::<hodeco_contract::api::payloads::SchedulesStatusResult>(result)
+                {
+                    Ok(statuses) => {
+                        for status in statuses.schedules {
+                            if let Some(info) = self
+                                .schedules
+                                .schedules
+                                .iter_mut()
+                                .find(|info| info.schedule.id == status.id)
+                            {
+                                model::apply_schedule_status(info, &status);
+                            }
+                        }
                     }
-                    self.toast(Tone::Error, error);
+                    Err(error) => self.toast(Tone::Error, error),
                 }
-            },
-            RequestTag::ScheduleUpdate => match parse_result::<SchedulesUpdateResult>(result) {
-                Ok(updated) => {
-                    replace_sorted(
-                        &mut self.schedules.schedules,
-                        updated.schedule.clone(),
-                        |info| info.schedule.id.as_str(),
-                        |info| info.schedule.name.as_str(),
-                    );
-                    if let Some(editor) = self.schedules.editor.as_mut() {
-                        editor.saving = false;
-                        editor.original = Some(updated.schedule.schedule.clone());
-                        editor.draft = updated.schedule.schedule;
-                        editor.error = None;
-                    }
-                    self.refresh_tasks();
-                    self.toast(Tone::Success, "Schedule saved.");
+            }
+            RequestTag::ScheduleAdd => {
+                self.schedules.editor = None;
+                self.refresh_schedules();
+                self.toast(Tone::Success, "Schedule created.");
+            }
+            RequestTag::ScheduleUpdate => {
+                if let Some(editor) = self.schedules.editor.as_mut() {
+                    editor.saving = false;
+                    editor.original = Some(editor.draft.clone());
+                    editor.error = None;
                 }
-                Err(error) => {
-                    if let Some(editor) = self.schedules.editor.as_mut() {
-                        editor.saving = false;
-                        editor.error = Some(error.clone());
-                    }
-                    self.toast(Tone::Error, error);
-                }
-            },
+                self.refresh_schedules();
+                self.refresh_tasks();
+                self.toast(Tone::Success, "Schedule saved.");
+            }
             RequestTag::ScheduleRemove { schedule_id } => {
                 self.schedules
                     .schedules
@@ -4697,23 +4870,10 @@ impl App {
                 }
             }
             RequestTag::ScheduleSetDefaults => {
-                match parse_result::<SchedulesSetDefaultsResult>(result) {
-                    Ok(defaults) => {
-                        self.schedules.defaults_editor = None;
-                        self.schedules.defaults_location = defaults.location;
-                        self.schedules.defaults_timezone = defaults.timezone;
-                        self.toast(Tone::Success, "Schedule defaults saved.");
-                        self.refresh_schedules();
-                        self.refresh_tasks();
-                    }
-                    Err(error) => {
-                        if let Some(editor) = self.schedules.defaults_editor.as_mut() {
-                            editor.saving = false;
-                            editor.error = Some(error.clone());
-                        }
-                        self.toast(Tone::Error, error);
-                    }
-                }
+                self.schedules.defaults_editor = None;
+                self.toast(Tone::Success, "Schedule defaults saved.");
+                self.refresh_schedules();
+                self.refresh_tasks();
             }
             RequestTag::SolarPreview { generation } => {
                 if let Some(dialog) = self.schedules.location_dialog.as_mut()
@@ -4733,59 +4893,58 @@ impl App {
                 Ok(list) => {
                     self.commands.loading = false;
                     self.commands.error = None;
-                    self.commands.commands = list.commands;
+                    self.commands.commands = list
+                        .commands
+                        .into_iter()
+                        .map(|definition| {
+                            model::command_info_from_definition(model::api_command_definition(
+                                definition,
+                            ))
+                        })
+                        .collect();
                     self.commands
                         .commands
                         .sort_by(|left, right| left.command.name.cmp(&right.command.name));
+                    self.refresh_command_statuses();
                 }
                 Err(error) => {
                     self.commands.loading = false;
                     self.commands.error = Some(error);
                 }
             },
-            RequestTag::CommandAdd => match parse_result::<CommandsAddResult>(result) {
-                Ok(added) => {
-                    replace_sorted(
-                        &mut self.commands.commands,
-                        added.command,
-                        |info| info.command.id.as_str(),
-                        |info| info.command.name.as_str(),
-                    );
-                    self.commands.editor = None;
-                    self.toast(Tone::Success, "Command created.");
-                }
-                Err(error) => {
-                    if let Some(editor) = self.commands.editor.as_mut() {
-                        editor.saving = false;
-                        editor.error = Some(error.clone());
+            RequestTag::CommandStatus => {
+                match parse_result::<hodeco_contract::api::payloads::CommandsStatusResult>(result) {
+                    Ok(statuses) => {
+                        for status in statuses.commands {
+                            if let Some(info) = self
+                                .commands
+                                .commands
+                                .iter_mut()
+                                .find(|info| info.command.id == status.id)
+                            {
+                                model::apply_command_status(info, &status);
+                            }
+                        }
                     }
-                    self.toast(Tone::Error, error);
+                    Err(error) => self.toast(Tone::Error, error),
                 }
-            },
-            RequestTag::CommandUpdate => match parse_result::<CommandsUpdateResult>(result) {
-                Ok(updated) => {
-                    replace_sorted(
-                        &mut self.commands.commands,
-                        updated.command.clone(),
-                        |info| info.command.id.as_str(),
-                        |info| info.command.name.as_str(),
-                    );
-                    if let Some(editor) = self.commands.editor.as_mut() {
-                        editor.saving = false;
-                        editor.draft = updated.command.command;
-                        editor.error = None;
-                    }
-                    self.refresh_tasks();
-                    self.toast(Tone::Success, "Command saved.");
+            }
+            RequestTag::CommandAdd => {
+                self.commands.editor = None;
+                self.refresh_commands();
+                self.toast(Tone::Success, "Command created.");
+            }
+            RequestTag::CommandUpdate => {
+                if let Some(editor) = self.commands.editor.as_mut() {
+                    editor.saving = false;
+                    editor.is_new = false;
+                    editor.id_auto = false;
+                    editor.error = None;
                 }
-                Err(error) => {
-                    if let Some(editor) = self.commands.editor.as_mut() {
-                        editor.saving = false;
-                        editor.error = Some(error.clone());
-                    }
-                    self.toast(Tone::Error, error);
-                }
-            },
+                self.refresh_commands();
+                self.refresh_tasks();
+                self.toast(Tone::Success, "Command saved.");
+            }
             RequestTag::CommandRemove { command_id } => {
                 self.commands
                     .commands
@@ -4862,8 +5021,7 @@ impl App {
                 }
             }
             RequestTag::MessageGet { id } => {
-                let result =
-                    parse_result::<MessagesGetResult>(result).map(|fetched| fetched.message);
+                let result = parse_result::<Message>(result);
                 self.finish_message_fetch(id, result);
             }
             RequestTag::MessageLocate { id } => {
@@ -4871,8 +5029,8 @@ impl App {
                     return;
                 }
                 self.messages.locating = None;
-                match parse_result::<MessagesGetResult>(result) {
-                    Ok(fetched) => self.finish_message_locate(fetched.message),
+                match parse_result::<Message>(result) {
+                    Ok(fetched) => self.finish_message_locate(fetched, None),
                     Err(error) => {
                         self.messages.notice = Some(MessageNotice {
                             tone: Tone::Error,
@@ -4882,68 +5040,101 @@ impl App {
                     }
                 }
             }
-            RequestTag::ServiceAdd => match parse_result::<ServicesAddResult>(result) {
-                Ok(added) => {
-                    self.upsert_service(added.service);
-                    self.dialog = None;
-                    self.refresh_config();
-                    self.toast(Tone::Success, "Service added.");
+            RequestTag::MessageLocateFind { id, retried } => {
+                if self.messages.locating != Some(id) {
+                    return;
                 }
-                Err(error) => self.dialog_error(error),
-            },
+                match parse_result::<MessagesFindResult>(result) {
+                    Ok(found) => match found.message {
+                        Some(message) => {
+                            self.messages.locating = None;
+                            self.finish_message_locate(message, found.index);
+                        }
+                        None if !retried => {
+                            let had_filters = self.messages.filters != MessageFilters::default();
+                            self.messages.filters = MessageFilters::default();
+                            self.messages.draft = FilterDraft::default();
+                            self.messages.search.clear();
+                            self.messages.invalidate_search();
+                            if had_filters {
+                                self.messages.notice = Some(MessageNotice {
+                                    tone: Tone::Info,
+                                    title: "Message filters cleared".to_string(),
+                                    detail: Some(
+                                        "Filters were reset so the linked message can be shown."
+                                            .to_string(),
+                                    ),
+                                });
+                            }
+                            if !self.send_locate_find(id, true) {
+                                self.messages.locating = None;
+                            }
+                        }
+                        None => {
+                            self.messages.locating = None;
+                            self.messages.clear_selection();
+                            self.messages.notice = Some(MessageNotice {
+                                tone: Tone::Warning,
+                                title: "Message not found".to_string(),
+                                detail: Some(
+                                    "It may have been trimmed from message history. Showing the oldest messages."
+                                        .to_string(),
+                                ),
+                            });
+                            self.request_message_window(0);
+                        }
+                    },
+                    Err(error) => {
+                        self.messages.locating = None;
+                        self.messages.notice = Some(MessageNotice {
+                            tone: Tone::Error,
+                            title: "Could not locate message".to_string(),
+                            detail: Some(error),
+                        });
+                    }
+                }
+            }
+            RequestTag::ServiceAdd => {
+                self.dialog = None;
+                self.refresh_services();
+                self.refresh_config();
+                self.toast(Tone::Success, "Service added.");
+            }
             RequestTag::ServiceRemove => {
                 self.refresh_services();
                 self.refresh_config();
                 self.toast(Tone::Success, "Service removed.");
             }
-            RequestTag::ServiceAlias => match parse_result::<ServicesAliasResult>(result) {
-                Ok(updated) => {
-                    self.upsert_service(updated.service);
-                    self.dialog = None;
-                    self.refresh_config();
-                    self.toast(Tone::Success, "Alias updated.");
-                }
-                Err(error) => self.dialog_error(error),
-            },
+            RequestTag::ServiceAlias => {
+                self.dialog = None;
+                self.refresh_services();
+                self.refresh_config();
+                self.toast(Tone::Success, "Alias updated.");
+            }
             RequestTag::ServiceStatus { service } => {
-                match parse_result::<ServicesStatusResult>(result) {
+                match parse_result::<hodeco_contract::domain::ServiceStatus>(result) {
                     Ok(status) => {
                         if let Some(service) = model::find_service_mut(&mut self.services, &service)
                         {
-                            service.status = status.status;
+                            service.status = status;
                         }
                     }
                     Err(error) => self.toast(Tone::Error, error),
                 }
             }
             RequestTag::ServiceParams { .. } => {
-                match parse_result::<ServicesParamsResult>(result) {
-                    Ok(updated) => {
-                        self.upsert_service(updated.service);
-                        if matches!(&self.dialog, Some(Dialog::ServiceParams(_))) {
-                            self.dialog = None;
-                        }
-                        self.refresh_config();
-                        self.toast(Tone::Success, "Service parameters updated.");
-                    }
-                    Err(error) => {
-                        if let Some(Dialog::ServiceParams(dialog)) = &mut self.dialog {
-                            dialog.pending = false;
-                            dialog.error = Some(error.clone());
-                        } else {
-                            self.toast(Tone::Error, error);
-                        }
-                    }
+                if matches!(&self.dialog, Some(Dialog::ServiceParams(_))) {
+                    self.dialog = None;
                 }
+                self.refresh_services();
+                self.refresh_config();
+                self.toast(Tone::Success, "Service parameters updated.");
             }
             RequestTag::ServiceSend => match parse_result::<ServicesSendResult>(result) {
                 Ok(sent) => {
                     self.toast(
                         Tone::Success,
-                        format!(
-                            "Message {} queued for sending.",
-                            model::short_id(sent.message.id)
-                        ),
+                        format!("Message {} queued for sending.", model::short_id(sent.id)),
                     );
                 }
                 Err(error) => self.toast(Tone::Error, error),
@@ -4953,15 +5144,15 @@ impl App {
                     self.discovery.starting = true;
                     self.discovery.error = None;
                     self.discovery_poll_at = Some(Instant::now());
-                    log::debug!("started discovery {}", started.discovery_id);
+                    log::debug!("started discovery {}", started.id);
                 }
                 Err(error) => {
                     self.discovery.starting = false;
                     self.discovery.error = Some(error);
                 }
             },
-            RequestTag::DiscoveryGet => match parse_result::<DiscoveryGetResult>(result) {
-                Ok(found) => self.upsert_discovery(found.discovery),
+            RequestTag::DiscoveryGet => match parse_result::<DiscoveryInfo>(result) {
+                Ok(found) => self.upsert_discovery(found),
                 Err(error) => {
                     self.discovery.error = Some(error);
                     self.discovery_poll_at = None;
@@ -4970,22 +5161,6 @@ impl App {
             RequestTag::DiscoveryCancel => {
                 self.discovery.starting = false;
                 self.toast(Tone::Info, "Discovery cancelled.");
-            }
-            RequestTag::ProtocolParams {
-                protocol,
-                transport,
-            } => {
-                let key = (protocol, transport);
-                self.protocol_params_requested.remove(&key);
-                match parse_result::<ProtocolParamsResult>(result) {
-                    Ok(params) => {
-                        self.protocol_params_errors.remove(&key);
-                        self.protocol_params.insert(key, params.params);
-                    }
-                    Err(error) => {
-                        self.protocol_params_errors.insert(key, error);
-                    }
-                }
             }
             RequestTag::RawConsole => {
                 self.console.pending = false;
@@ -5032,7 +5207,7 @@ impl App {
             RequestTag::MessageGet { id } => {
                 self.finish_message_fetch(*id, Err(error.message.clone()));
             }
-            RequestTag::MessageLocate { id } => {
+            RequestTag::MessageLocate { id } | RequestTag::MessageLocateFind { id, .. } => {
                 if self.messages.locating == Some(*id) {
                     self.messages.locating = None;
                     self.finish_message_locate_error(error);
@@ -5056,15 +5231,6 @@ impl App {
                 } else {
                     self.toast(Tone::Error, error.message);
                 }
-            }
-            RequestTag::ProtocolParams {
-                protocol,
-                transport,
-            } => {
-                let key = (protocol.clone(), transport.clone());
-                self.protocol_params_requested.remove(&key);
-                self.protocol_params_errors
-                    .insert(key, error.message.clone());
             }
             RequestTag::ServiceAdd => {
                 if let Some(Dialog::AddService(dialog)) = &mut self.dialog {
@@ -5117,10 +5283,17 @@ impl App {
                 self.states.log_window_loading = false;
                 self.states.log_error = Some(error.message.clone());
             }
+            RequestTag::StateFindRecord { generation, .. }
+                if *generation == self.states.log_generation =>
+            {
+                self.states.log_error = Some(error.message.clone());
+            }
             RequestTag::StateRemove { .. }
             | RequestTag::StatePoll
             | RequestTag::StatePurgeLog { .. } => self.toast(Tone::Error, error.message),
-            RequestTag::StateLatest { .. } | RequestTag::StateLog { .. } => {}
+            RequestTag::StateLatest { .. }
+            | RequestTag::StateLog { .. }
+            | RequestTag::StateFindRecord { .. } => {}
             RequestTag::TasksList => {
                 self.tasks.loading = false;
                 self.tasks.error = Some(error.message.clone());
@@ -5229,7 +5402,7 @@ impl App {
                 }
                 self.toast(Tone::Error, error.message);
             }
-            _ => self.toast(Tone::Error, error.message),
+            _ => self.toast(Tone::Error, api_error_label(&error)),
         }
     }
 
@@ -5272,7 +5445,7 @@ impl App {
             RequestTag::MessageGet { id } => {
                 self.finish_message_fetch(*id, Err(format!("{label} timed out")));
             }
-            RequestTag::MessageLocate { id } => {
+            RequestTag::MessageLocate { id } | RequestTag::MessageLocateFind { id, .. } => {
                 if self.messages.locating == Some(*id) {
                     self.messages.locating = None;
                     self.messages.notice = Some(MessageNotice {
@@ -5298,15 +5471,6 @@ impl App {
                 }
                 self.refresh_services();
                 self.refresh_config();
-            }
-            RequestTag::ProtocolParams {
-                protocol,
-                transport,
-            } => {
-                let key = (protocol.clone(), transport.clone());
-                self.protocol_params_requested.remove(&key);
-                self.protocol_params_errors
-                    .insert(key, format!("{label} timed out"));
             }
             RequestTag::ServiceAdd => {
                 if let Some(Dialog::AddService(dialog)) = &mut self.dialog {
@@ -5355,12 +5519,19 @@ impl App {
                 self.states.log_window_loading = false;
                 self.states.log_error = Some(format!("{label} timed out"));
             }
+            RequestTag::StateFindRecord { generation, .. }
+                if *generation == self.states.log_generation =>
+            {
+                self.states.log_error = Some(format!("{label} timed out"));
+            }
             RequestTag::StateRemove { .. }
             | RequestTag::StatePoll
             | RequestTag::StatePurgeLog { .. } => {
                 self.toast(Tone::Warning, format!("{label} timed out"));
             }
-            RequestTag::StateLatest { .. } | RequestTag::StateLog { .. } => {}
+            RequestTag::StateLatest { .. }
+            | RequestTag::StateLog { .. }
+            | RequestTag::StateFindRecord { .. } => {}
             RequestTag::TasksList => {
                 self.tasks.loading = false;
                 self.tasks.error = Some(format!("{label} timed out"));
@@ -5478,11 +5649,11 @@ impl App {
     fn handle_notification(&mut self, notification: Notification) {
         match notification {
             Notification::MessageNew(update) => {
-                self.update_message_dialog(&update.message);
+                self.update_message_dialog(&update);
                 // The batched list request sets the authoritative totals. Waiting
                 // for it also keeps `at_bottom` true so new rows auto-follow.
                 self.queue_message_notification(
-                    update.message.id,
+                    update.id,
                     PendingNotification::New,
                     Instant::now(),
                 );
@@ -5498,15 +5669,13 @@ impl App {
                 self.request_message_window(row);
             }
             Notification::MessageStateChanged(update) => {
-                self.update_message_dialog(&update.message);
                 self.queue_message_notification(
-                    update.message.id,
+                    update.id,
                     PendingNotification::StateChanged,
                     Instant::now(),
                 );
             }
-            Notification::StateRecordNew(update) => {
-                let record = update.record;
+            Notification::StateRecordNew(record) => {
                 if let Some(point) = self.states.latest.iter_mut().find(|point| {
                     point.state_id == record.state_id
                         && point.target_id == record.target_id
@@ -5562,8 +5731,8 @@ impl App {
                 }
             }
             Notification::ServiceStateChanged(update) => {
-                if let Some(service) = model::find_service_mut(&mut self.services, &update.service)
-                {
+                let reference = ServiceRef::from(&update.service);
+                if let Some(service) = model::find_service_mut(&mut self.services, &reference) {
                     service.status = update.status;
                     if self
                         .dialog
@@ -5579,7 +5748,7 @@ impl App {
             Notification::DiscoveryStarted(update) => {
                 self.discovery.starting = true;
                 self.discovery.error = None;
-                self.upsert_discovery(update.discovery);
+                self.upsert_discovery(update);
             }
             Notification::TaskRunStarted(update) => {
                 if let Some(info) = self
@@ -5589,13 +5758,13 @@ impl App {
                     .find(|info| info.task.id == update.task_id)
                 {
                     info.running = true;
-                    info.running_run_id = Some(update.run_id);
+                    info.running_run_id = Some(update.id);
                 }
-                self.runs.running.retain(|run| run.id != update.run_id);
+                self.runs.running.retain(|run| run.id != update.id);
                 self.runs.running.insert(
                     0,
                     views::runs::RunningRun {
-                        id: update.run_id,
+                        id: update.id,
                         task_id: update.task_id.clone(),
                         trigger: update.trigger.clone(),
                         started_at: update.started_at,
@@ -5611,7 +5780,19 @@ impl App {
                 }
             }
             Notification::TaskRunFinished(update) => {
-                let summary = update.run;
+                let summary = RunSummary {
+                    id: update.id,
+                    task_id: update.task_id.clone(),
+                    time: update.time,
+                    started_at: update.started_at,
+                    delayed_until: update.delayed_until,
+                    finished_at: update.finished_at,
+                    trigger: update.trigger.clone(),
+                    outcome: update.outcome,
+                    action_count: update.action_count,
+                    next_count: update.next_count,
+                    error: update.error.clone(),
+                };
                 let task_id = summary.task_id.clone();
                 let run_id = summary.id;
                 let demo_cancelled = self.gateway.is_demo()
@@ -5683,8 +5864,7 @@ impl App {
                 self.refresh_tasks();
             }
             Notification::TaskRunDropped(update) => {
-                let dropped: std::collections::HashSet<Uuid> =
-                    update.run_ids.iter().copied().collect();
+                let dropped: std::collections::HashSet<Uuid> = update.ids.iter().copied().collect();
                 self.runs.runs.retain(|run| !dropped.contains(&run.id));
                 self.runs
                     .pending_feed
@@ -5713,28 +5893,14 @@ impl App {
                 });
             }
             Notification::DiscoveryFinished(update) => {
-                let state = update.discovery.state;
-                self.upsert_discovery(update.discovery);
+                let state = update.state;
+                self.upsert_discovery(update);
                 match state {
                     DiscoveryState::Failed => self.toast(Tone::Error, "Discovery failed."),
                     DiscoveryState::Cancelled => {}
                     _ => self.toast(Tone::Success, "Discovery finished."),
                 }
             }
-        }
-    }
-
-    fn dialog_error(&mut self, error: String) {
-        match &mut self.dialog {
-            Some(Dialog::AddService(dialog)) => {
-                dialog.pending = false;
-                dialog.error = Some(error);
-            }
-            Some(Dialog::EditAlias(dialog)) => {
-                dialog.pending = false;
-                dialog.error = Some(error);
-            }
-            _ => self.toast(Tone::Error, error),
         }
     }
 
@@ -5896,15 +6062,15 @@ impl App {
             let versions = self
                 .server
                 .as_ref()
-                .map(|server| server.protocol_version.as_str())
+                .map(|server| server.api_version.as_str())
                 .unwrap_or("unknown");
             widgets::banner(
                 ui,
                 theme,
                 Tone::Error,
-                "Protocol version mismatch",
+                "API version mismatch",
                 Some(&format!(
-                    "The gateway speaks protocol {versions}; this UI expects {EXPECTED_PROTOCOL_VERSION}. Some operations may fail."
+                    "The gateway speaks API {versions}; this UI expects {EXPECTED_API_VERSION}. Some operations may fail."
                 )),
                 |_ui| {},
             );
@@ -5965,7 +6131,7 @@ impl eframe::App for App {
                 self.rpc(
                     RequestTag::DiscoveryGet,
                     Method::DiscoveryGet,
-                    json!({"discoveryId": id}),
+                    json!({"id": id}),
                 );
             } else {
                 self.discovery_poll_at = None;
@@ -6137,19 +6303,6 @@ fn parse_result<T: DeserializeOwned>(value: Value) -> Result<T, String> {
     serde_json::from_value(value).map_err(|error| format!("invalid response payload: {error}"))
 }
 
-/// Replaces the row with the same ID in `items` (when present) with `incoming`
-/// and keeps the list sorted by display name.
-fn replace_sorted<T>(
-    items: &mut Vec<T>,
-    incoming: T,
-    id: impl Fn(&T) -> &str,
-    name: impl Fn(&T) -> &str,
-) {
-    items.retain(|item| id(item) != id(&incoming));
-    items.push(incoming);
-    items.sort_by(|left, right| name(left).cmp(name(right)));
-}
-
 pub(crate) fn tag_label(tag: &RequestTag) -> String {
     match tag {
         RequestTag::Subscribe => "subscription".to_string(),
@@ -6159,6 +6312,50 @@ pub(crate) fn tag_label(tag: &RequestTag) -> String {
         RequestTag::RawConsole => "console request".to_string(),
         other => other.method().as_str().to_string(),
     }
+}
+
+pub(crate) fn error_code_name(code: ErrorCode) -> &'static str {
+    match code {
+        ErrorCode::InvalidRequest => "invalidRequest",
+        ErrorCode::UnknownMethod => "unknownMethod",
+        ErrorCode::InvalidParams => "invalidParams",
+        ErrorCode::InternalError => "internalError",
+        ErrorCode::ConfigInvalid => "configInvalid",
+        ErrorCode::ConfigWriteFailed => "configWriteFailed",
+        ErrorCode::UnknownProtocol => "unknownProtocol",
+        ErrorCode::UnknownTransport => "unknownTransport",
+        ErrorCode::TransportError => "transportError",
+        ErrorCode::ServiceNotFound => "serviceNotFound",
+        ErrorCode::ServiceAlreadyExists => "serviceAlreadyExists",
+        ErrorCode::ServiceAliasConflict => "serviceAliasConflict",
+        ErrorCode::ServiceNotReady => "serviceNotReady",
+        ErrorCode::ServiceSendFailed => "serviceSendFailed",
+        ErrorCode::DiscoveryNotFound => "discoveryNotFound",
+        ErrorCode::DiscoveryBusy => "discoveryBusy",
+        ErrorCode::MessageNotFound => "messageNotFound",
+        ErrorCode::StateNotFound => "stateNotFound",
+        ErrorCode::StateDisabled => "stateDisabled",
+        ErrorCode::TaskNotFound => "taskNotFound",
+        ErrorCode::TaskDisabled => "taskDisabled",
+        ErrorCode::TaskBusy => "taskBusy",
+        ErrorCode::TaskLimitExceeded => "taskLimitExceeded",
+        ErrorCode::TriggerNotFound => "triggerNotFound",
+        ErrorCode::ScheduleNotFound => "scheduleNotFound",
+        ErrorCode::ScheduleInUse => "scheduleInUse",
+        ErrorCode::CommandNotFound => "commandNotFound",
+        ErrorCode::CommandInUse => "commandInUse",
+        ErrorCode::PayloadTooLarge => "payloadTooLarge",
+        ErrorCode::RunNotFound => "runNotFound",
+        ErrorCode::ServerShuttingDown => "serverShuttingDown",
+        ErrorCode::UnsupportedTransport => "unsupportedTransport",
+        ErrorCode::ServiceInUse => "serviceInUse",
+        ErrorCode::TaskRateLimited => "taskRateLimited",
+        ErrorCode::AlreadyExists => "alreadyExists",
+    }
+}
+
+pub(crate) fn api_error_label(error: &ApiError) -> String {
+    format!("{}: {}", error_code_name(error.code), error.message)
 }
 
 pub(crate) fn service_status_label(state: ServiceState) -> &'static str {
@@ -6636,12 +6833,15 @@ mod tests {
     fn reconnect_reset_preserves_filters_and_search_text() {
         let mut messages = MessagesUi::default();
         messages.filters.states = vec![MessageState::Incoming];
-        messages.options.protocols = vec!["zwave".to_string()];
+        messages.options.protocols = vec![hodeco_contract::catalog::PROTOCOL_ZWAVE];
         messages.search = "hodeco".to_string();
         messages.search_mode = model::PayloadMode::Binary;
         messages.reset();
         assert_eq!(messages.filters.states, vec![MessageState::Incoming]);
-        assert_eq!(messages.options.protocols, vec!["zwave".to_string()]);
+        assert_eq!(
+            messages.options.protocols,
+            vec![hodeco_contract::catalog::PROTOCOL_ZWAVE]
+        );
         assert_eq!(messages.search, "hodeco");
         assert_eq!(messages.search_mode, model::PayloadMode::Binary);
         assert!(messages.messages.is_empty());
@@ -6757,7 +6957,7 @@ mod tests {
             );
         }
 
-        fn wait_for_params(&mut self, key: &(String, String)) {
+        fn wait_for_params(&mut self, key: &(ProtocolId, TransportId)) {
             for _ in 0..50 {
                 let _ = self.run(Vec::new());
                 if self.app.protocol_params.contains_key(key)
@@ -6806,7 +7006,7 @@ mod tests {
                 panic!("the Add service dialog is not open");
             };
             assert_eq!(dialog.entry, entry);
-            let key = (dialog.protocol.clone(), dialog.transport.clone());
+            let key = (dialog.protocol, dialog.transport);
 
             self.wait_for_params(&key);
             self.click_dialog_submit();
@@ -6983,10 +7183,21 @@ mod tests {
         demo.app.messages.messages = vec![message(1), message(2), message(3)];
         demo.app.messages.at_bottom = true;
         demo.app.messages.total = 103;
+        let latest = message(4);
         demo.app.apply_notification_batch(MessagesListResult {
-            messages: vec![message(4)],
+            services: vec![hodeco_contract::domain::ServiceKey {
+                protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+                transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
+                entry: "COM4".to_string(),
+            }],
+            messages: vec![hodeco_contract::api::rows::MessageRow {
+                id: latest.id,
+                time: latest.time,
+                service: 0,
+                state: latest.state,
+                payload: latest.payload,
+            }],
             total: 1,
-            position: 0,
             store_total: 104,
         });
         assert!(
@@ -7375,7 +7586,7 @@ mod tests {
         };
         // COM4 is already configured in the demo fixtures.
         dialog.entry = "COM4".to_string();
-        let key = (dialog.protocol.clone(), dialog.transport.clone());
+        let key = (dialog.protocol, dialog.transport);
 
         demo.wait_for_params(&key);
         let cancel_before = demo.stable_text_rect("Cancel");
@@ -7486,19 +7697,71 @@ mod tests {
     }
 
     #[test]
+    fn state_context_links_record_and_message_ids() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::States;
+        demo.app.open_states_latest("dashboard");
+        for _ in 0..40 {
+            if !demo.app.states.latest.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            let _ = demo.run(Vec::new());
+        }
+        let record = demo
+            .app
+            .states
+            .latest
+            .iter()
+            .filter_map(|point| point.record.clone())
+            .find(|record| record.message_id.is_some())
+            .expect("demo latest record with a linked message");
+        let message_id = record.message_id.unwrap();
+        demo.app.states.context = Some(record.clone());
+        let output = demo.run(Vec::new());
+        assert!(!text_rects(&output, "Record ID").is_empty());
+        assert!(!text_rects(&output, "Message ID").is_empty());
+
+        demo.click(text_rect(&output, &record.id.to_string()).center());
+        for _ in 0..40 {
+            let _ = demo.run(Vec::new());
+            if demo.app.states.log_open
+                && demo.app.states.context.as_ref().map(|current| current.id) == Some(record.id)
+                && demo.app.states.log_selected.is_some()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(demo.app.states.log_open);
+        assert_eq!(
+            demo.app.states.context.as_ref().map(|record| record.id),
+            Some(record.id)
+        );
+        assert!(demo.app.states.log_selected.is_some());
+
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, &message_id.to_string()).center());
+        let _ = demo.run(Vec::new());
+        assert_eq!(demo.app.tab, Tab::Messages);
+    }
+
+    #[test]
     fn demo_discovery_add_service_adds_the_discovered_entry() {
         use hodeco_contract::domain::DiscoveryEntry;
 
         let mut demo = DemoUi::new();
         demo.wait_until_ready();
         demo.app.services_tab = ServicesTab::Discovery;
-        demo.app.discovery.protocol = "zigbee".to_string();
-        demo.app.discovery.transport = "serial".to_string();
+        demo.app.discovery.protocol = hodeco_contract::catalog::PROTOCOL_ZIGBEE;
+        demo.app.discovery.transport = hodeco_contract::catalog::TRANSPORT_SERIAL;
         demo.app.discovery.current = Some(DiscoveryInfo {
             id: Uuid::new_v4(),
-            protocol: "zigbee".to_string(),
-            transport: "serial".to_string(),
+            protocol: hodeco_contract::catalog::PROTOCOL_ZIGBEE,
+            transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
             state: DiscoveryState::Finished,
+            error: None,
             entries: vec![DiscoveryEntry {
                 entry: "COM8".to_string(),
                 available: true,

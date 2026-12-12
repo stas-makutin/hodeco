@@ -1,8 +1,7 @@
 use crate::messages::StoreEvent;
 use crate::services::discovery::DiscoveryEvent;
-use hodeco_contract::api::notifications::TaskRunFinishedNotification;
-use hodeco_contract::api::payloads::TaskRunNotification;
-use hodeco_contract::domain::{DiscoveryInfo, Message, ServiceRef, ServiceStatus, StateRecord};
+use hodeco_contract::api::payloads::{TaskRunFinishedNotification, TaskRunStartedNotification};
+use hodeco_contract::domain::{DiscoveryInfo, Message, ServiceKey, ServiceStatus, StateRecord};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -31,10 +30,10 @@ pub enum Event {
         store_total: u64,
     },
     ServiceStateChanged {
-        service: ServiceRef,
+        service: ServiceKey,
         status: ServiceStatus,
     },
-    TaskRunStarted(TaskRunNotification),
+    TaskRunStarted(TaskRunStartedNotification),
     TaskRunFinished(TaskRunFinishedNotification),
     TaskRunDropped {
         run_ids: Vec<Uuid>,
@@ -79,15 +78,17 @@ impl From<DiscoveryEvent> for Event {
 mod tests {
     use super::*;
     use chrono::Utc;
-    use hodeco_contract::domain::{DiscoveryState, MessageState};
+    use hodeco_contract::domain::{DiscoveryState, MessageState, ServiceRef};
     use hodeco_contract::utils::Base64Bytes;
 
     fn message() -> Message {
         Message {
             id: Uuid::new_v4(),
             time: Utc::now(),
-            service: ServiceRef::Alias {
-                alias: "ZW".to_string(),
+            service: ServiceRef::Key {
+                protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+                transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
+                entry: "COM4".to_string(),
             },
             state: MessageState::Incoming,
             payload: Base64Bytes::from(vec![1]),
@@ -97,8 +98,8 @@ mod tests {
     #[test]
     fn maps_store_events() {
         let key = hodeco_contract::domain::ServiceKey {
-            protocol: "zwave".to_string(),
-            transport: "serial".to_string(),
+            protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+            transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
             entry: "COM4".to_string(),
         };
         assert_eq!(
@@ -123,9 +124,10 @@ mod tests {
     fn maps_discovery_events() {
         let info = DiscoveryInfo {
             id: Uuid::new_v4(),
-            protocol: "zwave".to_string(),
-            transport: "serial".to_string(),
+            protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+            transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
             state: DiscoveryState::Running,
+            error: None,
             entries: Vec::new(),
         };
         assert_eq!(

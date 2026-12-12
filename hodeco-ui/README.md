@@ -228,7 +228,7 @@ with an explicit badge.
 
 The Messages view virtualizes the filtered history. It requests 500-row windows
 with `messages.list` using `order`, `offset`, and `limit`, plus the matching
-`total` and the window's absolute `position`; scrolling loads a new contiguous
+`total`; scrolling loads a new contiguous
 window around the visible row. The gateway uses sparse `.hidx` row checkpoints
 for unfiltered windows and a compact active-filter bitset for filtered windows,
 so only the requested rows are decoded. The UI cursor and scrollbar use the

@@ -8,9 +8,8 @@ use chrono::{DateTime, TimeDelta, Utc};
 use hodeco_contract::config::StateEngineConfig;
 use hodeco_contract::domain::{Message, ServiceKey, ServiceRef};
 use hodeco_contract::domain::{
-    MessageState, StateDefinition, StateDetail, StateInfo, StateLatestPoint, StatePointInfo,
-    StatePollReason, StateRecord, StateRequest, StateResponse, StateSource, StateTarget,
-    StateUpdate,
+    MessageState, StateDefinition, StateInfo, StateLatestPoint, StatePollReason, StateRecord,
+    StateRequest, StateResponse, StateSource, StateTarget, StateUpdate,
 };
 use parking_lot::{Mutex, RwLock};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1137,17 +1136,7 @@ impl StateRuntime {
                 continue;
             }
             let runtime = inner.points.get(key);
-            let age_seconds = record
-                .as_ref()
-                .map(|record| (now - record.time).num_seconds().max(0) as u64)
-                .unwrap_or(0);
             let target_key = target_key_for_point(key);
-            let interval_seconds = compiled
-                .targets
-                .get(&target_key)
-                .zip(inner.targets.get(&target_key))
-                .map(|(target, runtime)| effective_interval_seconds(target, runtime, &key.device))
-                .unwrap_or(0);
             points.push(StateLatestPoint {
                 state_id: key.state_id.clone(),
                 target_id: key.target_id.clone(),
@@ -1155,8 +1144,6 @@ impl StateRuntime {
                 device: key.device.clone(),
                 service: ServiceRef::from(&point.service),
                 record,
-                age_seconds,
-                interval_seconds,
                 next_poll: compiled
                     .targets
                     .get(&target_key)
@@ -1174,39 +1161,6 @@ impl StateRuntime {
         let compiled = self.compiled.read().clone();
         let inner = self.inner.lock();
         state_info_for(&compiled, &inner, state)
-    }
-
-    pub fn state_detail(&self, state: &StateDefinition) -> StateDetail {
-        let compiled = self.compiled.read().clone();
-        let inner = self.inner.lock();
-        let mut points = Vec::new();
-        for point in compiled.points_for_state(&state.id) {
-            let key = &point.key;
-            let runtime = inner.points.get(key);
-            let target_key = target_key_for_point(key);
-            points.push(StatePointInfo {
-                target_id: key.target_id.clone(),
-                probe_id: key.probe_id.clone(),
-                device: key.device.clone(),
-                last_observed: runtime.and_then(|state| state.last_observed),
-                last_polled: runtime.and_then(|state| state.last_polled),
-                next_poll: compiled
-                    .targets
-                    .get(&target_key)
-                    .zip(inner.targets.get(&target_key))
-                    .and_then(|(target, runtime)| {
-                        next_poll_for(target, runtime, key, &inner, Utc::now())
-                    }),
-                in_flight: inner.expected.contains_key(key),
-                timeout_count: runtime.map_or(0, |state| state.timeout_count),
-                last_error: runtime.and_then(|state| state.last_error.clone()),
-                last_poll_reason: runtime.and_then(|state| state.last_poll_reason),
-            });
-        }
-        StateDetail {
-            state: state_info_for(&compiled, &inner, state),
-            points,
-        }
     }
 }
 
@@ -1547,20 +1501,6 @@ fn next_poll_for(
     Some(next)
 }
 
-fn effective_interval_seconds(
-    target: &CompiledTarget,
-    runtime: &TargetRuntime,
-    device: &str,
-) -> u64 {
-    if queue_position(target, runtime, device).is_none() {
-        return 0;
-    }
-    target
-        .interval
-        .as_secs()
-        .saturating_mul(u64::try_from(runtime.order.len()).unwrap_or(u64::MAX))
-}
-
 fn state_info_for(
     compiled: &CompiledStates,
     inner: &RuntimeInner,
@@ -1595,8 +1535,6 @@ fn state_info_for(
         error_count,
         last_observed,
         next_poll,
-        rows: 0,
-        bytes: 0,
     }
 }
 
@@ -1604,7 +1542,7 @@ fn state_info_for(
 mod tests {
     use super::*;
     use hodeco_contract::domain::{
-        StateDefinition, StateRequest, StateResponse, StateZWaveCommand, StateZWaveResponse,
+        StateRequest, StateResponse, StateZWaveCommand, StateZWaveResponse,
     };
     use hodeco_contract::utils::Base64Bytes;
     use std::collections::BTreeMap;
@@ -1612,8 +1550,8 @@ mod tests {
 
     fn service() -> ServiceKey {
         ServiceKey {
-            protocol: "zwave".to_string(),
-            transport: "serial".to_string(),
+            protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+            transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
             entry: "TEST".to_string(),
         }
     }
@@ -1880,9 +1818,9 @@ mod tests {
         };
         let latest = runtime.latest(&params);
         assert_eq!(latest.len(), 2);
-        assert!(latest.iter().all(|point| point.interval_seconds == 30));
         let first = latest.iter().find(|point| point.device == "5").unwrap();
         let second = latest.iter().find(|point| point.device == "6").unwrap();
+        assert!(first.next_poll.is_some() && second.next_poll.is_some());
         assert!(first.next_poll < second.next_poll);
     }
 
@@ -2004,15 +1942,11 @@ mod tests {
         runtime.mark_sent(&selection.keys[0], StatePollReason::Scheduled, now);
         finish(&runtime, &selection, TxAttemptOutcome::Success, now);
         runtime.expire(now + TimeDelta::seconds(5));
-        let detail = runtime.state_detail(&StateDefinition {
-            id: "dashboard".to_string(),
-            ..StateDefinition::default()
-        });
-        assert_eq!(detail.points[0].timeout_count, 1);
-        assert_eq!(
-            detail.points[0].last_error.as_deref(),
-            Some("response timeout")
-        );
+        let inner = runtime.inner.lock();
+        assert!(inner.points.values().any(|point| {
+            point.timeout_count == 1 && point.last_error.as_deref() == Some("response timeout")
+        }));
+        drop(inner);
         assert_eq!(queue(&runtime), vec!["6", "5"]);
     }
 
@@ -2251,18 +2185,6 @@ mod tests {
             .unwrap();
         assert_eq!(node.report_failures, 1);
         assert!(node.report_not_before.is_some());
-    }
-
-    #[test]
-    fn state_detail_reports_points_without_reentering_the_lock() {
-        let runtime = runtime_for(&["5"], false);
-        let detail = runtime.state_detail(&StateDefinition {
-            id: "dashboard".to_string(),
-            ..StateDefinition::default()
-        });
-        assert_eq!(detail.state.point_count, 1);
-        assert_eq!(detail.points.len(), 1);
-        assert_eq!(detail.points[0].device, "5");
     }
 
     #[test]

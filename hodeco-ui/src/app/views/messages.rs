@@ -17,6 +17,7 @@ use hodeco_codec::filter::{self, FrameKind, Includes};
 use hodeco_codec::hex;
 use hodeco_codec::parsed::{DecodeResult, FieldKind};
 use hodeco_codec::zigbee;
+use hodeco_contract::catalog::{ProtocolId, TransportId};
 use hodeco_contract::domain::{Message, MessageDirection, MessageState, ServiceInfo, ServiceRef};
 
 const MESSAGE_TABLE_HEADER: f32 = 28.0;
@@ -594,8 +595,8 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
 enum FilterChipAction {
     State(MessageState),
     Direction(MessageDirection),
-    Protocol(String),
-    Transport(String),
+    Protocol(ProtocolId),
+    Transport(TransportId),
     Service(ServiceRef),
     Payload(usize),
 }
@@ -624,10 +625,10 @@ fn filter_chips(app: &mut App, ui: &mut Ui, theme: UiTheme) {
             .iter()
             .find(|candidate| candidate.id == *protocol)
             .map(|candidate| candidate.name.clone())
-            .unwrap_or_else(|| protocol.clone());
+            .unwrap_or_else(|| model::protocol_id_label(*protocol).to_string());
         chips.push((
             format!("Protocol: {label}"),
-            FilterChipAction::Protocol(protocol.clone()),
+            FilterChipAction::Protocol(*protocol),
         ));
     }
     for transport in &app.messages.filters.transports {
@@ -636,10 +637,10 @@ fn filter_chips(app: &mut App, ui: &mut Ui, theme: UiTheme) {
             .iter()
             .find(|candidate| candidate.id == *transport)
             .map(|candidate| candidate.name.clone())
-            .unwrap_or_else(|| transport.clone());
+            .unwrap_or_else(|| model::transport_id_label(*transport).to_string());
         chips.push((
             format!("Transport: {label}"),
-            FilterChipAction::Transport(transport.clone()),
+            FilterChipAction::Transport(*transport),
         ));
     }
     for service in &app.messages.filters.services {
@@ -851,15 +852,15 @@ pub(crate) fn show_filters_dialog(
     keep_open: &mut bool,
 ) {
     let theme = app.theme;
-    let protocols: Vec<(String, String)> = app
+    let protocols: Vec<(ProtocolId, String)> = app
         .protocols
         .iter()
-        .map(|protocol| (protocol.id.clone(), protocol.name.clone()))
+        .map(|protocol| (protocol.id, protocol.name.clone()))
         .collect();
-    let transports: Vec<(String, String)> = app
+    let transports: Vec<(TransportId, String)> = app
         .transports
         .iter()
-        .map(|transport| (transport.id.clone(), transport.name.clone()))
+        .map(|transport| (transport.id, transport.name.clone()))
         .collect();
     let services: Vec<(ServiceRef, String)> = app
         .services
@@ -1261,8 +1262,8 @@ fn metadata_editor(
     app: &mut App,
     ui: &mut Ui,
     draft: &mut FilterDraft,
-    protocols: &[(String, String)],
-    transports: &[(String, String)],
+    protocols: &[(ProtocolId, String)],
+    transports: &[(TransportId, String)],
     services: &[(ServiceRef, String)],
 ) {
     let palette = app.palette();
@@ -1297,7 +1298,7 @@ fn metadata_editor(
                     .changed()
                 {
                     if checked {
-                        draft.protocols.push(id.clone());
+                        draft.protocols.push(*id);
                     } else {
                         draft.protocols.retain(|candidate| candidate != id);
                     }
@@ -1305,7 +1306,7 @@ fn metadata_editor(
             }
             ui.horizontal(|ui| {
                 if ui.small_button("All").clicked() {
-                    draft.protocols = protocols.iter().map(|(id, _)| id.clone()).collect();
+                    draft.protocols = protocols.iter().map(|(id, _)| *id).collect();
                 }
                 if ui.small_button("Clear").clicked() {
                     draft.protocols.clear();
@@ -1327,7 +1328,7 @@ fn metadata_editor(
                     .changed()
                 {
                     if checked {
-                        draft.transports.push(id.clone());
+                        draft.transports.push(*id);
                     } else {
                         draft.transports.retain(|candidate| candidate != id);
                     }
@@ -1335,7 +1336,7 @@ fn metadata_editor(
             }
             ui.horizontal(|ui| {
                 if ui.small_button("All").clicked() {
-                    draft.transports = transports.iter().map(|(id, _)| id.clone()).collect();
+                    draft.transports = transports.iter().map(|(id, _)| *id).collect();
                 }
                 if ui.small_button("Clear").clicked() {
                     draft.transports.clear();
@@ -2526,9 +2527,9 @@ fn zigbee_condition_editor(
 
 pub(crate) fn service_is_zwave(app: &App, reference: &ServiceRef) -> bool {
     if let Some(service) = model::find_service(&app.services, reference) {
-        return service.protocol == "zwave";
+        return service.protocol == hodeco_contract::catalog::PROTOCOL_ZWAVE;
     }
-    matches!(reference, ServiceRef::Key { protocol, .. } if protocol == "zwave")
+    matches!(reference, ServiceRef::Key { protocol, .. } if *protocol == hodeco_contract::catalog::PROTOCOL_ZWAVE)
 }
 
 pub(crate) fn zwave_known_nodes(app: &App, selected: &[ServiceRef]) -> Vec<(u8, String)> {
@@ -2541,7 +2542,7 @@ pub(crate) fn zwave_known_nodes(app: &App, selected: &[ServiceRef]) -> Vec<(u8, 
         services = app
             .services
             .iter()
-            .filter(|service| service.protocol == "zwave")
+            .filter(|service| service.protocol == hodeco_contract::catalog::PROTOCOL_ZWAVE)
             .map(model::service_ref)
             .collect();
     }
@@ -2596,7 +2597,7 @@ pub(crate) fn zigbee_filter_services(app: &App, selected: &[ServiceRef]) -> Vec<
         services = app
             .services
             .iter()
-            .filter(|service| service.protocol == "zigbee")
+            .filter(|service| service.protocol == hodeco_contract::catalog::PROTOCOL_ZIGBEE)
             .map(model::service_ref)
             .collect();
     }
@@ -2605,9 +2606,9 @@ pub(crate) fn zigbee_filter_services(app: &App, selected: &[ServiceRef]) -> Vec<
 
 fn service_is_zigbee(app: &App, reference: &ServiceRef) -> bool {
     if let Some(service) = model::find_service(&app.services, reference) {
-        return service.protocol == "zigbee";
+        return service.protocol == hodeco_contract::catalog::PROTOCOL_ZIGBEE;
     }
-    matches!(reference, ServiceRef::Key { protocol, .. } if protocol == "zigbee")
+    matches!(reference, ServiceRef::Key { protocol, .. } if *protocol == hodeco_contract::catalog::PROTOCOL_ZIGBEE)
 }
 
 pub(crate) fn zigbee_known_devices(keys: &[String]) -> Vec<(u16, Option<u8>, String)> {
@@ -3020,7 +3021,8 @@ pub(crate) fn render_message(
                 ui.label(
                     RichText::new(match protocol {
                         Some(protocol) => format!(
-                            "No protocol-specific parser for '{protocol}'. Showing raw bytes."
+                            "No protocol-specific parser for '{}'. Showing raw bytes.",
+                            model::protocol_id_label(protocol)
                         ),
                         None => "No protocol-specific parser for this service. Showing raw bytes."
                             .to_string(),
@@ -3034,13 +3036,11 @@ pub(crate) fn render_message(
             let entity_keys = model::entity_service_keys(services, &message.service);
             let entities = entities::current();
             ui.add_space(4.0);
+            let protocol_label = protocol.map(model::protocol_id_label).unwrap_or("protocol");
             if decoded.frames.is_empty() {
                 ui.label(
-                    RichText::new(format!(
-                        "No {} frames recognised.",
-                        protocol.unwrap_or("protocol")
-                    ))
-                    .color(palette.muted),
+                    RichText::new(format!("No {protocol_label} frames recognised."))
+                        .color(palette.muted),
                 );
             }
             const MAX_PARSED_FRAMES: usize = 64;
@@ -3101,7 +3101,9 @@ pub(crate) fn render_message(
                             )
                             .on_hover_text(format!("{kind} field"));
                             let mut value = field.value.clone();
-                            if protocol == Some("zigbee") && field.kind == FieldKind::Node {
+                            if protocol == Some(hodeco_contract::catalog::PROTOCOL_ZIGBEE)
+                                && field.kind == FieldKind::Node
+                            {
                                 let nwk = field
                                     .value
                                     .strip_prefix("0x")
@@ -3168,13 +3170,13 @@ pub(crate) fn render_message(
     }
 }
 
-fn summary_row(ui: &mut Ui, palette: &crate::theme::Palette, label: &str, value: &str) {
+pub(crate) fn summary_row(ui: &mut Ui, palette: &crate::theme::Palette, label: &str, value: &str) {
     ui.label(RichText::new(label).size(13.5).color(palette.muted));
     ui.add(egui::Label::new(RichText::new(value).monospace().size(14.0)).wrap());
     ui.end_row();
 }
 
-fn payload_preview(payload: &[u8], limit: usize) -> String {
+pub(crate) fn payload_preview(payload: &[u8], limit: usize) -> String {
     let preview = model::hex_preview(payload, limit);
     if payload.len() <= limit {
         preview

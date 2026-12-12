@@ -5,11 +5,167 @@
 //! the demo transport cannot drift from the real service.
 
 use crate::domain::{ParamDef, ParamType, ProtocolInfo, TransportInfo};
-use serde_json::json;
+use serde::de::{self, Visitor};
+use serde_json::{Value, json};
+use std::fmt;
 
-pub const PROTOCOL_ZWAVE: &str = "zwave";
-pub const PROTOCOL_ZIGBEE: &str = "zigbee";
-pub const TRANSPORT_SERIAL: &str = "serial";
+pub type ProtocolId = u16;
+pub type TransportId = u16;
+
+pub const PROTOCOL_ZWAVE: ProtocolId = 1;
+pub const PROTOCOL_ZIGBEE: ProtocolId = 2;
+pub const TRANSPORT_SERIAL: TransportId = 1;
+
+pub const PROTOCOL_ZWAVE_NAME: &str = "zwave";
+pub const PROTOCOL_ZIGBEE_NAME: &str = "zigbee";
+pub const TRANSPORT_SERIAL_NAME: &str = "serial";
+/// Demo-only HTTP protocol ID.
+pub const PROTOCOL_HTTP: ProtocolId = 3;
+/// Demo-only TCP transport ID.
+pub const TRANSPORT_TCP: TransportId = 2;
+pub const PROTOCOL_HTTP_NAME: &str = "http";
+pub const TRANSPORT_TCP_NAME: &str = "tcp";
+
+pub fn protocol_name(id: ProtocolId) -> Option<&'static str> {
+    match id {
+        PROTOCOL_ZWAVE => Some(PROTOCOL_ZWAVE_NAME),
+        PROTOCOL_ZIGBEE => Some(PROTOCOL_ZIGBEE_NAME),
+        PROTOCOL_HTTP => Some(PROTOCOL_HTTP_NAME),
+        _ => None,
+    }
+}
+
+pub fn protocol_id(name: &str) -> Option<ProtocolId> {
+    match name {
+        PROTOCOL_ZWAVE_NAME => Some(PROTOCOL_ZWAVE),
+        PROTOCOL_ZIGBEE_NAME => Some(PROTOCOL_ZIGBEE),
+        PROTOCOL_HTTP_NAME => Some(PROTOCOL_HTTP),
+        _ => None,
+    }
+}
+
+pub fn transport_name(id: TransportId) -> Option<&'static str> {
+    match id {
+        TRANSPORT_SERIAL => Some(TRANSPORT_SERIAL_NAME),
+        TRANSPORT_TCP => Some(TRANSPORT_TCP_NAME),
+        _ => None,
+    }
+}
+
+pub fn transport_id(name: &str) -> Option<TransportId> {
+    match name {
+        TRANSPORT_SERIAL_NAME => Some(TRANSPORT_SERIAL),
+        TRANSPORT_TCP_NAME => Some(TRANSPORT_TCP),
+        _ => None,
+    }
+}
+
+pub fn deserialize_protocol<'de, D>(deserializer: D) -> Result<ProtocolId, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_component(deserializer, "protocol", protocol_id, protocol_name)
+}
+
+pub fn deserialize_transport<'de, D>(deserializer: D) -> Result<TransportId, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_component(deserializer, "transport", transport_id, transport_name)
+}
+
+fn deserialize_component<'de, D>(
+    deserializer: D,
+    kind: &'static str,
+    by_name: fn(&str) -> Option<u16>,
+    by_id: fn(u16) -> Option<&'static str>,
+) -> Result<u16, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Clone, Copy)]
+    struct IdVisitor {
+        kind: &'static str,
+        by_name: fn(&str) -> Option<u16>,
+        by_id: fn(u16) -> Option<&'static str>,
+    }
+
+    impl Visitor<'_> for IdVisitor {
+        type Value = u16;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(formatter, "a {} ID number or name", self.kind)
+        }
+
+        fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+            u16::try_from(value)
+                .ok()
+                .filter(|id| (self.by_id)(*id).is_some())
+                .ok_or_else(|| E::custom(format!("unknown {} ID {value}", self.kind)))
+        }
+
+        fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+            u64::try_from(value)
+                .map_err(|_| E::custom(format!("unknown {} ID {value}", self.kind)))
+                .and_then(|value| self.visit_u64(value))
+        }
+
+        fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+            (self.by_name)(value)
+                .ok_or_else(|| E::custom(format!("unknown {} '{value}'", self.kind)))
+        }
+    }
+
+    deserializer.deserialize_any(IdVisitor {
+        kind,
+        by_name,
+        by_id,
+    })
+}
+
+pub fn deserialize_protocol_list<'de, D>(deserializer: D) -> Result<Vec<ProtocolId>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_component_list(deserializer, "protocol", protocol_id, protocol_name)
+}
+
+pub fn deserialize_transport_list<'de, D>(deserializer: D) -> Result<Vec<TransportId>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_component_list(deserializer, "transport", transport_id, transport_name)
+}
+
+fn deserialize_component_list<'de, D>(
+    deserializer: D,
+    kind: &'static str,
+    by_name: fn(&str) -> Option<u16>,
+    by_id: fn(u16) -> Option<&'static str>,
+) -> Result<Vec<u16>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let values: Vec<Value> = serde::Deserialize::deserialize(deserializer)?;
+    values
+        .into_iter()
+        .map(|value| {
+            if let Some(number) = value.as_u64() {
+                let id = u16::try_from(number)
+                    .map_err(|_| de::Error::custom(format!("unknown {kind} ID {number}")))?;
+                by_id(id)
+                    .map(|_| id)
+                    .ok_or_else(|| de::Error::custom(format!("unknown {kind} ID {number}")))
+            } else if let Some(name) = value.as_str() {
+                by_name(name).ok_or_else(|| de::Error::custom(format!("unknown {kind} '{name}'")))
+            } else {
+                Err(de::Error::custom(format!(
+                    "a {kind} must be a number or name"
+                )))
+            }
+        })
+        .collect()
+}
 
 pub const SERIAL_PARAM_BAUD_RATE: &str = "baudRate";
 pub const SERIAL_PARAM_DATA_BITS: &str = "dataBits";
@@ -130,7 +286,7 @@ pub fn zigbee_params() -> Vec<ParamDef> {
 /// ZigBee coordinators commonly run at 57600 baud with flow control disabled,
 /// so those defaults replace the Z-Wave-oriented serial defaults. `None` means
 /// the protocol is unknown.
-pub fn serial_protocol_params(protocol: &str) -> Option<Vec<ParamDef>> {
+pub fn serial_protocol_params(protocol: ProtocolId) -> Option<Vec<ParamDef>> {
     let mut definitions = serial_params();
     match protocol {
         PROTOCOL_ZWAVE => definitions.extend(zwave_params()),
@@ -152,7 +308,7 @@ pub fn serial_protocol_params(protocol: &str) -> Option<Vec<ParamDef>> {
 
 pub fn serial_transport_info() -> TransportInfo {
     TransportInfo {
-        id: TRANSPORT_SERIAL.to_string(),
+        id: TRANSPORT_SERIAL,
         name: "Serial".to_string(),
         description: Some("Serial port transport".to_string()),
         params: serial_params(),
@@ -161,20 +317,20 @@ pub fn serial_transport_info() -> TransportInfo {
 
 pub fn zwave_protocol_info() -> ProtocolInfo {
     ProtocolInfo {
-        id: PROTOCOL_ZWAVE.to_string(),
+        id: PROTOCOL_ZWAVE,
         name: "Z-Wave".to_string(),
         description: Some("Raw Z-Wave serial frame relay".to_string()),
-        transports: vec![TRANSPORT_SERIAL.to_string()],
+        transports: vec![TRANSPORT_SERIAL],
         params: zwave_params(),
     }
 }
 
 pub fn zigbee_protocol_info() -> ProtocolInfo {
     ProtocolInfo {
-        id: PROTOCOL_ZIGBEE.to_string(),
+        id: PROTOCOL_ZIGBEE,
         name: "ZigBee".to_string(),
         description: Some("Ember EZSP serial frame relay".to_string()),
-        transports: vec![TRANSPORT_SERIAL.to_string()],
+        transports: vec![TRANSPORT_SERIAL],
         params: zigbee_params(),
     }
 }
@@ -209,6 +365,39 @@ mod tests {
     }
 
     #[test]
+    fn component_ids_accept_names_and_numbers() {
+        #[derive(serde::Deserialize)]
+        struct Protocol {
+            #[serde(deserialize_with = "deserialize_protocol")]
+            value: ProtocolId,
+        }
+        #[derive(serde::Deserialize)]
+        struct Protocols {
+            #[serde(deserialize_with = "deserialize_protocol_list")]
+            values: Vec<ProtocolId>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Transport {
+            #[serde(deserialize_with = "deserialize_transport")]
+            value: TransportId,
+        }
+
+        let named: Protocol = serde_json::from_str(r#"{"value":"zwave"}"#).unwrap();
+        let numbered: Protocol = serde_json::from_str(r#"{"value":2}"#).unwrap();
+        assert_eq!(named.value, PROTOCOL_ZWAVE);
+        assert_eq!(numbered.value, PROTOCOL_ZIGBEE);
+
+        let list: Protocols = serde_json::from_str(r#"{"values":["zigbee",1]}"#).unwrap();
+        assert_eq!(list.values, vec![PROTOCOL_ZIGBEE, PROTOCOL_ZWAVE]);
+
+        let transport: Transport = serde_json::from_str(r#"{"value":"serial"}"#).unwrap();
+        assert_eq!(transport.value, TRANSPORT_SERIAL);
+
+        assert!(serde_json::from_str::<Protocol>(r#"{"value":"wifi"}"#).is_err());
+        assert!(serde_json::from_str::<Protocols>(r#"{"values":[99]}"#).is_err());
+    }
+
+    #[test]
     fn serial_protocol_params_share_zigbee_serial_defaults() {
         let zwave = serial_protocol_params(PROTOCOL_ZWAVE).expect("zwave params");
         let zigbee = serial_protocol_params(PROTOCOL_ZIGBEE).expect("zigbee params");
@@ -233,6 +422,6 @@ mod tests {
             default(&zigbee, SERIAL_PARAM_FLOW_CONTROL),
             Some(json!("none"))
         );
-        assert!(serial_protocol_params("unknown").is_none());
+        assert!(serial_protocol_params(999).is_none());
     }
 }

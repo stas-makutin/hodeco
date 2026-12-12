@@ -859,7 +859,6 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
                     .column(Column::initial(80.0).at_least(70.0))
                     .column(Column::initial(150.0).at_least(120.0))
                     .column(Column::initial(150.0).at_least(120.0))
-                    .column(Column::initial(80.0).at_least(70.0))
                     .column(Column::remainder().at_least(260.0));
                 if nav.is_some()
                     && let Some(index) = selected
@@ -876,7 +875,6 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
                             "Errors",
                             "Last observed",
                             "Next poll",
-                            "Records",
                             "Actions",
                         ] {
                             header.col(|ui| {
@@ -951,9 +949,6 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
                                 } else {
                                     ui.label(RichText::new("—").color(palette.muted));
                                 }
-                            });
-                            row.col(|ui| {
-                                ui.label(info.rows.to_string());
                             });
                             row.col(|ui| {
                                 ui.horizontal(|ui| {
@@ -2705,7 +2700,7 @@ fn service_picker(app: &App, ui: &mut Ui, target_index: usize, service: &mut Ser
     let choices: Vec<(ServiceRef, String)> = app
         .services
         .iter()
-        .filter(|info| info.protocol == "zwave")
+        .filter(|info| info.protocol == hodeco_contract::catalog::PROTOCOL_ZWAVE)
         .map(|info| {
             let label = match &info.alias {
                 Some(alias) => format!("{alias}  ({})", model::service_key_label(info)),
@@ -2859,7 +2854,7 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
             },
         );
     }
-    ui_context(app, ui);
+    ui_context(app, ui, false);
 
     if app.states.latest.is_empty() {
         if app.states.latest_loading {
@@ -2986,7 +2981,7 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
                             });
                             row.col(|ui| {
                                 if let Some(record) = &point.record {
-                                    let message = record_message(record);
+                                    let message = record_display_message(record);
                                     let summary = model::message_summary(&app.services, &message);
                                     ui.add(egui::Label::new(summary.clone()).truncate())
                                         .on_hover_text(summary);
@@ -3187,7 +3182,7 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
             None => {}
         }
     }
-    ui_context(app, ui);
+    ui_context(app, ui, true);
 
     if app.states.log.is_empty() && total == 0 {
         if app.states.log_loading || app.states.log_window_loading {
@@ -3322,7 +3317,7 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
                                 ui.label(record.payload.len().to_string());
                             });
                             row.col(|ui| {
-                                let message = record_message(record);
+                                let message = record_display_message(record);
                                 let summary = model::message_summary(&app.services, &message);
                                 ui.add(egui::Label::new(summary.clone()).truncate())
                                     .on_hover_text(summary);
@@ -3474,7 +3469,7 @@ fn log_toolbar(app: &mut App, ui: &mut Ui) {
     });
 }
 
-fn ui_context(app: &mut App, ui: &mut Ui) {
+fn ui_context(app: &mut App, ui: &mut Ui, record_in_log: bool) {
     let Some(record) = app.states.context.clone() else {
         return;
     };
@@ -3483,6 +3478,7 @@ fn ui_context(app: &mut App, ui: &mut Ui) {
     let palette = app.palette();
     let mut close = false;
     let mut open_original = None;
+    let mut open_record = None;
     let max_height = (ui.available_height() - 160.0).max(140.0);
     egui::Panel::bottom("hodeco-state-context")
         .resizable(true)
@@ -3511,7 +3507,7 @@ fn ui_context(app: &mut App, ui: &mut Ui) {
                 ui.label(RichText::new(model::format_datetime(record.time)).small());
                 ui.separator();
                 ui.label(RichText::new("View").size(13.5).color(palette.muted));
-                let message = record_message(&record);
+                let message = record_display_message(&record);
                 let has_parser = model::message_has_parser(&services, &message);
                 for view in MessageView::ALL {
                     if view == MessageView::Parsed && !has_parser {
@@ -3534,7 +3530,7 @@ fn ui_context(app: &mut App, ui: &mut Ui) {
                     if ui
                         .add_enabled(
                             record.message_id.is_some(),
-                            egui::Button::new("Open original"),
+                            egui::Button::new("Show in Messages"),
                         )
                         .clicked()
                     {
@@ -3546,6 +3542,32 @@ fn ui_context(app: &mut App, ui: &mut Ui) {
                     }
                 });
             });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Record ID").size(13.5).color(palette.muted));
+                let record_label = RichText::new(record.id.to_string()).monospace().size(14.0);
+                if record_in_log {
+                    ui.label(record_label);
+                } else if ui
+                    .link(record_label)
+                    .on_hover_text("Find and select this record in the state log")
+                    .clicked()
+                {
+                    open_record = Some(record.id);
+                }
+                ui.separator();
+                ui.label(RichText::new("Message ID").size(13.5).color(palette.muted));
+                if let Some(message_id) = record.message_id {
+                    if ui
+                        .link(RichText::new(message_id.to_string()).monospace().size(14.0))
+                        .on_hover_text("Show this message in the Messages list")
+                        .clicked()
+                    {
+                        open_original = Some(message_id);
+                    }
+                } else {
+                    ui.label(RichText::new("—").color(palette.muted));
+                }
+            });
             ui.separator();
             let width = ui.available_width();
             egui::ScrollArea::both()
@@ -3553,16 +3575,39 @@ fn ui_context(app: &mut App, ui: &mut Ui) {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.set_max_width(width);
-                    let message = record_message(&record);
-                    if let Some(encoding) = messages::render_message(
-                        ui,
-                        theme,
-                        &services,
-                        &message,
-                        app.states.view,
-                        app.states.text_encoding,
-                    ) {
-                        app.states.text_encoding = encoding;
+                    let message = record_display_message(&record);
+                    match app.states.view {
+                        MessageView::Summary => state_record_summary(
+                            ui,
+                            theme,
+                            &services,
+                            &record,
+                            &message,
+                            &palette,
+                        ),
+                        MessageView::Json => {
+                            ui.label(
+                                RichText::new(
+                                    "State record JSON. Use the Message ID link above for the linked message.",
+                                )
+                                .size(13.5)
+                                .color(palette.muted),
+                            );
+                            let json = model::pretty_json(&record);
+                            widgets::copy_field(ui, theme, "State record JSON", &json, true);
+                        }
+                        MessageView::Hex | MessageView::Parsed => {
+                            if let Some(encoding) = messages::render_message(
+                                ui,
+                                theme,
+                                &services,
+                                &message,
+                                app.states.view,
+                                app.states.text_encoding,
+                            ) {
+                                app.states.text_encoding = encoding;
+                            }
+                        }
                     }
                 });
         });
@@ -3571,14 +3616,67 @@ fn ui_context(app: &mut App, ui: &mut Ui) {
         app.states.latest_selected = None;
         app.states.log_selected = None;
     }
+    if let Some(record_id) = open_record {
+        app.locate_state_record(&record.state_id, record_id);
+    }
     if let Some(id) = open_original {
-        app.open_message(id);
+        app.locate_message(id);
     }
 }
 
-fn record_message(record: &StateRecord) -> Message {
+fn state_record_summary(
+    ui: &mut Ui,
+    theme: crate::theme::UiTheme,
+    services: &[ServiceInfo],
+    record: &StateRecord,
+    message: &Message,
+    palette: &crate::theme::Palette,
+) {
+    ui.add_space(4.0);
+    egui::Grid::new("state-record-summary-grid")
+        .num_columns(2)
+        .spacing([18.0, 5.0])
+        .show(ui, |ui| {
+            messages::summary_row(ui, palette, "Time", &model::format_datetime(record.time));
+            messages::summary_row(ui, palette, "Source", source_label(Some(record.source)));
+            messages::summary_row(
+                ui,
+                palette,
+                "Service (display)",
+                &model::display_service(services, &record.service),
+            );
+            messages::summary_row(
+                ui,
+                palette,
+                "Service (composite)",
+                &model::composite_key(&record.service),
+            );
+            messages::summary_row(ui, palette, "Device", &record.device);
+            messages::summary_row(
+                ui,
+                palette,
+                "Payload size",
+                &format!("{} bytes", record.payload.len()),
+            );
+            messages::summary_row(
+                ui,
+                palette,
+                "Decoded",
+                &model::message_summary(services, message),
+            );
+        });
+    ui.add_space(6.0);
+    let preview = messages::payload_preview(record.payload.as_slice(), 128);
+    widgets::copy_field(ui, theme, "Payload", &preview, record.payload.len() > 24);
+}
+
+/// Builds a display-only message wrapper for decoding the record payload.
+///
+/// The ID is a nil placeholder when the record has no linked message; the state
+/// pane renders the record ID and message ID separately.
+fn record_display_message(record: &StateRecord) -> Message {
     Message {
-        id: record.message_id.unwrap_or(record.id),
+        id: record.message_id.unwrap_or_else(uuid::Uuid::nil),
         time: record.time,
         service: record.service.clone(),
         state: match record.source {
@@ -3679,7 +3777,7 @@ fn default_target(app: &App) -> StateTarget {
     let service = app
         .services
         .iter()
-        .find(|info| info.protocol == "zwave")
+        .find(|info| info.protocol == hodeco_contract::catalog::PROTOCOL_ZWAVE)
         .map(model::service_ref)
         .unwrap_or_else(|| ServiceRef::Alias {
             alias: String::new(),

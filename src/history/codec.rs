@@ -1,54 +1,72 @@
-//! Compact codec for task run records. File management lives in `history`.
+//! Compact codec for task run records (TLOG v2).
+//!
+//! Records are independent: every block carries its own fields, service keys
+//! are numeric, and the owning task ID comes from the per-task partition
+//! rather than the record body.
 
 use crate::history::HistoryError;
 use chrono::{DateTime, Utc};
+use hodeco_contract::catalog::{ProtocolId, TransportId};
 use hodeco_contract::domain::{
-    ActionOutcome, HttpMethod, MessageState, NextCondition, NextSkipReason, NextSkipRecord,
+    ActionOutcome, HttpMethodCode, MessageState, NextConditionCode, NextSkipReason, NextSkipRecord,
     NextTaskRecord, RunAction, RunChain, RunCommandAction, RunDelayAction, RunError,
     RunMessageAction, RunOutcome, RunStage, RunSummary, RunTaskEnabledAction, RunTrigger,
-    SelectorOutcome, SelectorResult, ServiceRef, TaskRun, TriggerRef, TriggerType,
+    SelectorOutcome, SelectorResult, TaskRun, TriggerRef, TriggerType,
 };
 use hodeco_contract::utils::Base64Bytes;
 use uuid::Uuid;
 
-pub(crate) const RUN_CORE: u16 = 0x0001;
-const CHAIN: u16 = 0x0002;
-const TRIGGER_MESSAGE: u16 = 0x0010;
-const TRIGGER_SCHEDULE: u16 = 0x0011;
-const TRIGGER_HTTP: u16 = 0x0012;
-const TRIGGER_TASK: u16 = 0x0014;
-const TRIGGER_MANUAL: u16 = 0x0015;
-const ACTION_COMMAND: u16 = 0x0030;
-const ACTION_MESSAGE: u16 = 0x0031;
-const ACTION_DELAY: u16 = 0x0032;
-const ACTION_TASK_ENABLED: u16 = 0x0033;
-const SELECTOR_RESULT: u16 = 0x0040;
-const NEXT_TASKS: u16 = 0x0041;
-const NEXT_SKIPPED: u16 = 0x0042;
-const ERROR: u16 = 0x0050;
+pub(crate) const RUN_CORE: u8 = 0x01;
+const CHAIN: u8 = 0x02;
+const TRIGGER_MESSAGE: u8 = 0x10;
+const TRIGGER_SCHEDULE: u8 = 0x11;
+const TRIGGER_HTTP: u8 = 0x12;
+const TRIGGER_TASK: u8 = 0x14;
+const TRIGGER_MANUAL: u8 = 0x15;
+const ACTION_COMMAND: u8 = 0x30;
+const ACTION_MESSAGE: u8 = 0x31;
+const ACTION_DELAY: u8 = 0x32;
+const ACTION_TASK_ENABLED: u8 = 0x33;
+const SELECTOR_RESULT: u8 = 0x40;
+const NEXT_TASKS: u8 = 0x41;
+const NEXT_SKIPPED: u8 = 0x42;
+const ERROR: u8 = 0x50;
+
+const FLAG_ERROR: u16 = 1 << 0;
+const FLAG_DELAYED: u16 = 1 << 1;
+const FLAG_MESSAGE_ID: u16 = 1 << 2;
+const FLAG_TTL: u16 = 1 << 3;
+const FLAG_JITTER: u16 = 1 << 4;
+const FLAG_ENABLED: u16 = 1 << 5;
+const FLAG_CHANGED: u16 = 1 << 6;
+const FLAG_EXIT_CODE: u16 = 1 << 7;
+const FLAG_STDOUT: u16 = 1 << 8;
+const FLAG_OUTPUT_TRUNCATED: u16 = 1 << 9;
 
 pub(crate) fn encode_run(run: &TaskRun) -> Result<Vec<u8>, HistoryError> {
-    let mut blocks: Vec<(u16, Vec<u8>)> = Vec::new();
+    let mut blocks: Vec<(u8, Vec<u8>)> = Vec::new();
 
     let mut core = Writer::default();
     core.uuid(run.summary.id);
-    core.string(&run.summary.task_id);
+    core.string(&run.summary.trigger.id);
     core.time(run.summary.time);
     core.time(run.summary.started_at);
+    let mut core_flags = 0_u16;
+    if run.summary.delayed_until.is_some() {
+        core_flags |= FLAG_DELAYED;
+    }
+    if run.summary.error.is_some() {
+        core_flags |= FLAG_ERROR;
+    }
+    core.u16(core_flags);
+    if let Some(delayed) = run.summary.delayed_until {
+        core.time(delayed);
+    }
     core.time(run.summary.finished_at);
-    core.string(&run.summary.trigger.id);
-    core.u8(trigger_type_code(run.summary.trigger.kind));
-    core.u8(outcome_code(run.summary.outcome));
-    core.u16(
-        u16::try_from(run.summary.action_count)
-            .map_err(|_| HistoryError::Corrupt("too many actions".to_string()))?,
-    );
-    core.u16(
-        u16::try_from(run.summary.next_count)
-            .map_err(|_| HistoryError::Corrupt("too many next tasks".to_string()))?,
-    );
-    core.opt_string(run.summary.error.as_deref());
-    core.opt_time(run.summary.delayed_until);
+    core.u8(run.summary.outcome as u8);
+    if let Some(error) = &run.summary.error {
+        core.string(error);
+    }
     blocks.push((RUN_CORE, core.finish()));
 
     let mut chain = Writer::default();
@@ -60,49 +78,55 @@ pub(crate) fn encode_run(run: &TaskRun) -> Result<Vec<u8>, HistoryError> {
     match &run.trigger {
         RunTrigger::Message(trigger) => {
             let mut block = Writer::default();
-            block.string(&trigger.id);
             block.uuid(trigger.message_id);
             block.time(trigger.time);
-            block.service_ref(&trigger.service);
-            block.string(&trigger.protocol);
-            block.string(&trigger.transport);
-            block.string(&trigger.entry);
-            block.u8(message_state_code(trigger.state));
+            block.service_key(&trigger.service);
+            block.u8(trigger.state as u8);
             block.opt_bytes(trigger.payload.as_ref().map(Base64Bytes::as_slice));
             blocks.push((TRIGGER_MESSAGE, block.finish()));
         }
         RunTrigger::Schedule(trigger) => {
             let mut block = Writer::default();
-            block.string(&trigger.id);
             block.string(&trigger.schedule_id);
             block.time(trigger.occurrence_at);
             blocks.push((TRIGGER_SCHEDULE, block.finish()));
         }
         RunTrigger::Http(trigger) => {
             let mut block = Writer::default();
-            block.string(&trigger.id);
-            block.u8(http_method_code(trigger.method));
+            block.u8(trigger.method as u8);
             block.string(&trigger.path);
-            block.opt_string(trigger.query.as_deref());
-            block.opt_string(trigger.remote.as_deref());
+            let mut flags = 0_u16;
+            if trigger.query.is_some() {
+                flags |= 1 << 0;
+            }
+            if trigger.remote.is_some() {
+                flags |= 1 << 1;
+            }
+            if trigger.payload.is_some() {
+                flags |= 1 << 2;
+            }
+            block.u16(flags);
+            if let Some(query) = &trigger.query {
+                block.string(query);
+            }
+            if let Some(remote) = &trigger.remote {
+                block.string(remote);
+            }
             block.string(&serde_json::to_string(&trigger.headers).unwrap_or_else(|_| "{}".into()));
-            block.opt_bytes(trigger.payload.as_ref().map(Base64Bytes::as_slice));
+            if let Some(payload) = &trigger.payload {
+                block.bytes(payload.as_slice());
+            }
             blocks.push((TRIGGER_HTTP, block.finish()));
         }
         RunTrigger::Manual(trigger) => {
             let mut block = Writer::default();
-            block.string(&trigger.id);
-            block.opt_bytes(trigger.payload.as_ref().map(Base64Bytes::as_slice));
             block.string(&serde_json::to_string(&trigger.metadata).unwrap_or_else(|_| "{}".into()));
+            block.opt_bytes(trigger.payload.as_ref().map(Base64Bytes::as_slice));
             blocks.push((TRIGGER_MANUAL, block.finish()));
         }
         RunTrigger::Task(trigger) => {
             let mut block = Writer::default();
-            block.string(&trigger.id);
-            block.uuid(trigger.parent_run_id);
-            block.uuid(trigger.chain_id);
-            block.u32(trigger.depth);
-            block.u8(next_condition_code(trigger.rule));
+            block.u8(trigger.rule as u8);
             block.opt_bytes(trigger.payload.as_ref().map(Base64Bytes::as_slice));
             blocks.push((TRIGGER_TASK, block.finish()));
         }
@@ -113,7 +137,11 @@ pub(crate) fn encode_run(run: &TaskRun) -> Result<Vec<u8>, HistoryError> {
         block.string(&action.id);
         block.time(action.started_at);
         block.time(action.finished_at);
-        block.u8(action_status_code(action.status));
+        block.u8(action.status as u8);
+        let mut flags = 0_u16;
+        if action.error.is_some() {
+            flags |= FLAG_ERROR;
+        }
         match (
             &action.command,
             &action.message,
@@ -121,41 +149,86 @@ pub(crate) fn encode_run(run: &TaskRun) -> Result<Vec<u8>, HistoryError> {
             &action.task_enabled,
         ) {
             (Some(command), None, None, None) => {
-                block.u8(0);
+                if command.exit_code.is_some() {
+                    flags |= FLAG_EXIT_CODE;
+                }
+                if command.stdout.is_some() {
+                    flags |= FLAG_STDOUT;
+                }
+                if command.output_truncated {
+                    flags |= FLAG_OUTPUT_TRUNCATED;
+                }
+                block.u16(flags);
                 block.string(&command.command_id);
                 block.string(&command.executable);
                 block.strings(&command.args);
-                block.opt_i32(command.exit_code);
-                block.opt_bytes(command.stdout.as_ref().map(Base64Bytes::as_slice));
-                block.u8(u8::from(command.output_truncated));
-                block.opt_string(action.error.as_deref());
+                if let Some(exit_code) = command.exit_code {
+                    block.i32(exit_code);
+                }
+                if let Some(stdout) = &command.stdout {
+                    block.bytes(stdout.as_slice());
+                }
+                if let Some(error) = &action.error {
+                    block.string(error);
+                }
                 blocks.push((ACTION_COMMAND, block.finish()));
             }
             (None, Some(message), None, None) => {
-                block.u8(1);
-                block.service_ref(&message.service);
+                if message.message_id.is_some() {
+                    flags |= FLAG_MESSAGE_ID;
+                }
+                if message.ttl.is_some() {
+                    flags |= FLAG_TTL;
+                }
+                block.u16(flags);
+                block.service_key(&message.service);
                 block.bytes(message.payload.as_slice());
-                block.opt_uuid(message.message_id);
-                block.opt_u64(message.ttl.map(|ttl| ttl.as_std().as_secs()));
-                block.opt_string(action.error.as_deref());
+                if let Some(message_id) = message.message_id {
+                    block.uuid(message_id);
+                }
+                if let Some(ttl) = message.ttl {
+                    block.u64(u64::try_from(ttl.as_std().as_nanos()).map_err(|_| {
+                        HistoryError::Corrupt("message TTL is too large".to_string())
+                    })?);
+                }
+                if let Some(error) = &action.error {
+                    block.string(error);
+                }
                 blocks.push((ACTION_MESSAGE, block.finish()));
             }
             (None, None, Some(delay), None) => {
-                block.u8(2);
+                if delay.jitter.is_some() {
+                    flags |= FLAG_JITTER;
+                }
+                block.u16(flags);
                 block.u64(
                     u64::try_from(delay.duration.as_std().as_nanos())
                         .map_err(|_| HistoryError::Corrupt("delay is too large".to_string()))?,
                 );
-                block.opt_u64(delay.jitter.map(|jitter| jitter.as_std().as_nanos() as u64));
-                block.opt_string(action.error.as_deref());
+                if let Some(jitter) = delay.jitter {
+                    block.u64(
+                        u64::try_from(jitter.as_std().as_nanos()).map_err(|_| {
+                            HistoryError::Corrupt("jitter is too large".to_string())
+                        })?,
+                    );
+                }
+                if let Some(error) = &action.error {
+                    block.string(error);
+                }
                 blocks.push((ACTION_DELAY, block.finish()));
             }
             (None, None, None, Some(task)) => {
-                block.u8(3);
+                if task.enabled {
+                    flags |= FLAG_ENABLED;
+                }
+                if task.changed {
+                    flags |= FLAG_CHANGED;
+                }
+                block.u16(flags);
                 block.string(&task.task_id);
-                block.u8(u8::from(task.enabled));
-                block.u8(u8::from(task.changed));
-                block.opt_string(action.error.as_deref());
+                if let Some(error) = &action.error {
+                    block.string(error);
+                }
                 blocks.push((ACTION_TASK_ENABLED, block.finish()));
             }
             _ => {
@@ -168,11 +241,18 @@ pub(crate) fn encode_run(run: &TaskRun) -> Result<Vec<u8>, HistoryError> {
 
     if let Some(selector) = &run.selector {
         let mut block = Writer::default();
+        block.u16(if selector.exit_code.is_some() {
+            FLAG_EXIT_CODE
+        } else {
+            0
+        });
         block.string(&selector.command_id);
         block.string(&selector.executable);
         block.strings(&selector.args);
-        block.opt_i32(selector.exit_code);
-        block.u8(selector_outcome_code(selector.outcome));
+        if let Some(exit_code) = selector.exit_code {
+            block.i32(exit_code);
+        }
+        block.u8(selector.outcome as u8);
         block.opt_string(selector.error.as_deref());
         blocks.push((SELECTOR_RESULT, block.finish()));
     }
@@ -186,7 +266,7 @@ pub(crate) fn encode_run(run: &TaskRun) -> Result<Vec<u8>, HistoryError> {
         for next in &run.next_tasks {
             block.string(&next.task_id);
             block.uuid(next.run_id);
-            block.u8(next_condition_code(next.rule));
+            block.u8(next.rule as u8);
             block.opt_u8(next.selector_exit_code);
         }
         blocks.push((NEXT_TASKS, block.finish()));
@@ -200,16 +280,16 @@ pub(crate) fn encode_run(run: &TaskRun) -> Result<Vec<u8>, HistoryError> {
         );
         for skipped in &run.skipped_next {
             block.string(&skipped.task_id);
-            block.u8(next_condition_code(skipped.rule));
+            block.u8(skipped.rule as u8);
             block.opt_u8(skipped.selector_exit_code);
-            block.u8(next_skip_reason_code(skipped.reason));
+            block.u8(skipped.reason as u8);
         }
         blocks.push((NEXT_SKIPPED, block.finish()));
     }
 
     if let Some(error) = &run.error {
         let mut block = Writer::default();
-        block.u8(run_stage_code(error.stage));
+        block.u8(error.stage as u8);
         block.string(&error.message);
         blocks.push((ERROR, block.finish()));
     }
@@ -220,7 +300,7 @@ pub(crate) fn encode_run(run: &TaskRun) -> Result<Vec<u8>, HistoryError> {
             .map_err(|_| HistoryError::Corrupt("too many blocks".to_string()))?,
     );
     for (kind, block) in blocks {
-        body.u16(kind);
+        body.u8(kind);
         body.u32(
             u32::try_from(block.len())
                 .map_err(|_| HistoryError::Corrupt("block is too large".to_string()))?,
@@ -230,51 +310,39 @@ pub(crate) fn encode_run(run: &TaskRun) -> Result<Vec<u8>, HistoryError> {
     Ok(body.finish())
 }
 
-/// Decodes only the `RUN_CORE` block, skipping action and trigger bodies.
-pub(crate) fn decode_summary(body: &[u8]) -> Result<RunSummary, HistoryError> {
-    let blocks = u16::from_le_bytes(
-        body.get(0..2)
-            .ok_or_else(|| HistoryError::Corrupt("run block list is truncated".to_string()))?
-            .try_into()
-            .unwrap(),
-    ) as usize;
-    let mut offset = 2_usize;
-    for _ in 0..blocks {
-        let kind = u16::from_le_bytes(
-            body.get(offset..offset + 2)
-                .ok_or_else(|| HistoryError::Corrupt("run block header is truncated".to_string()))?
-                .try_into()
-                .unwrap(),
-        );
-        let length = u32::from_le_bytes(
-            body.get(offset + 2..offset + 6)
-                .ok_or_else(|| HistoryError::Corrupt("run block header is truncated".to_string()))?
-                .try_into()
-                .unwrap(),
-        ) as usize;
-        let start = offset + 6;
-        let end = start
-            .checked_add(length)
-            .ok_or_else(|| HistoryError::Corrupt("run block length overflows".to_string()))?;
-        let block = body
-            .get(start..end)
-            .ok_or_else(|| HistoryError::Corrupt("run block is truncated".to_string()))?;
-        if kind == RUN_CORE {
-            return decode_core(block);
-        }
-        offset = end;
-    }
-    Err(HistoryError::Corrupt("missing RUN_CORE".to_string()))
-}
-
-pub(crate) fn decode_run(body: &[u8]) -> Result<TaskRun, HistoryError> {
+/// Decodes only `RUN_CORE` plus the trigger block kind.
+pub(crate) fn decode_summary(task_id: &str, body: &[u8]) -> Result<RunSummary, HistoryError> {
     let mut reader = Reader::new(body);
     let block_count = reader.u16()? as usize;
-    let mut blocks = Vec::with_capacity(block_count);
+    let mut core = None;
+    let mut trigger_kind = None;
     for _ in 0..block_count {
-        let kind = reader.u16()?;
+        let kind = reader.u8()?;
         let length = reader.u32()? as usize;
-        blocks.push((kind, reader.bytes(length)?.to_vec()));
+        let block = reader.bytes(length)?;
+        if kind == RUN_CORE {
+            core.get_or_insert(block);
+        } else if is_trigger_block(kind) {
+            trigger_kind.get_or_insert(kind);
+        }
+        if core.is_some() && trigger_kind.is_some() {
+            break;
+        }
+    }
+    let core = core.ok_or_else(|| HistoryError::Corrupt("missing RUN_CORE".to_string()))?;
+    let trigger_kind =
+        trigger_kind.ok_or_else(|| HistoryError::Corrupt("missing trigger block".to_string()))?;
+    decode_core(task_id, core, trigger_kind)
+}
+
+pub(crate) fn decode_run(task_id: &str, body: &[u8]) -> Result<TaskRun, HistoryError> {
+    let mut reader = Reader::new(body);
+    let block_count = reader.u16()? as usize;
+    let mut blocks: Vec<(u8, &[u8])> = Vec::with_capacity(block_count);
+    for _ in 0..block_count {
+        let kind = reader.u8()?;
+        let length = reader.u32()? as usize;
+        blocks.push((kind, reader.bytes(length)?));
     }
     if !reader.finished() {
         return Err(HistoryError::Corrupt(
@@ -282,7 +350,12 @@ pub(crate) fn decode_run(body: &[u8]) -> Result<TaskRun, HistoryError> {
         ));
     }
 
-    let mut summary = None;
+    let trigger_kind = blocks
+        .iter()
+        .map(|(kind, _)| *kind)
+        .find(|kind| is_trigger_block(*kind))
+        .ok_or_else(|| HistoryError::Corrupt("missing trigger block".to_string()))?;
+
     let mut chain = None;
     let mut trigger = None;
     let mut actions = Vec::new();
@@ -290,33 +363,36 @@ pub(crate) fn decode_run(body: &[u8]) -> Result<TaskRun, HistoryError> {
     let mut next_tasks = Vec::new();
     let mut skipped_next = Vec::new();
     let mut error = None;
+    let mut saw_core = false;
     let mut saw_selector = false;
     let mut saw_next = false;
     let mut saw_skipped = false;
     let mut saw_error = false;
+    let mut core_block = None;
 
     for (kind, block) in blocks {
         match kind {
             RUN_CORE => {
-                if summary.is_some() {
+                if saw_core {
                     return Err(HistoryError::Corrupt("duplicate RUN_CORE".to_string()));
                 }
-                summary = Some(decode_core(&block)?);
+                saw_core = true;
+                core_block = Some(block);
             }
             CHAIN => {
                 if chain.is_some() {
                     return Err(HistoryError::Corrupt("duplicate CHAIN".to_string()));
                 }
-                chain = Some(decode_chain(&block)?);
+                chain = Some(decode_chain(block)?);
             }
-            TRIGGER_MESSAGE | TRIGGER_SCHEDULE | TRIGGER_HTTP | TRIGGER_TASK | TRIGGER_MANUAL => {
+            k if is_trigger_block(k) => {
                 if trigger.is_some() {
                     return Err(HistoryError::Corrupt("duplicate trigger block".to_string()));
                 }
-                trigger = Some(decode_trigger(kind, &block)?);
+                trigger = Some(decode_trigger(k, block)?);
             }
             ACTION_COMMAND | ACTION_MESSAGE | ACTION_DELAY | ACTION_TASK_ENABLED => {
-                actions.push(decode_action(kind, &block)?);
+                actions.push(decode_action(kind, block)?);
             }
             SELECTOR_RESULT => {
                 if saw_selector {
@@ -325,35 +401,45 @@ pub(crate) fn decode_run(body: &[u8]) -> Result<TaskRun, HistoryError> {
                     ));
                 }
                 saw_selector = true;
-                selector = Some(decode_selector(&block)?);
+                selector = Some(decode_selector(block)?);
             }
             NEXT_TASKS => {
                 if saw_next {
                     return Err(HistoryError::Corrupt("duplicate NEXT_TASKS".to_string()));
                 }
                 saw_next = true;
-                next_tasks = decode_next_tasks(&block)?;
+                next_tasks = decode_next_tasks(block)?;
             }
             NEXT_SKIPPED => {
                 if saw_skipped {
                     return Err(HistoryError::Corrupt("duplicate NEXT_SKIPPED".to_string()));
                 }
                 saw_skipped = true;
-                skipped_next = decode_skipped_next(&block)?;
+                skipped_next = decode_skipped_next(block)?;
             }
             ERROR => {
                 if saw_error {
                     return Err(HistoryError::Corrupt("duplicate ERROR".to_string()));
                 }
                 saw_error = true;
-                error = Some(decode_error(&block)?);
+                error = Some(decode_error(block)?);
             }
             _ => {}
         }
     }
 
+    let mut summary = decode_core(
+        task_id,
+        core_block.ok_or_else(|| HistoryError::Corrupt("missing RUN_CORE".to_string()))?,
+        trigger_kind,
+    )?;
+    summary.action_count = actions.len() as u32;
+    summary.next_count = next_tasks.len() as u32;
+    if let Some(trigger) = &mut trigger {
+        set_trigger_id(trigger, &summary.trigger.id);
+    }
     Ok(TaskRun {
-        summary: summary.ok_or_else(|| HistoryError::Corrupt("missing RUN_CORE".to_string()))?,
+        summary,
         trigger: trigger
             .ok_or_else(|| HistoryError::Corrupt("missing trigger block".to_string()))?,
         actions,
@@ -365,23 +451,40 @@ pub(crate) fn decode_run(body: &[u8]) -> Result<TaskRun, HistoryError> {
     })
 }
 
-pub(crate) fn decode_core(body: &[u8]) -> Result<RunSummary, HistoryError> {
+fn decode_core(task_id: &str, body: &[u8], trigger_kind: u8) -> Result<RunSummary, HistoryError> {
     let mut reader = Reader::new(body);
+    let id = reader.uuid()?;
+    let trigger_id = reader.string()?;
+    let time = reader.time()?;
+    let started_at = reader.time()?;
+    let flags = reader.u16()?;
+    let delayed_until = if flags & FLAG_DELAYED != 0 {
+        Some(reader.time()?)
+    } else {
+        None
+    };
+    let finished_at = reader.time()?;
+    let outcome = outcome_from_code(reader.u8()?)?;
+    let error = if flags & FLAG_ERROR != 0 {
+        Some(reader.string()?)
+    } else {
+        None
+    };
     Ok(RunSummary {
-        id: reader.uuid()?,
-        task_id: reader.string()?,
-        time: reader.time()?,
-        started_at: reader.time()?,
-        finished_at: reader.time()?,
+        id,
+        task_id: task_id.to_string(),
+        time,
+        started_at,
+        delayed_until,
+        finished_at,
         trigger: TriggerRef {
-            id: reader.string()?,
-            kind: trigger_type_from_code(reader.u8()?)?,
+            id: trigger_id,
+            kind: trigger_type_from_kind(trigger_kind),
         },
-        outcome: outcome_from_code(reader.u8()?)?,
-        action_count: reader.u16()? as u32,
-        next_count: reader.u16()? as u32,
-        error: reader.opt_string()?,
-        delayed_until: reader.opt_time_tail()?,
+        outcome,
+        action_count: 0,
+        next_count: 0,
+        error,
     })
 }
 
@@ -394,28 +497,49 @@ fn decode_chain(body: &[u8]) -> Result<RunChain, HistoryError> {
     })
 }
 
-fn decode_trigger(kind: u16, body: &[u8]) -> Result<RunTrigger, HistoryError> {
+fn is_trigger_block(kind: u8) -> bool {
+    matches!(
+        kind,
+        TRIGGER_MESSAGE | TRIGGER_SCHEDULE | TRIGGER_HTTP | TRIGGER_TASK | TRIGGER_MANUAL
+    )
+}
+
+fn trigger_type_from_kind(kind: u8) -> TriggerType {
+    match kind {
+        TRIGGER_MESSAGE => TriggerType::Message,
+        TRIGGER_SCHEDULE => TriggerType::Schedule,
+        TRIGGER_HTTP => TriggerType::Http,
+        TRIGGER_TASK => TriggerType::Task,
+        TRIGGER_MANUAL => TriggerType::Manual,
+        _ => TriggerType::Manual,
+    }
+}
+
+fn set_trigger_id(trigger: &mut RunTrigger, id: &str) {
+    match trigger {
+        RunTrigger::Message(trigger) => trigger.id = id.to_string(),
+        RunTrigger::Schedule(trigger) => trigger.id = id.to_string(),
+        RunTrigger::Http(trigger) => trigger.id = id.to_string(),
+        RunTrigger::Manual(trigger) => trigger.id = id.to_string(),
+        RunTrigger::Task(trigger) => trigger.id = id.to_string(),
+    }
+}
+
+fn decode_trigger(kind: u8, body: &[u8]) -> Result<RunTrigger, HistoryError> {
     let mut reader = Reader::new(body);
     match kind {
         TRIGGER_MESSAGE => {
-            let id = reader.string()?;
             let message_id = reader.uuid()?;
             let time = reader.time()?;
-            let service = reader.service_ref()?;
-            let protocol = reader.string()?;
-            let transport = reader.string()?;
-            let entry = reader.string()?;
+            let service = reader.service_key()?.into();
             let state = message_state_from_code(reader.u8()?)?;
             let payload = reader.opt_bytes()?.map(Base64Bytes::from);
             Ok(RunTrigger::Message(
                 hodeco_contract::domain::MessageRunTrigger {
-                    id,
+                    id: String::new(),
                     message_id,
                     time,
                     service,
-                    protocol,
-                    transport,
-                    entry,
                     state,
                     payload,
                 },
@@ -423,123 +547,163 @@ fn decode_trigger(kind: u16, body: &[u8]) -> Result<RunTrigger, HistoryError> {
         }
         TRIGGER_SCHEDULE => Ok(RunTrigger::Schedule(
             hodeco_contract::domain::ScheduleRunTrigger {
-                id: reader.string()?,
+                id: String::new(),
                 schedule_id: reader.string()?,
                 occurrence_at: reader.time()?,
             },
         )),
-        TRIGGER_HTTP => Ok(RunTrigger::Http(hodeco_contract::domain::HttpRunTrigger {
-            id: reader.string()?,
-            method: http_method_from_code(reader.u8()?)?,
-            path: reader.string()?,
-            query: reader.opt_string()?,
-            remote: reader.opt_string()?,
-            headers: serde_json::from_str(&reader.string()?).unwrap_or_default(),
-            payload: reader.opt_bytes()?.map(Base64Bytes::from),
-        })),
-        TRIGGER_MANUAL => Ok(RunTrigger::Manual(
-            hodeco_contract::domain::ManualRunTrigger {
-                id: reader.string()?,
-                payload: reader.opt_bytes()?.map(Base64Bytes::from),
-                metadata: serde_json::from_str(&reader.string()?).unwrap_or_default(),
-            },
-        )),
+        TRIGGER_HTTP => {
+            let method = http_method_from_code(reader.u8()?)?;
+            let path = reader.string()?;
+            let flags = reader.u16()?;
+            let query = if flags & 1 != 0 {
+                Some(reader.string()?)
+            } else {
+                None
+            };
+            let remote = if flags & 2 != 0 {
+                Some(reader.string()?)
+            } else {
+                None
+            };
+            let headers = serde_json::from_str(&reader.string()?).unwrap_or_default();
+            let payload = if flags & 4 != 0 {
+                let length = reader.u32()? as usize;
+                Some(Base64Bytes::from(reader.bytes(length)?.to_vec()))
+            } else {
+                None
+            };
+            Ok(RunTrigger::Http(hodeco_contract::domain::HttpRunTrigger {
+                id: String::new(),
+                method,
+                path,
+                query,
+                remote,
+                headers,
+                payload,
+            }))
+        }
+        TRIGGER_MANUAL => {
+            let metadata = serde_json::from_str(&reader.string()?).unwrap_or_default();
+            let payload = reader.opt_bytes()?.map(Base64Bytes::from);
+            Ok(RunTrigger::Manual(
+                hodeco_contract::domain::ManualRunTrigger {
+                    id: String::new(),
+                    payload,
+                    metadata,
+                },
+            ))
+        }
         TRIGGER_TASK => Ok(RunTrigger::Task(hodeco_contract::domain::TaskRunTrigger {
-            id: reader.string()?,
-            parent_run_id: reader.uuid()?,
-            chain_id: reader.uuid()?,
-            depth: reader.u32()?,
+            id: String::new(),
             rule: next_condition_from_code(reader.u8()?)?,
             payload: reader.opt_bytes()?.map(Base64Bytes::from),
         })),
         _ => Err(HistoryError::Corrupt(format!(
-            "unknown trigger block {kind:#06x}"
+            "unknown trigger block {kind:#04x}"
         ))),
     }
 }
 
-fn decode_action(kind: u16, body: &[u8]) -> Result<RunAction, HistoryError> {
+fn decode_action(kind: u8, body: &[u8]) -> Result<RunAction, HistoryError> {
     let mut reader = Reader::new(body);
     let id = reader.string()?;
     let started_at = reader.time()?;
     let finished_at = reader.time()?;
     let status = action_status_from_code(reader.u8()?)?;
-    let action_kind = reader.u8()?;
-    match (kind, action_kind) {
-        (ACTION_COMMAND, 0) => {
-            let command_id = reader.string()?;
-            let executable = reader.string()?;
-            let args = reader.strings()?;
-            let exit_code = reader.opt_i32()?;
-            let stdout = reader.opt_bytes()?.map(Base64Bytes::from);
-            let output_truncated = reader.u8()? != 0;
-            Ok(RunAction {
-                id,
-                started_at,
-                finished_at,
-                status,
-                command: Some(RunCommandAction {
-                    command_id,
-                    executable,
-                    args,
-                    exit_code,
-                    stdout,
-                    output_truncated,
-                }),
-                message: None,
-                delay: None,
-                task_enabled: None,
-                error: reader.opt_string()?,
-            })
-        }
-        (ACTION_MESSAGE, 1) => Ok(RunAction {
+    let flags = reader.u16()?;
+    match kind {
+        ACTION_COMMAND => Ok(RunAction {
+            id,
+            started_at,
+            finished_at,
+            status,
+            command: Some(RunCommandAction {
+                command_id: reader.string()?,
+                executable: reader.string()?,
+                args: reader.strings()?,
+                exit_code: if flags & FLAG_EXIT_CODE != 0 {
+                    Some(reader.i32()?)
+                } else {
+                    None
+                },
+                stdout: if flags & FLAG_STDOUT != 0 {
+                    let length = reader.u32()? as usize;
+                    Some(Base64Bytes::from(reader.bytes(length)?.to_vec()))
+                } else {
+                    None
+                },
+                output_truncated: flags & FLAG_OUTPUT_TRUNCATED != 0,
+            }),
+            message: None,
+            delay: None,
+            task_enabled: None,
+            error: if flags & FLAG_ERROR != 0 {
+                Some(reader.string()?)
+            } else {
+                None
+            },
+        }),
+        ACTION_MESSAGE => Ok(RunAction {
             id,
             started_at,
             finished_at,
             status,
             command: None,
             message: Some(RunMessageAction {
-                service: reader.service_ref()?,
+                service: reader.service_key()?.into(),
                 payload: {
                     let length = reader.u32()? as usize;
                     Base64Bytes::from(reader.bytes(length)?.to_vec())
                 },
-                message_id: reader.opt_uuid()?,
-                ttl: reader.opt_u64()?.map(|seconds| {
-                    hodeco_contract::utils::HumanDuration::from_std(std::time::Duration::from_secs(
-                        seconds,
+                message_id: if flags & FLAG_MESSAGE_ID != 0 {
+                    Some(reader.uuid()?)
+                } else {
+                    None
+                },
+                ttl: if flags & FLAG_TTL != 0 {
+                    Some(hodeco_contract::utils::HumanDuration::from_std(
+                        std::time::Duration::from_nanos(reader.u64()?),
                     ))
-                }),
+                } else {
+                    None
+                },
             }),
             delay: None,
             task_enabled: None,
-            error: reader.opt_string()?,
+            error: if flags & FLAG_ERROR != 0 {
+                Some(reader.string()?)
+            } else {
+                None
+            },
         }),
-        (ACTION_DELAY, 2) => {
-            let nanos = reader.u64()?;
-            let jitter = reader.opt_u64()?.map(|nanos| {
-                hodeco_contract::utils::HumanDuration::from_std(std::time::Duration::from_nanos(
-                    nanos,
-                ))
-            });
-            Ok(RunAction {
-                id,
-                started_at,
-                finished_at,
-                status,
-                command: None,
-                message: None,
-                delay: Some(RunDelayAction {
-                    duration: hodeco_contract::utils::HumanDuration::from_std(
-                        std::time::Duration::from_nanos(nanos),
-                    ),
-                    jitter,
-                }),
-                task_enabled: None,
-                error: reader.opt_string()?,
-            })
-        }
-        (ACTION_TASK_ENABLED, 3) => Ok(RunAction {
+        ACTION_DELAY => Ok(RunAction {
+            id,
+            started_at,
+            finished_at,
+            status,
+            command: None,
+            message: None,
+            delay: Some(RunDelayAction {
+                duration: hodeco_contract::utils::HumanDuration::from_std(
+                    std::time::Duration::from_nanos(reader.u64()?),
+                ),
+                jitter: if flags & FLAG_JITTER != 0 {
+                    Some(hodeco_contract::utils::HumanDuration::from_std(
+                        std::time::Duration::from_nanos(reader.u64()?),
+                    ))
+                } else {
+                    None
+                },
+            }),
+            task_enabled: None,
+            error: if flags & FLAG_ERROR != 0 {
+                Some(reader.string()?)
+            } else {
+                None
+            },
+        }),
+        ACTION_TASK_ENABLED => Ok(RunAction {
             id,
             started_at,
             finished_at,
@@ -549,24 +713,33 @@ fn decode_action(kind: u16, body: &[u8]) -> Result<RunAction, HistoryError> {
             delay: None,
             task_enabled: Some(RunTaskEnabledAction {
                 task_id: reader.string()?,
-                enabled: reader.u8()? != 0,
-                changed: reader.u8()? != 0,
+                enabled: flags & FLAG_ENABLED != 0,
+                changed: flags & FLAG_CHANGED != 0,
             }),
-            error: reader.opt_string()?,
+            error: if flags & FLAG_ERROR != 0 {
+                Some(reader.string()?)
+            } else {
+                None
+            },
         }),
         _ => Err(HistoryError::Corrupt(
-            "action block kind mismatch".to_string(),
+            "unknown action block kind".to_string(),
         )),
     }
 }
 
 fn decode_selector(body: &[u8]) -> Result<SelectorResult, HistoryError> {
     let mut reader = Reader::new(body);
+    let flags = reader.u16()?;
     Ok(SelectorResult {
         command_id: reader.string()?,
         executable: reader.string()?,
         args: reader.strings()?,
-        exit_code: reader.opt_i32()?,
+        exit_code: if flags & FLAG_EXIT_CODE != 0 {
+            Some(reader.i32()?)
+        } else {
+            None
+        },
         outcome: selector_outcome_from_code(reader.u8()?)?,
         error: reader.opt_string()?,
     })
@@ -707,56 +880,28 @@ impl Writer {
         }
     }
 
-    fn opt_u64(&mut self, value: Option<u64>) {
-        match value {
-            Some(value) => {
-                self.u8(1);
-                self.u64(value);
-            }
-            None => self.u8(0),
-        }
-    }
-
-    fn opt_i32(&mut self, value: Option<i32>) {
-        match value {
-            Some(value) => {
-                self.u8(1);
-                self.i32(value);
-            }
-            None => self.u8(0),
-        }
-    }
-
     fn time(&mut self, value: DateTime<Utc>) {
         let nanos = value.timestamp_nanos_opt().unwrap_or(0);
         self.data.extend_from_slice(&nanos.to_le_bytes());
     }
 
-    fn opt_time(&mut self, value: Option<DateTime<Utc>>) {
+    fn service_key(&mut self, value: &hodeco_contract::domain::ServiceRef) {
         match value {
-            Some(value) => {
-                self.u8(1);
-                self.time(value);
-            }
-            None => self.u8(0),
-        }
-    }
-
-    fn service_ref(&mut self, value: &ServiceRef) {
-        match value {
-            ServiceRef::Alias { alias } => {
-                self.u8(0);
-                self.string(alias);
-            }
-            ServiceRef::Key {
+            hodeco_contract::domain::ServiceRef::Key {
                 protocol,
                 transport,
                 entry,
             } => {
-                self.u8(1);
-                self.string(protocol);
-                self.string(transport);
+                self.u16(*protocol);
+                self.u16(*transport);
                 self.string(entry);
+            }
+            // API definitions may still contain aliases before they are
+            // resolved. History never stores alias forms.
+            hodeco_contract::domain::ServiceRef::Alias { alias } => {
+                self.u16(0);
+                self.u16(0);
+                self.string(alias);
             }
         }
     }
@@ -777,11 +922,13 @@ impl<'a> Reader<'a> {
     }
 
     fn take(&mut self, length: usize) -> Result<&'a [u8], HistoryError> {
-        if self.offset + length > self.data.len() {
-            return Err(HistoryError::Corrupt("block is truncated".to_string()));
-        }
-        let value = &self.data[self.offset..self.offset + length];
-        self.offset += length;
+        let end = self
+            .offset
+            .checked_add(length)
+            .filter(|end| *end <= self.data.len())
+            .ok_or_else(|| HistoryError::Corrupt("block is truncated".to_string()))?;
+        let value = &self.data[self.offset..end];
+        self.offset = end;
         Ok(value)
     }
 
@@ -857,222 +1004,60 @@ impl<'a> Reader<'a> {
         Ok(Some(self.u8()?))
     }
 
-    fn opt_u64(&mut self) -> Result<Option<u64>, HistoryError> {
-        if self.u8()? == 0 {
-            return Ok(None);
-        }
-        Ok(Some(self.u64()?))
-    }
-
-    fn opt_i32(&mut self) -> Result<Option<i32>, HistoryError> {
-        if self.u8()? == 0 {
-            return Ok(None);
-        }
-        Ok(Some(self.i32()?))
-    }
-
     fn time(&mut self) -> Result<DateTime<Utc>, HistoryError> {
         let nanos = i64::from_le_bytes(self.take(8)?.try_into().unwrap());
         crate::history::wire::timestamp(nanos)
             .ok_or_else(|| HistoryError::Corrupt("timestamp is out of range".to_string()))
     }
 
-    /// Reads the optional delay timestamp appended to new RUN_CORE blocks.
-    /// Earlier records end before it.
-    fn opt_time_tail(&mut self) -> Result<Option<DateTime<Utc>>, HistoryError> {
-        if self.finished() || self.u8()? == 0 {
-            return Ok(None);
-        }
-        Ok(Some(self.time()?))
-    }
-
-    fn service_ref(&mut self) -> Result<ServiceRef, HistoryError> {
-        match self.u8()? {
-            0 => Ok(ServiceRef::Alias {
-                alias: self.string()?,
-            }),
-            1 => Ok(ServiceRef::Key {
-                protocol: self.string()?,
-                transport: self.string()?,
-                entry: self.string()?,
-            }),
-            other => Err(HistoryError::Corrupt(format!(
-                "unknown service reference tag {other}"
-            ))),
-        }
-    }
-}
-
-fn trigger_type_code(value: TriggerType) -> u8 {
-    match value {
-        TriggerType::Message => 0,
-        TriggerType::Schedule => 1,
-        TriggerType::Http => 2,
-        TriggerType::Manual => 3,
-        TriggerType::Task => 4,
-    }
-}
-
-fn trigger_type_from_code(value: u8) -> Result<TriggerType, HistoryError> {
-    match value {
-        0 => Ok(TriggerType::Message),
-        1 => Ok(TriggerType::Schedule),
-        2 => Ok(TriggerType::Http),
-        3 => Ok(TriggerType::Manual),
-        4 => Ok(TriggerType::Task),
-        other => Err(HistoryError::Corrupt(format!(
-            "unknown trigger type {other}"
-        ))),
-    }
-}
-
-fn outcome_code(value: RunOutcome) -> u8 {
-    match value {
-        RunOutcome::Succeeded => 0,
-        RunOutcome::Failed => 1,
-        RunOutcome::Cancelled => 2,
+    fn service_key(&mut self) -> Result<hodeco_contract::domain::ServiceKey, HistoryError> {
+        let protocol: ProtocolId = self.u16()?;
+        let transport: TransportId = self.u16()?;
+        let entry = self.string()?;
+        Ok(hodeco_contract::domain::ServiceKey {
+            protocol,
+            transport,
+            entry,
+        })
     }
 }
 
 fn outcome_from_code(value: u8) -> Result<RunOutcome, HistoryError> {
-    match value {
-        0 => Ok(RunOutcome::Succeeded),
-        1 => Ok(RunOutcome::Failed),
-        2 => Ok(RunOutcome::Cancelled),
-        other => Err(HistoryError::Corrupt(format!("unknown outcome {other}"))),
-    }
-}
-
-fn action_status_code(value: ActionOutcome) -> u8 {
-    match value {
-        ActionOutcome::Succeeded => 0,
-        ActionOutcome::Failed => 1,
-    }
+    RunOutcome::try_from(value)
+        .map_err(|_| HistoryError::Corrupt(format!("unknown outcome {value}")))
 }
 
 fn action_status_from_code(value: u8) -> Result<ActionOutcome, HistoryError> {
-    match value {
-        0 => Ok(ActionOutcome::Succeeded),
-        1 => Ok(ActionOutcome::Failed),
-        other => Err(HistoryError::Corrupt(format!(
-            "unknown action status {other}"
-        ))),
-    }
+    ActionOutcome::try_from(value)
+        .map_err(|_| HistoryError::Corrupt(format!("unknown action status {value}")))
 }
 
-fn next_condition_code(value: NextCondition) -> u8 {
-    match value {
-        NextCondition::Always => 0,
-        NextCondition::AllSucceeded => 1,
-        NextCondition::AnyFailed => 2,
-        NextCondition::AllFailed => 3,
-        NextCondition::CommandResult => 4,
-    }
-}
-
-fn next_condition_from_code(value: u8) -> Result<NextCondition, HistoryError> {
-    match value {
-        0 => Ok(NextCondition::Always),
-        1 => Ok(NextCondition::AllSucceeded),
-        2 => Ok(NextCondition::AnyFailed),
-        3 => Ok(NextCondition::AllFailed),
-        4 => Ok(NextCondition::CommandResult),
-        other => Err(HistoryError::Corrupt(format!(
-            "unknown next condition {other}"
-        ))),
-    }
-}
-
-fn next_skip_reason_code(value: NextSkipReason) -> u8 {
-    match value {
-        NextSkipReason::TaskMissing => 0,
-        NextSkipReason::TaskDisabled => 1,
-        NextSkipReason::FanOutLimit => 2,
-        NextSkipReason::ChainDepth => 3,
-        NextSkipReason::TaskBusy => 4,
-        NextSkipReason::RateLimited => 5,
-        NextSkipReason::TaskLimitExceeded => 6,
-        NextSkipReason::PayloadTooLarge => 7,
-        NextSkipReason::TriggerNotFound => 8,
-    }
+fn next_condition_from_code(value: u8) -> Result<NextConditionCode, HistoryError> {
+    NextConditionCode::try_from(value)
+        .map_err(|_| HistoryError::Corrupt(format!("unknown next condition {value}")))
 }
 
 fn next_skip_reason_from_code(value: u8) -> Result<NextSkipReason, HistoryError> {
-    match value {
-        0 => Ok(NextSkipReason::TaskMissing),
-        1 => Ok(NextSkipReason::TaskDisabled),
-        2 => Ok(NextSkipReason::FanOutLimit),
-        3 => Ok(NextSkipReason::ChainDepth),
-        4 => Ok(NextSkipReason::TaskBusy),
-        5 => Ok(NextSkipReason::RateLimited),
-        6 => Ok(NextSkipReason::TaskLimitExceeded),
-        7 => Ok(NextSkipReason::PayloadTooLarge),
-        8 => Ok(NextSkipReason::TriggerNotFound),
-        other => Err(HistoryError::Corrupt(format!(
-            "unknown next skip reason {other}"
-        ))),
-    }
-}
-
-fn selector_outcome_code(value: SelectorOutcome) -> u8 {
-    match value {
-        SelectorOutcome::Matched => 0,
-        SelectorOutcome::NoMatch => 1,
-        SelectorOutcome::Error => 2,
-    }
+    NextSkipReason::try_from(value)
+        .map_err(|_| HistoryError::Corrupt(format!("unknown next skip reason {value}")))
 }
 
 fn selector_outcome_from_code(value: u8) -> Result<SelectorOutcome, HistoryError> {
-    match value {
-        0 => Ok(SelectorOutcome::Matched),
-        1 => Ok(SelectorOutcome::NoMatch),
-        2 => Ok(SelectorOutcome::Error),
-        other => Err(HistoryError::Corrupt(format!(
-            "unknown selector outcome {other}"
-        ))),
-    }
-}
-
-fn run_stage_code(value: RunStage) -> u8 {
-    match value {
-        RunStage::Trigger => 0,
-        RunStage::Actions => 1,
-        RunStage::Selector => 2,
-        RunStage::Internal => 3,
-    }
+    SelectorOutcome::try_from(value)
+        .map_err(|_| HistoryError::Corrupt(format!("unknown selector outcome {value}")))
 }
 
 fn run_stage_from_code(value: u8) -> Result<RunStage, HistoryError> {
-    match value {
-        0 => Ok(RunStage::Trigger),
-        1 => Ok(RunStage::Actions),
-        2 => Ok(RunStage::Selector),
-        3 => Ok(RunStage::Internal),
-        other => Err(HistoryError::Corrupt(format!("unknown run stage {other}"))),
-    }
-}
-
-fn http_method_code(value: HttpMethod) -> u8 {
-    match value {
-        HttpMethod::Get => 0,
-        HttpMethod::Post => 1,
-    }
-}
-
-fn http_method_from_code(value: u8) -> Result<HttpMethod, HistoryError> {
-    match value {
-        0 => Ok(HttpMethod::Get),
-        1 => Ok(HttpMethod::Post),
-        other => Err(HistoryError::Corrupt(format!(
-            "unknown HTTP method {other}"
-        ))),
-    }
-}
-
-fn message_state_code(value: MessageState) -> u8 {
-    value as u8
+    RunStage::try_from(value)
+        .map_err(|_| HistoryError::Corrupt(format!("unknown run stage {value}")))
 }
 
 fn message_state_from_code(value: u8) -> Result<MessageState, HistoryError> {
-    MessageState::try_from(value).map_err(HistoryError::Corrupt)
+    MessageState::try_from(value)
+        .map_err(|_| HistoryError::Corrupt(format!("unknown message state {value}")))
+}
+
+fn http_method_from_code(value: u8) -> Result<HttpMethodCode, HistoryError> {
+    HttpMethodCode::try_from(value)
+        .map_err(|_| HistoryError::Corrupt(format!("unknown HTTP method {value}")))
 }

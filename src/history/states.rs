@@ -2,11 +2,13 @@
 
 use crate::history::format::SegmentKind;
 use crate::history::partition::Partition;
-use crate::history::wire::{read_i64, read_string, read_u8, read_u32, timestamp, write_string};
+use crate::history::wire::{
+    read_i64, read_string, read_u8, read_u16, read_u32, timestamp, write_string,
+};
 use crate::history::{HistoryError, HistoryLoadReport};
 use crate::paging::{page_limit, window_by_time, window_sorted_by_time};
 use chrono::{DateTime, Utc};
-use hodeco_contract::api::payloads::{StateStoreTotal, StatesLogParams, StatesLogResult};
+use hodeco_contract::api::payloads::StatesLogParams;
 use hodeco_contract::domain::{
     PayloadExpr, ServiceRef, StateHistoryConfig, StateRecord, StateSource,
 };
@@ -30,12 +32,6 @@ fn state_record_key(record: &StateRecord) -> StateRecordKey {
     )
 }
 
-#[derive(Debug, Clone, Default)]
-struct StateMeta {
-    rows: u64,
-    bytes: u64,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateTrim {
     pub state_id: String,
@@ -49,11 +45,23 @@ pub struct StateHistory {
     file_mode: Option<FileMode>,
     on_corrupt: hodeco_contract::config::CorruptPolicy,
     partitions: RwLock<BTreeMap<String, Arc<Partition>>>,
-    meta: RwLock<BTreeMap<String, StateMeta>>,
     limits: RwLock<BTreeMap<String, StateHistoryConfig>>,
     trim: Mutex<Vec<StateTrim>>,
     purging: RwLock<BTreeSet<String>>,
     closed: RwLock<bool>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct StateLogPage {
+    pub records: Vec<StateRecord>,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct StateRecordFind {
+    pub record: Option<StateRecord>,
+    pub index: Option<u64>,
+    pub total: u64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -95,7 +103,6 @@ impl StateHistory {
             file_mode,
             on_corrupt,
             partitions: RwLock::new(BTreeMap::new()),
-            meta: RwLock::new(BTreeMap::new()),
             limits: RwLock::new(states.clone()),
             trim: Mutex::new(Vec::new()),
             purging: RwLock::new(BTreeSet::new()),
@@ -112,15 +119,10 @@ impl StateHistory {
             }
             match history.open_partition(state_id, limits) {
                 Ok(partition) => {
-                    let (rows, bytes) = partition.stats();
                     history
                         .partitions
                         .write()
                         .insert(state_id.clone(), partition);
-                    history
-                        .meta
-                        .write()
-                        .insert(state_id.clone(), StateMeta { rows, bytes });
                     report.loaded += 1;
                 }
                 Err(error) => report
@@ -184,16 +186,6 @@ impl StateHistory {
                 });
             }
         }
-        let (rows, bytes) = partition.stats();
-        let partitions = self.partitions.read();
-        if !partitions.contains_key(&record.state_id)
-            || self.purging.read().contains(&record.state_id)
-        {
-            return Ok(());
-        }
-        self.meta
-            .write()
-            .insert(record.state_id.clone(), StateMeta { rows, bytes });
         Ok(())
     }
 
@@ -298,7 +290,7 @@ impl StateHistory {
         &self,
         params: &StatesLogParams,
         filter: &StateRecordFilter,
-    ) -> Result<StatesLogResult, HistoryError> {
+    ) -> Result<StateLogPage, HistoryError> {
         let from = params.from;
         let until = params.until;
         let from_nanos = from.and_then(|time| time.timestamp_nanos_opt());
@@ -312,22 +304,10 @@ impl StateHistory {
         let single_state = state_ids.len() == 1;
         let mut records = Vec::new();
         let mut seen = HashSet::new();
-        let mut store_totals = Vec::new();
         for state_id in &state_ids {
             let Some(partition) = self.partition_if_exists(state_id) else {
-                store_totals.push(StateStoreTotal {
-                    state_id: state_id.clone(),
-                    rows: 0,
-                    bytes: 0,
-                });
                 continue;
             };
-            let (rows, bytes) = partition.stats();
-            store_totals.push(StateStoreTotal {
-                state_id: state_id.clone(),
-                rows,
-                bytes,
-            });
             for meta in partition.segment_metas() {
                 partition.for_each_record_in(&meta, from_nanos, until_nanos, |_, body| {
                     let record = decode_record(state_id, body)?;
@@ -357,23 +337,33 @@ impl StateHistory {
                 |record| record.time,
             )
         };
-        Ok(StatesLogResult {
+        Ok(StateLogPage {
             records: window.items,
             total: window.total,
-            store_totals,
+        })
+    }
+
+    /// Locates one record by ID in the requested order and time bounds.
+    pub fn find_record(
+        &self,
+        id: Uuid,
+        params: &StatesLogParams,
+        filter: &StateRecordFilter,
+    ) -> Result<StateRecordFind, HistoryError> {
+        let mut all = params.clone();
+        all.offset = 0;
+        all.limit = None;
+        let page = self.list(&all, filter)?;
+        let index = page.records.iter().position(|record| record.id == id);
+        Ok(StateRecordFind {
+            record: index.map(|index| page.records[index].clone()),
+            index: index.map(|index| index as u64),
+            total: page.total,
         })
     }
 
     pub fn take_trims(&self) -> Vec<StateTrim> {
         std::mem::take(&mut *self.trim.lock())
-    }
-
-    pub fn stats_for(&self, state_id: &str) -> (u64, u64) {
-        self.meta
-            .read()
-            .get(state_id)
-            .map(|meta| (meta.rows, meta.bytes))
-            .unwrap_or_default()
     }
 
     /// Deletes a removed state's partition and its retention limits.
@@ -391,7 +381,6 @@ impl StateHistory {
             drop(partitions);
             partition
         };
-        self.meta.write().remove(state_id);
         let result = match partition {
             Some(partition) => partition.delete(),
             None => {
@@ -545,37 +534,34 @@ fn decode_record(state_id: &str, body: &[u8]) -> Result<StateRecord, HistoryErro
 
 fn write_service(data: &mut Vec<u8>, service: &ServiceRef) -> Result<(), HistoryError> {
     match service {
-        ServiceRef::Alias { alias } => {
-            data.push(0);
-            write_string(data, alias)
-        }
         ServiceRef::Key {
             protocol,
             transport,
             entry,
         } => {
-            data.push(1);
-            write_string(data, protocol)?;
-            write_string(data, transport)?;
+            data.extend_from_slice(&protocol.to_le_bytes());
+            data.extend_from_slice(&transport.to_le_bytes());
             write_string(data, entry)
+        }
+        ServiceRef::Alias { alias } => {
+            // Catalogs store canonical numeric keys. Reject alias forms rather
+            // than silently writing a non-resolvable history row.
+            Err(HistoryError::Corrupt(format!(
+                "state history cannot store alias service '{alias}'"
+            )))
         }
     }
 }
 
 fn read_service(cursor: &mut Cursor<&[u8]>) -> Result<ServiceRef, HistoryError> {
-    match read_u8(cursor)? {
-        0 => Ok(ServiceRef::Alias {
-            alias: read_string(cursor)?,
-        }),
-        1 => Ok(ServiceRef::Key {
-            protocol: read_string(cursor)?,
-            transport: read_string(cursor)?,
-            entry: read_string(cursor)?,
-        }),
-        _ => Err(HistoryError::Corrupt(
-            "invalid state service reference tag".to_string(),
-        )),
-    }
+    let protocol = read_u16(cursor)?;
+    let transport = read_u16(cursor)?;
+    let entry = read_string(cursor)?;
+    Ok(ServiceRef::Key {
+        protocol,
+        transport,
+        entry,
+    })
 }
 
 #[cfg(test)]
@@ -615,8 +601,10 @@ mod tests {
             target_id: "switches".to_string(),
             probe_id: "switch".to_string(),
             device: device.to_string(),
-            service: ServiceRef::Alias {
-                alias: "ZW".to_string(),
+            service: ServiceRef::Key {
+                protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+                transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
+                entry: "COM4".to_string(),
             },
             source: StateSource::Polled,
             message_id: None,
@@ -632,7 +620,6 @@ mod tests {
         let second = record(&id, base + TimeDelta::seconds(1), "6");
         history.append(&first).unwrap();
         history.append(&second).unwrap();
-        assert_eq!(history.stats_for(&id), (2, history.stats_for(&id).1));
 
         let result = history
             .list(
@@ -644,7 +631,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(result.records.len(), 2);
-        assert_eq!(result.store_totals[0].rows, 2);
         let latest = history.latest_records().unwrap();
         assert_eq!(latest.len(), 2);
 

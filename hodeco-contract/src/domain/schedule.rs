@@ -5,7 +5,7 @@
 //! schedule by ID; the scheduler computes occurrences in the server process.
 
 use crate::domain::task::OneOrMany;
-use crate::utils::HumanDuration;
+use crate::utils::{HumanDuration, is_false};
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveTime};
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -911,10 +911,67 @@ impl<'de> Deserialize<'de> for DateRange {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(into = "u8", try_from = "u8")]
+#[repr(u8)]
 pub enum OccurrenceKind {
-    Scheduled,
-    Repeat,
+    Scheduled = 0,
+    Repeat = 1,
+}
+
+impl From<OccurrenceKind> for u8 {
+    fn from(kind: OccurrenceKind) -> Self {
+        kind as Self
+    }
+}
+
+impl TryFrom<u8> for OccurrenceKind {
+    type Error = String;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Scheduled),
+            1 => Ok(Self::Repeat),
+            other => Err(format!("invalid occurrence kind code {other}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "u8", try_from = "u8")]
+#[repr(u8)]
+pub enum OccurrenceSkipReason {
+    BeforeFrom = 0,
+    DeniedByTimeWindow = 1,
+    OutsideAllowWindow = 2,
+}
+
+impl From<OccurrenceSkipReason> for u8 {
+    fn from(reason: OccurrenceSkipReason) -> Self {
+        reason as Self
+    }
+}
+
+impl TryFrom<u8> for OccurrenceSkipReason {
+    type Error = String;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::BeforeFrom),
+            1 => Ok(Self::DeniedByTimeWindow),
+            2 => Ok(Self::OutsideAllowWindow),
+            other => Err(format!("invalid occurrence skip reason code {other}")),
+        }
+    }
+}
+
+impl OccurrenceSkipReason {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::BeforeFrom => "before from",
+            Self::DeniedByTimeWindow => "denied by time window",
+            Self::OutsideAllowWindow => "outside allow window",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -931,11 +988,7 @@ pub struct ScheduleOccurrence {
     #[serde(default, skip_serializing_if = "is_false")]
     pub skipped: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
+    pub reason: Option<OccurrenceSkipReason>,
 }
 
 fn is_any_day_match(value: &DayMatch) -> bool {
@@ -1019,12 +1072,12 @@ mod tests {
 
         let filtered = ScheduleOccurrence {
             skipped: true,
-            reason: Some("denied by time window".to_string()),
+            reason: Some(OccurrenceSkipReason::DeniedByTimeWindow),
             ..normal
         };
         let value = serde_json::to_value(&filtered).unwrap();
         assert_eq!(value["skipped"], true);
-        assert_eq!(value["reason"], "denied by time window");
+        assert_eq!(value["reason"], 1);
     }
 
     #[test]

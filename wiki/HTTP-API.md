@@ -10,7 +10,7 @@ the [method map](#method-map) to find the call you need.
 
 | Route | Purpose |
 | --- | --- |
-| `POST /api/rpc` | JSON-RPC-style request/response. |
+| `POST /api/rpc` | Compact JSON request/response. |
 | `GET /api/ws` | WebSocket for RPC calls and live notifications. |
 | `GET /api/health` | Health check. |
 | `GET/POST /api/hooks/{task}` | Starts a task's HTTP trigger. |
@@ -23,38 +23,39 @@ timeout, idle timeout, and request/response body timeouts are enforced from the
 
 ## A first request
 
-The envelope is JSON-RPC-flavored but minimal: `id` is a string, `method` is a
-known name, and `params` is an object. Omit the standard `jsonrpc` field;
-unknown request fields are rejected.
+The v0.7 envelope is minimal: `i` is a string, `q` is a known method name, and
+`p` is an optional object of params. Unknown request fields are rejected.
 
 ```sh
 curl -s http://127.0.0.1:8180/api/rpc \
   -H 'content-type: application/json' \
-  -d '{"id":"1","method":"server.info","params":{}}'
+  -d '{"i":"1","q":"server.info"}'
 ```
 
 A successful response looks like:
 
 ```json
 {
-  "id": "1",
-  "result": {
-    "version": "0.6.3",
-    "protocolVersion": "1.0",
+  "i": "1",
+  "q": "server.info",
+  "p": {
+    "version": "0.7.0",
+    "apiVersion": "1.0",
     "startedAt": "2026-01-01T12:00:00Z"
   }
 }
 ```
 
-`server.info` returns the crate version (shown as `version`), the independent
-`protocolVersion` (currently `1.0`), and `startedAt`.
+`server.info` returns the crate version, the independent `apiVersion`
+(currently `1.0`), and `startedAt`. Empty results omit `p` entirely.
 
 ## Responses and errors
 
 There are two layers of failure:
 
-- **Transport failures** use HTTP status codes. Malformed JSON is `400`, an
-  oversized body is `413`, and the wrong content type is `415`.
+- **Transport failures** use HTTP status codes. Malformed JSON or a malformed
+  envelope is `400`, an oversized body is `413`, and the wrong content type is
+  `415`.
 - **Method-level failures** — an unknown method, invalid params, a missing
   service — come back as an error object in the response body with HTTP `200`.
 
@@ -62,15 +63,18 @@ An error response looks like this:
 
 ```json
 {
-  "id": "2",
-  "error": {
-    "code": "serviceNotFound",
-    "message": "service not found"
+  "i": "2",
+  "q": "services.status",
+  "e": {
+    "c": 10,
+    "m": "service not found",
+    "p": {"alias": "ZW"}
   }
 }
 ```
 
-Always check for `error` before reading `result`.
+Error codes are contiguous numeric values from `1` to `35`; `0` is reserved.
+Always check for `e` before reading `p`.
 
 ## Method map
 
@@ -81,14 +85,14 @@ UI and the documentation are organized.
 | --- | --- | --- |
 | System and server | `system.restart`, `server.info` | [Configuration](Configuration) |
 | Configuration | `config.get`, `config.update` | [Configuration](Configuration) |
-| Metadata | `protocols.list`, `transports.list`, `protocols.info`, `protocols.params` | [Configuration](Configuration) |
+| Metadata | `protocols.catalog` | [Configuration](Configuration) |
 | Discovery | `discovery.start`, `discovery.get`, `discovery.cancel` | [Getting Started](Getting-Started) |
 | Services | `services.list`, `services.add`, `services.remove`, `services.alias`, `services.status`, `services.params`, `services.send` | [Configuration](Configuration) |
 | Messages | `messages.get`, `messages.list`, `messages.find` | [Logging](Logging), [Data-Files](Data-Files) |
-| States | `states.list`, `states.get`, `states.add`, `states.update`, `states.remove`, `states.latest`, `states.log`, `states.poll`, `states.purgeLog` | [States](States) |
-| Tasks | `tasks.list`, `tasks.get`, `tasks.getRun`, `tasks.add`, `tasks.update`, `tasks.remove`, `tasks.fire`, `tasks.cancelRun`, `tasks.runFeed`, `tasks.history`, `tasks.purgeHistory` | [Tasks](Tasks) |
-| Schedules | `schedules.list`, `schedules.get`, `schedules.add`, `schedules.update`, `schedules.remove`, `schedules.preview`, `schedules.setDefaults`, `schedules.solarPreview` | [Schedules](Schedules) |
-| Commands | `commands.list`, `commands.get`, `commands.add`, `commands.update`, `commands.remove` | [Tasks](Tasks) |
+| States | `states.list`, `states.get`, `states.add`, `states.update`, `states.remove`, `states.status`, `states.latest`, `states.log`, `states.findRecord`, `states.poll`, `states.purgeLog` | [States](States) |
+| Tasks | `tasks.list`, `tasks.get`, `tasks.getRun`, `tasks.add`, `tasks.update`, `tasks.remove`, `tasks.fire`, `tasks.cancelRun`, `tasks.status`, `tasks.runFeed`, `tasks.history`, `tasks.purgeHistory` | [Tasks](Tasks) |
+| Schedules | `schedules.list`, `schedules.get`, `schedules.add`, `schedules.update`, `schedules.remove`, `schedules.status`, `schedules.preview`, `schedules.setDefaults`, `schedules.solarPreview` | [Schedules](Schedules) |
+| Commands | `commands.list`, `commands.get`, `commands.add`, `commands.update`, `commands.remove`, `commands.status` | [Tasks](Tasks) |
 | Events | `events.subscribe`, `events.unsubscribe` | [WebSocket](WebSocket) |
 
 `system.restart` returns its response before restarting. The gateway then shuts
@@ -98,9 +102,10 @@ same process; the response does not wait for the new listener.
 `config.get` and `config.update` include `stateEngine.maxBackoff`. The field is
 additive and defaults to `5 min`; the effective value is at least
 `2 × stateEngine.responseTimeout`, and lower configured values are clamped with
-a warning. State polling status keeps the existing shapes, but `inFlight` means
-a report is still expected and `nextPoll` includes report windows, node/point
-backoff, and the service circuit cooldown. See [States](States).
+a warning. `states.status` reports collector runtime state without log rows;
+`states.latest` reports the current point values. In both, `nextPoll` includes
+report windows, node/point backoff, and the service circuit cooldown. See
+[States](States).
 
 `discovery.*` is a serial-port scan, not device pairing: it probes the host's
 ports with the selected protocol and reports which entries respond, so you can
@@ -116,52 +121,49 @@ fetches one message by ID.
 ### List services and check their state
 
 ```json
-{"id":"1","method":"services.list","params":{}}
+{"i":"1","q":"services.list"}
 ```
 
-The result contains a `services` array. Each entry includes the service alias,
-protocol, transport, entry, explicit parameter overrides, and runtime status. Use
-`services.status` for one service. The status includes an optional `detail`
-string; ZigBee services use it for the negotiated EZSP version, for example
-`EZSP v4 · stack 0x5410`.
+The result contains a `services` array of definitions: alias, numeric protocol
+and transport, entry, and explicit parameter overrides. Use `services.status`
+with a service reference for runtime state. The status includes an optional
+`detail` string; ZigBee services use it for the negotiated EZSP version, for
+example `EZSP v4 · stack 0x5410`.
 
 ### Read the recent messages
 
 ```json
 {
-  "id": "1",
-  "method": "messages.list",
-  "params": {
+  "i": "1",
+  "q": "messages.list",
+  "p": {
     "limit": 50
   }
 }
 ```
 
-The result is `{ messages, total, position, storeTotal }`. `total` is the
-matching row count after filters and timestamp bounds. `position` is the lowest
-oldest-first row index covered by the page among all filter matches, including
-rows outside `from`/`until`. `storeTotal` counts retained history rows plus
-pending and live-store rows that are not written to history yet, not just the
-current page. Pending and live-store messages are merged into the page and
-deduplicated by ID.
+The result is `{ services, messages, total, storeTotal }`. Rows are compact
+`{i,t,f,s,p}` and `f` indexes the response-local `services` table. `total` is
+the matching row count after filters and timestamp bounds. `storeTotal` counts
+retained history rows plus pending and live-store rows that are not written to
+history yet, not just the current page. Pending and live-store messages are
+merged into the page and deduplicated by ID. There is no `position` field.
 
 `ids`, when present, restricts only the returned rows. It does not narrow
 `total`; this lets notification batches look up a handful of changed messages
-while still reporting the full filtered list size. An ID lookup is sparse, so
-its `position` is relative to the resolved ID rows rather than to every filter
-match.
+while still reporting the full filtered list size.
 
 `offset` skips that many matching rows in the requested `order`, and `limit`
 selects the window size. `order` is `0` for newest-first (the default) and `1`
 for oldest-first. There is no `next` cursor. `from` and `until` are time-range
-filters only, with `from` inclusive and `until` exclusive.
+filters only, with `from` inclusive and `until` exclusive. `protocols` and
+`transports` filters use numeric IDs.
 
 `messages.find` performs a store-wide search with the same filters plus a
-payload query and returns `{ message, position, total }`. `position` is the
-matching hit's absolute oldest-first row index. `total` and `position` count all
-matching filters without applying `from`/`until`; the time bounds only choose
-which matching row is returned. As with `messages.list`, `ids` restricts only
-the returned hit, not the reported `total` or `position`.
+payload query and returns `{ message?, index?, total }`. With `id`, it uses
+exact-ID mode: the index is the matching hit's absolute oldest-first row index,
+`from`/`until`/`order` are ignored for location, and `total` excludes the ID
+restriction. Without `id`, it returns the first matching row and its index.
 
 Message history is bounded on disk. After retention deletes old segments,
 subscribed clients receive `events.messageTrimmed` with the oldest retained
@@ -172,25 +174,27 @@ resolve a trimmed or evicted ID.
 
 ```json
 {
-  "id": "1",
-  "method": "states.latest",
-  "params": {
+  "i": "1",
+  "q": "states.latest",
+  "p": {
     "stateIds": ["dashboard"],
     "devices": ["5"]
   }
 }
 ```
 
-The result contains `now` and a `points` array with one entry per runtime point,
-each with the latest raw `record` (or `null` before the first observation),
-`ageSeconds`, `intervalSeconds`, `nextPoll`, and `lastError`. `intervalSeconds`
-is the effective per-node polling interval (target interval × polling node
-count), and `nextPoll` is the node's queue slot plus any open report window,
-node/point backoff, or service circuit cooldown. Listen-only points report
-`intervalSeconds: 0` and no `nextPoll`.
-`record.source` is `polled`, `unsolicited`, or `optimistic`. Applications parse
-`record.payload` locally. This is a memory read and is the intended path for
-short response deadlines.
+The result contains `states`, `services`, and `probes` tables plus a `points`
+array. Each point indexes a `probe` and carries the latest record fields
+(`time`, `source`, `messageId`, `payload`), plus `nextPoll` and `lastError`.
+Source codes are `0` polled, `1` unsolicited, `2` optimistic. There is no `now`,
+`ageSeconds`, or `intervalSeconds`; compute age from `time`. Applications parse
+`payload` locally. This is a memory read and is the intended path for short
+response deadlines.
+
+`states.status` reports collector runtime state (`probes`, `errorCount`,
+`lastObserved`, `nextPoll`) without log rows. `states.findRecord` locates one
+record by UUID with the same tables as `states.log` and returns `record`,
+`index`, and `total` when found.
 
 Use `states.log` for paged history and `states.poll` to queue an immediate
 refresh.
@@ -199,19 +203,19 @@ refresh.
 
 ```json
 {
-  "id": "1",
-  "method": "services.send",
-  "params": {
+  "i": "1",
+  "q": "services.send",
+  "p": {
     "service": {"alias": "ZW"},
     "payload": "AQID",
-    "ttl": "30 s"
+    "ttl": 30000
   }
 }
 ```
 
-`payload` is Base64-encoded bytes. `ttl` is optional: omit it to inherit the
-service's `outgoingMaxTTL` (10 s by default); set it to `0 s` to disable expiry.
-The UI builder exposes the same choice as **Override TTL**.
+`payload` is Base64-encoded bytes. `ttl` is optional and in milliseconds: omit
+it to inherit the service's `outgoingMaxTTL` (10 s by default); set it to `0` to
+disable expiry. The UI builder exposes the same choice as **Override TTL**.
 
 ZigBee payloads are canonical EZSP frames:
 
@@ -231,13 +235,11 @@ task list and filters by them; they do not affect execution.
 
 ```json
 {
-  "id": "1",
-  "method": "tasks.add",
-  "params": {
-    "task": {
-      "name": "Imported porch rule",
-      "labels": ["automated", "n8n"]
-    }
+  "i": "1",
+  "q": "tasks.add",
+  "p": {
+    "name": "Imported porch rule",
+    "labels": ["automated", "n8n"]
   }
 }
 ```
@@ -249,15 +251,16 @@ must be unique within a task, case-insensitively.
 
 ```json
 {
-  "id": "1",
-  "method": "tasks.fire",
-  "params": {"taskId": "evening-lights"}
+  "i": "1",
+  "q": "tasks.fire",
+  "p": {"taskId": "evening-lights"}
 }
 ```
 
-The result contains a `runId`. The optional `triggerId` replaces the history
-trigger ID (default `manual`) and must name an existing configured trigger. An
-optional `payload` and `metadata` are carried into the run.
+The result contains `{ id }` with the new run UUID. The optional `triggerId`
+replaces the history trigger ID (default `manual`) and must name an existing
+configured trigger. An optional `payload` and `metadata` are carried into the
+run.
 
 ### Call an HTTP task hook
 
@@ -269,8 +272,8 @@ curl -i -X POST http://127.0.0.1:8180/api/hooks/evening-lights \
 ```
 
 `GET|POST /api/hooks/{task}` starts the task's HTTP trigger and returns `202`
-with a `runId`. A bad secret is `401`, a disabled or busy task is `409`, an
-oversized payload is `413`, and a rate or concurrency limit is `429`.
+with `{"id":"<run uuid>"}`. A bad secret is `401`, a disabled or busy task is
+`409`, an oversized payload is `413`, and a rate or concurrency limit is `429`.
 
 The run trigger records the request `path`, query, remote address, and the
 `user-agent`, `content-type`, `x-forwarded-for`, and `x-real-ip` headers when
@@ -289,15 +292,14 @@ present. The body is stored as trigger payload bytes.
 
 `tasks.runFeed` still uses timestamp cursor paging because it reads the volatile
 in-memory recent-run buffer. The request takes `from`, `until`, `order`, and
-`limit`; the response returns an optional `next` bound pair. It also returns a
-`feed` object with `rows`, `bytes`, `maxRows`, and `maxSize`.
-`tasks.history` reads persistent per-task history files and returns `storeTotals`
-per task. Both accept `taskIds`, `triggerIds`, `types`, and `outcomes` filters;
-the service applies them before paging. Set `includeFeed: true` on
-`tasks.history` to merge matching feed rows and remove duplicate run IDs before
-paging; the UI uses this so recent runs remain visible for tasks without
-persistent history. `tasks.getRun` checks the feed first and falls back to the
-task's history file.
+`limit`; the response returns an optional `next` bound pair. `tasks.history`
+reads persistent per-task history files and uses the same offset window. Both
+return compact `tasks`, `triggers`, and `runs` tables, and both accept
+`taskIds`, `triggerIds`, `types`, and `outcomes` filters; the service applies
+them before paging. Set `includeFeed: true` on `tasks.history` to merge matching
+feed rows and remove duplicate run IDs before paging; the UI uses this so recent
+runs remain visible for tasks without persistent history. `tasks.getRun` checks
+the feed first and falls back to the task's history file.
 
 ## Static assets
 
@@ -326,8 +328,10 @@ new RPC requests receive a `serverShuttingDown` error and HTTP hooks return
 The exact request and result shapes are defined by the `hodeco-contract` crate
 and are exercised by its contract tests. If this page and the code disagree, the
 crate wins. The method names are in
-`hodeco-contract/src/api/methods.rs`, and the payload structs are in
-`hodeco-contract/src/api/payloads.rs`.
+`hodeco-contract/src/api/methods.rs`, the request/result payloads are in
+`hodeco-contract/src/api/payloads.rs`, and the compact rows and response tables
+are in `hodeco-contract/src/api/rows.rs` and
+`hodeco-contract/src/api/models.rs`.
 
 ## Related pages
 

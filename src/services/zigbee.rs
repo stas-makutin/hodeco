@@ -1590,8 +1590,8 @@ mod tests {
     ) -> ZigBeeHandle {
         ZigBeeHandle::start_with_status_events(
             ServiceKey {
-                protocol: "zigbee".to_string(),
-                transport: "serial".to_string(),
+                protocol: hodeco_contract::catalog::PROTOCOL_ZIGBEE,
+                transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
                 entry: "TEST".to_string(),
             },
             params,

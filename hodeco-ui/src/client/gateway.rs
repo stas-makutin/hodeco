@@ -13,14 +13,8 @@ use std::time::Duration;
 use web_time::Instant;
 
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-const BOOTSTRAP_REQUESTS: usize = 9;
-const SUBSCRIBED_TOPICS: [hodeco_contract::api::payloads::EventTopic; 5] = [
-    hodeco_contract::api::payloads::EventTopic::Messages,
-    hodeco_contract::api::payloads::EventTopic::Discovery,
-    hodeco_contract::api::payloads::EventTopic::Services,
-    hodeco_contract::api::payloads::EventTopic::Tasks,
-    hodeco_contract::api::payloads::EventTopic::States,
-];
+const BOOTSTRAP_REQUESTS: usize = 8;
+const SUBSCRIBED_TOPICS: [&str; 5] = ["messages", "discovery", "services", "tasks", "states"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -65,8 +59,7 @@ pub fn backoff(attempt: u32) -> Duration {
 pub enum RequestTag {
     Subscribe,
     ServerInfo,
-    ProtocolList,
-    TransportList,
+    ProtocolCatalog,
     Config,
     ConfigUpdate,
     ServiceList,
@@ -91,7 +84,12 @@ pub enum RequestTag {
     MessageLocate {
         id: uuid::Uuid,
     },
+    MessageLocateFind {
+        id: uuid::Uuid,
+        retried: bool,
+    },
     StatesList,
+    StateStatus,
     StateAdd,
     StateUpdate,
     StateRemove {
@@ -103,6 +101,12 @@ pub enum RequestTag {
     StateLog {
         generation: u64,
         kind: StateLogPageKind,
+    },
+    StateFindRecord {
+        generation: u64,
+        state_id: String,
+        record_id: uuid::Uuid,
+        retried: bool,
     },
     StatePoll,
     StatePurgeLog {
@@ -121,11 +125,8 @@ pub enum RequestTag {
     DiscoveryStart,
     DiscoveryGet,
     DiscoveryCancel,
-    ProtocolParams {
-        protocol: String,
-        transport: String,
-    },
     TasksList,
+    TaskStatus,
     TaskAdd,
     TaskUpdate,
     TaskRemove {
@@ -156,6 +157,7 @@ pub enum RequestTag {
         run_id: uuid::Uuid,
     },
     SchedulesList,
+    ScheduleStatus,
     ScheduleAdd,
     ScheduleUpdate,
     ScheduleRemove {
@@ -169,6 +171,7 @@ pub enum RequestTag {
         generation: u64,
     },
     CommandsList,
+    CommandStatus,
     CommandAdd,
     CommandUpdate,
     CommandRemove {
@@ -215,8 +218,7 @@ impl RequestTag {
         match self {
             Self::Subscribe => Method::EventsSubscribe,
             Self::ServerInfo => Method::ServerInfo,
-            Self::ProtocolList => Method::ProtocolsList,
-            Self::TransportList => Method::TransportsList,
+            Self::ProtocolCatalog => Method::ProtocolsCatalog,
             Self::Config => Method::ConfigGet,
             Self::ConfigUpdate => Method::ConfigUpdate,
             Self::ServiceList => Method::ServicesList,
@@ -225,12 +227,15 @@ impl RequestTag {
             }
             Self::MessageFind { .. } => Method::MessagesFind,
             Self::MessageGet { .. } | Self::MessageLocate { .. } => Method::MessagesGet,
+            Self::MessageLocateFind { .. } => Method::MessagesFind,
             Self::StatesList => Method::StatesList,
+            Self::StateStatus => Method::StatesStatus,
             Self::StateAdd => Method::StatesAdd,
             Self::StateUpdate => Method::StatesUpdate,
             Self::StateRemove { .. } => Method::StatesRemove,
             Self::StateLatest { .. } => Method::StatesLatest,
             Self::StateLog { .. } => Method::StatesLog,
+            Self::StateFindRecord { .. } => Method::StatesFindRecord,
             Self::StatePoll => Method::StatesPoll,
             Self::StatePurgeLog { .. } => Method::StatesPurgeLog,
             Self::ServiceAdd => Method::ServicesAdd,
@@ -242,8 +247,8 @@ impl RequestTag {
             Self::DiscoveryStart => Method::DiscoveryStart,
             Self::DiscoveryGet => Method::DiscoveryGet,
             Self::DiscoveryCancel => Method::DiscoveryCancel,
-            Self::ProtocolParams { .. } => Method::ProtocolsParams,
             Self::TasksList => Method::TasksList,
+            Self::TaskStatus => Method::TasksStatus,
             Self::TaskAdd => Method::TasksAdd,
             Self::TaskUpdate => Method::TasksUpdate,
             Self::TaskRemove { .. } => Method::TasksRemove,
@@ -254,6 +259,7 @@ impl RequestTag {
             Self::TaskHistoryPage { .. } => Method::TasksHistory,
             Self::TaskRunGet { .. } | Self::TaskHistoryRunGet { .. } => Method::TasksGetRun,
             Self::SchedulesList => Method::SchedulesList,
+            Self::ScheduleStatus => Method::SchedulesStatus,
             Self::ScheduleAdd => Method::SchedulesAdd,
             Self::ScheduleUpdate => Method::SchedulesUpdate,
             Self::ScheduleRemove { .. } => Method::SchedulesRemove,
@@ -261,6 +267,7 @@ impl RequestTag {
             Self::ScheduleSetDefaults => Method::SchedulesSetDefaults,
             Self::SolarPreview { .. } => Method::SchedulesSolarPreview,
             Self::CommandsList => Method::CommandsList,
+            Self::CommandStatus => Method::CommandsStatus,
             Self::CommandAdd => Method::CommandsAdd,
             Self::CommandUpdate => Method::CommandsUpdate,
             Self::CommandRemove { .. } => Method::CommandsRemove,
@@ -272,8 +279,7 @@ impl RequestTag {
         matches!(
             self,
             Self::ServerInfo
-                | Self::ProtocolList
-                | Self::TransportList
+                | Self::ProtocolCatalog
                 | Self::Config
                 | Self::ServiceList
                 | Self::TasksList
@@ -530,14 +536,8 @@ impl Gateway {
         )?;
         self.send_tagged(RequestTag::ServerInfo, Method::ServerInfo, json!({}), now)?;
         self.send_tagged(
-            RequestTag::ProtocolList,
-            Method::ProtocolsList,
-            json!({}),
-            now,
-        )?;
-        self.send_tagged(
-            RequestTag::TransportList,
-            Method::TransportsList,
+            RequestTag::ProtocolCatalog,
+            Method::ProtocolsCatalog,
             json!({}),
             now,
         )?;
@@ -742,31 +742,34 @@ mod tests {
 
         gateway
             .request(
-                RequestTag::ProtocolParams {
-                    protocol: "zigbee".to_string(),
-                    transport: "serial".to_string(),
-                },
-                Method::ProtocolsParams,
-                json!({"protocol": "zigbee", "transport": "serial"}),
+                RequestTag::ProtocolCatalog,
+                Method::ProtocolsCatalog,
+                json!({}),
                 now,
             )
             .unwrap();
-        let mut params = None;
+        let mut catalog = None;
         for _ in 0..5 {
             for event in gateway.poll(now + Duration::from_millis(100), &wake) {
                 if let GatewayEvent::Response { tag, result } = event
-                    && matches!(tag, RequestTag::ProtocolParams { .. })
+                    && tag == RequestTag::ProtocolCatalog
                 {
-                    params = Some(result);
+                    catalog = Some(result);
                 }
             }
         }
-        let params = params.expect("protocol params response");
-        assert!(
-            params["params"]
-                .as_array()
-                .is_some_and(|params| params.iter().any(|param| param["name"] == "baudRate"))
-        );
+        let catalog = catalog.expect("protocol catalog response");
+        assert!(catalog["protocols"].as_array().is_some_and(|protocols| {
+            protocols.iter().any(|protocol| {
+                protocol["transports"].as_array().is_some_and(|transports| {
+                    transports.iter().any(|transport| {
+                        transport["params"].as_array().is_some_and(|params| {
+                            params.iter().any(|param| param["name"] == "baudRate")
+                        })
+                    })
+                })
+            })
+        }));
 
         gateway
             .request(
@@ -774,8 +777,8 @@ mod tests {
                 Method::ServicesAdd,
                 json!({
                     "alias": "ZB2",
-                    "protocol": "zigbee",
-                    "transport": "serial",
+                    "protocol": 2,
+                    "transport": 1,
                     "entry": "COM9",
                 }),
                 now,
@@ -792,8 +795,7 @@ mod tests {
             }
         }
         let added = added.expect("service add response");
-        assert_eq!(added["service"]["alias"], "ZB2");
-        assert_eq!(added["service"]["protocol"], "zigbee");
+        assert!(added.as_object().is_none_or(|object| object.is_empty()));
     }
 
     #[test]
@@ -814,7 +816,7 @@ mod tests {
         add_pending(&mut gateway, RequestTag::ServerInfo, "ui-3-1", now);
         let mut events = Vec::new();
         gateway.handle_incoming(
-            r#"{"id":"ui-3-1","result":{"version":"1.2.3"}}"#,
+            r#"{"i":"ui-3-1","q":"server.info","p":{"version":"1.2.3"}}"#,
             &mut events,
         );
         assert_eq!(
@@ -833,7 +835,8 @@ mod tests {
         let mut gateway = test_gateway();
         add_pending(&mut gateway, RequestTag::ServerInfo, "ui-3-1", now);
         let mut events = Vec::new();
-        gateway.handle_incoming(r#"{"id":"ui-2-9","result":{}}"#, &mut events);
+        gateway.handle_incoming(r#"{"i":"ui-2-9","q":"server.info","p":{}}"#, &mut events);
+        gateway.handle_incoming(r#"{"i":"ui-2-9","q":"server.info"}"#, &mut events);
         assert!(events.is_empty());
         assert_eq!(gateway.pending.len(), 1);
     }

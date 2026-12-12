@@ -53,11 +53,11 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             ui,
             theme,
             Tone::Error,
-            "Protocol version mismatch",
+            "API version mismatch",
             Some(&format!(
                 "This UI expects {}, but the gateway reports {}. Some operations may fail.",
-                crate::model::EXPECTED_PROTOCOL_VERSION,
-                server.protocol_version
+                crate::model::EXPECTED_API_VERSION,
+                server.api_version
             )),
             |_ui| {},
         );
@@ -77,7 +77,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                     format!("hodeco {}", server.version)
                 },
             );
-            value_row(ui, theme, "Protocol version", &server.protocol_version);
+            value_row(ui, theme, "API version", &server.api_version);
             value_row(
                 ui,
                 theme,
@@ -162,7 +162,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                             ui,
                             theme,
                             &protocol.name,
-                            &protocol.id,
+                            protocol.id.to_string(),
                             protocol.description.as_deref(),
                             &protocol.params,
                         );
@@ -179,7 +179,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                             ui,
                             theme,
                             &transport.name,
-                            &transport.id,
+                            transport.id.to_string(),
                             transport.description.as_deref(),
                             &transport.params,
                         );
@@ -201,12 +201,24 @@ fn diagnostics_text(
     };
     let protocol_list = protocols
         .iter()
-        .map(|protocol| protocol.id.as_str())
+        .map(|protocol| {
+            format!(
+                "{} ({})",
+                protocol.name,
+                crate::model::protocol_id_label(protocol.id)
+            )
+        })
         .collect::<Vec<_>>()
         .join(", ");
     let transport_list = transports
         .iter()
-        .map(|transport| transport.id.as_str())
+        .map(|transport| {
+            format!(
+                "{} ({})",
+                transport.name,
+                crate::model::transport_id_label(transport.id)
+            )
+        })
         .collect::<Vec<_>>()
         .join(", ");
     format!(
@@ -215,7 +227,7 @@ hodeco diagnostics
 endpoint: {endpoint}
 phase: {}
 version: {}
-protocol version: {} (UI expects {})
+api version: {} (UI expects {})
 started: {}
 uptime: {}
 services: {}
@@ -225,8 +237,8 @@ transports: {transport_list}
 ",
         app.gateway.phase().label(),
         server.version,
-        server.protocol_version,
-        crate::model::EXPECTED_PROTOCOL_VERSION,
+        server.api_version,
+        crate::model::EXPECTED_API_VERSION,
         crate::model::format_datetime(server.started_at),
         crate::model::format_uptime(server.started_at, app.now),
         app.services.len(),
@@ -238,7 +250,7 @@ fn catalog_entry(
     ui: &mut Ui,
     theme: UiTheme,
     name: &str,
-    id: &str,
+    id: String,
     description: Option<&str>,
     params: &[ParamDef],
 ) {

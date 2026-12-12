@@ -38,7 +38,7 @@ impl ProtocolHandle {
         }
     }
 
-    async fn send_tracked<F>(
+    async fn send_tracked_poll<F>(
         &self,
         ttl: Option<Duration>,
         build: F,
@@ -47,7 +47,7 @@ impl ProtocolHandle {
         F: FnOnce(u8) -> Option<Vec<u8>> + Send,
     {
         match self {
-            Self::ZWave(handle) => handle.send_tracked(ttl, build).await,
+            Self::ZWave(handle) => handle.send_tracked_poll(ttl, build).await,
             Self::ZigBee(_) => Err(ServiceError::SendFailed),
         }
     }
@@ -89,8 +89,8 @@ impl RegistryInner {
                 transport,
                 entry,
             } => ServiceKey {
-                protocol: protocol.clone(),
-                transport: transport.clone(),
+                protocol: *protocol,
+                transport: *transport,
                 entry: entry.clone(),
             },
         };
@@ -105,8 +105,8 @@ impl RegistryInner {
         let entry = self.services.get(key)?;
         Some(ServiceInfo {
             alias: entry.alias.clone(),
-            protocol: key.protocol.clone(),
-            transport: key.transport.clone(),
+            protocol: key.protocol,
+            transport: key.transport,
             entry: key.entry.clone(),
             status: entry.handle.status(),
             params: entry.overrides.clone(),
@@ -154,7 +154,7 @@ impl ServiceRegistry {
     ) -> Result<ServiceInfo, ServiceError> {
         validate_key(&key)?;
         let alias = validate_alias(alias)?;
-        let parsed = catalog::validate_service(&key.protocol, &key.transport, params)?;
+        let parsed = catalog::validate_service(key.protocol, key.transport, params)?;
 
         let mut inner = self.inner.lock();
         if inner.services.contains_key(&key) {
@@ -169,8 +169,8 @@ impl ServiceRegistry {
         let handle = self.start_handle(&key, &parsed)?;
         let info = ServiceInfo {
             alias: alias.clone(),
-            protocol: key.protocol.clone(),
-            transport: key.transport.clone(),
+            protocol: key.protocol,
+            transport: key.transport,
             entry: key.entry.clone(),
             status: handle.status(),
             params: params.clone(),
@@ -255,7 +255,7 @@ impl ServiceRegistry {
         let (key, alias, order_index, old_overrides, old_effective, old_handle, effective) = {
             let mut inner = self.inner.lock();
             let key = inner.resolve(service)?;
-            let effective = catalog::validate_service(&key.protocol, &key.transport, overrides)?;
+            let effective = catalog::validate_service(key.protocol, key.transport, overrides)?;
             let order_index = inner
                 .order
                 .iter()
@@ -349,9 +349,8 @@ impl ServiceRegistry {
         self.handle(service)?.send(payload, ttl).await
     }
 
-    /// Enqueues a Z-Wave frame with a reserved callback ID and returns a waiter
-    /// for the matching Serial API callback. Manual sends are not tracked.
-    pub async fn send_tracked<F>(
+    /// Enqueues a state-poll frame from the reserved poll callback range.
+    pub async fn send_tracked_poll<F>(
         &self,
         service: &ServiceRef,
         ttl: Option<Duration>,
@@ -360,7 +359,7 @@ impl ServiceRegistry {
     where
         F: FnOnce(u8) -> Option<Vec<u8>> + Send,
     {
-        self.handle(service)?.send_tracked(ttl, build).await
+        self.handle(service)?.send_tracked_poll(ttl, build).await
     }
 
     fn handle(&self, service: &ServiceRef) -> Result<ProtocolHandle, ServiceError> {
@@ -391,7 +390,7 @@ impl ServiceRegistry {
         key: &ServiceKey,
         params: &ParamValues,
     ) -> Result<ProtocolHandle, ServiceError> {
-        match key.protocol.as_str() {
+        match key.protocol {
             catalog::PROTOCOL_ZWAVE => Ok(ProtocolHandle::ZWave(Arc::new(
                 ZWaveHandle::start_with_status_events(
                     key.clone(),
@@ -412,7 +411,7 @@ impl ServiceRegistry {
                     Some(self.status_events.clone()),
                 )?,
             ))),
-            other => Err(ServiceError::UnknownProtocol(other.to_string())),
+            other => Err(ServiceError::UnknownProtocol(other)),
         }
     }
 
@@ -433,10 +432,7 @@ impl ServiceRegistry {
 }
 
 fn validate_key(key: &ServiceKey) -> Result<(), ServiceError> {
-    if key.protocol.trim().is_empty()
-        || key.transport.trim().is_empty()
-        || key.entry.trim().is_empty()
-    {
+    if key.entry.trim().is_empty() {
         return Err(ServiceError::InvalidKey);
     }
     Ok(())
@@ -462,8 +458,8 @@ mod tests {
 
     fn key(entry: &str) -> ServiceKey {
         ServiceKey {
-            protocol: "zwave".to_string(),
-            transport: "serial".to_string(),
+            protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+            transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
             entry: entry.to_string(),
         }
     }
@@ -505,7 +501,7 @@ mod tests {
         let info = registry
             .add(key("COM3"), &ParamValues::new(), Some("ZW".to_string()))
             .unwrap();
-        assert_eq!(info.protocol, "zwave");
+        assert_eq!(info.protocol, catalog::PROTOCOL_ZWAVE);
         assert_eq!(info.alias.as_deref(), Some("ZW"));
         assert!(info.params.is_empty());
 
@@ -514,8 +510,8 @@ mod tests {
         assert_eq!(
             registry
                 .resolve(&ServiceRef::Key {
-                    protocol: "zwave".to_string(),
-                    transport: "serial".to_string(),
+                    protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+                    transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
                     entry: "COM3".to_string(),
                 })
                 .unwrap(),
@@ -662,9 +658,9 @@ mod tests {
         assert!(matches!(
             registry.add(
                 ServiceKey {
-                    protocol: String::new(),
-                    transport: "serial".to_string(),
-                    entry: "COM3".to_string(),
+                    protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+                    transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
+                    entry: String::new(),
                 },
                 &ParamValues::new(),
                 None,
@@ -682,8 +678,8 @@ mod tests {
         assert!(matches!(
             registry.add(
                 ServiceKey {
-                    protocol: "unknown".to_string(),
-                    transport: "serial".to_string(),
+                    protocol: 999,
+                    transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
                     entry: "COM3".to_string(),
                 },
                 &ParamValues::new(),
@@ -694,8 +690,8 @@ mod tests {
         assert!(matches!(
             registry.add(
                 ServiceKey {
-                    protocol: "zwave".to_string(),
-                    transport: "unknown".to_string(),
+                    protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+                    transport: 999,
                     entry: "COM3".to_string(),
                 },
                 &ParamValues::new(),
@@ -768,8 +764,8 @@ mod tests {
 
     fn key_ref(entry: &str) -> ServiceRef {
         ServiceRef::Key {
-            protocol: "zwave".to_string(),
-            transport: "serial".to_string(),
+            protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+            transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
             entry: entry.to_string(),
         }
     }
@@ -780,20 +776,20 @@ mod tests {
         let info = registry
             .add(
                 ServiceKey {
-                    protocol: "zigbee".to_string(),
-                    transport: "serial".to_string(),
+                    protocol: hodeco_contract::catalog::PROTOCOL_ZIGBEE,
+                    transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
                     entry: "COM5".to_string(),
                 },
                 &ParamValues::new(),
                 Some("ZB".to_string()),
             )
             .unwrap();
-        assert_eq!(info.protocol, "zigbee");
+        assert_eq!(info.protocol, hodeco_contract::catalog::PROTOCOL_ZIGBEE);
         assert_eq!(info.alias.as_deref(), Some("ZB"));
         assert_eq!(registry.list().len(), 1);
         assert_eq!(
             registry.resolve(&alias_ref("ZB")).unwrap().protocol,
-            "zigbee"
+            hodeco_contract::catalog::PROTOCOL_ZIGBEE
         );
 
         registry.shutdown().await;

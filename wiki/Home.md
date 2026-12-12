@@ -4,7 +4,7 @@ hodeco shares the home devices attached to your serial controllers with the rest
 of your local network. Z-Wave and ZigBee are supported today.
 
 One hodeco process owns the controller. The bundled web UI, your scripts, and
-your own automation all use the same typed JSON-RPC API, live WebSocket stream,
+your own automation all use the same compact JSON API, live WebSocket stream,
 and searchable message history. You connect the controller once, then let every
 local client share the same devices, state, and history instead of competing for
 the serial port.
@@ -156,7 +156,7 @@ was written.
 
 ## Project status
 
-The project is pre-1.0 (`0.6.3`). The protocol version is independent of the
+The project is pre-1.0 (`0.7.0`). The API version is independent of the
 crate version and is currently `1.0`. Z-Wave and ZigBee EZSP over serial are
 supported today. New protocols are added behind the same shared contract, so the
 API shape stays consistent as support grows.

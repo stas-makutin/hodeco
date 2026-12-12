@@ -66,17 +66,20 @@ async fn real_zigbee_discovery_finds_controller() {
     let _guard = HARDWARE_PORT.lock().await;
     tokio::time::sleep(Duration::from_millis(250)).await;
     let port_name = std::env::var("HODECO_ZIGBEE_PORT").unwrap_or_else(|_| "COM5".to_string());
-    let params =
-        hodeco::services::catalog::validate_service("zigbee", "serial", &ParamValues::new())
-            .expect("zigbee defaults");
+    let params = hodeco::services::catalog::validate_service(
+        hodeco::services::catalog::PROTOCOL_ZIGBEE,
+        hodeco::services::catalog::TRANSPORT_SERIAL,
+        &ParamValues::new(),
+    )
+    .expect("zigbee defaults");
     let backend = SerialDiscoveryBackend::new(
         Arc::new(SystemPortOpener),
         Arc::new(SinglePort(port_name.clone())),
     );
     let entries = backend
         .discover(
-            "zigbee".to_string(),
-            "serial".to_string(),
+            hodeco::services::catalog::PROTOCOL_ZIGBEE,
+            hodeco::services::catalog::TRANSPORT_SERIAL,
             params,
             CancellationToken::new(),
         )
@@ -97,13 +100,13 @@ async fn real_zigbee_service_queries_network_state() {
     let cancel = CancellationToken::new();
     let registry = ServiceRegistry::new(store.clone(), Arc::new(SystemPortOpener), &cancel);
     let key = ServiceKey {
-        protocol: "zigbee".to_string(),
-        transport: "serial".to_string(),
+        protocol: hodeco_contract::catalog::PROTOCOL_ZIGBEE,
+        transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
         entry: port_name.clone(),
     };
     let reference = ServiceRef::Key {
-        protocol: key.protocol.clone(),
-        transport: key.transport.clone(),
+        protocol: key.protocol,
+        transport: key.transport,
         entry: key.entry.clone(),
     };
     let params = ParamValues::from([

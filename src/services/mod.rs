@@ -169,11 +169,14 @@ pub enum ServiceError {
     #[error("the payload is not valid")]
     InvalidPayload,
     #[error("unknown protocol '{0}'")]
-    UnknownProtocol(String),
+    UnknownProtocol(hodeco_contract::catalog::ProtocolId),
     #[error("unknown transport '{0}'")]
-    UnknownTransport(String),
+    UnknownTransport(hodeco_contract::catalog::TransportId),
     #[error("transport '{transport}' is not supported for protocol '{protocol}'")]
-    UnsupportedTransport { protocol: String, transport: String },
+    UnsupportedTransport {
+        protocol: hodeco_contract::catalog::ProtocolId,
+        transport: hodeco_contract::catalog::TransportId,
+    },
     #[error("transport error: {0}")]
     Transport(String),
     #[error(transparent)]

@@ -9,8 +9,8 @@ use futures_util::StreamExt;
 use futures_util::stream::SplitSink;
 use futures_util::stream::SplitStream;
 use hodeco_contract::api::notifications::{
-    DiscoveryNotification, MessageNotification, ServiceStateChangedNotification,
-    StateRecordNotification, StateTrimmedNotification,
+    MessageStateChangedNotification, MessageTrimmedNotification, ServiceStateChangedNotification,
+    StateTrimmedNotification,
 };
 use hodeco_contract::api::{ApiError, ErrorCode, Notification};
 use std::sync::Arc;
@@ -187,6 +187,7 @@ async fn request_text(
         Err(error) => (
             rpc::encode_error(
                 "",
+                "",
                 ApiError::new(
                     ErrorCode::InvalidRequest,
                     format!("invalid request: {error}"),
@@ -200,7 +201,7 @@ async fn request_text(
 
 fn invalid_request_text(message: &str) -> String {
     json_string(
-        rpc::encode_error("", ApiError::new(ErrorCode::InvalidRequest, message))
+        rpc::encode_error("", "", ApiError::new(ErrorCode::InvalidRequest, message))
             .expect("error responses always serialize"),
     )
 }
@@ -335,28 +336,24 @@ fn now_millis() -> u64 {
 
 fn notification(event: Event) -> Notification {
     match event {
-        Event::DiscoveryStarted(discovery) => {
-            Notification::DiscoveryStarted(DiscoveryNotification { discovery })
-        }
-        Event::DiscoveryFinished(discovery) => {
-            Notification::DiscoveryFinished(DiscoveryNotification { discovery })
-        }
-        Event::MessageNew(message) => Notification::MessageNew(MessageNotification { message }),
+        Event::DiscoveryStarted(discovery) => Notification::DiscoveryStarted(discovery),
+        Event::DiscoveryFinished(discovery) => Notification::DiscoveryFinished(discovery),
+        Event::MessageNew(message) => Notification::MessageNew(message),
         Event::MessageTrimmed {
             before,
             store_total,
-        } => Notification::MessageTrimmed(
-            hodeco_contract::api::notifications::MessageTrimmedNotification {
-                before,
-                store_total,
-            },
-        ),
+        } => Notification::MessageTrimmed(MessageTrimmedNotification {
+            before,
+            store_total,
+        }),
         Event::MessageStateChanged(message) => {
-            Notification::MessageStateChanged(MessageNotification { message })
+            Notification::MessageStateChanged(MessageStateChangedNotification {
+                id: message.id,
+                time: message.time,
+                state: message.state,
+            })
         }
-        Event::StateRecordNew(record) => {
-            Notification::StateRecordNew(StateRecordNotification { record })
-        }
+        Event::StateRecordNew(record) => Notification::StateRecordNew(record),
         Event::StateTrimmed {
             state_id,
             before,
@@ -372,7 +369,7 @@ fn notification(event: Event) -> Notification {
         Event::TaskRunStarted(notification) => Notification::TaskRunStarted(notification),
         Event::TaskRunFinished(notification) => Notification::TaskRunFinished(notification),
         Event::TaskRunDropped { run_ids } => Notification::TaskRunDropped(
-            hodeco_contract::api::notifications::TaskRunDroppedNotification { run_ids },
+            hodeco_contract::api::notifications::TaskRunDroppedNotification { ids: run_ids },
         ),
     }
 }

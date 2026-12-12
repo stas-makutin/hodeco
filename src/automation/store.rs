@@ -7,8 +7,8 @@
 use crate::config::{CatalogPaths, ConfigError, save_yaml};
 use hodeco_contract::config::{CommandsFile, SchedulesFile, StatesFile, TasksFile};
 use hodeco_contract::domain::{
-    ActionKind, CommandDefinition, CommandInfo, Location, ScheduleDefinition, ScheduleInfo,
-    ServiceKey, ServiceRef, StateDefinition, TaskDefinition, TaskTrigger,
+    ActionKind, CommandDefinition, Location, ScheduleDefinition, ServiceKey, ServiceRef,
+    StateDefinition, TaskDefinition, TaskTrigger,
 };
 use hodeco_schedule::ScheduleContext;
 use parking_lot::RwLock;
@@ -52,25 +52,6 @@ impl AutomationSnapshot {
             .filter(|task| task.uses_command(command_id))
             .map(|task| task.id.clone())
             .collect()
-    }
-
-    pub fn schedule_info(
-        &self,
-        schedule: &ScheduleDefinition,
-        next: Option<hodeco_contract::domain::ScheduleOccurrence>,
-    ) -> ScheduleInfo {
-        ScheduleInfo {
-            schedule: schedule.clone(),
-            next,
-            used_by: self.used_by_schedule(&schedule.id),
-        }
-    }
-
-    pub fn command_info(&self, command: &CommandDefinition) -> CommandInfo {
-        CommandInfo {
-            command: command.clone(),
-            used_by: self.used_by_command(&command.id),
-        }
     }
 
     /// Resolves the shared schedule location and timezone. The configured
