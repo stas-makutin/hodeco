@@ -281,11 +281,60 @@ pub struct MessageTrigger {
     pub when: MessageTriggerWhen,
     pub states: Vec<MessageState>,
     pub directions: Vec<MessageDirection>,
+    #[serde(deserialize_with = "deserialize_protocol_names")]
     pub protocols: Vec<String>,
+    #[serde(deserialize_with = "deserialize_transport_names")]
     pub transports: Vec<String>,
     #[serde(serialize_with = "crate::domain::service::serialize_service_refs")]
     pub services: Vec<ServiceRef>,
     pub payload: Option<PayloadExpr>,
+}
+
+/// YAML accepts protocol/transport names or numeric IDs; the in-memory form
+/// keeps the readable name so matching and write-back stay consistent.
+fn deserialize_protocol_names<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    deserialize_component_names(deserializer, true)
+}
+
+fn deserialize_transport_names<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    deserialize_component_names(deserializer, false)
+}
+
+fn deserialize_component_names<'de, D>(
+    deserializer: D,
+    protocol: bool,
+) -> Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum ComponentName {
+        Name(String),
+        Id(u16),
+    }
+
+    let values = Vec::<ComponentName>::deserialize(deserializer)?;
+    Ok(values
+        .into_iter()
+        .map(|value| match value {
+            ComponentName::Name(name) => name,
+            ComponentName::Id(id) => {
+                let name = if protocol {
+                    crate::catalog::protocol_name(id)
+                } else {
+                    crate::catalog::transport_name(id)
+                };
+                name.map_or_else(|| id.to_string(), str::to_string)
+            }
+        })
+        .collect())
 }
 
 impl Default for MessageTrigger {
@@ -1317,7 +1366,8 @@ triggers:
     type: message
     when: settled
     states: [incoming]
-    protocols: [zwave]
+    protocols: [1, zigbee]
+    transports: [serial]
   - id: sunset
     type: schedule
     schedule: before-sunset
@@ -1357,6 +1407,11 @@ next:
         assert_eq!(task.labels, vec!["automated", "lighting"]);
         assert_eq!(task.triggers.len(), 3);
         assert_eq!(task.triggers[0].kind(), TriggerType::Message);
+        let TaskTrigger::Message(trigger) = &task.triggers[0] else {
+            panic!("first trigger must be a message trigger");
+        };
+        assert_eq!(trigger.protocols, vec!["zwave", "zigbee"]);
+        assert_eq!(trigger.transports, vec!["serial"]);
         assert_eq!(task.triggers[1].kind(), TriggerType::Schedule);
         assert_eq!(task.triggers[2].kind(), TriggerType::Http);
         assert_eq!(task.actions.len(), 4);

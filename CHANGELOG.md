@@ -4,6 +4,65 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The API version is listed separately
 because it can stay compatible across releases.
 
+## 0.7.3 - 2026-12-13
+
+This patch hardens the Z-Wave serial handshake and closes several API, history,
+schedule, and UI edge cases. The API stays at `1.0`.
+
+### Changed
+
+- **Z-Wave callback tracking.** The unused manual callback-ID allocator is
+  gone; only the reserved `0xE0..=0xEF` state-poll range is tracked.
+  `services.send` payloads and callback IDs are untouched.
+
+### Fixed
+
+- **Serial acknowledgements.** An outgoing Z-Wave frame now waits for the
+  controller's single-byte ACK before the next frame is written. A NAK, CAN, or
+  acknowledgement timeout marks the pending message as failed and cancels its
+  SendData callback, so a rejected frame cannot be followed by another request
+  as if it had been accepted.
+- **Shutdown message drain.** The message store stops applying queue
+  backpressure before serial services shut down, so their final frames are
+  recorded for the shutdown flush instead of waiting for an event consumer that
+  is already stopping.
+- **Task-history service keys.** A message action records the resolved numeric
+  service key instead of the catalog alias. Records written by earlier builds
+  with an alias marker are still read back as the alias.
+- **Empty command executables.** `commands.add` and `commands.update` now
+  reject an empty executable instead of writing a catalog that fails
+  validation on the next startup.
+- **State record lookup.** `states.findRecord` searches the whole filtered log
+  instead of only the newest page, so an older record opens with its correct
+  oldest-first index.
+- **Service usage checks.** Removing a service by its composite key now detects
+  tasks and states that reference it by alias, while changing an alias is
+  blocked only by references to that alias rather than by service-key
+  references.
+- **Task action validation.** `tasks.add` and `tasks.update` now reject an
+  action with more than one kind, `args`/`output` outside a command action, or
+  `jitter` without a delay. Previously the extra fields were silently dropped.
+- **Numeric protocol and transport IDs in message triggers.** `tasks.yaml`
+  message-trigger `protocols` and `transports` accept names or numeric IDs and
+  are written back as names. Unknown values are rejected instead of creating a
+  trigger that never matches.
+- **Schedule date bounds.** Schedule `from`/`until` and `except` dates outside
+  years 1 through 9999 are rejected, so an extreme date cannot reach unchecked
+  calendar arithmetic. `repeatAt` offsets above 100 years are rejected and
+  oversized calendar intervals are clamped to the search horizon.
+- **System timezone fallback.** When the host timezone cannot be read,
+  schedules now use UTC as documented instead of guessing a zone with the same
+  current offset, which could pick different daylight-saving rules.
+- **Runs toolbar.** The stale `Feed` usage gauge is gone; the server stopped
+  returning feed statistics in 0.7.0, so the UI always showed hard-coded zero
+  values.
+- **Console request copy.** The console copies the current `{i,q,p}` request
+  envelope, so the text can be replayed with `curl` or another client.
+
+### API
+
+- API version stays `1.0`. There are no request or response shape changes.
+
 ## 0.7.2 - 2026-12-13
 
 This patch fixes Z-Wave command decoding for Configuration and Z-Wave Plus

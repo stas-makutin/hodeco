@@ -419,14 +419,20 @@ impl From<TaskDefinition> for crate::domain::TaskDefinition {
                             protocols: trigger
                                 .protocols
                                 .into_iter()
-                                .filter_map(protocol_name)
-                                .map(str::to_string)
+                                .map(|id| {
+                                    protocol_name(id)
+                                        .map(str::to_string)
+                                        .unwrap_or_else(|| id.to_string())
+                                })
                                 .collect(),
                             transports: trigger
                                 .transports
                                 .into_iter()
-                                .filter_map(transport_name)
-                                .map(str::to_string)
+                                .map(|id| {
+                                    transport_name(id)
+                                        .map(str::to_string)
+                                        .unwrap_or_else(|| id.to_string())
+                                })
                                 .collect(),
                             services: trigger.services,
                             payload: trigger.payload,

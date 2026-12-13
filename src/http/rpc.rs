@@ -13,8 +13,8 @@ use hodeco_contract::api::envelope::empty_object;
 use hodeco_contract::api::models::{
     CommandDefinition as ApiCommandDefinition, MessageActionListRow, MessageTriggerListRow,
     ServiceDefinition, StateDefinition as ApiStateDefinition, StateHistoryDefinition, StateListRow,
-    StateTargetListRow, TaskActionListRow, TaskDefinition as ApiTaskDefinition, TaskListRow,
-    TaskRun as ApiTaskRun, TaskTriggerListRow,
+    StateTargetListRow, TaskActionDefinition as ApiTaskActionDefinition, TaskActionListRow,
+    TaskDefinition as ApiTaskDefinition, TaskListRow, TaskRun as ApiTaskRun, TaskTriggerListRow,
 };
 use hodeco_contract::api::payloads::{
     CatalogProtocol, CatalogProtocolTransport, CatalogTransport, CommandsGetParams,
@@ -336,7 +336,7 @@ async fn dispatch(
                 .registry
                 .resolve(&params.service)
                 .map_err(|error| service_ref_error(error, &params.service))?;
-            let used_by = catalog_usage(state, &params.service, &key);
+            let used_by = catalog_usage(state, &key);
             if !used_by.is_empty() {
                 return Err(ApiError::new(
                     ErrorCode::ServiceInUse,
@@ -379,12 +379,9 @@ async fn dispatch(
                 .info(&params.service)
                 .ok()
                 .and_then(|info| info.alias);
-            let used_by_old_alias = old_alias.as_ref().map(|old_alias| {
-                let reference = ServiceRef::Alias {
-                    alias: old_alias.clone(),
-                };
-                catalog_usage(state, &reference, &key)
-            });
+            let used_by_old_alias = old_alias
+                .as_deref()
+                .map(|old_alias| catalog_alias_usage(state, old_alias));
             if let Some(old_alias) = &old_alias
                 && params.alias.as_deref() != Some(old_alias.as_str())
                 && used_by_old_alias
@@ -985,6 +982,7 @@ async fn dispatch(
         }
         Method::TasksAdd => {
             let params: ApiTaskDefinition = parse_params(method, params)?;
+            validate_task_actions(&params)?;
             let _guard = state.automation.lock().await;
             let snapshot = state.automation.snapshot();
             let mut task = TaskDefinition::from(params);
@@ -1027,6 +1025,7 @@ async fn dispatch(
         }
         Method::TasksUpdate => {
             let params: ApiTaskDefinition = parse_params(method, params)?;
+            validate_task_actions(&params)?;
             let _guard = state.automation.lock().await;
             let snapshot = state.automation.snapshot();
             let Some(previous) = snapshot.tasks.get(&params.id).cloned() else {
@@ -1523,7 +1522,7 @@ async fn dispatch(
             if snapshot.commands.contains_key(&command.id) {
                 return Err(already_exists("command", &command.id));
             }
-            validate_command_api(&command)?;
+            validate_command(&command).map_err(validation_error)?;
             state.automation.update_commands(|commands| {
                 commands.insert(command.id.clone(), command.clone());
             });
@@ -1547,7 +1546,7 @@ async fn dispatch(
                 return Err(command_not_found(&params.id));
             }
             let command = CommandDefinition::from(params);
-            validate_command_api(&command)?;
+            validate_command(&command).map_err(validation_error)?;
             state.automation.update_commands(|commands| {
                 commands.insert(command.id.clone(), command.clone());
             });
@@ -1694,10 +1693,28 @@ fn service_refs(state: &AppState) -> BTreeSet<ServiceRef> {
     crate::config::validate::service_references(&services).0
 }
 
-fn catalog_usage(state: &AppState, reference: &ServiceRef, key: &ServiceKey) -> Vec<String> {
+fn catalog_usage(state: &AppState, key: &ServiceKey) -> Vec<String> {
     let snapshot = state.automation.snapshot();
-    let mut used_by = snapshot.tasks_using_service(reference, key);
-    used_by.extend(snapshot.states_using_service(reference, key));
+    // Resolve every stored reference so an alias that names this service is
+    // detected even when the caller used the composite key.
+    let matches = |service: &ServiceRef| {
+        state
+            .registry
+            .resolve(service)
+            .is_ok_and(|resolved| &resolved == key)
+    };
+    let mut used_by = snapshot.tasks_using_service(matches);
+    used_by.extend(snapshot.states_using_service(matches));
+    used_by.sort();
+    used_by.dedup();
+    used_by
+}
+
+fn catalog_alias_usage(state: &AppState, alias: &str) -> Vec<String> {
+    let snapshot = state.automation.snapshot();
+    let matches = |service: &ServiceRef| matches!(service, ServiceRef::Alias { alias: used } if used == alias);
+    let mut used_by = snapshot.tasks_using_service(matches);
+    used_by.extend(snapshot.states_using_service(matches));
     used_by.sort();
     used_by.dedup();
     used_by
@@ -1807,14 +1824,48 @@ fn validate_state_definition(
     validate_state(definition, &refs, &protocols).map_err(validation_error)
 }
 
-fn validate_command_api(command: &CommandDefinition) -> Result<(), ApiError> {
-    if command.executable.as_os_str().is_empty() {
-        let mut probe = command.clone();
-        probe.executable = std::path::PathBuf::from("unset");
-        validate_command(&probe).map_err(validation_error)
-    } else {
-        validate_command(command).map_err(validation_error)
+/// The API flattens action kinds into optional fields. Reject a combination
+/// that the YAML/domain parser would reject instead of silently dropping the
+/// unused fields during conversion.
+fn validate_task_actions(task: &ApiTaskDefinition) -> Result<(), ApiError> {
+    for (index, action) in task.actions.iter().enumerate() {
+        if action_kind_count(action) != 1 {
+            return Err(ApiError::new(
+                ErrorCode::InvalidParams,
+                format!(
+                    "tasks.actions[{index}] must contain exactly one of command, message, delay, or taskEnabled"
+                ),
+            ));
+        }
+        if action.command.is_none()
+            && (!action.args.is_empty()
+                || action.output != hodeco_contract::domain::OutputMode::Ignore)
+        {
+            return Err(ApiError::new(
+                ErrorCode::InvalidParams,
+                format!("tasks.actions[{index}]: args and output require a command action"),
+            ));
+        }
+        if action.jitter.is_some() && action.delay.is_none() {
+            return Err(ApiError::new(
+                ErrorCode::InvalidParams,
+                format!("tasks.actions[{index}]: jitter requires a delay action"),
+            ));
+        }
     }
+    Ok(())
+}
+
+fn action_kind_count(action: &ApiTaskActionDefinition) -> usize {
+    [
+        action.command.is_some(),
+        action.message.is_some(),
+        action.delay.is_some(),
+        action.task_enabled.is_some(),
+    ]
+    .into_iter()
+    .filter(|present| *present)
+    .count()
 }
 
 async fn reconfigure_states(state: &AppState) {
@@ -2668,6 +2719,55 @@ mod tests {
             },
         );
         assert_eq!(error.details, Some(serde_json::json!({"alias": "ZW"})));
+    }
+
+    fn task_action() -> ApiTaskActionDefinition {
+        ApiTaskActionDefinition {
+            id: "a".to_string(),
+            command: None,
+            args: Vec::new(),
+            output: hodeco_contract::domain::OutputMode::Ignore,
+            message: None,
+            delay: None,
+            jitter: None,
+            task_enabled: None,
+        }
+    }
+
+    #[test]
+    fn validates_flattened_task_action_kinds() {
+        let mut task = ApiTaskDefinition::default();
+
+        task.actions.push(task_action());
+        assert!(validate_task_actions(&task).is_err());
+
+        let mut action = task_action();
+        action.command = Some("meter".to_string());
+        action.message = Some(hodeco_contract::api::models::MessageActionDefinition {
+            service: ServiceRef::Alias {
+                alias: "ZW".to_string(),
+            },
+            payload: hodeco_contract::utils::Base64Bytes::default(),
+            ttl: None,
+        });
+        task.actions = vec![action];
+        assert!(validate_task_actions(&task).is_err());
+
+        let mut action = task_action();
+        action.args = vec!["--json".to_string()];
+        task.actions = vec![action];
+        assert!(validate_task_actions(&task).is_err());
+
+        let mut action = task_action();
+        action.jitter = Some(10);
+        task.actions = vec![action];
+        assert!(validate_task_actions(&task).is_err());
+
+        let mut action = task_action();
+        action.delay = Some(1_000);
+        action.jitter = Some(100);
+        task.actions = vec![action];
+        assert!(validate_task_actions(&task).is_ok());
     }
 
     #[test]

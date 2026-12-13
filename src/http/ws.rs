@@ -34,18 +34,26 @@ pub async fn handle(socket: WebSocket, state: AppState) {
     let (sink, stream) = socket.split();
     let (outgoing, outgoing_rx) = mpsc::channel(OUTGOING_QUEUE_CAPACITY);
     let (close_tx, close_rx) = watch::channel::<Option<CloseFrame>>(None);
-    let last_pong = Arc::new(AtomicU64::new(now_millis()));
+    let last_activity = Arc::new(AtomicU64::new(now_millis()));
     let cancel = CancellationToken::new();
 
     let mut writer = AbortOnDrop(tokio::spawn(writer_loop(
         sink,
         outgoing_rx,
         close_rx,
-        last_pong.clone(),
+        last_activity.clone(),
         cancel.clone(),
     )));
 
-    read_loop(stream, &state, &outgoing, &close_tx, &last_pong, &cancel).await;
+    read_loop(
+        stream,
+        &state,
+        &outgoing,
+        &close_tx,
+        &last_activity,
+        &cancel,
+    )
+    .await;
     drop(outgoing);
 
     if tokio::time::timeout(WRITER_SHUTDOWN_TIMEOUT, &mut writer.0)
@@ -72,7 +80,7 @@ async fn read_loop(
     state: &AppState,
     outgoing: &mpsc::Sender<String>,
     close_tx: &watch::Sender<Option<CloseFrame>>,
-    last_pong: &AtomicU64,
+    last_activity: &AtomicU64,
     cancel: &CancellationToken,
 ) {
     let mut events = state.events.subscribe();
@@ -107,7 +115,7 @@ async fn read_loop(
                         return;
                     }
                 };
-                touch(last_pong);
+                touch_activity(last_activity);
 
                 let text = match message {
                     Message::Text(text) => text.to_string(),
@@ -227,7 +235,7 @@ async fn writer_loop(
     mut sink: SplitSink<WebSocket, Message>,
     mut outgoing: mpsc::Receiver<String>,
     mut close: watch::Receiver<Option<CloseFrame>>,
-    last_pong: Arc<AtomicU64>,
+    last_activity: Arc<AtomicU64>,
     cancel: CancellationToken,
 ) {
     let mut ping = interval_at(TokioInstant::now() + PING_INTERVAL, PING_INTERVAL);
@@ -247,7 +255,7 @@ async fn writer_loop(
                 }
             }
             _ = ping.tick() => {
-                let idle = now_millis().saturating_sub(last_pong.load(Ordering::Relaxed))
+                let idle = now_millis().saturating_sub(last_activity.load(Ordering::Relaxed))
                     >= IDLE_TIMEOUT.as_millis() as u64;
                 if idle {
                     let _ = send_frame(
@@ -320,8 +328,8 @@ fn request_close(close_tx: &watch::Sender<Option<CloseFrame>>, code: u16, reason
     });
 }
 
-fn touch(last_pong: &AtomicU64) {
-    last_pong.store(now_millis(), Ordering::Relaxed);
+fn touch_activity(last_activity: &AtomicU64) {
+    last_activity.store(now_millis(), Ordering::Relaxed);
 }
 
 fn now_millis() -> u64 {

@@ -32,22 +32,17 @@ states:
           - id: switch
             name: Switch state
             request:
-              type: zwave
               commandClass: 0x25   # Switch Binary
               command: 0x02        # Get
             responses:
-              - type: zwave
-                commandClass: 0x25
+              - commandClass: 0x25
                 command: 0x03      # Report
-              - type: zwave
-                commandClass: 0x20
+              - commandClass: 0x20
                 command: 0x03      # Basic Report fallback
             updates:
-              - type: zwave
-                commandClass: 0x25
+              - commandClass: 0x25
                 command: 0x01      # Set
-              - type: zwave
-                commandClass: 0x20
+              - commandClass: 0x20
                 command: 0x01      # Basic Set
 ```
 
@@ -105,10 +100,10 @@ skipped.
 Z-Wave polls use `ACK | AUTO_ROUTE` (`0x05`) transmit options. Explorer fallback
 is intentionally not used because explore frames are broadcast-like and can
 overload a busy controller. State polls allocate callback IDs from the reserved
-`0xE0..=0xEF` range; manual tracked sends use the other non-zero IDs and never
-this range. The allocator is shared by all collectors using the same controller.
-Manual `services.send` frames are not tracked or validated; build them with
-callback ID `0` in normal use.
+`0xE0..=0xEF` range. The allocator is shared by all collectors using the same
+controller. Manual `services.send` frames are not callback-tracked or validated;
+they still wait for the controller's serial ACK before the next frame is
+written. Build them with callback ID `0` in normal use.
 
 Each probe frame waits for its matching `ZW_SEND_DATA` callback before the next
 probe is sent. The callback is the controller's transmit-complete signal, not a

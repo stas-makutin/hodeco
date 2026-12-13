@@ -1,4 +1,5 @@
-//! Z-Wave message builder dialog.
+//! Message builder dialog for Z-Wave serial frames, ZigBee EZSP/ZCL, and raw
+//! messages.
 //!
 //! The dialog is a thin presentation layer over `hodeco-codec::builder`; all
 //! byte-level validation happens in the codec crate.

@@ -1,8 +1,8 @@
 //! In-process fixture server used by `--demo` and the component gallery.
 //!
 //! It speaks the same JSON envelopes as the real gateway and implements the
-//! read-only portions of the RPC surface plus enough mutation to exercise the UI:
-//! service add/remove/alias/send, discovery transitions, and live traffic.
+//! RPC methods the UI uses, including service mutations, discovery transitions,
+//! and live traffic.
 //! Nothing here touches the network, so it also works in the browser.
 
 use chrono::{DateTime, TimeDelta, Utc};

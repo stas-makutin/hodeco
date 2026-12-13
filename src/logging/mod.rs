@@ -322,6 +322,13 @@ pub fn emit(
     message: fmt::Arguments<'_>,
     fields: &[(&'static str, String)],
 ) {
+    if !FILTER
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .enabled(level, target)
+    {
+        return;
+    }
     let sender = LOGGING
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -330,13 +337,6 @@ pub fn emit(
     let Some(sender) = sender else {
         return;
     };
-    if !FILTER
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .enabled(level, target)
-    {
-        return;
-    }
 
     let mut record = String::with_capacity(128);
     {

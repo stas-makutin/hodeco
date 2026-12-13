@@ -61,15 +61,14 @@ pub fn service_main(logger: ServiceLogger, root_cancel: CancellationToken) -> Se
                 None => return ServiceOutcome::Failed,
             },
         };
-        let config = bundle.config.clone();
         let services_count = bundle.services.services.len();
 
-        if let Err(error) = config::prepare_working_directory(&config) {
+        if let Err(error) = config::prepare_working_directory(&bundle.config) {
             logger(ServiceLogLevel::Error, &format!("{error}"));
             return ServiceOutcome::Failed;
         }
 
-        let warnings = match config::prepare_runtime_directories(&config) {
+        let warnings = match config::prepare_runtime_directories(&bundle.config) {
             Ok(warnings) => warnings,
             Err(error) => {
                 logger(ServiceLogLevel::Error, &format!("{error}"));
@@ -77,7 +76,7 @@ pub fn service_main(logger: ServiceLogger, root_cancel: CancellationToken) -> Se
             }
         };
 
-        if let Err(error) = logging::init(&config.log, logger) {
+        if let Err(error) = logging::init(&bundle.config.log, logger) {
             logger(
                 ServiceLogLevel::Error,
                 &format!("Failed to initialize logging: {error}"),
@@ -96,7 +95,7 @@ pub fn service_main(logger: ServiceLogger, root_cancel: CancellationToken) -> Se
         }
 
         info!(
-            http = %format!("{}:{}", config.http_server.bind, config.http_server.port),
+            http = %format!("{}:{}", bundle.config.http_server.bind, bundle.config.http_server.port),
             services = services_count,
             "configuration loaded"
         );

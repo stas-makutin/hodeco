@@ -956,12 +956,10 @@ impl StateRuntime {
                 continue;
             };
             for node in &target.order {
-                let mut keys = compiled.poll_keys(target_key, node).to_vec();
-                keys.retain(|key| inner.manual.contains(key) && key_ready(&inner, key, now, true));
+                let keys = ready_keys(&compiled, &inner, target_key, node, now, true);
                 if keys.is_empty() {
                     continue;
                 }
-                keys.sort_by(|left, right| left.probe_id.cmp(&right.probe_id));
                 choice = Some((target_key.clone(), node.clone(), keys, true));
                 break 'manual;
             }
@@ -989,12 +987,10 @@ impl StateRuntime {
                     {
                         continue;
                     }
-                    let mut keys = compiled.poll_keys(target_key, node).to_vec();
-                    keys.retain(|key| key_ready(&inner, key, now, false));
+                    let keys = ready_keys(&compiled, &inner, target_key, node, now, false);
                     if keys.is_empty() {
                         continue;
                     }
-                    keys.sort_by(|left, right| left.probe_id.cmp(&right.probe_id));
                     found = Some((node.clone(), keys));
                     break;
                 }
@@ -1177,6 +1173,28 @@ fn key_ready(inner: &RuntimeInner, key: &PointKey, now: DateTime<Utc>, manual: b
         return false;
     };
     manual || point.not_before.is_none_or(|not_before| not_before <= now)
+}
+
+/// Clones only the pollable point keys for one node that may run now. Manual
+/// selection additionally requires a queued manual poll.
+fn ready_keys(
+    compiled: &CompiledStates,
+    inner: &RuntimeInner,
+    target_key: &TargetKey,
+    node: &str,
+    now: DateTime<Utc>,
+    manual: bool,
+) -> Vec<PointKey> {
+    let mut keys: Vec<PointKey> = compiled
+        .poll_keys(target_key, node)
+        .iter()
+        .filter(|key| {
+            (!manual || inner.manual.contains(*key)) && key_ready(inner, key, now, manual)
+        })
+        .cloned()
+        .collect();
+    keys.sort_unstable_by(|left, right| left.probe_id.cmp(&right.probe_id));
+    keys
 }
 
 /// `None` means the point is ready now; `Some(time)` is the next eligibility.

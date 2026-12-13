@@ -1,10 +1,12 @@
 use super::ConfigBundle;
 use super::loader::ConfigError;
 use crate::services::catalog;
+use chrono::Datelike;
 use hodeco_contract::config::{Config, ServiceConfig, ServicesFile};
 use hodeco_contract::domain::{
-    ActionKind, CommandDefinition, DaySpec, MAX_ACTION_DELAY, NextCondition, ScheduleDefinition,
-    ServiceRef, StateDefinition, TaskDefinition, TaskTrigger, validate_task_labels,
+    ActionKind, CommandDefinition, DaySpec, MAX_ACTION_DELAY, NextCondition, ScheduleDate,
+    ScheduleDefinition, ServiceRef, StateDefinition, TaskDefinition, TaskTrigger,
+    validate_task_labels,
 };
 use hodeco_contract::utils::{Size, is_valid_id};
 use std::collections::{BTreeMap, BTreeSet};
@@ -587,6 +589,20 @@ fn validate_task_at(
                 for service in &trigger.services {
                     validate_service_ref(service, service_keys, &trigger_prefix, errors);
                 }
+                for protocol in &trigger.protocols {
+                    if hodeco_contract::catalog::protocol_id(protocol).is_none() {
+                        errors.push(format!(
+                            "{trigger_prefix}.protocols contains unknown protocol '{protocol}'"
+                        ));
+                    }
+                }
+                for transport in &trigger.transports {
+                    if hodeco_contract::catalog::transport_id(transport).is_none() {
+                        errors.push(format!(
+                            "{trigger_prefix}.transports contains unknown transport '{transport}'"
+                        ));
+                    }
+                }
             }
             TaskTrigger::Schedule(trigger) => {
                 if !schedule_ids.contains(&trigger.schedule) {
@@ -823,6 +839,11 @@ fn validate_schedule_at(
     {
         errors.push(format!("{prefix}.until must not be before from"));
     }
+    for (field, value) in [("from", schedule.from), ("until", schedule.until)] {
+        if let Some(value) = value {
+            validate_schedule_date(value, &prefix, field, errors);
+        }
+    }
     if let Some(every) = schedule.every {
         if every.duration().is_some_and(|duration| duration.is_zero()) {
             errors.push(format!("{prefix}.every must be greater than 0"));
@@ -873,6 +894,14 @@ fn validate_schedule_at(
         if range.from > range.to {
             errors.push(format!("{prefix}.except[{range_index}] is reversed"));
         }
+        for (field, value) in [("from", range.from), ("to", range.to)] {
+            let year = value.year();
+            if !(1..=9999).contains(&year) {
+                errors.push(format!(
+                    "{prefix}.except[{range_index}].{field}: year {year} is out of range"
+                ));
+            }
+        }
     }
     if !schedule.repeat_at.is_empty() {
         let mut seen = BTreeSet::new();
@@ -880,6 +909,10 @@ fn validate_schedule_at(
             let duration = offset.as_std();
             if duration.is_zero() {
                 errors.push(format!("{prefix}.repeatAt[{index}] must be greater than 0"));
+            } else if duration > Duration::from_secs(100 * 366 * 24 * 60 * 60) {
+                errors.push(format!(
+                    "{prefix}.repeatAt[{index}] must not exceed 100 years"
+                ));
             } else if !seen.insert(duration) {
                 errors.push(format!("{prefix}.repeatAt must not contain duplicates"));
             }
@@ -889,6 +922,13 @@ fn validate_schedule_at(
         && jitter.as_std() > std::time::Duration::from_secs(24 * 60 * 60)
     {
         errors.push(format!("{prefix}.jitter must not exceed 24 hours"));
+    }
+}
+
+fn validate_schedule_date(date: ScheduleDate, prefix: &str, field: &str, errors: &mut Vec<String>) {
+    let year = date.as_date().year();
+    if !(1..=9999).contains(&year) {
+        errors.push(format!("{prefix}.{field}: year {year} is out of range"));
     }
 }
 
@@ -967,9 +1007,10 @@ mod automation_tests {
     };
     use hodeco_contract::domain::{
         ActionKind, AtSpec, CommandAction, CommandDefinition, DelayAction, HttpMethod, HttpTrigger,
-        NextCondition, NextRule, OneOrMany, ScheduleDefinition, ScheduleEvery, ScheduleTrigger,
-        StateDefinition, StateProbe, StateRequest, StateResponse, StateTarget, StateZWaveCommand,
-        StateZWaveResponse, TaskAction, TaskDefinition, TaskEnabledAction, TaskTrigger,
+        MessageTrigger, NextCondition, NextRule, OneOrMany, ScheduleDefinition, ScheduleEvery,
+        ScheduleTrigger, StateDefinition, StateProbe, StateRequest, StateResponse, StateTarget,
+        StateZWaveCommand, StateZWaveResponse, TaskAction, TaskDefinition, TaskEnabledAction,
+        TaskTrigger,
     };
     use hodeco_contract::utils::{Base64Bytes, HumanDuration};
     use std::time::Duration;
@@ -1267,6 +1308,21 @@ mod automation_tests {
         let error = validate_bundle(&bundle).unwrap_err().to_string();
         assert!(error.contains("only one HTTP trigger"), "{error}");
         assert!(error.contains("only one command-result"), "{error}");
+
+        let mut protocol_bundle = self::bundle();
+        let mut protocol_task = self::task("protocol");
+        protocol_task
+            .triggers
+            .push(TaskTrigger::Message(MessageTrigger {
+                id: "message".to_string(),
+                protocols: vec!["999".to_string()],
+                transports: vec!["999".to_string()],
+                ..MessageTrigger::default()
+            }));
+        protocol_bundle.tasks.tasks.push(protocol_task);
+        let error = validate_bundle(&protocol_bundle).unwrap_err().to_string();
+        assert!(error.contains("unknown protocol '999'"), "{error}");
+        assert!(error.contains("unknown transport '999'"), "{error}");
     }
 
     #[test]
@@ -1357,6 +1413,15 @@ mod automation_tests {
         let error = validate_bundle(&bundle).unwrap_err().to_string();
         assert!(error.contains("name must not be empty"), "{error}");
         assert!(error.contains("requires from"), "{error}");
+
+        let mut far = self::bundle();
+        let mut out_of_range = schedule("far");
+        out_of_range.from = Some(ScheduleDate::Date(
+            chrono::NaiveDate::from_ymd_opt(10_000, 1, 1).unwrap(),
+        ));
+        far.schedules.schedules.push(out_of_range);
+        let error = validate_bundle(&far).unwrap_err().to_string();
+        assert!(error.contains("year 10000 is out of range"), "{error}");
     }
 
     #[test]

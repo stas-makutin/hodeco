@@ -36,30 +36,16 @@ pub const SERIAL_SEND_DATA: u8 = 0x13;
 pub const SERIAL_SEND_DATA_MULTI: u8 = 0x14;
 pub const SERIAL_GET_VERSION: u8 = 0x15;
 
-pub const CC_BASIC: u8 = 0x20;
-pub const CC_SWITCH_BINARY: u8 = 0x25;
-pub const CC_SWITCH_MULTILEVEL: u8 = 0x26;
-pub const CC_SCENE_ACTIVATION: u8 = 0x2b;
-pub const CC_METER: u8 = 0x32;
-
 /// Z-Wave checksum: XOR of the supplied bytes, starting from `0xff`.
 pub fn checksum(source: &[u8]) -> u8 {
     source.iter().fold(0xff, |result, byte| result ^ byte)
 }
 
 /// Builds a complete Serial API frame. `body` is the serial command followed by
-/// its data bytes.
+/// its data bytes. The frame type and body are validated by the shared builder.
 pub fn build_frame(frame_type: u8, body: &[u8]) -> Vec<u8> {
-    let length =
-        u8::try_from(body.len() + 2).expect("z-wave frame body must fit into a single length byte");
-    let mut frame = Vec::with_capacity(body.len() + 4);
-    frame.push(length);
-    frame.push(frame_type);
-    frame.extend_from_slice(body);
-    let checksum = checksum(&frame);
-    frame.push(checksum);
-    frame.insert(0, FRAME_SOF);
-    frame
+    crate::builder::build_data_frame(frame_type, body)
+        .expect("z-wave frame body must fit into a single length byte")
 }
 
 pub fn request(body: &[u8]) -> Vec<u8> {
@@ -1891,6 +1877,7 @@ fn z_wave_plus_icon_name(value: u16) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::builder::{CC_BASIC, CC_METER, CC_SWITCH_BINARY, CC_SWITCH_MULTILEVEL};
     use crate::definitions::Endian;
     use crate::hex::compact_hex;
     use crate::parsed::FrameKind;

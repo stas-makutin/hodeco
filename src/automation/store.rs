@@ -7,8 +7,8 @@
 use crate::config::{CatalogPaths, ConfigError, save_yaml};
 use hodeco_contract::config::{CommandsFile, SchedulesFile, StatesFile, TasksFile};
 use hodeco_contract::domain::{
-    ActionKind, CommandDefinition, Location, ScheduleDefinition, ServiceKey, ServiceRef,
-    StateDefinition, TaskDefinition, TaskTrigger,
+    ActionKind, CommandDefinition, Location, ScheduleDefinition, ServiceRef, StateDefinition,
+    TaskDefinition, TaskTrigger,
 };
 use hodeco_schedule::ScheduleContext;
 use parking_lot::RwLock;
@@ -71,37 +71,29 @@ impl AutomationSnapshot {
         }
     }
 
+    /// Returns states that reference a service accepted by `matches`.
     pub fn states_using_service(
         &self,
-        reference: &ServiceRef,
-        key: &hodeco_contract::domain::ServiceKey,
+        mut matches: impl FnMut(&ServiceRef) -> bool,
     ) -> Vec<String> {
         self.states
             .values()
-            .filter(|state| {
-                state
-                    .targets
-                    .iter()
-                    .any(|target| service_ref_matches(&target.service, reference, key))
-            })
+            .filter(|state| state.targets.iter().any(|target| matches(&target.service)))
             .map(|state| state.id.clone())
             .collect()
     }
 
-    pub fn tasks_using_service(&self, reference: &ServiceRef, key: &ServiceKey) -> Vec<String> {
+    /// Returns tasks whose message triggers or message actions reference a
+    /// service accepted by `matches`.
+    pub fn tasks_using_service(&self, mut matches: impl FnMut(&ServiceRef) -> bool) -> Vec<String> {
         self.tasks
             .values()
             .filter(|task| {
                 task.triggers.iter().any(|trigger| match trigger {
-                    TaskTrigger::Message(trigger) => trigger
-                        .services
-                        .iter()
-                        .any(|service| service_ref_matches(service, reference, key)),
+                    TaskTrigger::Message(trigger) => trigger.services.iter().any(&mut matches),
                     _ => false,
                 }) || task.actions.iter().any(|action| match &action.kind {
-                    ActionKind::Message(action) => {
-                        service_ref_matches(&action.message.service, reference, key)
-                    }
+                    ActionKind::Message(action) => matches(&action.message.service),
                     ActionKind::Command(_) | ActionKind::Delay(_) | ActionKind::TaskEnabled(_) => {
                         false
                     }
@@ -109,28 +101,6 @@ impl AutomationSnapshot {
             })
             .map(|task| task.id.clone())
             .collect()
-    }
-}
-
-fn service_ref_matches(
-    service: &ServiceRef,
-    reference: &ServiceRef,
-    key: &hodeco_contract::domain::ServiceKey,
-) -> bool {
-    match service {
-        ServiceRef::Alias { alias } => match reference {
-            ServiceRef::Alias { alias: reference } => alias == reference,
-            ServiceRef::Key {
-                protocol,
-                transport,
-                entry,
-            } => protocol == &key.protocol && transport == &key.transport && entry == &key.entry,
-        },
-        ServiceRef::Key {
-            protocol,
-            transport,
-            entry,
-        } => protocol == &key.protocol && transport == &key.transport && entry == &key.entry,
     }
 }
 
@@ -242,7 +212,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hodeco_contract::domain::{ScheduleTrigger, TaskTrigger};
+    use hodeco_contract::domain::{
+        MessageAction, MessageActionPayload, ScheduleTrigger, StateTarget, TaskAction, TaskTrigger,
+    };
+    use hodeco_contract::utils::Base64Bytes;
     use std::path::PathBuf;
 
     fn paths() -> CatalogPaths {
@@ -279,6 +252,57 @@ mod tests {
         let snapshot = store.snapshot();
         assert_eq!(snapshot.used_by_schedule("before-sunset"), vec!["evening"]);
         assert!(snapshot.used_by_command("meter").is_empty());
+    }
+
+    #[test]
+    fn reports_service_usage_through_a_predicate() {
+        let alias = ServiceRef::Alias {
+            alias: "ZW".to_string(),
+        };
+        let task = TaskDefinition {
+            id: "send".to_string(),
+            name: "Send".to_string(),
+            actions: vec![TaskAction {
+                id: "send".to_string(),
+                kind: ActionKind::Message(MessageAction {
+                    message: MessageActionPayload {
+                        service: alias.clone(),
+                        payload: Base64Bytes::default(),
+                        ttl: None,
+                    },
+                }),
+            }],
+            ..TaskDefinition::default()
+        };
+        let state = StateDefinition {
+            id: "dashboard".to_string(),
+            name: "Dashboard".to_string(),
+            targets: vec![StateTarget {
+                id: "switch".to_string(),
+                name: "Switch".to_string(),
+                service: alias.clone(),
+                addresses: Vec::new(),
+                interval: None,
+                deprioritize_on_update: false,
+                probes: Vec::new(),
+            }],
+            ..StateDefinition::default()
+        };
+        let store = AutomationStore::new(
+            AutomationSnapshot {
+                tasks: BTreeMap::from([(task.id.clone(), task)]),
+                schedules: BTreeMap::new(),
+                commands: BTreeMap::new(),
+                states: BTreeMap::from([(state.id.clone(), state)]),
+                location: None,
+                timezone: None,
+            },
+            paths(),
+        );
+        let snapshot = store.snapshot();
+        let matches = |service: &ServiceRef| service == &alias;
+        assert_eq!(snapshot.tasks_using_service(matches), vec!["send"]);
+        assert_eq!(snapshot.states_using_service(matches), vec!["dashboard"]);
     }
 
     #[test]

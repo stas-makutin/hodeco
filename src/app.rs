@@ -531,6 +531,9 @@ pub async fn run(
     }
 
     state.shutting_down.store(true, Ordering::SeqCst);
+    // Let serial services finish their final records without waiting for a
+    // gateway consumer that is already stopping. The drain below persists them.
+    state.store.stop_events();
     state.runtime.cancel_runs();
     http_cancel.cancel();
     gateway_cancel.cancel();
@@ -566,7 +569,6 @@ pub async fn run(
         }
     }
 
-    state.store.stop_events();
     state.registry.shutdown().await;
     state.discovery.shutdown().await;
     state.runtime.wait_for_runs(SHUTDOWN_TIMEOUT).await;

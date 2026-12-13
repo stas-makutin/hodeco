@@ -56,7 +56,6 @@ static STOP_TOKEN: OnceLock<CancellationToken> = OnceLock::new();
 pub fn run_as_service() -> bool {
     let dispatch_table = [
         SERVICE_TABLE_ENTRYW {
-            // 2. Pass the compile-time PCWSTR directly
             lpServiceName: PWSTR(SERVICE_NAME.as_ptr() as *mut u16),
             lpServiceProc: Some(win32_service_main),
         },

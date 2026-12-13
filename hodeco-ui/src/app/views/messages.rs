@@ -13,7 +13,7 @@ use egui::{Color32, ComboBox, DragValue, FontId, Id, RichText, TextEdit, Ui};
 use egui_extras::{Column, TableBuilder};
 use hodeco_codec::definitions;
 use hodeco_codec::entities;
-use hodeco_codec::filter::{self, FrameKind, Includes};
+use hodeco_codec::filter::{self, Includes, ZwaveFrameKind};
 use hodeco_codec::hex;
 use hodeco_codec::parsed::{DecodeResult, FieldKind};
 use hodeco_codec::zigbee;
@@ -1433,7 +1433,7 @@ fn default_frame_condition() -> filter::FilterSpec {
     // enables its match switch, so no invisible pre-filled value can silently
     // change the condition.
     filter::FilterSpec {
-        frame: FrameKind::ApplicationCommandHandler,
+        frame: ZwaveFrameKind::ApplicationCommandHandler,
         ..filter::FilterSpec::default()
     }
 }
@@ -1452,7 +1452,7 @@ fn frame_condition_editor(
         .selected_text(spec.frame.label())
         .width(360.0)
         .show_ui(ui, |ui| {
-            for kind in FrameKind::ALL {
+            for kind in ZwaveFrameKind::ALL {
                 ui.selectable_value(&mut spec.frame, kind, kind.label());
             }
         });
@@ -1479,12 +1479,15 @@ fn frame_condition_editor(
     if spec.frame.uses_node() {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Node(s)").strong());
-            if spec.frame == FrameKind::Broadcast {
+            if spec.frame == ZwaveFrameKind::Broadcast {
                 ui.label(RichText::new("0xFF (fixed)").monospace());
                 spec.includes.node = true;
                 match_checkbox(ui, &mut spec.includes.node, false);
             } else {
-                let multi = matches!(spec.frame, FrameKind::SendData | FrameKind::SendDataMulti);
+                let multi = matches!(
+                    spec.frame,
+                    ZwaveFrameKind::SendData | ZwaveFrameKind::SendDataMulti
+                );
                 let mut text = spec.nodes_text.clone();
                 let mut changed = widgets::numeric_input(ui, &mut text, "e.g. 2, 7", 150.0, true);
                 let current = text.trim().parse::<u8>().ok();
@@ -1513,8 +1516,8 @@ fn frame_condition_editor(
                 match_checkbox(ui, &mut spec.includes.node, !spec.nodes.is_empty());
             }
         });
-        if spec.frame != FrameKind::Broadcast {
-            if spec.frame == FrameKind::SendDataMulti {
+        if spec.frame != ZwaveFrameKind::Broadcast {
+            if spec.frame == ZwaveFrameKind::SendDataMulti {
                 ui.label(
                     RichText::new(
                         "ZW_SEND_DATA_MULTI matches the exact node set only; a single-node expansion is not added.",
@@ -1768,7 +1771,7 @@ fn frame_condition_editor(
 
     if spec.frame.uses_tx_options() {
         ui.add_space(6.0);
-        if spec.frame == FrameKind::Broadcast {
+        if spec.frame == ZwaveFrameKind::Broadcast {
             spec.tx_options = hodeco_codec::builder::BROADCAST_TX_OPTIONS;
             ui.horizontal(|ui| {
                 ui.label(RichText::new("TX options").strong());
@@ -1876,7 +1879,7 @@ fn frame_condition_editor(
 
 fn zwave_tx_option_values(
     definitions: &definitions::ZWaveDefinitions,
-    frame: FrameKind,
+    frame: ZwaveFrameKind,
 ) -> Vec<(u8, String)> {
     frame
         .serial_command()
@@ -1900,11 +1903,11 @@ fn zwave_tx_option_values(
 
 fn zwave_frame_field(
     definitions: &definitions::ZWaveDefinitions,
-    frame: FrameKind,
+    frame: ZwaveFrameKind,
     role: definitions::FieldRole,
 ) -> Option<&definitions::FieldDef> {
     let command = definitions.serial_command(frame.serial_command()?)?;
-    let fields = if frame == FrameKind::SendDataCallback {
+    let fields = if frame == ZwaveFrameKind::SendDataCallback {
         command.callback.as_ref()?.fields.as_slice()
     } else {
         command.fields.as_slice()
@@ -3519,7 +3522,7 @@ mod tests {
     #[test]
     fn new_frame_conditions_start_with_an_incoming_application_frame() {
         let spec = default_frame_condition();
-        assert_eq!(spec.frame, FrameKind::ApplicationCommandHandler);
+        assert_eq!(spec.frame, ZwaveFrameKind::ApplicationCommandHandler);
         assert_eq!(spec.command_class, None);
         assert_eq!(spec.command, None);
         assert!(!spec.includes.command_class);
@@ -3579,7 +3582,7 @@ mod tests {
     #[test]
     fn switch_binary_report_frame_filter_matches_the_serial_frame() {
         let mut spec = filter::FilterSpec {
-            frame: FrameKind::ApplicationCommandHandler,
+            frame: ZwaveFrameKind::ApplicationCommandHandler,
             nodes: vec![5],
             command_class: Some(hodeco_codec::builder::CC_SWITCH_BINARY),
             command: Some(hodeco_codec::builder::SWITCH_BINARY_REPORT),
@@ -3631,7 +3634,7 @@ mod tests {
     #[test]
     fn zwave_filter_tx_options_come_from_definitions() {
         let definitions = definitions::current();
-        let options = zwave_tx_option_values(&definitions, FrameKind::SendData);
+        let options = zwave_tx_option_values(&definitions, ZwaveFrameKind::SendData);
         assert_eq!(options.len(), 5);
         assert!(
             options

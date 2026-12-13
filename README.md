@@ -217,7 +217,8 @@ If you do not know the port name:
   add the user and sign out and back in.
 
 [Configuration](wiki/Configuration.md) covers the remaining service parameters,
-including timeouts, flow control, reconnect interval, and `outgoingMaxTTL`.
+including timeouts, flow control, the open-attempt interval, and
+`outgoingMaxTTL`.
 
 ## How it fits together
 
@@ -266,7 +267,7 @@ curl -s http://127.0.0.1:8180/api/rpc \
   -d '{"i":"1","q":"server.info"}'
 ```
 
-The 0.7.2 envelope is compact: `i` is the request ID string, `q` is the method
+The current envelope is compact: `i` is the request ID string, `q` is the method
 name, and `p` is an optional params object. Success responses echo `i` and `q`
 and add `p`; errors use `{"i","q","e":{"c","m","p"}}` with numeric error codes.
 `p` is omitted when empty. Unknown envelope fields are rejected with HTTP 400
@@ -370,9 +371,9 @@ states:
         deprioritizeOnUpdate: true
         probes:
           - id: switch
-            request: { type: zwave, commandClass: 0x25, command: 0x02 }
+            request: { commandClass: 0x25, command: 0x02 }
             responses:
-              - { type: zwave, commandClass: 0x25, command: 0x03 }
+              - { commandClass: 0x25, command: 0x03 }
 ```
 
 The gateway polls one node at a time per service, using a per-target round-robin

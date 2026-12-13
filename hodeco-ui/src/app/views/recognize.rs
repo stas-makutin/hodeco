@@ -3,7 +3,7 @@
 
 use crate::model;
 use hodeco_codec::definitions::{self, FieldType};
-use hodeco_codec::filter::{CommandFieldMatch, FilterSpec, FrameKind, Includes};
+use hodeco_codec::filter::{CommandFieldMatch, FilterSpec, Includes, ZwaveFrameKind};
 use hodeco_codec::hex;
 use hodeco_contract::domain::{PayloadExpr, PayloadGroup, PayloadLeaf, PayloadOffset, PayloadOp};
 use std::collections::{BTreeMap, BTreeSet};
@@ -119,8 +119,8 @@ fn insert_leaf(map: &mut BTreeMap<u32, u8>, leaf: &PayloadLeaf) -> Option<()> {
     Some(())
 }
 
-fn frame_candidates(coverage: &BTreeMap<u32, u8>) -> Vec<FrameKind> {
-    FrameKind::ALL
+fn frame_candidates(coverage: &BTreeMap<u32, u8>) -> Vec<ZwaveFrameKind> {
+    ZwaveFrameKind::ALL
         .into_iter()
         .filter(|frame| {
             if let Some(control) = frame.control_id() {
@@ -133,7 +133,7 @@ fn frame_candidates(coverage: &BTreeMap<u32, u8>) -> Vec<FrameKind> {
         .collect()
 }
 
-fn candidates_for(frame: FrameKind, coverage: &BTreeMap<u32, u8>) -> Vec<FilterSpec> {
+fn candidates_for(frame: ZwaveFrameKind, coverage: &BTreeMap<u32, u8>) -> Vec<FilterSpec> {
     if frame.is_control() {
         return vec![FilterSpec {
             frame,
@@ -141,26 +141,28 @@ fn candidates_for(frame: FrameKind, coverage: &BTreeMap<u32, u8>) -> Vec<FilterS
         }];
     }
     match frame {
-        FrameKind::GetVersion => vec![fixed_spec(frame, coverage)],
-        FrameKind::SendDataCallback => vec![callback_spec(coverage)],
-        FrameKind::ApplicationCommandHandler => {
+        ZwaveFrameKind::GetVersion => vec![fixed_spec(frame, coverage)],
+        ZwaveFrameKind::SendDataCallback => vec![callback_spec(coverage)],
+        ZwaveFrameKind::ApplicationCommandHandler => {
             data_frame_candidates(frame, coverage, coverage.get(&5).copied())
         }
-        FrameKind::SendData => data_frame_candidates(frame, coverage, coverage.get(&4).copied()),
-        FrameKind::Broadcast => {
+        ZwaveFrameKind::SendData => {
+            data_frame_candidates(frame, coverage, coverage.get(&4).copied())
+        }
+        ZwaveFrameKind::Broadcast => {
             if coverage.get(&4) != Some(&0xFF) {
                 return Vec::new();
             }
             data_frame_candidates(frame, coverage, Some(0xFF))
         }
-        FrameKind::SendDataMulti => multi_candidates(coverage),
-        FrameKind::Ack | FrameKind::Nak | FrameKind::Can => Vec::new(),
+        ZwaveFrameKind::SendDataMulti => multi_candidates(coverage),
+        ZwaveFrameKind::Ack | ZwaveFrameKind::Nak | ZwaveFrameKind::Can => Vec::new(),
     }
 }
 
-fn fixed_spec(frame: FrameKind, coverage: &BTreeMap<u32, u8>) -> FilterSpec {
+fn fixed_spec(frame: ZwaveFrameKind, coverage: &BTreeMap<u32, u8>) -> FilterSpec {
     let checksum = match frame {
-        FrameKind::GetVersion => 4,
+        ZwaveFrameKind::GetVersion => 4,
         _ => 0,
     };
     FilterSpec {
@@ -179,7 +181,7 @@ fn fixed_spec(frame: FrameKind, coverage: &BTreeMap<u32, u8>) -> FilterSpec {
 
 fn callback_spec(coverage: &BTreeMap<u32, u8>) -> FilterSpec {
     FilterSpec {
-        frame: FrameKind::SendDataCallback,
+        frame: ZwaveFrameKind::SendDataCallback,
         callback_id: coverage.get(&4).copied().unwrap_or(0),
         tx_status: coverage.get(&5).copied().unwrap_or(0),
         includes: Includes {
@@ -197,11 +199,11 @@ fn callback_spec(coverage: &BTreeMap<u32, u8>) -> FilterSpec {
 }
 
 fn data_frame_candidates(
-    frame: FrameKind,
+    frame: ZwaveFrameKind,
     coverage: &BTreeMap<u32, u8>,
     node: Option<u8>,
 ) -> Vec<FilterSpec> {
-    let is_ach = frame == FrameKind::ApplicationCommandHandler;
+    let is_ach = frame == ZwaveFrameKind::ApplicationCommandHandler;
     let length_offset = if is_ach { 6 } else { 5 };
     let payload_start = length_offset + 1;
     let fixed_length = if is_ach { 6 } else { 7 };
@@ -269,7 +271,7 @@ fn multi_candidates(coverage: &BTreeMap<u32, u8>) -> Vec<FilterSpec> {
     for length in lengths {
         for interpretation in [Interpretation::Raw, Interpretation::Typed] {
             if let Some(spec) = build_spec(
-                FrameKind::SendDataMulti,
+                ZwaveFrameKind::SendDataMulti,
                 coverage,
                 Some(nodes.clone()),
                 include_nodes,
@@ -294,7 +296,7 @@ enum Interpretation {
 
 #[allow(clippy::too_many_arguments)]
 fn build_spec(
-    frame: FrameKind,
+    frame: ZwaveFrameKind,
     coverage: &BTreeMap<u32, u8>,
     nodes: Option<Vec<u8>>,
     include_nodes: bool,
@@ -355,13 +357,13 @@ fn build_spec(
         ..FilterSpec::default()
     };
     match frame {
-        FrameKind::ApplicationCommandHandler => {
+        ZwaveFrameKind::ApplicationCommandHandler => {
             spec.rx_status = coverage.get(&4).copied().unwrap_or(0);
             spec.includes.rx_status = coverage.contains_key(&4);
             let checksum = payload_start.checked_add(payload_length)?;
             spec.includes.checksum = coverage.contains_key(&checked(checksum)?);
         }
-        FrameKind::SendData | FrameKind::Broadcast => {
+        ZwaveFrameKind::SendData | ZwaveFrameKind::Broadcast => {
             let tx_options = payload_start.checked_add(payload_length)?;
             let callback_id = tx_options.checked_add(1)?;
             let checksum = callback_id.checked_add(1)?;
@@ -371,7 +373,7 @@ fn build_spec(
             spec.includes.callback_id = coverage.contains_key(&checked(callback_id)?);
             spec.includes.checksum = coverage.contains_key(&checked(checksum)?);
         }
-        FrameKind::SendDataMulti => {
+        ZwaveFrameKind::SendDataMulti => {
             let tx_options = payload_start.checked_add(payload_length)?;
             let callback_id = tx_options.checked_add(1)?;
             let checksum = callback_id.checked_add(1)?;
@@ -623,7 +625,7 @@ mod tests {
         let candidates = recognize(&expression);
         assert_eq!(candidates.len(), 2, "{candidates:#?}");
         assert!(candidates.iter().any(|candidate| {
-            candidate.spec.frame == FrameKind::ApplicationCommandHandler
+            candidate.spec.frame == ZwaveFrameKind::ApplicationCommandHandler
                 && candidate.spec.nodes == vec![5]
                 && candidate.spec.command_class == Some(0x25)
                 && candidate.spec.command == Some(0x03)
@@ -650,7 +652,7 @@ mod tests {
         assert_eq!(candidates.len(), 1, "{candidates:#?}");
         assert_eq!(
             candidates[0].spec.frame,
-            FrameKind::ApplicationCommandHandler
+            ZwaveFrameKind::ApplicationCommandHandler
         );
         assert_eq!(candidates[0].spec.nodes, vec![5]);
     }
@@ -668,7 +670,7 @@ mod tests {
         ]);
         let candidates = recognize(&expression);
         assert!(candidates.iter().any(|candidate| {
-            candidate.spec.frame == FrameKind::SendData
+            candidate.spec.frame == ZwaveFrameKind::SendData
                 && candidate.spec.nodes == vec![5]
                 && candidate.spec.command_class == Some(0x25)
                 && candidate.spec.command == Some(0x01)
@@ -692,7 +694,7 @@ mod tests {
         ]);
         let candidates = recognize(&expression);
         assert!(candidates.iter().any(|candidate| {
-            candidate.spec.frame == FrameKind::SendDataMulti
+            candidate.spec.frame == ZwaveFrameKind::SendDataMulti
                 && candidate.spec.nodes == vec![3, 4]
                 && candidate.spec.command_class == Some(0x25)
                 && candidate.spec.command == Some(0x01)
@@ -707,7 +709,7 @@ mod tests {
         let expression = PayloadExpr::leaf(PayloadOffset::At(0), frame);
         let candidates = recognize(&expression);
         assert!(candidates.iter().any(|candidate| {
-            candidate.spec.frame == FrameKind::ApplicationCommandHandler
+            candidate.spec.frame == ZwaveFrameKind::ApplicationCommandHandler
                 && candidate.spec.nodes == vec![2]
                 && candidate.spec.includes.frame_length
                 && candidate.spec.includes.checksum
@@ -721,7 +723,7 @@ mod tests {
         let expression = PayloadExpr::leaf(PayloadOffset::At(0), frame);
         let candidates = recognize(&expression);
         assert!(candidates.iter().any(|candidate| {
-            candidate.spec.frame == FrameKind::SendData
+            candidate.spec.frame == ZwaveFrameKind::SendData
                 && candidate.spec.nodes == vec![5]
                 && candidate.spec.tx_options == 1
                 && candidate.spec.callback_id == 1

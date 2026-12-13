@@ -7,8 +7,8 @@
 pub mod jitter;
 
 use chrono::{
-    DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, Offset,
-    TimeDelta, TimeZone, Utc, Weekday, offset::Local,
+    DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta,
+    TimeZone, Utc, Weekday,
 };
 use chrono_tz::Tz;
 use hodeco_contract::domain::{
@@ -52,18 +52,8 @@ pub fn system_timezone() -> Result<Tz, String> {
     {
         return Ok(tz);
     }
-    let offset = Local::now().offset().local_minus_utc();
-    let now = Utc::now().naive_utc();
-    for candidate in chrono_tz::TZ_VARIANTS {
-        if candidate
-            .offset_from_utc_datetime(&now)
-            .fix()
-            .local_minus_utc()
-            == offset
-        {
-            return Ok(candidate);
-        }
-    }
+    // Do not guess a zone from the current UTC offset: zones with the same
+    // offset can have different DST rules. Callers fall back to UTC and warn.
     Err("unable to determine the system timezone; set schedules.timezone".to_string())
 }
 
@@ -161,15 +151,19 @@ fn filter_lookback(schedule: &ScheduleDefinition) -> TimeDelta {
 }
 
 fn calendar_period(every: ScheduleEvery) -> TimeDelta {
+    // The search horizon is capped at MAX_SEARCH_YEARS. Clamp a very large
+    // calendar interval to that horizon so chrono date arithmetic stays
+    // representable.
+    let horizon_days = i64::from(MAX_SEARCH_YEARS) * 366 + 1;
     match every {
-        ScheduleEvery::Days(days) => TimeDelta::days(i64::from(days)),
-        ScheduleEvery::Weeks(weeks) => TimeDelta::days(i64::from(weeks) * 7),
+        ScheduleEvery::Days(days) => TimeDelta::days(i64::from(days).min(horizon_days)),
+        ScheduleEvery::Weeks(weeks) => TimeDelta::days((i64::from(weeks) * 7).min(horizon_days)),
         ScheduleEvery::Months(_) | ScheduleEvery::Years(_) => {
             TimeDelta::days(SEARCH_YEARS as i64 * 366 + 2)
         }
-        ScheduleEvery::Duration(duration) => {
-            TimeDelta::from_std(duration.as_std()).unwrap_or_else(|_| TimeDelta::zero())
-        }
+        ScheduleEvery::Duration(duration) => TimeDelta::from_std(duration.as_std())
+            .unwrap_or_else(|_| TimeDelta::days(horizon_days))
+            .min(TimeDelta::days(horizon_days)),
     }
 }
 
@@ -253,7 +247,10 @@ impl ScheduleCursor {
         include_skipped: bool,
     ) -> Self {
         let local_start = start.with_timezone(&tz);
-        let date_cursor = local_start.date_naive() - Duration::days(1);
+        let date_cursor = local_start
+            .date_naive()
+            .checked_sub_signed(Duration::days(1))
+            .unwrap_or(local_start.date_naive());
         Self {
             schedule,
             context,
@@ -392,21 +389,38 @@ impl ScheduleCursor {
         let anchor_date = match self.schedule.from {
             Some(ScheduleDate::Date(date)) => date,
             Some(ScheduleDate::DateTime(value)) => value.with_timezone(&self.tz).date_naive(),
-            None => self.base_cursor.with_timezone(&self.tz).date_naive() - Duration::days(1),
+            None => {
+                let Some(date) = self
+                    .base_cursor
+                    .with_timezone(&self.tz)
+                    .date_naive()
+                    .checked_sub_signed(Duration::days(1))
+                else {
+                    return Ok(None);
+                };
+                date
+            }
         };
         let start_date = self.date_cursor.max(anchor_date);
         let mut date = start_date;
 
         // A schedule with an old `from` date must still find the next
         // occurrence. Search from the cursor, not from the original anchor, and
-        // extend the horizon to requested `years` values.
-        let mut horizon = start_date + Duration::days(i64::from(SEARCH_YEARS) * 366 + 1);
+        // extend the horizon to requested `years` values. A date near the
+        // chrono limit has no representable horizon; checking the cursor day is
+        // enough to fail cleanly instead of panicking.
+        let search_end = start_date
+            .checked_add_signed(Duration::days(i64::from(SEARCH_YEARS) * 366 + 1))
+            .unwrap_or(start_date);
+        let max_end = start_date
+            .checked_add_signed(Duration::days(i64::from(MAX_SEARCH_YEARS) * 366 + 1))
+            .unwrap_or(start_date);
+        let mut horizon = search_end.min(max_end);
         if let Some(year) = self.schedule.years.iter().copied().max()
             && let Some(year_end) = NaiveDate::from_ymd_opt(year, 12, 31)
         {
-            horizon = horizon.max(year_end);
+            horizon = horizon.max(year_end).min(max_end);
         }
-        horizon = horizon.min(start_date + Duration::days(i64::from(MAX_SEARCH_YEARS) * 366 + 1));
 
         for _ in 0..=(horizon - start_date).num_days() {
             if let Some(until) = until
@@ -433,7 +447,10 @@ impl ScheduleCursor {
                     return Ok(Some(candidate));
                 }
             }
-            date += Duration::days(1);
+            let Some(next) = date.succ_opt() else {
+                break;
+            };
+            date = next;
             self.date_cursor = date;
             if date > horizon {
                 break;
@@ -466,10 +483,10 @@ impl ScheduleCursor {
         };
         // The search may need to skip allow/deny candidates; cap the search.
         for _ in 0..100_000 {
-            let at = from
-                + TimeDelta::nanoseconds(
-                    interval.num_nanoseconds().unwrap_or(0).saturating_mul(step),
-                );
+            let offset = interval.num_nanoseconds().unwrap_or(0).saturating_mul(step);
+            let Some(at) = from.checked_add_signed(TimeDelta::nanoseconds(offset)) else {
+                return Ok(None);
+            };
             if until.is_some_and(|until| at >= until) {
                 return Ok(None);
             }
@@ -591,14 +608,14 @@ impl ScheduleCursor {
         &self,
         base: DateTime<Utc>,
         kind: OccurrenceKind,
-        reason: Option<String>,
+        reason: Option<OccurrenceSkipReason>,
         attempt: Option<u32>,
     ) -> Result<Option<ScheduleOccurrence>, String> {
         if let Some(from) = self.schedule.from
             && let Some(from) = self.date_instant(from)?
             && base < from
         {
-            return self.skipped_or_none(base, kind, "before from", attempt);
+            return self.skipped_or_none(base, kind, OccurrenceSkipReason::BeforeFrom, attempt);
         }
         if let Some(until) = self.schedule.until
             && let Some(until) = self.until_instant(until)
@@ -629,14 +646,12 @@ impl ScheduleCursor {
                 .iter()
                 .any(|window| window.contains(local_time));
         if denied || !allowed {
-            let reason = reason.unwrap_or_else(|| {
-                if denied {
-                    "denied by time window".to_string()
-                } else {
-                    "outside allow window".to_string()
-                }
+            let reason = reason.unwrap_or(if denied {
+                OccurrenceSkipReason::DeniedByTimeWindow
+            } else {
+                OccurrenceSkipReason::OutsideAllowWindow
             });
-            return self.skipped_or_none(base, kind, &reason, attempt);
+            return self.skipped_or_none(base, kind, reason, attempt);
         }
 
         let at = if let Some(jitter) = self.schedule.jitter {
@@ -660,17 +675,11 @@ impl ScheduleCursor {
         &self,
         at: DateTime<Utc>,
         kind: OccurrenceKind,
-        reason: &str,
+        reason: OccurrenceSkipReason,
         attempt: Option<u32>,
     ) -> Result<Option<ScheduleOccurrence>, String> {
         if self.include_skipped {
-            Ok(Some(self.occurrence(
-                at,
-                kind,
-                true,
-                Some(reason.to_string()),
-                attempt,
-            )))
+            Ok(Some(self.occurrence(at, kind, true, Some(reason), attempt)))
         } else {
             Ok(None)
         }
@@ -681,7 +690,7 @@ impl ScheduleCursor {
         at: DateTime<Utc>,
         kind: OccurrenceKind,
         skipped: bool,
-        reason: Option<String>,
+        reason: Option<OccurrenceSkipReason>,
         attempt: Option<u32>,
     ) -> ScheduleOccurrence {
         ScheduleOccurrence {
@@ -697,11 +706,7 @@ impl ScheduleCursor {
             },
             kind,
             skipped,
-            reason: reason.map(|reason| match reason.as_str() {
-                "before from" => OccurrenceSkipReason::BeforeFrom,
-                "denied by time window" => OccurrenceSkipReason::DeniedByTimeWindow,
-                _ => OccurrenceSkipReason::OutsideAllowWindow,
-            }),
+            reason,
         }
     }
 
@@ -833,14 +838,14 @@ fn nth_weekday(year: i32, month: u32, nth: i8, weekday: Weekday) -> Option<Naive
         let offset = (weekday.num_days_from_monday() as i64
             - first.weekday().num_days_from_monday() as i64)
             .rem_euclid(7);
-        let date = first + Duration::days(offset + (nth as i64 - 1) * 7);
+        let date = first.checked_add_signed(Duration::days(offset + (nth as i64 - 1) * 7))?;
         (date.month() == month).then_some(date)
     } else {
         let last = NaiveDate::from_ymd_opt(year, month, days_in_month(year, month))?;
         let offset = (last.weekday().num_days_from_monday() as i64
             - weekday.num_days_from_monday() as i64)
             .rem_euclid(7);
-        let date = last - Duration::days(offset + ((-nth) as i64 - 1) * 7);
+        let date = last.checked_sub_signed(Duration::days(offset + ((-nth) as i64 - 1) * 7))?;
         (date.month() == month).then_some(date)
     }
 }
@@ -892,11 +897,16 @@ pub fn solar_event(
     let utc_date = local_noon.with_timezone(&Utc).date_naive();
 
     for delta in [0_i64, -1, 1] {
-        let candidate_date = utc_date + Duration::days(delta);
+        let Some(candidate_date) = utc_date.checked_add_signed(Duration::days(delta)) else {
+            continue;
+        };
         if let Some(at) = solar_event_for_date(candidate_date, event, location)? {
             let local = at.with_timezone(&tz);
             if local.date_naive() == date {
-                return Ok(Some(at + TimeDelta::seconds(offset_seconds)));
+                let Some(at) = at.checked_add_signed(TimeDelta::seconds(offset_seconds)) else {
+                    continue;
+                };
+                return Ok(Some(at));
             }
         }
     }

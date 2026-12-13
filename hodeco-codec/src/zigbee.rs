@@ -20,7 +20,7 @@ use crate::parsed::{DecodeResult, DecodedField, DecodedFrame, FieldKind, FrameAd
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock};
 
 pub const ASH_FLAG: u8 = 0x7e;
 pub const ASH_ESCAPE: u8 = 0x7d;
@@ -1765,11 +1765,7 @@ impl ZigbeeDefinitions {
     }
 }
 
-static INSTALLED: OnceLock<RwLock<Option<Arc<ZigbeeDefinitions>>>> = OnceLock::new();
-
-fn installed() -> &'static RwLock<Option<Arc<ZigbeeDefinitions>>> {
-    INSTALLED.get_or_init(|| RwLock::new(None))
-}
+static INSTALLED: crate::slot::Installed<ZigbeeDefinitions> = crate::slot::Installed::new();
 
 pub fn bundled() -> &'static ZigbeeDefinitions {
     static DEFINITIONS: OnceLock<ZigbeeDefinitions> = OnceLock::new();
@@ -1777,11 +1773,6 @@ pub fn bundled() -> &'static ZigbeeDefinitions {
         serde_json::from_str(include_str!("../data/zigbee.json"))
             .expect("bundled zigbee.json must be valid")
     })
-}
-
-fn bundled_shared() -> Arc<ZigbeeDefinitions> {
-    static SHARED: OnceLock<Arc<ZigbeeDefinitions>> = OnceLock::new();
-    Arc::clone(SHARED.get_or_init(|| Arc::new(bundled().clone())))
 }
 
 pub fn install(json: &str) -> Result<(), String> {
@@ -1799,18 +1790,12 @@ pub fn install(json: &str) -> Result<(), String> {
             definitions.stack
         ));
     }
-    *installed()
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(definitions));
+    INSTALLED.install(definitions);
     Ok(())
 }
 
 pub fn current() -> Arc<ZigbeeDefinitions> {
-    installed()
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
-        .unwrap_or_else(bundled_shared)
+    INSTALLED.current(|| bundled().clone())
 }
 
 #[cfg(test)]

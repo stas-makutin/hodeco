@@ -81,9 +81,6 @@ pub enum RequestTag {
     MessageGet {
         id: uuid::Uuid,
     },
-    MessageLocate {
-        id: uuid::Uuid,
-    },
     MessageLocateFind {
         id: uuid::Uuid,
         retried: bool,
@@ -226,7 +223,7 @@ impl RequestTag {
                 Method::MessagesList
             }
             Self::MessageFind { .. } => Method::MessagesFind,
-            Self::MessageGet { .. } | Self::MessageLocate { .. } => Method::MessagesGet,
+            Self::MessageGet { .. } => Method::MessagesGet,
             Self::MessageLocateFind { .. } => Method::MessagesFind,
             Self::StatesList => Method::StatesList,
             Self::StateStatus => Method::StatesStatus,

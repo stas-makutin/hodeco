@@ -3,7 +3,7 @@ use super::{
     Outgoing, READ_CHUNK, ReadStep, ServiceCore, ServiceError, ServiceTransportSettings,
     StatusEvent, open_serial_port, purge, read_step, write_with_timeout,
 };
-use crate::logging::{debug, info, warn};
+use crate::logging::{info, warn};
 use crate::messages::MessageStore;
 use hodeco_contract::domain::{
     Message, MessageState, ParamValues, ServiceKey, ServiceState, ServiceStatus, param_duration,
@@ -195,23 +195,69 @@ fn validate_payload(payload: &[u8]) -> Result<(), ServiceError> {
     }
 }
 
+/// One data frame written to the controller that still needs its single-byte
+/// serial acknowledgement.
+struct PendingWrite {
+    id: uuid::Uuid,
+    callback_id: Option<u8>,
+    deadline: Instant,
+}
+
+/// Callback ID of an outgoing SendData/SendDataMulti frame, when present.
+fn outgoing_callback_id(payload: &[u8]) -> Option<u8> {
+    if !matches!(validate_data_frame(payload).0, FrameValidation::Ok)
+        || payload[2] != FRAME_REQUEST
+        || (payload[3] != SERIAL_SEND_DATA && payload[3] != SERIAL_SEND_DATA_MULTI)
+    {
+        return None;
+    }
+    let callback_id = *payload.get(payload.len().checked_sub(2)?)?;
+    (callback_id != 0).then_some(callback_id)
+}
+
+async fn fail_pending_write(
+    recorder: &MessageStore,
+    pending: &mut Option<PendingWrite>,
+    callbacks: &CallbackTracker,
+    key: &ServiceKey,
+    reason: &str,
+) {
+    let Some(pending) = pending.take() else {
+        return;
+    };
+    warn!(
+        service = %key.entry,
+        reason,
+        "z-wave outgoing frame was not acknowledged"
+    );
+    recorder
+        .record_state(pending.id, MessageState::OutgoingFailed)
+        .await;
+    if let Some(callback_id) = pending.callback_id {
+        callbacks.cancel(callback_id);
+    }
+}
+
+/// Sleeps until `deadline`, or forever when no serial acknowledgement is
+/// outstanding.
+async fn wait_for_ack(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => {
+            tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
 #[derive(Debug, Default)]
 struct CallbackState {
-    next_manual: u8,
     next_poll: u8,
     pending: HashMap<u8, oneshot::Sender<TxOutcome>>,
 }
 
 const POLL_CALLBACK_MIN: u8 = 0xE0;
 const POLL_CALLBACK_MAX: u8 = 0xEF;
-const MANUAL_CALLBACK_COUNT: usize = 0xDF + (0xFF - 0xF0 + 1);
 const POLL_CALLBACK_COUNT: usize = (POLL_CALLBACK_MAX - POLL_CALLBACK_MIN + 1) as usize;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CallbackKind {
-    Manual,
-    Poll,
-}
 
 struct CallbackTracker {
     state: Mutex<CallbackState>,
@@ -221,46 +267,21 @@ impl CallbackTracker {
     fn new() -> Self {
         Self {
             state: Mutex::new(CallbackState {
-                next_manual: 1,
                 next_poll: POLL_CALLBACK_MIN,
                 pending: HashMap::new(),
             }),
         }
     }
 
-    #[cfg(test)]
-    fn reserve_manual(self: &Arc<Self>) -> Option<CallbackReservation> {
-        self.reserve(CallbackKind::Manual)
-    }
-
-    #[cfg(test)]
-    fn reserve_poll(self: &Arc<Self>) -> Option<CallbackReservation> {
-        self.reserve(CallbackKind::Poll)
-    }
-
-    fn reserve(self: &Arc<Self>, kind: CallbackKind) -> Option<CallbackReservation> {
+    fn reserve(self: &Arc<Self>) -> Option<CallbackReservation> {
         let (sender, receiver) = oneshot::channel();
         let mut state = self.state.lock();
-        let attempts = match kind {
-            CallbackKind::Manual => MANUAL_CALLBACK_COUNT,
-            CallbackKind::Poll => POLL_CALLBACK_COUNT,
-        };
-        for _ in 0..attempts {
-            let id = match kind {
-                CallbackKind::Manual => {
-                    let id = state.next_manual.max(1);
-                    state.next_manual = next_manual_callback(id);
-                    id
-                }
-                CallbackKind::Poll => {
-                    let id = state.next_poll.clamp(POLL_CALLBACK_MIN, POLL_CALLBACK_MAX);
-                    state.next_poll = if id == POLL_CALLBACK_MAX {
-                        POLL_CALLBACK_MIN
-                    } else {
-                        id + 1
-                    };
-                    id
-                }
+        for _ in 0..POLL_CALLBACK_COUNT {
+            let id = state.next_poll.clamp(POLL_CALLBACK_MIN, POLL_CALLBACK_MAX);
+            state.next_poll = if id == POLL_CALLBACK_MAX {
+                POLL_CALLBACK_MIN
+            } else {
+                id + 1
             };
             if let std::collections::hash_map::Entry::Vacant(entry) = state.pending.entry(id) {
                 entry.insert(sender);
@@ -296,16 +317,6 @@ impl CallbackTracker {
         for sender in pending {
             let _ = sender.send(TxOutcome::Cancelled);
         }
-    }
-}
-
-fn next_manual_callback(id: u8) -> u8 {
-    match id {
-        0 => 1,
-        0xDF => 0xF0,
-        0xFF => 1,
-        id if (POLL_CALLBACK_MIN..=POLL_CALLBACK_MAX).contains(&id) => 0xF0,
-        id => id + 1,
     }
 }
 
@@ -447,21 +458,8 @@ impl ZWaveHandle {
         self.core.send(payload, ttl).await
     }
 
-    /// Enqueues one frame whose callback ID is injected by `build`, and returns
-    /// a waiter for the matching Serial API callback.
-    pub async fn send_tracked<F>(
-        &self,
-        ttl: Option<Duration>,
-        build: F,
-    ) -> Result<TrackedSend, ServiceError>
-    where
-        F: FnOnce(u8) -> Option<Vec<u8>>,
-    {
-        self.send_tracked_with(CallbackKind::Manual, ttl, build)
-            .await
-    }
-
-    /// Enqueues a state-poll frame from the reserved poll callback range.
+    /// Enqueues a state-poll frame from the reserved poll callback range and
+    /// returns a waiter for the matching Serial API callback.
     pub async fn send_tracked_poll<F>(
         &self,
         ttl: Option<Duration>,
@@ -470,22 +468,7 @@ impl ZWaveHandle {
     where
         F: FnOnce(u8) -> Option<Vec<u8>>,
     {
-        self.send_tracked_with(CallbackKind::Poll, ttl, build).await
-    }
-
-    async fn send_tracked_with<F>(
-        &self,
-        kind: CallbackKind,
-        ttl: Option<Duration>,
-        build: F,
-    ) -> Result<TrackedSend, ServiceError>
-    where
-        F: FnOnce(u8) -> Option<Vec<u8>>,
-    {
-        let reservation = self
-            .callbacks
-            .reserve(kind)
-            .ok_or(ServiceError::SendFailed)?;
+        let reservation = self.callbacks.reserve().ok_or(ServiceError::SendFailed)?;
         let Some(payload) = build(reservation.id()) else {
             return Err(ServiceError::InvalidPayload);
         };
@@ -547,126 +530,128 @@ async fn run(
 
         let (mut reader, mut writer) = tokio::io::split(port);
         let mut read_buffer = [0_u8; READ_CHUNK];
-        let mut expect_reply = false;
+        let mut pending_write: Option<PendingWrite> = None;
         let mut reopen = false;
 
         while !reopen {
-            if expect_reply {
-                tokio::select! {
-                    _ = cancel.cancelled() => {
+            let ack_deadline = pending_write.as_ref().map(|pending| pending.deadline);
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    fail_pending_write(
+                        recorder.as_ref(),
+                        &mut pending_write,
+                        callbacks.as_ref(),
+                        &key,
+                        "service stopped",
+                    ).await;
+                    purge(&mut receiver, recorder.as_ref()).await;
+                    update_status(&status, ServiceState::Stopped, None);
+                    return;
+                }
+                _ = wait_for_ack(ack_deadline) => {
+                    fail_pending_write(
+                        recorder.as_ref(),
+                        &mut pending_write,
+                        callbacks.as_ref(),
+                        &key,
+                        "serial acknowledgement timeout",
+                    ).await;
+                }
+                outgoing = receiver.recv(), if pending_write.is_none() => {
+                    let Some(outgoing) = outgoing else {
                         purge(&mut receiver, recorder.as_ref()).await;
                         update_status(&status, ServiceState::Stopped, None);
                         return;
-                    }
-                    _ = tokio::time::sleep(settings.reply_timeout) => {
-                        debug!(service = %key.entry, "z-wave reply timeout");
-                        expect_reply = false;
-                    }
-                    result = reader.read(&mut read_buffer) => {
-                        match read_result(
-                            result,
-                            &read_buffer,
-                            &mut buffer,
+                    };
+                    let ttl = outgoing.ttl.unwrap_or(settings.outgoing_max_ttl);
+                    if !ttl.is_zero() && outgoing.created.elapsed() > ttl {
+                        recorder.record_state(outgoing.id, MessageState::OutgoingTimedOut).await;
+                    } else {
+                        match write_with_timeout(
                             &mut writer,
-                            settings.write_timeout,
-                            &key,
-                            recorder.as_ref(),
-                            &status,
+                            &outgoing.payload,
                             &cancel,
-                            callbacks.as_ref(),
-                        ).await {
-                            ReadOutcome::Continue => expect_reply = false,
-                            ReadOutcome::Reopen => {
-                                expect_reply = false;
+                            settings.write_timeout,
+                        )
+                        .await
+                        {
+                            Ok(()) => {
+                                if outgoing.payload.first() == Some(&FRAME_SOF) {
+                                    pending_write = Some(PendingWrite {
+                                        id: outgoing.id,
+                                        callback_id: outgoing_callback_id(&outgoing.payload),
+                                        deadline: Instant::now() + settings.reply_timeout,
+                                    });
+                                } else {
+                                    recorder.record_state(outgoing.id, MessageState::Outgoing).await;
+                                }
+                            }
+                            Err(_) if cancel.is_cancelled() => {
+                                recorder
+                                    .record_state(outgoing.id, MessageState::OutgoingFailed)
+                                    .await;
+                                purge(&mut receiver, recorder.as_ref()).await;
+                                update_status(&status, ServiceState::Stopped, None);
+                                return;
+                            }
+                            Err(error) => {
+                                recorder
+                                    .record_state(outgoing.id, MessageState::OutgoingFailed)
+                                    .await;
+                                warn!(
+                                    service = %key.entry,
+                                    error = %error,
+                                    "unable to write to the serial port"
+                                );
+                                update_status(
+                                    &status,
+                                    ServiceState::Error,
+                                    Some(format!("unable to write using transport: {error}")),
+                                );
                                 reopen = true;
                             }
-                            ReadOutcome::Stopped => return,
                         }
                     }
                 }
-            } else {
-                tokio::select! {
-                    _ = cancel.cancelled() => {
-                        purge(&mut receiver, recorder.as_ref()).await;
-                        update_status(&status, ServiceState::Stopped, None);
-                        return;
-                    }
-                    outgoing = receiver.recv() => {
-                        let Some(outgoing) = outgoing else {
-                            purge(&mut receiver, recorder.as_ref()).await;
-                            update_status(&status, ServiceState::Stopped, None);
+                result = reader.read(&mut read_buffer) => {
+                    match read_result(
+                        result,
+                        &read_buffer,
+                        &mut buffer,
+                        &mut writer,
+                        settings.write_timeout,
+                        &key,
+                        recorder.as_ref(),
+                        &status,
+                        &cancel,
+                        callbacks.as_ref(),
+                        &mut pending_write,
+                    ).await {
+                        ReadOutcome::Continue => {}
+                        ReadOutcome::Reopen => reopen = true,
+                        ReadOutcome::Stopped => {
+                            fail_pending_write(
+                                recorder.as_ref(),
+                                &mut pending_write,
+                                callbacks.as_ref(),
+                                &key,
+                                "service stopped",
+                            ).await;
                             return;
-                        };
-                        let ttl = outgoing.ttl.unwrap_or(settings.outgoing_max_ttl);
-                        if !ttl.is_zero() && outgoing.created.elapsed() > ttl {
-                            recorder.record_state(outgoing.id, MessageState::OutgoingTimedOut).await;
-                        } else {
-                            match write_with_timeout(
-                                &mut writer,
-                                &outgoing.payload,
-                                &cancel,
-                                settings.write_timeout,
-                            )
-                            .await
-                            {
-                                Ok(()) => {
-                                    recorder.record_state(outgoing.id, MessageState::Outgoing).await;
-                                    if matches!(
-                                        validate_data_frame(&outgoing.payload).0,
-                                        FrameValidation::Ok | FrameValidation::WrongChecksum
-                                    ) {
-                                        expect_reply = true;
-                                    }
-                                }
-                                Err(_) if cancel.is_cancelled() => {
-                                    recorder
-                                        .record_state(outgoing.id, MessageState::OutgoingFailed)
-                                        .await;
-                                    purge(&mut receiver, recorder.as_ref()).await;
-                                    update_status(&status, ServiceState::Stopped, None);
-                                    return;
-                                }
-                                Err(error) => {
-                                    recorder
-                                        .record_state(outgoing.id, MessageState::OutgoingFailed)
-                                        .await;
-                                    warn!(
-                                        service = %key.entry,
-                                        error = %error,
-                                        "unable to write to the serial port"
-                                    );
-                                    update_status(
-                                        &status,
-                                        ServiceState::Error,
-                                        Some(format!("unable to write using transport: {error}")),
-                                    );
-                                    reopen = true;
-                                }
-                            }
-                        }
-                    }
-                    result = reader.read(&mut read_buffer) => {
-                        match read_result(
-                            result,
-                            &read_buffer,
-                            &mut buffer,
-                            &mut writer,
-                            settings.write_timeout,
-                            &key,
-                            recorder.as_ref(),
-                            &status,
-                            &cancel,
-                            callbacks.as_ref(),
-                        ).await {
-                            ReadOutcome::Continue => {}
-                            ReadOutcome::Reopen => reopen = true,
-                            ReadOutcome::Stopped => return,
                         }
                     }
                 }
             }
         }
 
+        fail_pending_write(
+            recorder.as_ref(),
+            &mut pending_write,
+            callbacks.as_ref(),
+            &key,
+            "serial port reopened",
+        )
+        .await;
         callbacks.cancel_all();
         drop(reader);
         drop(writer);
@@ -692,6 +677,7 @@ async fn read_result(
     status: &watch::Sender<ServiceStatus>,
     cancel: &CancellationToken,
     callbacks: &CallbackTracker,
+    pending_write: &mut Option<PendingWrite>,
 ) -> ReadOutcome {
     let count = match read_step(result, key, status, cancel) {
         ReadStep::Bytes(count) => count,
@@ -716,6 +702,7 @@ async fn read_result(
         cancel,
         write_timeout,
         callbacks,
+        pending_write,
     )
     .await
     {
@@ -739,6 +726,7 @@ async fn read_result(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn process_incoming(
     buffer: &mut Vec<u8>,
     writer: &mut (impl AsyncWrite + Unpin),
@@ -747,15 +735,58 @@ async fn process_incoming(
     cancel: &CancellationToken,
     write_timeout: Option<Duration>,
     callbacks: &CallbackTracker,
+    pending_write: &mut Option<PendingWrite>,
 ) -> io::Result<()> {
     let mut index = 0;
 
     while index < buffer.len() {
         match buffer[index] {
-            FRAME_ACK | FRAME_NAK | FRAME_CAN => {
+            control @ (FRAME_ACK | FRAME_NAK | FRAME_CAN) => {
                 recorder
                     .record(key, &buffer[index..index + 1], MessageState::Incoming)
                     .await;
+                match control {
+                    FRAME_ACK => {
+                        if let Some(pending) = pending_write.take() {
+                            recorder
+                                .record_state(pending.id, MessageState::Outgoing)
+                                .await;
+                        }
+                    }
+                    FRAME_NAK => {
+                        if let Some(pending) = pending_write.take() {
+                            warn!(
+                                service = %key.entry,
+                                "z-wave controller rejected the outgoing frame with NAK"
+                            );
+                            recorder
+                                .record_state(pending.id, MessageState::OutgoingFailed)
+                                .await;
+                            if let Some(callback_id) = pending.callback_id {
+                                callbacks.cancel(callback_id);
+                            }
+                        } else {
+                            warn!(service = %key.entry, "unexpected z-wave NAK received");
+                        }
+                    }
+                    FRAME_CAN => {
+                        if let Some(pending) = pending_write.take() {
+                            warn!(
+                                service = %key.entry,
+                                "z-wave controller cancelled the pending transaction with CAN"
+                            );
+                            recorder
+                                .record_state(pending.id, MessageState::OutgoingFailed)
+                                .await;
+                            if let Some(callback_id) = pending.callback_id {
+                                callbacks.cancel(callback_id);
+                            }
+                        } else {
+                            warn!(service = %key.entry, "unexpected z-wave CAN received");
+                        }
+                    }
+                    _ => unreachable!("only control bytes are matched"),
+                }
                 index += 1;
             }
             FRAME_SOF => match validate_data_frame(&buffer[index..]) {
@@ -954,6 +985,19 @@ mod tests {
         .expect("service did not start");
     }
 
+    async fn wait_state(store: &MessageStore, id: uuid::Uuid, state: MessageState) {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if store.get(id).is_some_and(|message| message.state == state) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("message did not reach {state:?}"));
+    }
+
     #[test]
     fn builds_and_validates_request_frames() {
         let frame = data_request(&[1, 2, 3]);
@@ -1067,7 +1111,124 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(&buffer[..count], frame.as_slice());
-        assert_eq!(store.get(message.id).unwrap().state, MessageState::Outgoing);
+        assert_eq!(
+            store.get(message.id).unwrap().state,
+            MessageState::OutgoingPending
+        );
+
+        host.write_all(&[FRAME_ACK]).await.unwrap();
+        wait_state(&store, message.id, MessageState::Outgoing).await;
+
+        handle.stop().await;
+        cancel.cancel();
+    }
+
+    #[tokio::test]
+    async fn marks_outgoing_frame_failed_on_nak() {
+        let (device, mut host) = tokio::io::duplex(1024);
+        let opener = MockPortOpener::new(vec![Ok(Box::new(device) as Port)]);
+        let store = Arc::new(MessageStore::new(1024 * 1024));
+        let cancel = CancellationToken::new();
+        let handle = start_handle(ParamValues::new(), store.clone(), opener, &cancel);
+        wait_running(&handle).await;
+
+        let message = handle.send(data_request(&[1, 2, 3]), None).await.unwrap();
+        let mut buffer = [0_u8; 64];
+        let count = tokio::time::timeout(Duration::from_secs(1), host.read(&mut buffer))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&buffer[..count], data_request(&[1, 2, 3]).as_slice());
+
+        host.write_all(&[FRAME_NAK]).await.unwrap();
+        wait_state(&store, message.id, MessageState::OutgoingFailed).await;
+
+        handle.stop().await;
+        cancel.cancel();
+    }
+
+    #[tokio::test]
+    async fn marks_outgoing_frame_failed_on_can() {
+        let (device, mut host) = tokio::io::duplex(1024);
+        let opener = MockPortOpener::new(vec![Ok(Box::new(device) as Port)]);
+        let store = Arc::new(MessageStore::new(1024 * 1024));
+        let cancel = CancellationToken::new();
+        let handle = start_handle(ParamValues::new(), store.clone(), opener, &cancel);
+        wait_running(&handle).await;
+
+        let message = handle.send(data_request(&[1, 2, 3]), None).await.unwrap();
+        let mut buffer = [0_u8; 64];
+        let count = tokio::time::timeout(Duration::from_secs(1), host.read(&mut buffer))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&buffer[..count], data_request(&[1, 2, 3]).as_slice());
+
+        host.write_all(&[FRAME_CAN]).await.unwrap();
+        wait_state(&store, message.id, MessageState::OutgoingFailed).await;
+
+        handle.stop().await;
+        cancel.cancel();
+    }
+
+    #[tokio::test]
+    async fn waits_for_serial_ack_before_next_frame() {
+        let (device, mut host) = tokio::io::duplex(1024);
+        let opener = MockPortOpener::new(vec![Ok(Box::new(device) as Port)]);
+        let store = Arc::new(MessageStore::new(1024 * 1024));
+        let cancel = CancellationToken::new();
+        let handle = start_handle(ParamValues::new(), store.clone(), opener, &cancel);
+        wait_running(&handle).await;
+
+        let first = handle.send(data_request(&[1]), None).await.unwrap();
+        let mut buffer = [0_u8; 64];
+        let count = tokio::time::timeout(Duration::from_secs(1), host.read(&mut buffer))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&buffer[..count], data_request(&[1]).as_slice());
+
+        let second = handle.send(data_request(&[2]), None).await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), host.read(&mut buffer))
+                .await
+                .is_err(),
+            "a second frame must wait for the first serial acknowledgement"
+        );
+
+        host.write_all(&[FRAME_ACK]).await.unwrap();
+        let count = tokio::time::timeout(Duration::from_secs(1), host.read(&mut buffer))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&buffer[..count], data_request(&[2]).as_slice());
+
+        host.write_all(&[FRAME_ACK]).await.unwrap();
+        wait_state(&store, first.id, MessageState::Outgoing).await;
+        wait_state(&store, second.id, MessageState::Outgoing).await;
+
+        handle.stop().await;
+        cancel.cancel();
+    }
+
+    #[tokio::test]
+    async fn marks_outgoing_frame_failed_on_ack_timeout() {
+        let (device, mut host) = tokio::io::duplex(1024);
+        let opener = MockPortOpener::new(vec![Ok(Box::new(device) as Port)]);
+        let store = Arc::new(MessageStore::new(1024 * 1024));
+        let cancel = CancellationToken::new();
+        let params = ParamValues::from([("readTimeout".to_string(), serde_json::json!("50 ms"))]);
+        let handle = start_handle(params, store.clone(), opener, &cancel);
+        wait_running(&handle).await;
+
+        let message = handle.send(data_request(&[1, 2, 3]), None).await.unwrap();
+        let mut buffer = [0_u8; 64];
+        tokio::time::timeout(Duration::from_secs(1), host.read(&mut buffer))
+            .await
+            .unwrap()
+            .unwrap();
+
+        wait_state(&store, message.id, MessageState::OutgoingFailed).await;
 
         handle.stop().await;
         cancel.cancel();
@@ -1158,6 +1319,98 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn records_incoming_control_frames() {
+        let (device, mut host) = tokio::io::duplex(1024);
+        let opener = MockPortOpener::new(vec![Ok(Box::new(device) as Port)]);
+        let store = Arc::new(MessageStore::new(1024 * 1024));
+        let cancel = CancellationToken::new();
+        let handle = start_handle(ParamValues::new(), store.clone(), opener, &cancel);
+        wait_running(&handle).await;
+
+        host.write_all(&[FRAME_ACK, FRAME_NAK, FRAME_CAN])
+            .await
+            .unwrap();
+        let incoming = tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let incoming = store
+                    .list(
+                        None,
+                        None,
+                        hodeco_contract::domain::MessageOrder::OldestFirst,
+                        10,
+                        &crate::messages::MessageFilter {
+                            states: vec![MessageState::Incoming],
+                            ..Default::default()
+                        },
+                    )
+                    .messages;
+                if incoming.len() == 3 {
+                    break incoming;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("control frames were not recorded");
+        assert_eq!(
+            incoming
+                .iter()
+                .map(|message| message.payload.as_slice().to_vec())
+                .collect::<Vec<_>>(),
+            vec![vec![FRAME_ACK], vec![FRAME_NAK], vec![FRAME_CAN]]
+        );
+
+        // Control frames are complete single-byte frames; the gateway must not
+        // reply with another ACK or NAK.
+        let mut buffer = [0_u8; 4];
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), host.read(&mut buffer))
+                .await
+                .is_err()
+        );
+
+        handle.stop().await;
+        cancel.cancel();
+    }
+
+    #[tokio::test]
+    async fn control_bytes_inside_a_data_frame_are_not_control_frames() {
+        let (device, mut host) = tokio::io::duplex(1024);
+        let opener = MockPortOpener::new(vec![Ok(Box::new(device) as Port)]);
+        let store = Arc::new(MessageStore::new(1024 * 1024));
+        let cancel = CancellationToken::new();
+        let handle = start_handle(ParamValues::new(), store.clone(), opener, &cancel);
+        wait_running(&handle).await;
+
+        let frame = data_response(&[FRAME_ACK, FRAME_NAK, FRAME_CAN]);
+        host.write_all(&frame).await.unwrap();
+        let mut buffer = [0_u8; 4];
+        let count = tokio::time::timeout(Duration::from_secs(1), host.read(&mut buffer))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&buffer[..count], &[FRAME_ACK]);
+
+        let incoming = store
+            .list(
+                None,
+                None,
+                hodeco_contract::domain::MessageOrder::OldestFirst,
+                10,
+                &crate::messages::MessageFilter {
+                    states: vec![MessageState::Incoming],
+                    ..Default::default()
+                },
+            )
+            .messages;
+        assert_eq!(incoming.len(), 1);
+        assert_eq!(incoming[0].payload.as_slice(), frame.as_slice());
+
+        handle.stop().await;
+        cancel.cancel();
+    }
+
+    #[tokio::test]
     async fn retries_opening_the_port() {
         let (device, _host) = tokio::io::duplex(1024);
         let opener = MockPortOpener::new(vec![
@@ -1217,6 +1470,7 @@ mod tests {
                 .unwrap();
             drained += count;
         }
+        host.write_all(&[FRAME_ACK]).await.unwrap();
 
         tokio::time::timeout(Duration::from_secs(1), async {
             loop {
@@ -1277,69 +1531,19 @@ mod tests {
     }
 
     #[test]
-    fn rotates_manual_callback_ids_around_the_poll_range() {
-        let tracker = Arc::new(CallbackTracker::new());
-        let first = tracker.reserve_manual().unwrap();
-        assert_eq!(first.id(), 1);
-        let second = tracker.reserve_manual().unwrap();
-        assert_eq!(second.id(), 2);
-        drop(first);
-        let third = tracker.reserve_manual().unwrap();
-        assert_eq!(third.id(), 3);
-        drop(second);
-        tracker.state.lock().next_manual = 2;
-        let reused = tracker.reserve_manual().unwrap();
-        assert_eq!(reused.id(), 2);
-
-        tracker.state.lock().next_manual = 0xDF;
-        let last_low = tracker.reserve_manual().unwrap();
-        assert_eq!(last_low.id(), 0xDF);
-        let high = tracker.reserve_manual().unwrap();
-        assert_eq!(high.id(), 0xF0);
-        tracker.state.lock().next_manual = 0xFF;
-        let last = tracker.reserve_manual().unwrap();
-        assert_eq!(last.id(), 0xFF);
-        let wrapped = tracker.reserve_manual().unwrap();
-        assert_eq!(wrapped.id(), 1);
-    }
-
-    #[test]
     fn poll_callback_ids_stay_in_the_reserved_range() {
         let tracker = Arc::new(CallbackTracker::new());
         for expected in POLL_CALLBACK_MIN..=POLL_CALLBACK_MAX {
-            let reservation = tracker.reserve_poll().unwrap();
+            let reservation = tracker.reserve().unwrap();
             assert_eq!(reservation.id(), expected);
         }
         // The range wraps after 0xEF and reuses ids as reservations are dropped.
         let reservations: Vec<_> = (0..POLL_CALLBACK_COUNT)
-            .map(|_| tracker.reserve_poll().unwrap())
+            .map(|_| tracker.reserve().unwrap())
             .collect();
-        assert!(tracker.reserve_poll().is_none());
+        assert!(tracker.reserve().is_none());
         drop(reservations);
-        assert_eq!(tracker.reserve_poll().unwrap().id(), POLL_CALLBACK_MIN);
-    }
-
-    #[test]
-    fn manual_and_poll_ranges_do_not_overlap() {
-        let tracker = Arc::new(CallbackTracker::new());
-        let manual: Vec<_> = (0..MANUAL_CALLBACK_COUNT)
-            .map(|_| tracker.reserve_manual().unwrap())
-            .collect();
-        assert!(tracker.reserve_manual().is_none());
-        for reservation in &manual {
-            assert!(
-                !(POLL_CALLBACK_MIN..=POLL_CALLBACK_MAX).contains(&reservation.id()),
-                "manual reservation {} entered the poll range",
-                reservation.id()
-            );
-        }
-        let poll: Vec<_> = (0..POLL_CALLBACK_COUNT)
-            .map(|_| tracker.reserve_poll().unwrap())
-            .collect();
-        assert!(tracker.reserve_poll().is_none());
-        for reservation in &poll {
-            assert!((POLL_CALLBACK_MIN..=POLL_CALLBACK_MAX).contains(&reservation.id()));
-        }
+        assert_eq!(tracker.reserve().unwrap().id(), POLL_CALLBACK_MIN);
     }
 
     #[tokio::test]
@@ -1353,7 +1557,7 @@ mod tests {
 
         let mut callback_id = None;
         let tracked = handle
-            .send_tracked(None, |id| {
+            .send_tracked_poll(None, |id| {
                 callback_id = Some(id);
                 Some(data_request(&[
                     SERIAL_SEND_DATA,
@@ -1396,7 +1600,7 @@ mod tests {
         wait_running(&handle).await;
 
         let tracked = handle
-            .send_tracked(None, |id| {
+            .send_tracked_poll(None, |id| {
                 Some(data_request(&[
                     SERIAL_SEND_DATA,
                     5,
@@ -1415,6 +1619,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let id = frame[count - 2];
+        host.write_all(&[FRAME_ACK]).await.unwrap();
         host.write_all(&data_request(&[SERIAL_SEND_DATA, id, 3]))
             .await
             .unwrap();
@@ -1437,7 +1642,7 @@ mod tests {
         wait_running(&handle).await;
 
         let tracked = handle
-            .send_tracked(None, |id| {
+            .send_tracked_poll(None, |id| {
                 Some(data_request(&[
                     SERIAL_SEND_DATA,
                     5,

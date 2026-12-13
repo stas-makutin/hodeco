@@ -11,8 +11,8 @@ use hodeco_contract::domain::{
     ActionKind, ActionOutcome, DelayAction, MessageState, MessageTrigger, NextCondition,
     NextSkipReason, NextSkipRecord, NextTaskRecord, RunAction, RunChain, RunCommandAction,
     RunDelayAction, RunError, RunMessageAction, RunOutcome, RunStage, RunSummary,
-    RunTaskEnabledAction, RunTrigger, SelectorOutcome, SelectorResult, TaskAction, TaskDefinition,
-    TaskInfo, TaskRun, TaskRunTrigger, TriggerRef,
+    RunTaskEnabledAction, RunTrigger, SelectorOutcome, SelectorResult, ServiceRef, TaskAction,
+    TaskDefinition, TaskInfo, TaskRun, TaskRunTrigger, TriggerRef,
 };
 use hodeco_contract::utils::{Base64Bytes, HumanDuration};
 use hodeco_schedule::jitter;
@@ -771,10 +771,18 @@ async fn execute_action(
         ActionKind::Message(message_action) => {
             let payload = message_action.message.payload.as_slice().to_vec();
             let ttl = message_action.message.ttl.map(HumanDuration::as_std);
-            let sent = state
-                .registry
-                .send(&message_action.message.service, payload.clone(), ttl)
-                .await;
+            // Resolve the alias form once so the run record stores a stable
+            // numeric service key instead of the catalog's current alias.
+            let (sent, service) = match state.registry.resolve(&message_action.message.service) {
+                Ok(key) => {
+                    let service = ServiceRef::from(&key);
+                    (
+                        state.registry.send(&service, payload.clone(), ttl).await,
+                        service,
+                    )
+                }
+                Err(error) => (Err(error), message_action.message.service.clone()),
+            };
             let (status, message_id, error) = match sent {
                 Ok(message) => (ActionOutcome::Succeeded, Some(message.id), None),
                 Err(error) => (ActionOutcome::Failed, None, Some(error.to_string())),
@@ -786,7 +794,7 @@ async fn execute_action(
                 status,
                 command: None,
                 message: Some(RunMessageAction {
-                    service: message_action.message.service.clone(),
+                    service,
                     payload: Base64Bytes::from(payload),
                     message_id,
                     ttl: message_action.message.ttl,

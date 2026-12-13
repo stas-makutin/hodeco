@@ -237,11 +237,23 @@ fn request_text(method: &str, params: &str) -> String {
         serde_json::from_str::<Value>(params.trim())
     };
     match parsed {
-        Ok(params) => serde_json::to_string_pretty(&json!({
-            "method": method,
-            "params": params,
-        }))
-        .unwrap_or_else(|_| params.to_string()),
+        Ok(params) => serde_json::to_string_pretty(&json!({"i": "1", "q": method, "p": params}))
+            .unwrap_or_else(|_| params.to_string()),
         Err(_) => format!("{method}\n{params}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copied_request_uses_the_current_envelope() {
+        let text = request_text("server.info", "{}");
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({"i": "1", "q": "server.info", "p": {}})
+        );
     }
 }

@@ -26,7 +26,7 @@ use thiserror::Error;
 
 /// A Serial API frame layout the filter can target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum FrameKind {
+pub enum ZwaveFrameKind {
     SendData,
     SendDataMulti,
     Broadcast,
@@ -38,7 +38,7 @@ pub enum FrameKind {
     Can,
 }
 
-impl FrameKind {
+impl ZwaveFrameKind {
     pub const ALL: [Self; 9] = [
         Self::SendData,
         Self::SendDataMulti,
@@ -381,7 +381,7 @@ fn set_field_bits(mask: &mut [u8], offset: usize, width: usize, bits: Option<u64
 /// UI before constructing this value. One spec targets one frame kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilterSpec {
-    pub frame: FrameKind,
+    pub frame: ZwaveFrameKind,
     pub nodes: Vec<u8>,
     /// Editable node-list text; parsed into `nodes` by the UI.
     pub nodes_text: String,
@@ -405,7 +405,7 @@ pub struct FilterSpec {
 impl Default for FilterSpec {
     fn default() -> Self {
         Self {
-            frame: FrameKind::SendData,
+            frame: ZwaveFrameKind::SendData,
             nodes: Vec::new(),
             nodes_text: String::new(),
             command_class: None,
@@ -432,7 +432,7 @@ pub struct ByteRun {
 /// One OR condition: a contiguous frame shape described by coalesced leaves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameCondition {
-    pub frame: FrameKind,
+    pub frame: ZwaveFrameKind,
     /// Target or source node for node-specific conditions.
     pub node: Option<u8>,
     pub leaves: Vec<ByteRun>,
@@ -589,9 +589,12 @@ impl FilterSpec {
     /// corresponding derived length is not included. The UI uses this to force
     /// the "Derived lengths" switch and to disable unchecking it.
     pub fn requires_derived_length(&self) -> bool {
-        let uses_multi = self.frame == FrameKind::SendDataMulti;
-        let uses_send = matches!(self.frame, FrameKind::SendData | FrameKind::Broadcast);
-        let uses_ach = self.frame == FrameKind::ApplicationCommandHandler;
+        let uses_multi = self.frame == ZwaveFrameKind::SendDataMulti;
+        let uses_send = matches!(
+            self.frame,
+            ZwaveFrameKind::SendData | ZwaveFrameKind::Broadcast
+        );
+        let uses_ach = self.frame == ZwaveFrameKind::ApplicationCommandHandler;
 
         // SendDataMulti has a variable-length node list before every command
         // field. The node count must be fixed for those offsets to be stable.
@@ -631,19 +634,19 @@ impl FilterSpec {
     /// producing an invalid length byte before that check runs.
     fn build_reference(
         &self,
-        frame: FrameKind,
+        frame: ZwaveFrameKind,
         node: Option<u8>,
         nodes_override: Option<&[u8]>,
         payload: &[u8],
     ) -> Result<Vec<u8>, FilterError> {
         match frame {
-            FrameKind::SendData => builder::build_send_data(
+            ZwaveFrameKind::SendData => builder::build_send_data(
                 node.unwrap_or(1),
                 payload,
                 self.tx_options,
                 self.callback_id,
             ),
-            FrameKind::SendDataMulti => {
+            ZwaveFrameKind::SendDataMulti => {
                 let nodes = nodes_override.map(Vec::from).unwrap_or_else(|| {
                     if self.nodes.is_empty() {
                         vec![1]
@@ -653,12 +656,12 @@ impl FilterSpec {
                 });
                 builder::build_send_data_multi(&nodes, payload, self.tx_options, self.callback_id)
             }
-            FrameKind::Broadcast => builder::build_broadcast(payload, self.callback_id),
-            FrameKind::GetVersion => Ok(builder::build_get_version()),
-            FrameKind::SendDataCallback => {
+            ZwaveFrameKind::Broadcast => builder::build_broadcast(payload, self.callback_id),
+            ZwaveFrameKind::GetVersion => Ok(builder::build_get_version()),
+            ZwaveFrameKind::SendDataCallback => {
                 builder::build_response(SERIAL_SEND_DATA, &[self.callback_id, self.tx_status])
             }
-            FrameKind::ApplicationCommandHandler => {
+            ZwaveFrameKind::ApplicationCommandHandler => {
                 let mut params = Vec::with_capacity(3 + payload.len());
                 params.push(self.rx_status);
                 params.push(node.unwrap_or(1));
@@ -666,7 +669,7 @@ impl FilterSpec {
                 params.extend_from_slice(payload);
                 builder::build_request(SERIAL_APPLICATION_COMMAND_HANDLER, &params)
             }
-            FrameKind::Ack | FrameKind::Nak | FrameKind::Can => {
+            ZwaveFrameKind::Ack | ZwaveFrameKind::Nak | ZwaveFrameKind::Can => {
                 Ok(vec![frame.control_id().expect("control frame ID")])
             }
         }
@@ -698,7 +701,7 @@ impl FilterSpec {
 
     fn push_layout(
         &self,
-        frame: FrameKind,
+        frame: ZwaveFrameKind,
         node: Option<u8>,
         nodes_override: Option<&[u8]>,
         conditions: &mut Vec<FrameCondition>,
@@ -715,11 +718,11 @@ impl FilterSpec {
         Ok(())
     }
 
-    fn frame_nodes(&self, frame: FrameKind) -> Vec<Option<u8>> {
+    fn frame_nodes(&self, frame: ZwaveFrameKind) -> Vec<Option<u8>> {
         // SendDataMulti matches its exact node set as one frame. A fixed offset
         // cannot express "any one of these nodes", so no single-node expansion
         // is generated.
-        if frame == FrameKind::SendDataMulti || !frame.uses_node() || self.nodes.is_empty() {
+        if frame == ZwaveFrameKind::SendDataMulti || !frame.uses_node() || self.nodes.is_empty() {
             return vec![None];
         }
         self.nodes.iter().copied().map(Some).collect()
@@ -727,7 +730,7 @@ impl FilterSpec {
 
     fn layout(
         &self,
-        frame: FrameKind,
+        frame: ZwaveFrameKind,
         node: Option<u8>,
         nodes_override: Option<&[u8]>,
         payload: &[u8],
@@ -756,7 +759,7 @@ impl FilterSpec {
     fn push_definition_layout(
         &self,
         layout: &mut Layout,
-        frame: FrameKind,
+        frame: ZwaveFrameKind,
         node: Option<u8>,
         nodes_override: Option<&[u8]>,
         payload: &[u8],
@@ -768,12 +771,12 @@ impl FilterSpec {
         let command_data = payload.get(2..).unwrap_or(&[]);
         let command_len = payload.len();
         let nodes = self.layout_nodes(nodes_override);
-        let target = if frame == FrameKind::Broadcast {
+        let target = if frame == ZwaveFrameKind::Broadcast {
             builder::BROADCAST_NODE_ID
         } else {
             node.unwrap_or(1)
         };
-        let tx_options = if frame == FrameKind::Broadcast {
+        let tx_options = if frame == ZwaveFrameKind::Broadcast {
             builder::BROADCAST_TX_OPTIONS
         } else {
             self.tx_options
@@ -786,8 +789,8 @@ impl FilterSpec {
                     layout.push(value, self.includes.derived_length);
                 }
                 FieldRole::Target => {
-                    let include =
-                        frame == FrameKind::Broadcast || (self.includes.node && node.is_some());
+                    let include = frame == ZwaveFrameKind::Broadcast
+                        || (self.includes.node && node.is_some());
                     layout.push(target, include);
                 }
                 FieldRole::Targets => {
@@ -1026,27 +1029,27 @@ fn encode_command_field(field: &FieldDef, text: &str) -> Result<Vec<u8>, String>
 
 fn frame_layout_fields(
     definitions: &definitions::ZWaveDefinitions,
-    frame: FrameKind,
+    frame: ZwaveFrameKind,
 ) -> Option<&[LayoutField]> {
     match frame {
-        FrameKind::SendData | FrameKind::Broadcast => {
+        ZwaveFrameKind::SendData | ZwaveFrameKind::Broadcast => {
             Some(&definitions.serial_command(SERIAL_SEND_DATA)?.fields)
         }
-        FrameKind::SendDataMulti => {
+        ZwaveFrameKind::SendDataMulti => {
             Some(&definitions.serial_command(SERIAL_SEND_DATA_MULTI)?.fields)
         }
-        FrameKind::GetVersion => Some(&definitions.serial_command(SERIAL_GET_VERSION)?.fields),
-        FrameKind::SendDataCallback => definitions
+        ZwaveFrameKind::GetVersion => Some(&definitions.serial_command(SERIAL_GET_VERSION)?.fields),
+        ZwaveFrameKind::SendDataCallback => definitions
             .serial_command(SERIAL_SEND_DATA)?
             .callback
             .as_ref()
             .map(|callback| callback.fields.as_slice()),
-        FrameKind::ApplicationCommandHandler => Some(
+        ZwaveFrameKind::ApplicationCommandHandler => Some(
             &definitions
                 .serial_command(SERIAL_APPLICATION_COMMAND_HANDLER)?
                 .fields,
         ),
-        FrameKind::Ack | FrameKind::Nak | FrameKind::Can => None,
+        ZwaveFrameKind::Ack | ZwaveFrameKind::Nak | ZwaveFrameKind::Can => None,
     }
 }
 
@@ -1095,7 +1098,7 @@ impl Layout {
         Ok(())
     }
 
-    fn into_condition(self, frame: FrameKind, node: Option<u8>) -> Option<FrameCondition> {
+    fn into_condition(self, frame: ZwaveFrameKind, node: Option<u8>) -> Option<FrameCondition> {
         let frame_len = self.bytes.len();
         let matched_bytes = self.included.iter().filter(|included| **included).count();
         if matched_bytes == 0 {
@@ -1134,7 +1137,7 @@ mod tests {
 
     fn send_data() -> FilterSpec {
         FilterSpec {
-            frame: FrameKind::SendData,
+            frame: ZwaveFrameKind::SendData,
             nodes: vec![2],
             command_class: Some(builder::CC_BASIC),
             command: Some(builder::BASIC_SET),
@@ -1180,7 +1183,7 @@ mod tests {
     fn filter_layouts_come_from_serial_command_roles() {
         let definitions = definitions::current();
 
-        let send_data = frame_layout_fields(&definitions, FrameKind::SendData).unwrap();
+        let send_data = frame_layout_fields(&definitions, ZwaveFrameKind::SendData).unwrap();
         let send_fields: Vec<_> = send_data.iter().filter_map(LayoutField::field).collect();
         assert!(
             send_fields
@@ -1208,7 +1211,7 @@ mod tests {
                 .any(|field| field.kind == FieldType::CallbackId)
         );
 
-        let multi = frame_layout_fields(&definitions, FrameKind::SendDataMulti).unwrap();
+        let multi = frame_layout_fields(&definitions, ZwaveFrameKind::SendDataMulti).unwrap();
         assert!(
             multi
                 .iter()
@@ -1218,7 +1221,8 @@ mod tests {
         assert_eq!(referenced_length(multi, "nodeCount", 3, 2), 2);
         assert_eq!(referenced_length(multi, "dataLength", 3, 2), 3);
 
-        let ach = frame_layout_fields(&definitions, FrameKind::ApplicationCommandHandler).unwrap();
+        let ach =
+            frame_layout_fields(&definitions, ZwaveFrameKind::ApplicationCommandHandler).unwrap();
         let ach_fields: Vec<_> = ach.iter().filter_map(LayoutField::field).collect();
         assert!(
             ach_fields
@@ -1231,7 +1235,7 @@ mod tests {
                 .any(|field| field.role == FieldRole::CommandClass)
         );
 
-        let callback = frame_layout_fields(&definitions, FrameKind::SendDataCallback).unwrap();
+        let callback = frame_layout_fields(&definitions, ZwaveFrameKind::SendDataCallback).unwrap();
         let callback_fields: Vec<_> = callback.iter().filter_map(LayoutField::field).collect();
         assert!(
             callback_fields
@@ -1248,7 +1252,7 @@ mod tests {
     #[test]
     fn typed_command_fields_build_the_payload() {
         let mut spec = FilterSpec {
-            frame: FrameKind::SendData,
+            frame: ZwaveFrameKind::SendData,
             nodes: vec![2],
             command_class: Some(builder::CC_BASIC),
             command: Some(builder::BASIC_SET),
@@ -1294,7 +1298,7 @@ mod tests {
     #[test]
     fn disabled_command_fields_are_not_matched() {
         let mut spec = FilterSpec {
-            frame: FrameKind::SendData,
+            frame: ZwaveFrameKind::SendData,
             nodes: vec![2],
             command_class: Some(0x70),
             command: Some(0x04),
@@ -1447,7 +1451,7 @@ mod tests {
     #[test]
     fn ach_condition_coalesces_the_command_fields() {
         let spec = FilterSpec {
-            frame: FrameKind::ApplicationCommandHandler,
+            frame: ZwaveFrameKind::ApplicationCommandHandler,
             nodes: vec![9],
             command_class: Some(builder::CC_BASIC),
             command: Some(builder::BASIC_REPORT),
@@ -1488,26 +1492,26 @@ mod tests {
     #[test]
     fn multiple_frames_generate_separate_conditions() {
         let spec = FilterSpec {
-            frame: FrameKind::ApplicationCommandHandler,
+            frame: ZwaveFrameKind::ApplicationCommandHandler,
             ..FilterSpec::default()
         };
         let first = spec.conditions().unwrap();
         let second = FilterSpec {
-            frame: FrameKind::SendDataCallback,
+            frame: ZwaveFrameKind::SendDataCallback,
             ..FilterSpec::default()
         }
         .conditions()
         .unwrap();
         assert_eq!(first.len(), 1);
         assert_eq!(second.len(), 1);
-        assert_eq!(first[0].frame, FrameKind::ApplicationCommandHandler);
-        assert_eq!(second[0].frame, FrameKind::SendDataCallback);
+        assert_eq!(first[0].frame, ZwaveFrameKind::ApplicationCommandHandler);
+        assert_eq!(second[0].frame, ZwaveFrameKind::SendDataCallback);
     }
 
     #[test]
     fn send_data_multi_uses_only_the_entire_node_set() {
         let spec = FilterSpec {
-            frame: FrameKind::SendDataMulti,
+            frame: ZwaveFrameKind::SendDataMulti,
             nodes: vec![2, 7],
             includes: Includes {
                 node: true,
@@ -1558,7 +1562,7 @@ mod tests {
     #[test]
     fn send_data_multi_requires_the_node_count_before_command_fields() {
         let spec = FilterSpec {
-            frame: FrameKind::SendDataMulti,
+            frame: ZwaveFrameKind::SendDataMulti,
             includes: Includes {
                 command_class: true,
                 ..Includes::default()
@@ -1585,9 +1589,9 @@ mod tests {
     #[test]
     fn control_frames_are_single_exact_conditions() {
         let specs = [
-            (FrameKind::Ack, FRAME_ACK),
-            (FrameKind::Nak, FRAME_NAK),
-            (FrameKind::Can, FRAME_CAN),
+            (ZwaveFrameKind::Ack, FRAME_ACK),
+            (ZwaveFrameKind::Nak, FRAME_NAK),
+            (ZwaveFrameKind::Can, FRAME_CAN),
         ];
         for (frame, byte) in specs {
             let spec = FilterSpec {
@@ -1604,7 +1608,7 @@ mod tests {
     #[test]
     fn broadcast_always_matches_node_ff() {
         let spec = FilterSpec {
-            frame: FrameKind::Broadcast,
+            frame: ZwaveFrameKind::Broadcast,
             includes: Includes {
                 node: false,
                 ..Includes::default()

@@ -3109,7 +3109,7 @@ impl App {
         for run in &runs {
             self.runs.running.retain(|running| running.id != run.id);
         }
-        let cap = views::runs::RUN_LIST_CAP.min(self.runs.feed_max_rows.max(1) as usize);
+        let cap = views::runs::RUN_LIST_CAP;
 
         match kind {
             RunPageKind::Refresh => {
@@ -4292,8 +4292,6 @@ impl App {
                 self.runs.loading_newer = false;
                 self.runs.older_next = None;
                 self.runs.newer_next = None;
-                self.runs.feed_rows = 0;
-                self.runs.feed_bytes = 0;
                 self.runs.at_bottom = true;
                 self.runs.scroll_to_bottom = false;
                 self.runs.scroll_anchor = None;
@@ -5050,22 +5048,6 @@ impl App {
                 let result = parse_result::<Message>(result);
                 self.finish_message_fetch(id, result);
             }
-            RequestTag::MessageLocate { id } => {
-                if self.messages.locating != Some(id) {
-                    return;
-                }
-                self.messages.locating = None;
-                match parse_result::<Message>(result) {
-                    Ok(fetched) => self.finish_message_locate(fetched, None),
-                    Err(error) => {
-                        self.messages.notice = Some(MessageNotice {
-                            tone: Tone::Error,
-                            title: "Could not locate message".to_string(),
-                            detail: Some(error),
-                        });
-                    }
-                }
-            }
             RequestTag::MessageLocateFind { id, retried } => {
                 if self.messages.locating != Some(id) {
                     return;
@@ -5233,7 +5215,7 @@ impl App {
             RequestTag::MessageGet { id } => {
                 self.finish_message_fetch(*id, Err(error.message.clone()));
             }
-            RequestTag::MessageLocate { id } | RequestTag::MessageLocateFind { id, .. } => {
+            RequestTag::MessageLocateFind { id, .. } => {
                 if self.messages.locating == Some(*id) {
                     self.messages.locating = None;
                     self.finish_message_locate_error(error);
@@ -5471,7 +5453,7 @@ impl App {
             RequestTag::MessageGet { id } => {
                 self.finish_message_fetch(*id, Err(format!("{label} timed out")));
             }
-            RequestTag::MessageLocate { id } | RequestTag::MessageLocateFind { id, .. } => {
+            RequestTag::MessageLocateFind { id, .. } => {
                 if self.messages.locating == Some(*id) {
                     self.messages.locating = None;
                     self.messages.notice = Some(MessageNotice {
@@ -5847,8 +5829,7 @@ impl App {
                         .runs
                         .partition_point(|run| run.time <= summary.time);
                     self.runs.runs.insert(index, summary);
-                    let cap =
-                        views::runs::RUN_LIST_CAP.min(self.runs.feed_max_rows.max(1) as usize);
+                    let cap = views::runs::RUN_LIST_CAP;
                     views::runs::window_append_newer(
                         &mut self.runs.runs,
                         &mut self.runs.older_next,
@@ -6366,7 +6347,7 @@ pub(crate) fn message_states() -> &'static [MessageState] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hodeco_codec::filter::{FrameKind, Includes};
+    use hodeco_codec::filter::{Includes, ZwaveFrameKind};
 
     fn message(index: u8) -> Message {
         Message {
@@ -6543,7 +6524,7 @@ mod tests {
     #[test]
     fn filter_drafts_compile_frame_and_raw_conditions() {
         let frame = filter::FilterSpec {
-            frame: FrameKind::SendData,
+            frame: ZwaveFrameKind::SendData,
             nodes: vec![2],
             includes: Includes {
                 node: true,

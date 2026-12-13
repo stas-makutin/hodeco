@@ -1,8 +1,8 @@
 //! hodeco admin and diagnostics frontend.
 //!
-//! The crate is split into pure, testable modules (codec, endpoint parsing,
-//! gateway state machine, demo fixtures) and the egui shell. The shell only
-//! renders model state and sends tagged requests; it never speaks HTTP.
+//! The crate is split into pure, testable modules (endpoint parsing, gateway
+//! state machine, demo fixtures) and the egui shell. The shell only renders
+//! model state and sends tagged requests; it never speaks HTTP.
 
 pub mod app;
 pub mod client;

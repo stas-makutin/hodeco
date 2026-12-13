@@ -287,6 +287,9 @@ impl MessageStore {
         self.inner.write().last_time = time;
     }
 
+    /// Registers a message immediately without waiting for gateway queue
+    /// space. Service loops use [`record`](Self::record) so a slow history
+    /// write applies backpressure; this form is for tests and fixtures.
     pub fn register(&self, service: &ServiceKey, payload: &[u8], state: MessageState) -> Message {
         let mut inner = self.inner.write();
 
@@ -356,6 +359,9 @@ impl MessageStore {
         message
     }
 
+    /// Updates a message state immediately without waiting for gateway queue
+    /// space. Service loops use [`record_state`](Self::record_state); this
+    /// form is for tests and fixtures.
     pub fn update_state(&self, id: Uuid, state: MessageState) -> Option<Message> {
         let (key, message) = {
             let mut inner = self.inner.write();

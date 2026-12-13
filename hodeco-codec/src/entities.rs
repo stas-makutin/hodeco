@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock};
 
 /// Prefix used for service entries addressed by alias.
 pub fn alias_service_key(alias: &str) -> String {
@@ -200,11 +200,7 @@ impl EntityCatalog {
     }
 }
 
-static INSTALLED: OnceLock<RwLock<Option<Arc<EntityCatalog>>>> = OnceLock::new();
-
-fn installed() -> &'static RwLock<Option<Arc<EntityCatalog>>> {
-    INSTALLED.get_or_init(|| RwLock::new(None))
-}
+static INSTALLED: crate::slot::Installed<EntityCatalog> = crate::slot::Installed::new();
 
 /// Parsed bundled `data/entities.json`.
 ///
@@ -218,11 +214,6 @@ pub fn bundled() -> &'static EntityCatalog {
     })
 }
 
-fn bundled_shared() -> Arc<EntityCatalog> {
-    static SHARED: OnceLock<Arc<EntityCatalog>> = OnceLock::new();
-    Arc::clone(SHARED.get_or_init(|| Arc::new(bundled().clone())))
-}
-
 /// Installs an externally loaded entity catalog.
 ///
 /// The UI calls this once at startup after reading `entities.json` next to the
@@ -231,20 +222,14 @@ fn bundled_shared() -> Arc<EntityCatalog> {
 pub fn install(json: &str) -> Result<(), String> {
     let catalog: EntityCatalog =
         serde_json::from_str(json).map_err(|error| format!("invalid entity catalog: {error}"))?;
-    *installed()
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(catalog));
+    INSTALLED.install(catalog);
     Ok(())
 }
 
 /// The catalog currently in use: the installed file when present, or the
 /// embedded fallback.
 pub fn current() -> Arc<EntityCatalog> {
-    installed()
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
-        .unwrap_or_else(bundled_shared)
+    INSTALLED.current(|| bundled().clone())
 }
 
 #[cfg(test)]

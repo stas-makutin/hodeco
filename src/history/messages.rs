@@ -53,6 +53,9 @@ struct FilterCache {
 }
 
 const FILTER_CACHE_ENTRIES: usize = 4;
+/// Above this many unwritten rows, list and find fall back to the exact scan
+/// instead of merging the tail into every query.
+const MAX_OVERLAY_ROWS: usize = 4_096;
 
 #[derive(Default)]
 struct FilterCacheSet {
@@ -491,7 +494,7 @@ impl MessageHistory {
     ) -> Result<MessageWindow, HistoryError> {
         let limit = limit.max(1) as u64;
         let (overlay, hot_extra) = self.overlay_rows(filter, hot);
-        if overlay.len() > 4_096 {
+        if overlay.len() > MAX_OVERLAY_ROWS {
             // A large unwritten tail is not worth merging in memory; the
             // materialized path is exact and this should be rare.
             return self.scan_list_window(from, until, order, limit as usize, offset, filter, hot);
@@ -943,7 +946,7 @@ impl MessageHistory {
         hot: &[(ServiceKey, Message)],
     ) -> Result<Option<MessageFind>, HistoryError> {
         let (overlay, _hot_extra) = self.overlay_rows(filter, hot);
-        if overlay.len() > 4_096 {
+        if overlay.len() > MAX_OVERLAY_ROWS {
             return Ok(None);
         }
         let bits = if filter.is_empty() {

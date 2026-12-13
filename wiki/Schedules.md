@@ -168,6 +168,7 @@ and attempt produce the same offset.
 
 `from` and `until` accept a date (local midnight) or a timestamp. `until` is
 exclusive. A date-only `from` means local midnight in the effective timezone.
+Dates are limited to years 1 through 9999, matching the `years` filter.
 
 ### Solar events
 
@@ -198,8 +199,8 @@ repeatAt: [30m, 1h]
   base.
 - The number of extra runs equals the number of `repeatAt` entries. There is no
   count or unlimited mode.
-- Offsets must be greater than zero and unique. They are applied in ascending
-  order; `repeatIndex` is one-based.
+- Offsets must be greater than zero, unique, and no more than 100 years. They
+  are applied in ascending order; `repeatIndex` is one-based.
 - Repeats are elapsed durations. `1d` here means 24 hours, not a calendar day.
 - A repeat that lands on or after the next base occurrence is skipped. The next
   base occurrence then starts a new repeat sequence.

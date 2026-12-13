@@ -80,7 +80,7 @@ pub(crate) fn encode_run(run: &TaskRun) -> Result<Vec<u8>, HistoryError> {
             let mut block = Writer::default();
             block.uuid(trigger.message_id);
             block.time(trigger.time);
-            block.service_key(&trigger.service);
+            block.service_key(&trigger.service)?;
             block.u8(trigger.state as u8);
             block.opt_bytes(trigger.payload.as_ref().map(Base64Bytes::as_slice));
             blocks.push((TRIGGER_MESSAGE, block.finish()));
@@ -181,7 +181,7 @@ pub(crate) fn encode_run(run: &TaskRun) -> Result<Vec<u8>, HistoryError> {
                     flags |= FLAG_TTL;
                 }
                 block.u16(flags);
-                block.service_key(&message.service);
+                block.service_key(&message.service)?;
                 block.bytes(message.payload.as_slice());
                 if let Some(message_id) = message.message_id {
                     block.uuid(message_id);
@@ -531,7 +531,7 @@ fn decode_trigger(kind: u8, body: &[u8]) -> Result<RunTrigger, HistoryError> {
         TRIGGER_MESSAGE => {
             let message_id = reader.uuid()?;
             let time = reader.time()?;
-            let service = reader.service_key()?.into();
+            let service = reader.service_ref()?;
             let state = message_state_from_code(reader.u8()?)?;
             let payload = reader.opt_bytes()?.map(Base64Bytes::from);
             Ok(RunTrigger::Message(
@@ -651,7 +651,7 @@ fn decode_action(kind: u8, body: &[u8]) -> Result<RunAction, HistoryError> {
             status,
             command: None,
             message: Some(RunMessageAction {
-                service: reader.service_key()?.into(),
+                service: reader.service_ref()?,
                 payload: {
                     let length = reader.u32()? as usize;
                     Base64Bytes::from(reader.bytes(length)?.to_vec())
@@ -885,7 +885,10 @@ impl Writer {
         self.data.extend_from_slice(&nanos.to_le_bytes());
     }
 
-    fn service_key(&mut self, value: &hodeco_contract::domain::ServiceRef) {
+    fn service_key(
+        &mut self,
+        value: &hodeco_contract::domain::ServiceRef,
+    ) -> Result<(), HistoryError> {
         match value {
             hodeco_contract::domain::ServiceRef::Key {
                 protocol,
@@ -895,14 +898,14 @@ impl Writer {
                 self.u16(*protocol);
                 self.u16(*transport);
                 self.string(entry);
+                Ok(())
             }
-            // API definitions may still contain aliases before they are
-            // resolved. History never stores alias forms.
-            hodeco_contract::domain::ServiceRef::Alias { alias } => {
-                self.u16(0);
-                self.u16(0);
-                self.string(alias);
-            }
+            // API definitions may still contain an alias when the referenced
+            // service disappeared between validation and execution. Writing a
+            // numeric zero key would silently corrupt the record.
+            hodeco_contract::domain::ServiceRef::Alias { alias } => Err(HistoryError::Corrupt(
+                format!("task history cannot store alias service '{alias}'"),
+            )),
         }
     }
 }
@@ -1020,6 +1023,18 @@ impl<'a> Reader<'a> {
             entry,
         })
     }
+
+    /// Decodes a service reference. Records written before canonical run
+    /// services used a zero protocol/transport marker for alias references, so
+    /// they still resolve to the alias form instead of an invalid key.
+    fn service_ref(&mut self) -> Result<hodeco_contract::domain::ServiceRef, HistoryError> {
+        let key = self.service_key()?;
+        if key.protocol == 0 && key.transport == 0 {
+            Ok(hodeco_contract::domain::ServiceRef::Alias { alias: key.entry })
+        } else {
+            Ok(key.into())
+        }
+    }
 }
 
 fn outcome_from_code(value: u8) -> Result<RunOutcome, HistoryError> {
@@ -1060,4 +1075,52 @@ fn message_state_from_code(value: u8) -> Result<MessageState, HistoryError> {
 fn http_method_from_code(value: u8) -> Result<HttpMethodCode, HistoryError> {
     HttpMethodCode::try_from(value)
         .map_err(|_| HistoryError::Corrupt(format!("unknown HTTP method {value}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hodeco_contract::domain::ServiceRef;
+
+    #[test]
+    fn service_refs_round_trip_numeric_keys() {
+        let key = ServiceRef::Key {
+            protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+            transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
+            entry: "COM4".to_string(),
+        };
+        let mut writer = Writer::default();
+        writer.service_key(&key).expect("key encodes");
+        let encoded = writer.finish();
+        let mut reader = Reader::new(&encoded);
+        assert_eq!(reader.service_ref().unwrap(), key);
+    }
+
+    #[test]
+    fn legacy_alias_markers_decode_as_aliases() {
+        let mut writer = Writer::default();
+        writer.u16(0);
+        writer.u16(0);
+        writer.string("ZW");
+        let encoded = writer.finish();
+        let mut reader = Reader::new(&encoded);
+        assert_eq!(
+            reader.service_ref().unwrap(),
+            ServiceRef::Alias {
+                alias: "ZW".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_encoding_an_unresolved_alias() {
+        let mut writer = Writer::default();
+        assert!(
+            writer
+                .service_key(&ServiceRef::Alias {
+                    alias: "ZW".to_string()
+                })
+                .is_err()
+        );
+    }
 }

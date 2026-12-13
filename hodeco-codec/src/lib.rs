@@ -9,6 +9,7 @@ pub mod entities;
 pub mod filter;
 pub mod hex;
 pub mod parsed;
+mod slot;
 pub mod zigbee;
 pub mod zwave;
 

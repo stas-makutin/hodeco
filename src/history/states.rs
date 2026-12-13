@@ -143,9 +143,9 @@ impl StateHistory {
     }
 
     pub fn append(&self, record: &StateRecord) -> Result<(), HistoryError> {
-        // Keep both guards for the write. `remove` takes the limits write lock
-        // first, and shutdown takes the closed write lock first, so an in-flight
-        // record cannot recreate a removed partition or write after close.
+        // Keep the closed guard for the whole write. Shutdown sets it before
+        // flushing, so an in-flight record cannot pass the check and then
+        // recreate a removed partition or write after close.
         let closed = self.closed.read();
         if *closed {
             return Ok(());
@@ -292,6 +292,15 @@ impl StateHistory {
         params: &StatesLogParams,
         filter: &StateRecordFilter,
     ) -> Result<StateLogPage, HistoryError> {
+        self.list_with_limit(params, filter, page_limit(params.limit))
+    }
+
+    fn list_with_limit(
+        &self,
+        params: &StatesLogParams,
+        filter: &StateRecordFilter,
+        limit: usize,
+    ) -> Result<StateLogPage, HistoryError> {
         let from = params.from;
         let until = params.until;
         let from_nanos = from.and_then(|time| time.timestamp_nanos_opt());
@@ -323,20 +332,11 @@ impl StateHistory {
         let window = if single_state && ascending {
             // Per-collector logs read one partition, whose records are already
             // appended in ascending time order.
-            window_sorted_by_time(
-                records,
-                params.order,
-                params.offset,
-                page_limit(params.limit),
-            )
+            window_sorted_by_time(records, params.order, params.offset, limit)
         } else {
-            window_by_time(
-                records,
-                params.order,
-                params.offset,
-                page_limit(params.limit),
-                |record| record.time,
-            )
+            window_by_time(records, params.order, params.offset, limit, |record| {
+                record.time
+            })
         };
         Ok(StateLogPage {
             records: window.items,
@@ -351,10 +351,12 @@ impl StateHistory {
         params: &StatesLogParams,
         filter: &StateRecordFilter,
     ) -> Result<StateRecordFind, HistoryError> {
+        // Search the whole filtered log. The record may be far outside the
+        // newest page, and the returned index must be relative to every match.
         let mut all = params.clone();
         all.offset = 0;
         all.limit = None;
-        let page = self.list(&all, filter)?;
+        let page = self.list_with_limit(&all, filter, usize::MAX)?;
         let index = page.records.iter().position(|record| record.id == id);
         Ok(StateRecordFind {
             record: index.map(|index| page.records[index].clone()),
@@ -690,6 +692,37 @@ mod tests {
                 .iter()
                 .all(|record| record.time >= base + TimeDelta::milliseconds(100))
         );
+
+        history.remove(&id).unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn find_record_searches_past_the_first_page() {
+        let (history, root, _limits, id) = history("find", 1_000);
+        let base = Utc::now();
+        let first = record(&id, base, "5");
+        history.append(&first).unwrap();
+        for index in 1..150 {
+            history
+                .append(&record(
+                    &id,
+                    base + TimeDelta::seconds(index),
+                    &(index + 1).to_string(),
+                ))
+                .unwrap();
+        }
+
+        let params = StatesLogParams {
+            state_ids: vec![id.clone()],
+            ..StatesLogParams::default()
+        };
+        let found = history
+            .find_record(first.id, &params, &StateRecordFilter::default())
+            .unwrap();
+        assert_eq!(found.index, Some(149));
+        assert_eq!(found.record.expect("record").id, first.id);
+        assert_eq!(found.total, 150);
 
         history.remove(&id).unwrap();
         let _ = std::fs::remove_dir_all(root);

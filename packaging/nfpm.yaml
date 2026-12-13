@@ -16,7 +16,7 @@
 #
 # and run, for example:
 #
-#   HODECO_VERSION=0.7.1 HODECO_ARCH=amd64 HODECO_STAGE="$PWD/pkgroot" \
+#   HODECO_VERSION=0.7.3 HODECO_ARCH=amd64 HODECO_STAGE="$PWD/pkgroot" \
 #   HODECO_MAINTAINER="Stas Makutin <33303268+stas-makutin@users.noreply.github.com>" \
 #   HODECO_HOMEPAGE="https://github.com/OWNER/REPO" \
 #   nfpm package --config packaging/nfpm.yaml --packager deb --target /tmp/hodeco.deb
@@ -34,8 +34,8 @@ section: net
 priority: optional
 maintainer: ${HODECO_MAINTAINER}
 description: |-
-  Home devices HTTP gateway with a JSON-RPC API, WebSocket notifications,
-  and a bundled egui web frontend.
+  Home devices HTTP gateway with a compact JSON/WebSocket API and a bundled
+  egui web frontend.
 vendor: hodeco
 homepage: ${HODECO_HOMEPAGE}
 license: MIT OR Apache-2.0

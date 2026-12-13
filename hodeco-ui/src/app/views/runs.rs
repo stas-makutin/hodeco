@@ -250,10 +250,6 @@ pub(crate) struct RunsUi {
     pub loading_newer: bool,
     pub older_next: Option<MessageTimeRange>,
     pub newer_next: Option<MessageTimeRange>,
-    pub feed_rows: u64,
-    pub feed_bytes: u64,
-    pub feed_max_rows: u32,
-    pub feed_max_size: u64,
     pub error: Option<String>,
     pub filter_task: Option<String>,
     pub filter_type: Option<TriggerType>,
@@ -313,10 +309,6 @@ impl Default for RunsUi {
             loading_newer: false,
             older_next: None,
             newer_next: None,
-            feed_rows: 0,
-            feed_bytes: 0,
-            feed_max_rows: 1_000,
-            feed_max_size: 4 * 1024 * 1024,
             error: None,
             filter_task: None,
             filter_type: None,
@@ -482,18 +474,6 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         if app.runs.loading {
             ui.spinner();
         }
-        ui.label(
-            RichText::new(format!(
-                "Feed: {} / {}",
-                app.runs.feed_rows, app.runs.feed_max_rows
-            ))
-            .small()
-            .color(palette.muted),
-        )
-        .on_hover_text(format!(
-            "{} / {} bytes used",
-            app.runs.feed_bytes, app.runs.feed_max_size
-        ));
         if app.runs.pending_new > 0
             && ui
                 .button(format!("{} new run(s)", app.runs.pending_new))

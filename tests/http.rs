@@ -1027,6 +1027,43 @@ async fn service_mutations_are_written_to_the_configuration_file() {
 }
 
 #[tokio::test]
+async fn service_removal_by_key_detects_alias_references() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let (state, _cancel) = app_with_config_path(Config::default(), path);
+
+    let (status, _headers, _body) = send(
+        &state,
+        rpc_request(
+            r#"{"i":"1","q":"services.add","p":{"alias":"ZW","protocol":"zwave","transport":"serial","entry":"COM99"}}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _headers, body) = send(
+        &state,
+        rpc_request(
+            r#"{"i":"2","q":"tasks.add","p":{"id":"uses-zw","name":"Uses ZW","actions":[{"id":"send","message":{"service":{"alias":"ZW"},"payload":"AQ=="}}]}}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body_json(&body).get("e").is_none());
+
+    let (status, _headers, body) = send(
+        &state,
+        rpc_request(
+            r#"{"i":"3","q":"services.remove","p":{"service":{"protocol":1,"transport":1,"entry":"COM99"}}}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body_json(&body)["e"]["c"], 33);
+    assert_eq!(body_json(&body)["e"]["p"]["usedBy"], json!(["uses-zw"]));
+}
+
+#[tokio::test]
 async fn exposes_pair_specific_parameter_definitions() {
     let (state, _cancel) = app(Config::default());
     let (status, _headers, body) = send(

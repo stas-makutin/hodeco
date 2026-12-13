@@ -14,7 +14,7 @@
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -520,11 +520,7 @@ impl FieldType {
     }
 }
 
-static INSTALLED: OnceLock<RwLock<Option<Arc<ZWaveDefinitions>>>> = OnceLock::new();
-
-fn installed() -> &'static RwLock<Option<Arc<ZWaveDefinitions>>> {
-    INSTALLED.get_or_init(|| RwLock::new(None))
-}
+static INSTALLED: crate::slot::Installed<ZWaveDefinitions> = crate::slot::Installed::new();
 
 /// Parsed bundled `data/zwave.json`.
 ///
@@ -536,11 +532,6 @@ pub fn bundled() -> &'static ZWaveDefinitions {
         serde_json::from_str(include_str!("../data/zwave.json"))
             .expect("bundled zwave.json must be valid")
     })
-}
-
-fn bundled_shared() -> Arc<ZWaveDefinitions> {
-    static SHARED: OnceLock<Arc<ZWaveDefinitions>> = OnceLock::new();
-    Arc::clone(SHARED.get_or_init(|| Arc::new(bundled().clone())))
 }
 
 /// Installs an externally loaded definition file.
@@ -557,20 +548,14 @@ pub fn install(json: &str) -> Result<(), String> {
             definitions.protocol
         ));
     }
-    *installed()
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(definitions));
+    INSTALLED.install(definitions);
     Ok(())
 }
 
 /// The definitions currently in use: the installed file when present, or the
 /// embedded fallback.
 pub fn current() -> Arc<ZWaveDefinitions> {
-    installed()
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
-        .unwrap_or_else(bundled_shared)
+    INSTALLED.current(|| bundled().clone())
 }
 
 #[cfg(test)]

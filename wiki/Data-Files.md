@@ -202,7 +202,7 @@ cluster ID.
 ## `zwave.json`
 
 The bundled catalog is version 1 and currently describes 135 command classes
-with 723 commands, 141 Serial API commands, and 122 packed groups. Most common
+with 723 commands, 141 Serial API commands, and 124 packed groups. Most common
 commands have typed layouts; the remaining raw fields are documented fallbacks
 for variable-length lists and vendor-specific or union payloads.
 
@@ -414,8 +414,28 @@ stays visible.
     {
       "id": 6,
       "name": "Report",
-      "summary": "Configuration · parameter {parameterNumber}",
-      "fields": []
+      "fields": [
+        { "name": "parameterNumber", "label": "Parameter", "kind": "uint8" },
+        {
+          "group": "level",
+          "length": 1,
+          "fields": [
+            {
+              "name": "size",
+              "kind": "enum",
+              "mask": 7,
+              "role": "length",
+              "values": [
+                { "value": 0, "name": "0 bytes (no value)" },
+                { "value": 1, "name": "1 byte (8 bits)", "length": 1 },
+                { "value": 2, "name": "2 bytes (16 bits)", "length": 2 },
+                { "value": 4, "name": "4 bytes (32 bits)", "length": 4 }
+              ]
+            }
+          ]
+        },
+        { "name": "value", "kind": "int", "lengthFrom": "size" }
+      ]
     }
   ]
 }
@@ -475,7 +495,7 @@ Fields are shared by serial commands and command classes.
 | `unknown` | string, optional | Text used when an enum value is not known. |
 | `role` | string, optional | Semantic role: `value` (default), `length`, `target`, `targets`, `broadcast`, `source`, `commandClass`, `cluster`, `profile`, `group`, `sourceEndpoint`, `destinationEndpoint`, `payload`, `destinationType`, `rxStatus`, `txStatus`, `nodeInfo`, `commandClassList`, `nodeBitmask`, or `functionBitmask`. ZigBee uses the protocol-specific roles; Z-Wave uses the address, command-class, status, node-information, and bitmask roles. |
 | `filterSlot` | string, optional | ZigBee payload-filter category: `network`, `group`, `cluster`, `endpoint`, or `payload`. |
-| `format` | string, optional | Display format: `default`, `hex`, `decimal`, `level`, `duration`, `meterRateScale`, or `txOptions`. |
+| `format` | string, optional | Display format: `default`, `hex`, `decimal`, `level`, `duration`, `meterRateScale`, `txOptions`, or `zWavePlusIcon`. |
 | `length` | integer, optional | Fixed byte length for variable-width fields such as `text` and `hex`. |
 | `lengthFrom` | string, optional | Take the byte length from an earlier numeric field. If the source is an enum with `length` metadata, use that mapped length. |
 | `countFrom` | string, optional | Take a byte count from an earlier numeric field; used for byte-sized elements such as node lists. |
@@ -605,7 +625,7 @@ Rules:
 - The same group schema is used by `serialCommands` and `commandClasses`,
   including request, response, and callback layouts.
 
-Bundled packed groups (122 in the current catalog) cover Thermostat Setpoint,
+Bundled packed groups (124 in the current catalog) cover Thermostat Setpoint,
 Sensor Multilevel, Meter, Configuration Properties, Multi Channel
 endpoint/capability fields, Door Lock handles/conditions/options, Central Scene
 key attributes, Supervision session flags, and the Add/Remove/Node ID inclusion

@@ -1,6 +1,5 @@
-use super::error::{ApiError, ErrorCode};
+use super::error::ApiError;
 use super::methods::Method;
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -22,18 +21,6 @@ impl Request {
             method,
             params,
         }
-    }
-
-    pub fn params<T>(&self) -> Result<T, ApiError>
-    where
-        T: DeserializeOwned,
-    {
-        serde_json::from_value(self.params.clone()).map_err(|error| {
-            ApiError::new(
-                ErrorCode::InvalidParams,
-                format!("invalid params for '{}': {error}", self.method),
-            )
-        })
     }
 }
 
