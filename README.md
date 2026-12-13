@@ -266,7 +266,7 @@ curl -s http://127.0.0.1:8180/api/rpc \
   -d '{"i":"1","q":"server.info"}'
 ```
 
-The 0.7.1 envelope is compact: `i` is the request ID string, `q` is the method
+The 0.7.2 envelope is compact: `i` is the request ID string, `q` is the method
 name, and `p` is an optional params object. Success responses echo `i` and `q`
 and add `p`; errors use `{"i","q","e":{"c","m","p"}}` with numeric error codes.
 `p` is omitted when empty. Unknown envelope fields are rejected with HTTP 400

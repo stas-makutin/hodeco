@@ -402,6 +402,9 @@ pub enum FieldFormat {
     Duration,
     MeterRateScale,
     TxOptions,
+    /// Z-Wave Plus installer/user icon type, rendered by name.
+    #[serde(rename = "zWavePlusIcon")]
+    ZWavePlusIcon,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -917,6 +920,68 @@ mod tests {
                 vec![(1, 1), (2, 2), (4, 4)],
                 "0x{class:02x}/0x{command_id:02x} size field"
             );
+            assert_eq!(
+                size.mask,
+                Some(7),
+                "0x{class:02x}/0x{command_id:02x} size must use the low three bits"
+            );
+            assert_eq!(
+                size.shift, 0,
+                "0x{class:02x}/0x{command_id:02x} size must start at bit 0"
+            );
+            assert!(
+                command.fields.iter().any(|item| match item {
+                    LayoutField::Group(group) =>
+                        group.fields.iter().any(|field| field.name == "size"),
+                    LayoutField::Field(_) => false,
+                }),
+                "0x{class:02x}/0x{command_id:02x} size must be packed in a properties byte"
+            );
+        }
+    }
+
+    #[test]
+    fn value_lengths_come_from_masked_size_fields() {
+        let definitions = bundled();
+        for class in &definitions.command_classes {
+            for command in &class.commands {
+                let fields = command
+                    .fields
+                    .iter()
+                    .flat_map(LayoutField::fields)
+                    .collect::<Vec<_>>();
+                for field in &fields {
+                    let Some(source) = field
+                        .length_from
+                        .as_deref()
+                        .filter(|source| source.to_ascii_lowercase().contains("size"))
+                    else {
+                        continue;
+                    };
+                    let source_field = fields
+                        .iter()
+                        .find(|field| field.name == source)
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "{} {} {} has lengthFrom {source} but no source field",
+                                class.name, command.name, field.name
+                            )
+                        });
+                    assert_eq!(
+                        source_field.mask,
+                        Some(7),
+                        "{} {} {} must use the low three size bits",
+                        class.name,
+                        command.name,
+                        source_field.name
+                    );
+                    assert_eq!(
+                        source_field.shift, 0,
+                        "{} {} {} size must start at bit 0",
+                        class.name, command.name, source_field.name
+                    );
+                }
+            }
         }
     }
 

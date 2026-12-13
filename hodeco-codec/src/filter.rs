@@ -1321,22 +1321,19 @@ mod tests {
             },
         );
 
-        assert_eq!(
-            spec.command_payload().unwrap(),
-            vec![0x70, 0x04, 0x00, 0x05, 0x00]
-        );
+        assert_eq!(spec.command_payload().unwrap(), vec![0x70, 0x04, 0x05]);
         let condition = spec.conditions().unwrap().remove(0);
         assert!(
             condition
                 .leaves
                 .iter()
-                .any(|leaf| leaf.bytes.ends_with(&[0x70, 0x04, 0x00, 0x05]))
+                .any(|leaf| leaf.bytes.ends_with(&[0x70, 0x04, 0x05]))
         );
         assert!(
             !condition
                 .leaves
                 .iter()
-                .any(|leaf| leaf.bytes.ends_with(&[0x70, 0x04, 0x00, 0x05, 0x00]))
+                .any(|leaf| leaf.bytes.ends_with(&[0x70, 0x04, 0x05, 0x00]))
         );
     }
 
@@ -1353,7 +1350,7 @@ mod tests {
                 .iter()
                 .map(|span| span.field.name.as_str())
                 .collect::<Vec<_>>(),
-            vec!["parameterNumber", "size"]
+            vec!["parameterNumber"]
         );
     }
 

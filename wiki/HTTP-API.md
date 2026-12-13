@@ -23,7 +23,7 @@ timeout, idle timeout, and request/response body timeouts are enforced from the
 
 ## A first request
 
-The 0.7.1 envelope is minimal: `i` is a string, `q` is a known method name, and
+The 0.7.2 envelope is minimal: `i` is a string, `q` is a known method name, and
 `p` is an optional object of params. Unknown request fields are rejected.
 
 ```sh
@@ -39,7 +39,7 @@ A successful response looks like:
   "i": "1",
   "q": "server.info",
   "p": {
-    "version": "0.7.1",
+    "version": "0.7.2",
     "apiVersion": "1.0",
     "startedAt": "2026-01-01T12:00:00Z"
   }

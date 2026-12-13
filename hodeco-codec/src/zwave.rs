@@ -1440,6 +1440,7 @@ fn format_numeric(
         FieldFormat::Level => level_value(value as u8),
         FieldFormat::Duration => dimming_duration(value as u8),
         FieldFormat::MeterRateScale => meter_rate_scale(value as u8),
+        FieldFormat::ZWavePlusIcon => format_z_wave_plus_icon(field, value),
         FieldFormat::Decimal | FieldFormat::Default => match decimal_precision(field, values) {
             Some(precision) => format_scaled(i128::from(value), precision),
             None => value.to_string(),
@@ -1702,9 +1703,195 @@ fn meter_rate_scale(value: u8) -> String {
     format!("rate {}, scale {}", value & 0x03, (value >> 2) & 0x07)
 }
 
+fn format_z_wave_plus_icon(field: &FieldDef, value: u64) -> String {
+    let Ok(icon) = u16::try_from(value) else {
+        return format!("0x{value:04x}");
+    };
+    match z_wave_plus_icon_name(icon) {
+        Some(name) if field.raw_suffix => format!("{name} (0x{icon:04x})"),
+        Some(name) => name.to_string(),
+        None => format!(
+            "{} (0x{icon:04x})",
+            field.unknown.as_deref().unwrap_or("Unknown icon")
+        ),
+    }
+}
+
+fn z_wave_plus_icon_name(value: u16) -> Option<&'static str> {
+    match value {
+        0x0000 => Some("Unassigned"),
+        0x0100 => Some("Central controller"),
+        0x0200 => Some("Simple display"),
+        0x0300 => Some("Door lock keypad"),
+        0x0400 => Some("Fan switch"),
+        0x0500 => Some("Gateway"),
+        0x0600 => Some("Light dimmer switch"),
+        0x0601 => Some("Light dimmer plug-in"),
+        0x0602 => Some("Light dimmer switch wall outlet"),
+        0x0603 => Some("Light dimmer switch ceiling outlet"),
+        0x0604 => Some("Light dimmer switch wall lamp"),
+        0x0605 => Some("Light dimmer switch lamp post high"),
+        0x0606 => Some("Light dimmer switch lamp post low"),
+        0x0607 => Some("Light dimmer switch DIN rail module"),
+        0x0700 => Some("On/off power switch"),
+        0x0701 => Some("On/off power switch plug-in"),
+        0x0702 => Some("On/off power switch wall outlet"),
+        0x0703 => Some("On/off power switch ceiling outlet"),
+        0x0704 => Some("On/off power switch wall lamp"),
+        0x0705 => Some("On/off power switch lamp post high"),
+        0x0706 => Some("On/off power switch lamp post low"),
+        0x0707 => Some("On/off power switch DIN rail module"),
+        0x0800 => Some("Power strip"),
+        0x08FF => Some("Power strip individual outlet"),
+        0x0900 => Some("AV remote control"),
+        0x0A00 => Some("Multi-purpose remote control"),
+        0x0B00 => Some("Remote control simple"),
+        0x0B01 => Some("Remote control simple keyfob"),
+        0x0C00 => Some("Sensor notification"),
+        0x0C01 => Some("Sensor notification smoke alarm"),
+        0x0C02 => Some("Sensor notification CO alarm"),
+        0x0C03 => Some("Sensor notification CO2 alarm"),
+        0x0C04 => Some("Sensor notification heat alarm"),
+        0x0C05 => Some("Sensor notification water alarm"),
+        0x0C06 => Some("Door/window notification sensor"),
+        0x0C07 => Some("Sensor notification motion alarm"),
+        0x0C08 => Some("Sensor notification power management"),
+        0x0C09 => Some("Sensor notification system"),
+        0x0C0A => Some("Sensor notification emergency alarm"),
+        0x0C0B => Some("Sensor notification clock"),
+        0x0C0C => Some("Sensor notification appliance"),
+        0x0C0D => Some("Sensor notification home health"),
+        0x0C0E => Some("Sensor notification siren"),
+        0x0C0F => Some("Sensor notification water valve"),
+        0x0C10 => Some("Sensor notification weather alarm"),
+        0x0C11 => Some("Sensor notification irrigation"),
+        0x0C12 => Some("Sensor notification gas alarm"),
+        0x0C13 => Some("Sensor notification pest control"),
+        0x0C14 => Some("Sensor notification light sensor"),
+        0x0CFF => Some("Multi-device notification sensor"),
+        0x0D00 => Some("Sensor multilevel"),
+        0x0D01 => Some("Sensor multilevel air temperature"),
+        0x0D02 => Some("Sensor multilevel general purpose value"),
+        0x0D03 => Some("Sensor multilevel luminance"),
+        0x0D04 => Some("Sensor multilevel power"),
+        0x0D05 => Some("Sensor multilevel humidity"),
+        0x0D06 => Some("Sensor multilevel velocity"),
+        0x0D07 => Some("Sensor multilevel direction"),
+        0x0D08 => Some("Sensor multilevel atmospheric pressure"),
+        0x0D09 => Some("Sensor multilevel barometric pressure"),
+        0x0D0A => Some("Sensor multilevel solar radiation"),
+        0x0D0B => Some("Sensor multilevel dew point"),
+        0x0D0C => Some("Sensor multilevel rain rate"),
+        0x0D0D => Some("Sensor multilevel tide level"),
+        0x0D0E => Some("Sensor multilevel weight"),
+        0x0D0F => Some("Sensor multilevel voltage"),
+        0x0D10 => Some("Sensor multilevel current"),
+        0x0D11 => Some("Sensor multilevel CO2 level"),
+        0x0D12 => Some("Sensor multilevel air flow"),
+        0x0D13 => Some("Sensor multilevel tank capacity"),
+        0x0D14 => Some("Sensor multilevel distance"),
+        0x0D15 => Some("Sensor multilevel angle position"),
+        0x0D16 => Some("Sensor multilevel rotation"),
+        0x0D17 => Some("Sensor multilevel water temperature"),
+        0x0D18 => Some("Sensor multilevel soil temperature"),
+        0x0D19 => Some("Sensor multilevel seismic intensity"),
+        0x0D1A => Some("Sensor multilevel seismic magnitude"),
+        0x0D1B => Some("Sensor multilevel ultraviolet"),
+        0x0D1C => Some("Sensor multilevel electrical resistivity"),
+        0x0D1D => Some("Sensor multilevel electrical conductivity"),
+        0x0D1E => Some("Sensor multilevel loudness"),
+        0x0D1F => Some("Sensor multilevel moisture"),
+        0x0D20 => Some("Sensor multilevel frequency"),
+        0x0D21 => Some("Sensor multilevel time"),
+        0x0D22 => Some("Sensor multilevel target temperature"),
+        0x0D23 => Some("PM2.5 multilevel sensor"),
+        0x0D24 => Some("Sensor multilevel formaldehyde CH2O level"),
+        0x0D25 => Some("Sensor multilevel radon concentration"),
+        0x0D26 => Some("Sensor multilevel methane density"),
+        0x0D27 => Some("Sensor multilevel volatile organic compound level"),
+        0x0D28 => Some("Sensor multilevel carbon monoxide level"),
+        0x0D29 => Some("Sensor multilevel soil humidity"),
+        0x0D2A => Some("Sensor multilevel soil reactivity"),
+        0x0D2B => Some("Sensor multilevel soil salinity"),
+        0x0D2C => Some("Sensor multilevel heart rate"),
+        0x0D2D => Some("Sensor multilevel blood pressure"),
+        0x0D2E => Some("Sensor multilevel muscle mass"),
+        0x0D2F => Some("Sensor multilevel fat mass"),
+        0x0D30 => Some("Sensor multilevel bone mass"),
+        0x0D31 => Some("Sensor multilevel total body water"),
+        0x0D32 => Some("Sensor multilevel basis metabolic rate"),
+        0x0D33 => Some("Sensor multilevel body mass index"),
+        0x0D34 => Some("Sensor multilevel acceleration x axis"),
+        0x0D35 => Some("Sensor multilevel acceleration y axis"),
+        0x0D36 => Some("Sensor multilevel acceleration z axis"),
+        0x0D37 => Some("Sensor multilevel smoke density"),
+        0x0D38 => Some("Sensor multilevel water flow"),
+        0x0D39 => Some("Sensor multilevel water density"),
+        0x0D3A => Some("Sensor multilevel RF signal strength"),
+        0x0D3B => Some("PM10 multilevel sensor"),
+        0x0D3C => Some("Sensor multilevel respiratory rate"),
+        0x0D3D => Some("Sensor multilevel relative modulation level"),
+        0x0D3E => Some("Sensor multilevel boiler water temperature"),
+        0x0D3F => Some("Sensor multilevel domestic hot water temperature"),
+        0x0D40 => Some("Sensor multilevel outside temperature"),
+        0x0D41 => Some("Sensor multilevel exhaust temperature"),
+        0x0D42 => Some("Sensor multilevel water chlorine level"),
+        0x0D43 => Some("Sensor multilevel water acidity"),
+        0x0D44 => Some("Sensor multilevel water oxidation reduction potential"),
+        0x0DFF => Some("Multi-device multilevel sensor"),
+        0x0E00 => Some("Set-top box"),
+        0x0F00 => Some("Siren"),
+        0x1000 => Some("Sub energy meter"),
+        0x1100 => Some("Sub system controller"),
+        0x1200 => Some("Thermostat"),
+        0x1201 => Some("Thermostat line voltage"),
+        0x1202 => Some("Thermostat setback"),
+        0x1300 => Some("Obsolete thermostat setback"),
+        0x1400 => Some("TV"),
+        0x1500 => Some("Open/close valve"),
+        0x1600 => Some("Wall controller"),
+        0x1700 => Some("Simple whole-home meter"),
+        0x1800 => Some("Window covering without position (endpoint)"),
+        0x1900 => Some("Window covering (endpoint-aware)"),
+        0x1A00 => Some("Window covering with position (endpoint-aware)"),
+        0x1B00 => Some("Repeater"),
+        0x1B01 => Some("Repeater end node"),
+        0x1B03 => Some("IR repeater"),
+        0x1C00 => Some("Dimmer wall switch"),
+        0x1C01 => Some("Dimmer wall switch one button"),
+        0x1C02 => Some("Dimmer wall switch two buttons"),
+        0x1C03 => Some("Dimmer wall switch three buttons"),
+        0x1C04 => Some("Dimmer wall switch four buttons"),
+        0x1CF1 => Some("Dimmer wall switch one rotary"),
+        0x1D00 => Some("On/off wall switch"),
+        0x1D01 => Some("On/off wall switch one button"),
+        0x1D02 => Some("On/off wall switch two buttons"),
+        0x1D03 => Some("On/off wall switch three buttons"),
+        0x1D04 => Some("On/off wall switch four buttons"),
+        0x1DE1 => Some("On/off wall switch doorbell"),
+        0x1DF1 => Some("On/off wall switch one rotary"),
+        0x1E00 => Some("Barrier"),
+        0x1F00 => Some("Irrigation"),
+        0x2000 => Some("Entry control"),
+        0x2001 => Some("Entry control keypad 0-9"),
+        0x2002 => Some("Entry control RFID tag reader (no button)"),
+        0x2003 => Some("Entry control keypad 0-9, OK/Cancel"),
+        0x2004 => Some("Entry control keypad 0-9, OK/Cancel/Home/Stay/Away"),
+        0x2100 => Some("Home security notification sensor"),
+        0x2101 => Some("Home security intrusion sensor"),
+        0x2102 => Some("Home security glass breakage sensor"),
+        0x2200 => Some("Sound switch"),
+        0x2201 => Some("Doorbell"),
+        0x2202 => Some("Chime"),
+        0x2203 => Some("Alarm clock"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::definitions::Endian;
     use crate::hex::compact_hex;
     use crate::parsed::FrameKind;
 
@@ -1779,6 +1966,161 @@ mod tests {
                 .iter()
                 .any(|field| field.label == "Product type" && field.value == "0x0002")
         );
+    }
+
+    #[test]
+    fn decodes_zwave_plus_info_report() {
+        let frame = request(&[
+            SERIAL_APPLICATION_COMMAND_HANDLER,
+            0,
+            5,
+            9,
+            0x5E,
+            0x02,
+            0x02,
+            0x05,
+            0x00,
+            0x12,
+            0x00,
+            0x07,
+            0x01,
+        ]);
+        let decoded = decode(&frame);
+        assert!(decoded.issues.is_empty(), "{:?}", decoded.issues);
+        assert_eq!(
+            decoded.summary,
+            "ZWAVEPLUS_INFO Report · v2 · Always-on slave · Z-Wave Plus node"
+        );
+        let fields = &decoded.frames[0].fields;
+        for (label, value) in [
+            ("Z-Wave Plus version", "2"),
+            ("Role type", "Always-on slave"),
+            ("Node type", "Z-Wave Plus node"),
+            ("Installer icon", "Thermostat"),
+            ("User icon", "On/off power switch plug-in"),
+        ] {
+            assert!(
+                fields
+                    .iter()
+                    .any(|field| field.label == label && field.value == value),
+                "missing {label}: {value}; fields={fields:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_zwave_plus_icon_keeps_the_raw_value() {
+        assert_eq!(
+            format_z_wave_plus_icon(&icon_field(), 0x9999),
+            "Unknown icon (0x9999)"
+        );
+    }
+
+    fn icon_field() -> FieldDef {
+        FieldDef {
+            name: "icon".to_string(),
+            label: "Icon".to_string(),
+            kind: FieldType::Uint16,
+            description: None,
+            default_value: None,
+            required: true,
+            min: None,
+            max: None,
+            values: Vec::new(),
+            mask: None,
+            shift: 0,
+            raw_suffix: false,
+            unknown: Some("Unknown icon".to_string()),
+            role: FieldRole::Value,
+            node_base: None,
+            node_base_from: None,
+            node_base_multiplier: None,
+            filter_slot: None,
+            format: FieldFormat::ZWavePlusIcon,
+            length: None,
+            length_from: None,
+            count_from: None,
+            precision_from: None,
+            combine: Vec::new(),
+            allow_custom: false,
+            remaining: false,
+            derived: false,
+            endian: Endian::Big,
+        }
+    }
+
+    #[test]
+    fn decodes_configuration_report_with_zero_size() {
+        let frame = [
+            0x01, 0x0a, 0x00, 0x04, 0x00, 0x79, 0x04, 0x70, 0x06, 0x00, 0x00, 0xfa,
+        ];
+        let decoded = decode(&frame);
+        assert!(decoded.issues.is_empty(), "{:?}", decoded.issues);
+        let fields = &decoded.frames[0].fields;
+        assert!(
+            fields
+                .iter()
+                .any(|field| field.label == "Parameter" && field.value == "0")
+        );
+        assert!(
+            fields
+                .iter()
+                .any(|field| field.label == "Size" && field.value == "0 bytes (no value)")
+        );
+        assert!(!fields.iter().any(|field| field.label == "Value"));
+    }
+
+    #[test]
+    fn decodes_configuration_get_parameter() {
+        let frame = request(&[
+            SERIAL_APPLICATION_COMMAND_HANDLER,
+            0,
+            9,
+            3,
+            0x70,
+            0x05,
+            0x05,
+        ]);
+        let decoded = decode(&frame);
+        assert!(decoded.issues.is_empty(), "{:?}", decoded.issues);
+        let fields = &decoded.frames[0].fields;
+        assert!(
+            fields
+                .iter()
+                .any(|field| field.label == "Parameter" && field.value == "5"),
+            "fields={fields:?}"
+        );
+    }
+
+    #[test]
+    fn decodes_configuration_set_level_bits() {
+        let frame = request(&[
+            SERIAL_APPLICATION_COMMAND_HANDLER,
+            0,
+            9,
+            5,
+            0x70,
+            0x04,
+            0x05,
+            0x81,
+            0x2A,
+        ]);
+        let decoded = decode(&frame);
+        assert!(decoded.issues.is_empty(), "{:?}", decoded.issues);
+        let fields = &decoded.frames[0].fields;
+        for (label, value) in [
+            ("Parameter", "5"),
+            ("Size", "1 byte (8 bits)"),
+            ("Reset to default", "On"),
+            ("Value", "42"),
+        ] {
+            assert!(
+                fields
+                    .iter()
+                    .any(|field| field.label == label && field.value == value),
+                "missing {label}: {value}; fields={fields:?}"
+            );
+        }
     }
 
     #[test]
@@ -1911,10 +2253,9 @@ mod tests {
             SERIAL_APPLICATION_COMMAND_HANDLER,
             0,
             8,
-            7,
+            6,
             0x70,
             0x06,
-            0x00,
             0x01,
             0x02,
             0xFF,

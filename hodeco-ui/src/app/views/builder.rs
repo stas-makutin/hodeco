@@ -4111,7 +4111,7 @@ mod tests {
     #[test]
     fn restores_fields_with_a_length_source() {
         // Configuration Set, parameter 1, size=2, signed value -1.
-        let command = [0x70, 0x04, 0x00, 0x01, 0x02, 0xFF, 0xFF];
+        let command = [0x70, 0x04, 0x01, 0x02, 0xFF, 0xFF];
         let frame = codec::build_send_data(3, &command, codec::TX_OPTION_ACK, 1).unwrap();
         let mut dialog = new_builder(None, &[], &[]);
         assert!(restore_protocol_builder(&mut dialog, &frame));
@@ -4669,7 +4669,7 @@ mod tests {
         );
         assert_eq!(
             dialog.command_bytes().unwrap(),
-            vec![0x70, 0x04, 0x00, 0x01, 0x02, 0x01, 0x02]
+            vec![0x70, 0x04, 0x01, 0x02, 0x01, 0x02]
         );
     }
 

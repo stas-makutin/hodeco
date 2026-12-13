@@ -4,6 +4,26 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The API version is listed separately
 because it can stay compatible across releases.
 
+## 0.7.2 - 2026-12-13
+
+This patch fixes Z-Wave command decoding for Configuration and Z-Wave Plus
+Info reports. The API stays at `1.0`.
+
+### Fixed
+
+- **Configuration parameters and sizes.** Configuration Set, Get, and Report now
+  use the correct one-byte parameter number. The value size is read from the
+  low three bits of the Level byte, and Configuration Set also exposes the
+  reset-to-default bit. Configuration Reports with size zero now decode
+  without an error.
+- **Z-Wave Plus Info details.** Role type, node type, installer icon, and user
+  icon are now rendered by name instead of raw hex, with standard icon-type
+  names. The report summary shows the Z-Wave Plus version, role, and node type.
+
+### API
+
+- API version stays `1.0`. There are no request or response shape changes.
+
 ## 0.7.1 - 2026-12-12
 
 This patch keeps the 0.7 API stable and focuses on catalog readability,

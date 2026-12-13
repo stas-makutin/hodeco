@@ -12761,6 +12761,7 @@
     {
       "id": 94,
       "name": "ZWAVEPLUS_INFO",
+      "description": "Reports the node's Z-Wave Plus version, role, node type, and standard icon types.",
       "commands": [
         {
           "id": 1,
@@ -12769,40 +12770,102 @@
         {
           "id": 2,
           "name": "Report",
+          "summary": "v{zWavePlusVersion} · {roleType} · {nodeType}",
           "fields": [
             {
               "name": "zWavePlusVersion",
               "label": "Z-Wave Plus version",
               "kind": "uint8",
-              "required": true
+              "required": true,
+              "description": "1 = Z-Wave Plus, 2 = Z-Wave Plus v2."
             },
             {
               "name": "roleType",
               "label": "Role type",
-              "kind": "uint8",
-              "format": "hex",
-              "required": true
+              "kind": "enum",
+              "required": true,
+              "values": [
+                {
+                  "value": 0,
+                  "name": "Central static controller"
+                },
+                {
+                  "value": 1,
+                  "name": "Sub static controller"
+                },
+                {
+                  "value": 2,
+                  "name": "Portable controller"
+                },
+                {
+                  "value": 3,
+                  "name": "Portable reporting controller"
+                },
+                {
+                  "value": 4,
+                  "name": "Portable slave"
+                },
+                {
+                  "value": 5,
+                  "name": "Always-on slave"
+                },
+                {
+                  "value": 6,
+                  "name": "Sleeping reporting slave"
+                },
+                {
+                  "value": 7,
+                  "name": "Sleeping listening slave"
+                },
+                {
+                  "value": 8,
+                  "name": "Network-aware slave"
+                }
+              ]
             },
             {
               "name": "nodeType",
               "label": "Node type",
-              "kind": "uint8",
-              "format": "hex",
-              "required": true
+              "kind": "enum",
+              "required": true,
+              "values": [
+                {
+                  "value": 0,
+                  "name": "Z-Wave Plus node"
+                },
+                {
+                  "value": 1,
+                  "name": "Z-Wave Plus for IP router"
+                },
+                {
+                  "value": 2,
+                  "name": "Z-Wave Plus for IP gateway"
+                },
+                {
+                  "value": 3,
+                  "name": "Z-Wave Plus for IP client IP node"
+                },
+                {
+                  "value": 4,
+                  "name": "Z-Wave Plus for IP client Z-Wave node"
+                }
+              ]
             },
             {
               "name": "installerIcon",
               "label": "Installer icon",
               "kind": "uint16",
-              "format": "hex",
-              "required": true
+              "format": "zWavePlusIcon",
+              "required": true,
+              "description": "Standard Z-Wave Plus icon type used by installer user interfaces."
             },
             {
               "name": "userIcon",
               "label": "User icon",
               "kind": "uint16",
-              "format": "hex",
-              "required": true
+              "format": "zWavePlusIcon",
+              "required": true,
+              "description": "Standard Z-Wave Plus icon type used by user interfaces."
             }
           ]
         }
@@ -15981,30 +16044,46 @@
             {
               "name": "parameterNumber",
               "label": "Parameter",
-              "kind": "uint16",
+              "kind": "uint8",
               "required": true
             },
             {
-              "name": "size",
-              "label": "Size",
-              "kind": "enum",
-              "role": "length",
-              "required": true,
-              "values": [
+              "group": "level",
+              "length": 1,
+              "fields": [
                 {
-                  "value": 1,
-                  "name": "1 byte (8 bits)",
-                  "length": 1
+                  "name": "size",
+                  "label": "Size",
+                  "kind": "enum",
+                  "mask": 7,
+                  "shift": 0,
+                  "role": "length",
+                  "required": true,
+                  "values": [
+                    {
+                      "value": 1,
+                      "name": "1 byte (8 bits)",
+                      "length": 1
+                    },
+                    {
+                      "value": 2,
+                      "name": "2 bytes (16 bits)",
+                      "length": 2
+                    },
+                    {
+                      "value": 4,
+                      "name": "4 bytes (32 bits)",
+                      "length": 4
+                    }
+                  ]
                 },
                 {
-                  "value": 2,
-                  "name": "2 bytes (16 bits)",
-                  "length": 2
-                },
-                {
-                  "value": 4,
-                  "name": "4 bytes (32 bits)",
-                  "length": 4
+                  "name": "default",
+                  "label": "Reset to default",
+                  "kind": "bool",
+                  "mask": 128,
+                  "shift": 7,
+                  "required": false
                 }
               ]
             },
@@ -16025,7 +16104,7 @@
             {
               "name": "parameterNumber",
               "label": "Parameter",
-              "kind": "uint16",
+              "kind": "uint8",
               "required": true
             }
           ]
@@ -16037,30 +16116,42 @@
             {
               "name": "parameterNumber",
               "label": "Parameter",
-              "kind": "uint16",
+              "kind": "uint8",
               "required": true
             },
             {
-              "name": "size",
-              "label": "Size",
-              "kind": "enum",
-              "role": "length",
-              "required": true,
-              "values": [
+              "group": "level",
+              "length": 1,
+              "fields": [
                 {
-                  "value": 1,
-                  "name": "1 byte (8 bits)",
-                  "length": 1
-                },
-                {
-                  "value": 2,
-                  "name": "2 bytes (16 bits)",
-                  "length": 2
-                },
-                {
-                  "value": 4,
-                  "name": "4 bytes (32 bits)",
-                  "length": 4
+                  "name": "size",
+                  "label": "Size",
+                  "kind": "enum",
+                  "mask": 7,
+                  "shift": 0,
+                  "role": "length",
+                  "required": true,
+                  "values": [
+                    {
+                      "value": 0,
+                      "name": "0 bytes (no value)"
+                    },
+                    {
+                      "value": 1,
+                      "name": "1 byte (8 bits)",
+                      "length": 1
+                    },
+                    {
+                      "value": 2,
+                      "name": "2 bytes (16 bits)",
+                      "length": 2
+                    },
+                    {
+                      "value": 4,
+                      "name": "4 bytes (32 bits)",
+                      "length": 4
+                    }
+                  ]
                 }
               ]
             },
@@ -16069,8 +16160,8 @@
               "label": "Value",
               "kind": "int",
               "lengthFrom": "size",
-              "required": true,
-              "description": "Signed parameter value; width comes from size."
+              "required": false,
+              "description": "Signed parameter value; width comes from size. Omitted when size is zero."
             }
           ]
         },
