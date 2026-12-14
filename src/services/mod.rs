@@ -65,7 +65,7 @@ impl ServiceTransportSettings {
             open_attempts_interval
         };
         let outgoing_max_ttl = param_duration(params, catalog::SERVICE_PARAM_OUTGOING_MAX_TTL)
-            .unwrap_or(Duration::from_secs(10));
+            .unwrap_or(Duration::from_secs(30));
         Self {
             open_attempts_interval,
             outgoing_max_ttl,
@@ -202,6 +202,16 @@ pub(crate) async fn sleep_or_cancel(duration: Duration, cancel: &CancellationTok
     tokio::select! {
         _ = cancel.cancelled() => false,
         _ = tokio::time::sleep(duration) => true,
+    }
+}
+
+/// Sleeps until `deadline`, or forever when no deadline is outstanding.
+pub(crate) async fn wait_for_deadline(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => {
+            tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+        }
+        None => std::future::pending().await,
     }
 }
 

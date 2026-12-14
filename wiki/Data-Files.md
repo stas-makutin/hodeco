@@ -372,7 +372,10 @@ command's `txOptions` field. The bundled definitions expose `ACK`, `LOW_POWER`,
 (`default: "5"`). Broadcast keeps the fixed recommended options (ACK off,
 `NO_ROUTE` on). Switching between the single- and multi-node sends carries the
 entered node ID across; switching to a single-node send uses the first node from
-a multi-node list while keeping the full list for switching back.
+a multi-node list while keeping the full list for switching back. SendData-style
+builders generate a nonzero callback ID by default (rotating through
+`0xE0..=0xEF`); uncheck **Auto generate** to enter one manually. Callback ID `0`
+is rejected for SendData, SendDataMulti, and broadcast frames.
 
 The Z-Wave payload filter derives frame labels and offsets from the serial
 command layouts in `zwave.json`. It uses field roles and kinds rather than fixed
@@ -393,7 +396,7 @@ known nodes from `entities.json` for the selected Z-Wave services.
 
 The per-send TTL is an **Override TTL** checkbox followed by the same
 integer-and-unit editor used by service parameters. Unchecked inherits the
-service's `outgoingMaxTTL` (10 s by default); `0 s` disables expiry.
+service's `outgoingMaxTTL` (30 s by default); `0 s` disables expiry.
 
 Fields referenced by `lengthFrom` or `countFrom` are computed from the data or
 node list and shown as read-only values. `derived` fields are emitted

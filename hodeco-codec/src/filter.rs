@@ -451,7 +451,7 @@ pub struct FilterSpec {
     /// prefix is built from these and `command_data_hex` becomes an extra tail.
     pub command_fields: BTreeMap<String, CommandFieldMatch>,
     pub tx_options: u8,
-    /// Callback ID used when the condition includes it. `0` disables callbacks.
+    /// Callback ID matched when the condition includes it.
     pub callback_id: u8,
     pub rx_status: u8,
     pub tx_status: u8,

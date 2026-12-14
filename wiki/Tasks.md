@@ -281,7 +281,7 @@ are stored on the action. Z-Wave payloads are decoded back into the builder when
 possible; other payloads open as Raw message. The builder's Raw message field is
 the escape hatch for payloads that are not generated from a protocol operation.
 
-`ttl` is optional. Omit it to inherit the service's `outgoingMaxTTL` (10 s by
+`ttl` is optional. Omit it to inherit the service's `outgoingMaxTTL` (30 s by
 default); set it to `0 s` to disable expiry.
 
 ### Delay

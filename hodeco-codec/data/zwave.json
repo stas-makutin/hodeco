@@ -895,7 +895,7 @@
               },
               {
                 "value": 1,
-                "name": "No route"
+                "name": "No ACK"
               },
               {
                 "value": 2,
@@ -904,6 +904,10 @@
               {
                 "value": 3,
                 "name": "Not idle"
+              },
+              {
+                "value": 4,
+                "name": "No route"
               }
             ]
           }
@@ -1034,7 +1038,7 @@
               },
               {
                 "value": 1,
-                "name": "No route"
+                "name": "No ACK"
               },
               {
                 "value": 2,
@@ -1043,6 +1047,10 @@
               {
                 "value": 3,
                 "name": "Not idle"
+              },
+              {
+                "value": 4,
+                "name": "No route"
               }
             ]
           }

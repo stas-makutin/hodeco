@@ -47,13 +47,13 @@ log:
   `dirMode: "0750"` and `fileMode: "0640"`. The values above are the built-in
   defaults used when no config file overrides them.
 
-Log records are queued to a dedicated writer thread, so file I/O, rotation, and
-archiving never block Tokio request or serial tasks. The queue is bounded: if
-the writer cannot keep up, new records are dropped rather than stalling the
-gateway. Message-history appends, flushes, task/state-history reads and writes,
-and configuration write-back run on the blocking pool too. Starting, stopping,
-or restarting waits at most five seconds for the writer; a stuck filesystem
-cannot hold the service lifecycle.
+Log records are queued to a background Tokio task whose file I/O, rotation, and
+archiving use the blocking pool, so they never block request or serial tasks.
+The queue is bounded: if the writer cannot keep up, new records are dropped
+rather than stalling the gateway. Message-history appends, flushes,
+task/state-history reads and writes, and configuration write-back run on the
+blocking pool too. Starting, stopping, or restarting waits at most five seconds
+for the writer; a stuck filesystem cannot hold the service lifecycle.
 
 File log lines use a single-letter level and one space before the message:
 

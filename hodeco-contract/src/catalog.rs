@@ -204,6 +204,8 @@ pub const SERIAL_PARAM_WRITE_TIMEOUT: &str = "writeTimeout";
 
 pub const SERVICE_PARAM_OPEN_ATTEMPTS_INTERVAL: &str = "openAttemptsInterval";
 pub const SERVICE_PARAM_OUTGOING_MAX_TTL: &str = "outgoingMaxTTL";
+pub const ZWAVE_PARAM_SEND_DATA_TIMEOUT: &str = "sendDataTimeout";
+pub const ZWAVE_PARAM_CONTROLLER_RECOVERY: &str = "controllerRecovery";
 
 pub const ZIGBEE_PARAM_ASH_ACK_TIMEOUT: &str = "ashAckTimeout";
 pub const ZIGBEE_PARAM_ASH_MAX_RETRIES: &str = "ashMaxRetries";
@@ -256,7 +258,7 @@ pub fn serial_params() -> Vec<ParamDef> {
         ParamDef::with_default(
             SERIAL_PARAM_WRITE_TIMEOUT,
             ParamType::Duration,
-            json!("0 s"),
+            json!("5 s"),
             "Maximum serial write duration; zero disables the write timeout",
         ),
     ]
@@ -273,14 +275,33 @@ fn service_params() -> Vec<ParamDef> {
         ParamDef::with_default(
             SERVICE_PARAM_OUTGOING_MAX_TTL,
             ParamType::Duration,
-            json!("10 s"),
+            json!("30 s"),
             "Maximum time an outgoing message may wait in the send queue",
         ),
     ]
 }
 
 pub fn zwave_params() -> Vec<ParamDef> {
-    service_params()
+    let mut definitions = service_params();
+
+    let mut send_data_timeout = ParamDef::with_default(
+        ZWAVE_PARAM_SEND_DATA_TIMEOUT,
+        ParamType::Duration,
+        json!("15 s"),
+        "Maximum wait for a SendData callback before aborting the transmission",
+    );
+    send_data_timeout.min = Some(json!("1 s"));
+    send_data_timeout.max = Some(json!("60 s"));
+    definitions.push(send_data_timeout);
+
+    definitions.push(ParamDef::with_default(
+        ZWAVE_PARAM_CONTROLLER_RECOVERY,
+        ParamType::Bool,
+        json!(true),
+        "Attempt a controller soft reset before reopening after an unresponsive transaction",
+    ));
+
+    definitions
 }
 
 pub fn zigbee_params() -> Vec<ParamDef> {
@@ -375,7 +396,17 @@ mod tests {
         let transport = serial_transport_info();
         assert_eq!(transport.id, TRANSPORT_SERIAL);
         assert_eq!(serial_params().len(), 7);
-        assert_eq!(zwave_params().len(), 2);
+        assert_eq!(zwave_params().len(), 4);
+        assert!(
+            zwave_params()
+                .iter()
+                .any(|param| param.name == ZWAVE_PARAM_SEND_DATA_TIMEOUT)
+        );
+        assert!(
+            zwave_params()
+                .iter()
+                .any(|param| param.name == ZWAVE_PARAM_CONTROLLER_RECOVERY)
+        );
     }
 
     #[test]

@@ -219,8 +219,8 @@ If you do not know the port name:
   add the user and sign out and back in.
 
 [Configuration](wiki/Configuration.md) covers the remaining service parameters,
-including timeouts, flow control, the open-attempt interval, and
-`outgoingMaxTTL`.
+including timeouts, flow control, the open-attempt interval, `outgoingMaxTTL`,
+`sendDataTimeout`, and `controllerRecovery`.
 
 ## How it fits together
 
@@ -344,6 +344,9 @@ The **Messages** view shows the history and a decoded view for each frame. The
   computed where the definition allows it.
 - Z-Wave `ZW_SEND_DATA` and `ZW_SEND_DATA_MULTI` read TX options from the
   serial command definition. Broadcast keeps its fixed recommended options.
+  SendData-style builders auto-generate a rotating nonzero callback ID
+  (`0xE0..=0xEF`); callback ID `0` is rejected because those transactions wait
+  for controller completion.
 - The per-send TTL overrides the service's `outgoingMaxTTL` for one message
   without changing the service configuration.
 - ZigBee operations cover the EZSP coordinator commands in `zigbee.json`. The

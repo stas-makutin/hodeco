@@ -15,7 +15,7 @@ use super::serial::{PortOpener, SerialSettings};
 use super::{
     Outgoing, READ_CHUNK, ReadStep, ServiceCore, ServiceError, ServiceTransportSettings,
     StatusEvent, open_serial_port, purge, read_step, sleep_or_cancel, update_status,
-    write_with_timeout,
+    wait_for_deadline, write_with_timeout,
 };
 use crate::logging::{debug, error, info, warn};
 use crate::messages::MessageStore;
@@ -51,7 +51,7 @@ const DEFAULT_RESET_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_ASH_BUFFER: usize = 2048;
 
 /// CRC-16/CCITT (XMODEM): polynomial 0x1021, initial value 0xffff.
-pub fn crc16(bytes: &[u8]) -> u16 {
+fn crc16(bytes: &[u8]) -> u16 {
     let mut crc = 0xffffu16;
     for byte in bytes {
         crc ^= u16::from(*byte) << 8;
@@ -117,7 +117,7 @@ fn unstuff(bytes: &[u8]) -> Option<Vec<u8>> {
     if escaped { None } else { Some(out) }
 }
 
-pub fn encode_ash_data(control: u8, payload: &[u8]) -> Vec<u8> {
+pub(crate) fn encode_ash_data(control: u8, payload: &[u8]) -> Vec<u8> {
     let mut randomized = payload.to_vec();
     xor_sequence(&mut randomized);
     let mut body = Vec::with_capacity(randomized.len() + 3);
@@ -130,7 +130,7 @@ pub fn encode_ash_data(control: u8, payload: &[u8]) -> Vec<u8> {
     out
 }
 
-pub fn encode_ash_control(control: u8, data: &[u8]) -> Vec<u8> {
+pub(crate) fn encode_ash_control(control: u8, data: &[u8]) -> Vec<u8> {
     let mut body = Vec::with_capacity(data.len() + 3);
     body.push(control);
     body.extend_from_slice(data);
@@ -142,7 +142,7 @@ pub fn encode_ash_control(control: u8, data: &[u8]) -> Vec<u8> {
 }
 
 /// RST frame used before EZSP version negotiation.
-pub fn reset_frame() -> Vec<u8> {
+pub(crate) fn reset_frame() -> Vec<u8> {
     encode_ash_control(0xc0, &[])
 }
 
@@ -422,16 +422,11 @@ async fn run(
                     update_status(&status, ServiceState::Stopped, None, None);
                     return;
                 }
-                _ = async {
-                    if let Some(deadline) = retry_deadline {
-                        tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
-                    } else {
-                        std::future::pending::<()>().await;
-                    }
-                } => {
+                _ = wait_for_deadline(retry_deadline) => {
                     if let Some(active) = pending.take() {
+                        let id = active.id;
                         if active.attempts >= settings.max_retries {
-                            recorder.record_state(active.id, MessageState::OutgoingFailed).await;
+                            recorder.record_state(id, MessageState::OutgoingFailed).await;
                             warn!(
                                 service = %key.entry,
                                 attempts = active.attempts,
@@ -445,26 +440,24 @@ async fn run(
                             );
                             reopen = true;
                         } else {
-                            let timeout = (active.timeout * 2).min(Duration::from_secs(10));
-                            let control = control_byte(active.frame_num, true, rx_seq);
-                            let raw = encode_ash_data(control, &active.wire);
-                            match write_with_timeout(&mut writer, &raw, &cancel, settings.write_timeout).await {
-                                Ok(()) => {
-                                    pending = Some(Pending {
-                                        attempts: active.attempts + 1,
-                                        timeout,
-                                        deadline: Instant::now() + timeout,
-                                        ..active
-                                    });
-                                }
+                            match retransmit_pending(
+                                active,
+                                &mut writer,
+                                &settings,
+                                rx_seq,
+                                &cancel,
+                            )
+                            .await
+                            {
+                                Ok(retried) => pending = Some(retried),
                                 Err(_) if cancel.is_cancelled() => {
-                                    recorder.record_state(active.id, MessageState::OutgoingFailed).await;
+                                    recorder.record_state(id, MessageState::OutgoingFailed).await;
                                     purge(&mut receiver, recorder.as_ref()).await;
                                     update_status(&status, ServiceState::Stopped, None, None);
                                     return;
                                 }
                                 Err(error) => {
-                                    recorder.record_state(active.id, MessageState::OutgoingFailed).await;
+                                    recorder.record_state(id, MessageState::OutgoingFailed).await;
                                     warn!(service = %key.entry, error = %error, "zigbee ASH retry write failed");
                                     update_status(
                                         &status,
@@ -503,7 +496,16 @@ async fn run(
                             }
                         }
                         ReadStep::Reopen => reopen = true,
-                        ReadStep::Stopped => return,
+                        ReadStep::Stopped => {
+                            if let Some(pending) = pending.take() {
+                                recorder
+                                    .record_state(pending.id, MessageState::OutgoingFailed)
+                                    .await;
+                            }
+                            purge(&mut receiver, recorder.as_ref()).await;
+                            update_status(&status, ServiceState::Stopped, None, None);
+                            return;
+                        }
                     }
                 }
                 outgoing = receiver.recv(), if pending.is_none() => {
@@ -514,7 +516,9 @@ async fn run(
                     };
                     let ttl = outgoing.ttl.unwrap_or(settings.outgoing_max_ttl);
                     if !ttl.is_zero() && outgoing.created.elapsed() > ttl {
-                        recorder.record_state(outgoing.id, MessageState::OutgoingTimedOut).await;
+                        recorder
+                            .record_state(outgoing.id, MessageState::OutgoingTimedOut)
+                            .await;
                         continue;
                     }
                     let wire = match canonical_to_wire(format, &outgoing.payload) {
@@ -599,7 +603,7 @@ async fn dispatch_frames(
     parser.feed(bytes);
     while let Some(raw) = parser.next_frame() {
         match handle_frame(
-            raw, writer, settings, key, recorder, cancel, format, rx_seq, pending,
+            raw, writer, settings, key, recorder, status, cancel, format, rx_seq, pending,
         )
         .await
         {
@@ -645,6 +649,7 @@ async fn handle_frame(
     settings: &ZigBeeSettings,
     key: &ServiceKey,
     recorder: &MessageStore,
+    status: &watch::Sender<ServiceStatus>,
     cancel: &CancellationToken,
     format: EzspFrameFormat,
     rx_seq: &mut u8,
@@ -725,27 +730,29 @@ async fn handle_frame(
                 return Ok(FrameOutcome::Continue);
             }
             if let Some(active) = pending.take() {
+                let id = active.id;
                 if active.attempts >= settings.max_retries {
                     recorder
-                        .record_state(active.id, MessageState::OutgoingFailed)
+                        .record_state(id, MessageState::OutgoingFailed)
                         .await;
+                    warn!(
+                        service = %key.entry,
+                        attempts = active.attempts,
+                        "zigbee ASH acknowledgement retries exhausted"
+                    );
+                    update_status(
+                        status,
+                        ServiceState::Error,
+                        Some("ASH acknowledgement retries exhausted".to_string()),
+                        None,
+                    );
                     return Ok(FrameOutcome::Reopen);
                 }
-                let timeout = (active.timeout * 2).min(Duration::from_secs(10));
-                let control = control_byte(active.frame_num, true, *rx_seq);
-                let raw = encode_ash_data(control, &active.wire);
-                match write_with_timeout(writer, &raw, cancel, settings.write_timeout).await {
-                    Ok(()) => {
-                        *pending = Some(Pending {
-                            attempts: active.attempts + 1,
-                            timeout,
-                            deadline: Instant::now() + timeout,
-                            ..active
-                        });
-                    }
+                match retransmit_pending(active, writer, settings, *rx_seq, cancel).await {
+                    Ok(retried) => *pending = Some(retried),
                     Err(error) => {
                         recorder
-                            .record_state(active.id, MessageState::OutgoingFailed)
+                            .record_state(id, MessageState::OutgoingFailed)
                             .await;
                         return Err(error);
                     }
@@ -784,6 +791,25 @@ async fn handle_frame(
         }
     }
     Ok(FrameOutcome::Continue)
+}
+
+async fn retransmit_pending(
+    active: Pending,
+    writer: &mut (impl AsyncWrite + Unpin),
+    settings: &ZigBeeSettings,
+    rx_seq: u8,
+    cancel: &CancellationToken,
+) -> io::Result<Pending> {
+    let timeout = (active.timeout * 2).min(Duration::from_secs(10));
+    let control = control_byte(active.frame_num, true, rx_seq);
+    let raw = encode_ash_data(control, &active.wire);
+    write_with_timeout(writer, &raw, cancel, settings.write_timeout).await?;
+    Ok(Pending {
+        attempts: active.attempts + 1,
+        timeout,
+        deadline: Instant::now() + timeout,
+        ..active
+    })
 }
 
 async fn acknowledge_pending(ack_num: u8, recorder: &MessageStore, pending: &mut Option<Pending>) {
@@ -1120,7 +1146,6 @@ async fn handshake(
         0,
         0,
         4,
-        false,
         &mut rx_seq,
     )
     .await?;
@@ -1139,7 +1164,6 @@ async fn handshake(
             1,
             rx_seq,
             requested,
-            true,
             &mut rx_seq,
         )
         .await?;
@@ -1172,19 +1196,13 @@ async fn send_version_request(
     ash_frame_num: u8,
     ack_num: u8,
     desired: u8,
-    use_format: bool,
     rx_seq: &mut u8,
 ) -> io::Result<Option<(EzspVersion, EzspFrameFormat)>> {
     // The version request is an ordinary EZSP command 0x0000. Use the same
     // canonical/wire conversion as every other outgoing frame instead of
     // repeating the header layout for each EZSP generation.
-    let wire_format = if use_format {
-        format
-    } else {
-        EzspFrameFormat::Legacy
-    };
     let canonical = [0, 0, EZSP_FRAME_FORMAT_1, 0, 0, desired];
-    let wire = canonical_to_wire(wire_format, &canonical).map_err(|()| {
+    let wire = canonical_to_wire(format, &canonical).map_err(|()| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             "unsupported EZSP version request",

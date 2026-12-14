@@ -50,86 +50,95 @@ pub fn service_main(logger: ServiceLogger, root_cancel: CancellationToken) -> Se
 
     let mut signals_installed = false;
 
-    loop {
-        if root_cancel.is_cancelled() {
-            return ServiceOutcome::Stopped;
-        }
-        let bundle = match next_bundle.take() {
-            Some(bundle) => bundle,
-            None => match reload_config(&config_path, default_config_missing.as_deref(), logger) {
+    let outcome = (|| {
+        loop {
+            if root_cancel.is_cancelled() {
+                return ServiceOutcome::Stopped;
+            }
+            let bundle = match next_bundle.take() {
                 Some(bundle) => bundle,
-                None => return ServiceOutcome::Failed,
-            },
-        };
-        let services_count = bundle.services.services.len();
+                None => {
+                    match reload_config(&config_path, default_config_missing.as_deref(), logger) {
+                        Some(bundle) => bundle,
+                        None => return ServiceOutcome::Failed,
+                    }
+                }
+            };
+            let services_count = bundle.services.services.len();
 
-        if let Err(error) = config::prepare_working_directory(&bundle.config) {
-            logger(ServiceLogLevel::Error, &format!("{error}"));
-            return ServiceOutcome::Failed;
-        }
-
-        let warnings = match config::prepare_runtime_directories(&bundle.config) {
-            Ok(warnings) => warnings,
-            Err(error) => {
+            if let Err(error) = config::prepare_working_directory(&bundle.config) {
                 logger(ServiceLogLevel::Error, &format!("{error}"));
                 return ServiceOutcome::Failed;
             }
-        };
 
-        if let Err(error) = logging::init(&bundle.config.log, logger) {
-            logger(
-                ServiceLogLevel::Error,
-                &format!("Failed to initialize logging: {error}"),
-            );
-            return ServiceOutcome::Failed;
-        }
-
-        for warning in warnings {
-            warn!("{warning}");
-        }
-        if let Some(path) = &default_config_missing {
-            info!(
-                path = %path.display(),
-                "configuration file not found; using defaults"
-            );
-        }
-
-        info!(
-            http = %format!("{}:{}", bundle.config.http_server.bind, bundle.config.http_server.port),
-            services = services_count,
-            "configuration loaded"
-        );
-        info!("service started");
-
-        if !signals_installed {
-            runtime.spawn(signal_task(root_cancel.clone()));
-            signals_installed = true;
-        }
-
-        let run_cancel = root_cancel.child_token();
-        let outcome = runtime.block_on(app::run(bundle, config_path.clone(), run_cancel));
-
-        match outcome {
-            Ok(ShutdownReason::Stopped) => {
-                info!("service stopped");
-                logging::shutdown();
-                return ServiceOutcome::Stopped;
-            }
-            Ok(ShutdownReason::Restart) => {
-                info!("service restarting");
-                logging::shutdown();
-                if root_cancel.is_cancelled() {
-                    return ServiceOutcome::Stopped;
+            let warnings = match config::prepare_runtime_directories(&bundle.config) {
+                Ok(warnings) => warnings,
+                Err(error) => {
+                    logger(ServiceLogLevel::Error, &format!("{error}"));
+                    return ServiceOutcome::Failed;
                 }
-            }
-            Err(error) => {
-                error!(error = %error, "service failed");
-                logger(ServiceLogLevel::Error, &format!("Service failed: {error}"));
-                logging::shutdown();
+            };
+
+            if let Err(error) = runtime.block_on(logging::init(&bundle.config.log, logger)) {
+                logger(
+                    ServiceLogLevel::Error,
+                    &format!("Failed to initialize logging: {error}"),
+                );
                 return ServiceOutcome::Failed;
             }
+
+            for warning in warnings {
+                warn!("{warning}");
+            }
+            if let Some(path) = &default_config_missing {
+                info!(
+                    path = %path.display(),
+                    "configuration file not found; using defaults"
+                );
+            }
+
+            info!(
+                http = %format!("{}:{}", bundle.config.http_server.bind, bundle.config.http_server.port),
+                services = services_count,
+                "configuration loaded"
+            );
+            info!("service started");
+
+            if !signals_installed {
+                runtime.spawn(signal_task(root_cancel.clone()));
+                signals_installed = true;
+            }
+
+            let run_cancel = root_cancel.child_token();
+            let outcome = runtime.block_on(app::run(bundle, config_path.clone(), run_cancel));
+
+            match outcome {
+                Ok(ShutdownReason::Stopped) => {
+                    info!("service stopped");
+                    runtime.block_on(logging::shutdown());
+                    return ServiceOutcome::Stopped;
+                }
+                Ok(ShutdownReason::Restart) => {
+                    info!("service restarting");
+                    runtime.block_on(logging::shutdown());
+                    if root_cancel.is_cancelled() {
+                        return ServiceOutcome::Stopped;
+                    }
+                }
+                Err(error) => {
+                    error!(error = %error, "service failed");
+                    logger(ServiceLogLevel::Error, &format!("Service failed: {error}"));
+                    runtime.block_on(logging::shutdown());
+                    return ServiceOutcome::Failed;
+                }
+            }
         }
-    }
+    })();
+
+    // A wedged log filesystem can leave a pending log writer task behind; do
+    // not let runtime shutdown wait on it after the service has stopped.
+    runtime.shutdown_background();
+    outcome
 }
 
 /// Waits for console and SIGTERM signals on the service runtime and cancels

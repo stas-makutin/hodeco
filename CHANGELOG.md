@@ -4,6 +4,63 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The API version is listed separately
 because it can stay compatible across releases.
 
+## 0.7.5 - 2026-12-14
+
+This release hardens Z-Wave SendData transactions and controller recovery, and
+moves logging onto Tokio tasks without a dedicated writer thread. The API stays
+at `1.0`.
+
+### Added
+
+- **Z-Wave service transaction controls.** `sendDataTimeout` (default `15 s`)
+  and `controllerRecovery` (default `true`) are exposed as Z-Wave service
+  parameters.
+- **Auto callback IDs in the message builder.** SendData/SendDataMulti/broadcast
+  builders default to a rotating nonzero callback ID in `0xE0..=0xEF`, with a
+  manual override field.
+- **SendData abort and recovery.** A missing transmit callback sends
+  `ZW_SEND_DATA_ABORT`, waits for the abort result, and can reset/reopen an
+  unresponsive controller.
+
+### Changed
+
+- **One SendData transaction at a time.** State polls, task actions, and manual
+  sends share a service-level gate; no next frame is written while a SendData
+  callback is outstanding. SendData frames with callback ID `0` are rejected.
+- **Report timeout separate from transmit timeout.** `stateEngine.responseTimeout`
+  now only controls the report window; the controller transmit timeout is a
+  Z-Wave service parameter.
+- **Node failures no longer open the service circuit.** Only controller-level
+  failures pause all polls.
+- **Serial link retries.** NAK/CAN/ACK timeouts retransmit up to three times with
+  Serial API delays; the ACK timeout is at least 1600 ms.
+- **Serial defaults.** `writeTimeout` defaults to `5 s`; `outgoingMaxTTL`
+  defaults to `30 s`.
+- **Scheduling.** Services poll independently instead of waiting on each other;
+  the per-service minimum poll interval is measured from attempt end.
+  Controller failures open an exponentially backed-off service circuit.
+- **Tokio log writer.** Log records now go to a background Tokio task instead of
+  a dedicated OS thread; file I/O and rotation use the blocking pool, and
+  startup, shutdown, and flush no longer poll or sleep on the service thread.
+
+### Fixed
+
+- **Immediate SendData rejection.** A synchronous SendData/SendDataMulti
+  response with RetVal `0` now fails the transaction immediately and releases
+  the next queued frame instead of waiting for the transmit timeout.
+- **SendData callback labels.** Decoded callbacks now use the Serial API status
+  names: `0x01` is No ACK and `0x04` is No route.
+- **Queued poll expiry.** A tracked state poll that expires in the outgoing
+  queue now releases its waiter with a local error instead of waiting forever.
+- **Disabled log fields.** Filtering a log level now skips formatting field
+  values as well as the message.
+
+### API
+
+- API version stays `1.0`. The new Z-Wave parameters are additive service
+  parameters. `services.send` rejects SendData/SendDataMulti/broadcast payloads
+  with callback ID `0`.
+
 ## 0.7.4 - 2026-12-13
 
 This patch fixes Z-Wave inclusion and exclusion callback decoding, message

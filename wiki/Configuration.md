@@ -138,7 +138,7 @@ taskEngine:
 
 stateEngine:
   minPollInterval: 3 s            # minimum node attempt spacing per service
-  responseTimeout: 5 s            # poll attempt deadline and report window
+  responseTimeout: 5 s            # application report window after transmit
   maxBackoff: 5 min               # maximum retry delay for failed nodes/points
 ```
 
@@ -265,7 +265,7 @@ feed/history split.
 | Field | What it controls |
 | --- | --- |
 | `minPollInterval` | Minimum spacing between node poll attempts on one service, across all targets. |
-| `responseTimeout` | Deadline for all SendData callbacks in one node attempt, and the non-blocking report window after it. |
+| `responseTimeout` | Application report window after a SendData transaction. The controller transmit timeout is configured per Z-Wave service. |
 | `maxBackoff` | Maximum retry delay for a failed node or probe. Default `5 min`. The effective value is `max(maxBackoff, 2 × responseTimeout)`; lower values are clamped with a startup warning. |
 
 State collectors poll one node per target interval, rotating the target's address
@@ -286,7 +286,9 @@ services:
     params:
       baudRate: 115200
       openAttemptsInterval: 3 s
-      outgoingMaxTTL: 10 s
+      outgoingMaxTTL: 30 s
+      sendDataTimeout: 15 s
+      controllerRecovery: true
   - alias: ZB
     protocol: zigbee
     transport: serial
@@ -295,7 +297,7 @@ services:
       baudRate: 57600
       flowControl: none
       openAttemptsInterval: 3 s
-      outgoingMaxTTL: 10 s
+      outgoingMaxTTL: 30 s
       ashAckTimeout: 1.6 s
       ashMaxRetries: 5
 ```
@@ -317,12 +319,18 @@ The parameters that usually matter:
 - `openAttemptsInterval` — how often hodeco retries opening the port. Default
   `3 s`.
 - `outgoingMaxTTL` — how long an outgoing message may wait in the service queue
-  before it expires. Default `10 s`; `0 s` disables the TTL. The message
+  before it expires. Default `30 s`; `0 s` disables the TTL. The message
   builder's **Override TTL** changes it for one send without touching the
   service configuration.
 - `readTimeout` — bounds the wait for a Z-Wave serial reply; `0 s` uses the
-  1.5 s Z-Wave default. ZigBee uses its ASH timers instead.
-- `writeTimeout` — bounds serial writes; `0 s` disables the timeout.
+  1.6 s Z-Wave ACK timeout, and explicit values are clamped to at least 1.6 s.
+  ZigBee uses its ASH timers instead.
+- `writeTimeout` — bounds serial writes; default `5 s`, `0 s` disables the
+  timeout.
+- `sendDataTimeout` (Z-Wave) — how long to wait for a SendData callback before
+  sending `ZW_SEND_DATA_ABORT`. Default `15 s`; range 1-60 s.
+- `controllerRecovery` (Z-Wave) — attempt a controller soft reset before
+  reopening the port after an unresponsive transaction. Default `true`.
 - `flowControl` — `none`, `software`, or `hardware`. The HUSBZB-1 ZigBee side
   works with `none` at 57600 8N1; use `software` if your stick or firmware
   requires XON/XOFF.

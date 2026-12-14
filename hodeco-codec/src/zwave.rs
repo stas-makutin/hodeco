@@ -3067,6 +3067,17 @@ mod tests {
                 .iter()
                 .any(|field| field.label == "Callback ID" && field.value == "0x21")
         );
+
+        for (status, label) in [(0x01, "No ACK (0x01)"), (0x04, "No route (0x04)")] {
+            let decoded = decode(&request(&[SERIAL_SEND_DATA, 0x22, status]));
+            assert!(
+                decoded.frames[0]
+                    .fields
+                    .iter()
+                    .any(|field| field.label == "TX status" && field.value == label),
+                "{decoded:?}"
+            );
+        }
     }
 
     #[test]

@@ -57,57 +57,73 @@ macro_rules! __hodeco_log {
         }
     }};
 
-    // First field forms.
-    ($level:expr, $name:ident = %$value:expr, $($rest:tt)*) => {
-        $crate::__hodeco_log!(
-            $level,
-            fields: [
-                $crate::logging::field(
-                    ::std::stringify!($name),
-                    ::std::string::ToString::to_string(&$value),
-                )
-            ],
-            $($rest)*
-        )
-    };
-    ($level:expr, $name:ident = ?$value:expr, $($rest:tt)*) => {
-        $crate::__hodeco_log!(
-            $level,
-            fields: [
-                $crate::logging::field(::std::stringify!($name), ::std::format!("{:?}", $value))
-            ],
-            $($rest)*
-        )
-    };
-    ($level:expr, $name:ident = format_args!($($fmt:tt)*), $($rest:tt)*) => {
-        $crate::__hodeco_log!(
-            $level,
-            fields: [
-                $crate::logging::field(::std::stringify!($name), ::std::format!($($fmt)*))
-            ],
-            $($rest)*
-        )
-    };
+    // First field forms. Check the level before evaluating field values so a
+    // disabled record does no formatting work.
+    ($level:expr, $name:ident = %$value:expr, $($rest:tt)*) => {{
+        let level = $level;
+        if $crate::logging::enabled(level, module_path!()) {
+            $crate::__hodeco_log!(
+                level,
+                fields: [
+                    $crate::logging::field(
+                        ::std::stringify!($name),
+                        ::std::string::ToString::to_string(&$value),
+                    )
+                ],
+                $($rest)*
+            )
+        }
+    }};
+    ($level:expr, $name:ident = ?$value:expr, $($rest:tt)*) => {{
+        let level = $level;
+        if $crate::logging::enabled(level, module_path!()) {
+            $crate::__hodeco_log!(
+                level,
+                fields: [
+                    $crate::logging::field(::std::stringify!($name), ::std::format!("{:?}", $value))
+                ],
+                $($rest)*
+            )
+        }
+    }};
+    ($level:expr, $name:ident = format_args!($($fmt:tt)*), $($rest:tt)*) => {{
+        let level = $level;
+        if $crate::logging::enabled(level, module_path!()) {
+            $crate::__hodeco_log!(
+                level,
+                fields: [
+                    $crate::logging::field(::std::stringify!($name), ::std::format!($($fmt)*))
+                ],
+                $($rest)*
+            )
+        }
+    }};
     // `field = value` is tracing's Debug sugar for `field = ?value`.
-    ($level:expr, $name:ident = $value:expr, $($rest:tt)*) => {
-        $crate::__hodeco_log!(
-            $level,
-            fields: [
-                $crate::logging::field(::std::stringify!($name), ::std::format!("{:?}", $value))
-            ],
-            $($rest)*
-        )
-    };
+    ($level:expr, $name:ident = $value:expr, $($rest:tt)*) => {{
+        let level = $level;
+        if $crate::logging::enabled(level, module_path!()) {
+            $crate::__hodeco_log!(
+                level,
+                fields: [
+                    $crate::logging::field(::std::stringify!($name), ::std::format!("{:?}", $value))
+                ],
+                $($rest)*
+            )
+        }
+    }};
     // A bare field name is tracing's shorthand for `name = ?name`.
-    ($level:expr, $name:ident, $($rest:tt)*) => {
-        $crate::__hodeco_log!(
-            $level,
-            fields: [
-                $crate::logging::field(::std::stringify!($name), ::std::format!("{:?}", $name))
-            ],
-            $($rest)*
-        )
-    };
+    ($level:expr, $name:ident, $($rest:tt)*) => {{
+        let level = $level;
+        if $crate::logging::enabled(level, module_path!()) {
+            $crate::__hodeco_log!(
+                level,
+                fields: [
+                    $crate::logging::field(::std::stringify!($name), ::std::format!("{:?}", $name))
+                ],
+                $($rest)*
+            )
+        }
+    }};
 
     // Accumulated field forms.
     ($level:expr, fields: [$($fields:expr),*], $name:ident = %$value:expr, $($rest:tt)*) => {
@@ -164,16 +180,14 @@ macro_rules! __hodeco_log {
         )
     };
 
-    // Terminal: message after the accumulated fields.
+    // Terminal: message after the accumulated fields. The entry arm already
+    // checked whether this level is enabled.
     ($level:expr, fields: [$($fields:expr),*], $msg:literal $(, $arg:expr)* $(,)?) => {{
-        let level = $level;
-        if $crate::logging::enabled(level, module_path!()) {
-            $crate::logging::emit(
-                level,
-                module_path!(),
-                ::std::format_args!($msg $(, $arg)*),
-                &[$($fields),*],
-            );
-        }
+        $crate::logging::emit(
+            $level,
+            module_path!(),
+            ::std::format_args!($msg $(, $arg)*),
+            &[$($fields),*],
+        );
     }};
 }

@@ -10,8 +10,12 @@ fn capture(level: ServiceLogLevel, message: &str) {
     LOGS.lock().unwrap().push((level, message.to_string()));
 }
 
-#[test]
-fn writes_operational_events_to_the_configured_file() {
+fn captured_logs() -> Vec<(ServiceLogLevel, String)> {
+    LOGS.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn writes_operational_events_to_the_configured_file() {
     let dir = tempfile::tempdir().unwrap();
     let config = LogConfig {
         dir: dir.path().to_path_buf(),
@@ -21,11 +25,11 @@ fn writes_operational_events_to_the_configured_file() {
         ..LogConfig::default()
     };
 
-    hodeco::logging::init(&config, capture).unwrap();
+    hodeco::logging::init(&config, capture).await.unwrap();
 
     info!(answer = 42, "hello");
     warn!("careful");
-    hodeco::logging::flush();
+    hodeco::logging::flush().await;
 
     let contents = std::fs::read_to_string(dir.path().join("hodeco.log")).unwrap();
     assert!(contents.contains("hello"), "{contents}");
@@ -40,14 +44,13 @@ fn writes_operational_events_to_the_configured_file() {
         "the level and message must be separated by a single space: {contents}"
     );
 
-    let logs = LOGS.lock().unwrap();
+    let logs = captured_logs();
     assert!(
         logs.is_empty(),
         "operational events must not use the service logger: {logs:?}"
     );
-    drop(logs);
 
-    hodeco::logging::shutdown();
+    hodeco::logging::shutdown().await;
 
     let second = tempfile::tempdir().unwrap();
     let config = LogConfig {
@@ -57,10 +60,10 @@ fn writes_operational_events_to_the_configured_file() {
         file_mode: FileMode::new(0o640),
         ..LogConfig::default()
     };
-    hodeco::logging::init(&config, capture).unwrap();
+    hodeco::logging::init(&config, capture).await.unwrap();
     info!("second writer");
-    hodeco::logging::flush();
+    hodeco::logging::flush().await;
     let contents = std::fs::read_to_string(second.path().join("second.log")).unwrap();
     assert!(contents.contains("second writer"), "{contents}");
-    hodeco::logging::shutdown();
+    hodeco::logging::shutdown().await;
 }

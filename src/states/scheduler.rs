@@ -1,6 +1,7 @@
 //! Background scheduler for state probes.
 
 use crate::app::AppState;
+use crate::logging::warn;
 use crate::services::ServiceError;
 use crate::services::zwave::TxOutcome;
 use crate::states::runtime::{StateSelection, TxAttemptOutcome};
@@ -8,7 +9,7 @@ use crate::states::zwave;
 use chrono::{DateTime, TimeDelta, Utc};
 use hodeco_contract::domain::{ServiceRef, ServiceState, StatePollReason};
 use std::time::Duration;
-use tokio::time::Instant;
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 /// Upper bound on an idle scheduler sleep so wall-clock changes and missed
@@ -19,6 +20,7 @@ const MAX_IDLE_WAIT: Duration = Duration::from_secs(5);
 const MIN_IDLE_WAIT: Duration = Duration::from_millis(10);
 
 pub async fn run(state: AppState, cancel: CancellationToken) {
+    let mut tasks = JoinSet::new();
     loop {
         if cancel.is_cancelled() {
             break;
@@ -37,20 +39,29 @@ pub async fn run(state: AppState, cancel: CancellationToken) {
             let Some(selection) = state.state_runtime.select_node(Utc::now(), service) else {
                 continue;
             };
-            send_selection(&state, selection, &cancel).await;
-            state.state_runtime.expire(Utc::now());
-            if cancel.is_cancelled() {
-                break;
-            }
+            let state = state.clone();
+            let cancel = cancel.clone();
+            tasks.spawn(async move {
+                send_selection(&state, selection, &cancel).await;
+                state.state_runtime.wake();
+            });
         }
 
         let wait = next_wait(&state, &compiled, Utc::now());
         tokio::select! {
             _ = cancel.cancelled() => break,
+            result = tasks.join_next(), if !tasks.is_empty() => {
+                if let Some(Err(error)) = result {
+                    warn!(error = %error, "state poll task failed");
+                }
+                continue;
+            }
             _ = state.state_runtime.wait_for_wake() => {}
             _ = tokio::time::sleep(wait) => {}
         }
     }
+    tasks.abort_all();
+    while tasks.join_next().await.is_some() {}
 }
 
 fn next_wait(
@@ -77,8 +88,6 @@ fn next_wait(
 }
 
 async fn send_selection(state: &AppState, selection: StateSelection, cancel: &CancellationToken) {
-    let response_timeout = state.config.state_engine.response_timeout.as_std();
-    let deadline = Instant::now() + response_timeout;
     let service_ref = ServiceRef::from(&selection.service);
     let reason = if selection.manual {
         StatePollReason::Manual
@@ -114,13 +123,6 @@ async fn send_selection(state: &AppState, selection: StateSelection, cancel: &Ca
         {
             // The catalog was reconfigured; drop the stale attempt.
             return;
-        }
-        if Instant::now() >= deadline {
-            state
-                .state_runtime
-                .mark_failed(key, "poll attempt timeout".to_string(), Utc::now());
-            outcome = TxAttemptOutcome::ControllerBusy;
-            break;
         }
 
         let Some(request) = state.state_runtime.point_request(key) else {
@@ -168,72 +170,46 @@ async fn send_selection(state: &AppState, selection: StateSelection, cancel: &Ca
         {
             return;
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            state
-                .state_runtime
-                .mark_failed(key, "poll attempt timeout".to_string(), Utc::now());
-            outcome = TxAttemptOutcome::ControllerBusy;
-            break;
-        }
 
         let tx_outcome = tokio::select! {
             _ = cancel.cancelled() => TxOutcome::Cancelled,
-            outcome = tracked.wait(remaining) => outcome,
+            outcome = tracked.wait() => outcome,
         };
-        match tx_outcome {
-            TxOutcome::Complete => {}
-            TxOutcome::NoRoute => {
-                state.state_runtime.mark_failed(
-                    key,
-                    "send failed: No route".to_string(),
-                    Utc::now(),
-                );
-                outcome = TxAttemptOutcome::NodeFailure;
-                break;
-            }
-            TxOutcome::Fail => {
-                state
-                    .state_runtime
-                    .mark_failed(key, "send failed: Fail".to_string(), Utc::now());
-                outcome = TxAttemptOutcome::NodeFailure;
-                break;
-            }
-            TxOutcome::Unknown(status) => {
-                state.state_runtime.mark_failed(
-                    key,
-                    format!("send failed: unknown TX status 0x{status:02x}"),
-                    Utc::now(),
-                );
-                outcome = TxAttemptOutcome::NodeFailure;
-                break;
-            }
-            TxOutcome::NotIdle => {
-                state.state_runtime.mark_failed(
-                    key,
-                    "send failed: Not idle".to_string(),
-                    Utc::now(),
-                );
-                outcome = TxAttemptOutcome::ControllerBusy;
-                break;
-            }
-            TxOutcome::Timeout => {
-                state.state_runtime.mark_failed(
-                    key,
-                    "send callback timeout".to_string(),
-                    Utc::now(),
-                );
-                outcome = TxAttemptOutcome::ControllerBusy;
-                break;
-            }
-            TxOutcome::Cancelled => {
-                state
-                    .state_runtime
-                    .mark_failed(key, "send cancelled".to_string(), Utc::now());
-                outcome = TxAttemptOutcome::Cancelled;
-                break;
-            }
-        }
+        let (message, attempt_outcome) = match tx_outcome {
+            TxOutcome::Complete => continue,
+            TxOutcome::NoAck => (
+                "send failed: No ACK".to_string(),
+                TxAttemptOutcome::NodeFailure,
+            ),
+            TxOutcome::NoRoute => (
+                "send failed: No route".to_string(),
+                TxAttemptOutcome::NodeFailure,
+            ),
+            TxOutcome::Fail => (
+                "send failed: Fail".to_string(),
+                TxAttemptOutcome::NodeFailure,
+            ),
+            TxOutcome::Unknown(status) => (
+                format!("send failed: unknown TX status 0x{status:02x}"),
+                TxAttemptOutcome::NodeFailure,
+            ),
+            TxOutcome::Expired => (
+                "send expired in the service queue".to_string(),
+                TxAttemptOutcome::NodeFailure,
+            ),
+            TxOutcome::NotIdle => (
+                "send failed: Not idle".to_string(),
+                TxAttemptOutcome::ControllerBusy,
+            ),
+            TxOutcome::Timeout => (
+                "send callback timeout".to_string(),
+                TxAttemptOutcome::ControllerBusy,
+            ),
+            TxOutcome::Cancelled => ("send cancelled".to_string(), TxAttemptOutcome::Cancelled),
+        };
+        state.state_runtime.mark_failed(key, message, Utc::now());
+        outcome = attempt_outcome;
+        break;
     }
 
     if state

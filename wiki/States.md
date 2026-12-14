@@ -90,30 +90,32 @@ in the API. `mask` applies to those command-data bytes.
 The mask only affects matching. The recorded optimistic value is still the full
 outgoing message payload.
 
-The scheduler polls one node attempt per service at a time. Each target keeps an
-ordered queue of its polling nodes, initially in `addresses` order. One node is
-polled per target interval. When a node's turn starts it moves to the end of the
-queue, regardless of response, timeout, or send failure. If an attempt runs
-longer than the interval, the next node runs late; requests never overlap or get
-skipped.
+The scheduler polls one node attempt per service at a time. Services poll
+independently, so a slow controller does not hold up another controller. Each
+target keeps an ordered queue of its polling nodes, initially in `addresses`
+order. One node is polled per target interval. When a node's turn starts it
+moves to the end of the queue, regardless of response, timeout, or send failure.
+If an attempt runs longer than the interval, the next node runs late; requests
+never overlap or get skipped.
 
 Z-Wave polls use `ACK | AUTO_ROUTE` (`0x05`) transmit options. Explorer fallback
 is intentionally not used because explore frames are broadcast-like and can
-overload a busy controller. State polls allocate callback IDs from the reserved
-`0xE0..=0xEF` range. The allocator is shared by all collectors using the same
-controller. Manual `services.send` frames are not callback-tracked or validated;
-they still wait for the controller's serial ACK before the next frame is
-written. Build them with callback ID `0` in normal use.
+overload a busy controller. State polls and task/manual SendData frames share one
+callback-ID pool in the `0xE0..=0xEF` range and one service-level transaction
+gate. Only one SendData transaction is active per controller. SendData frames
+with callback ID `0` are rejected.
 
 Each probe frame waits for its matching `ZW_SEND_DATA` callback before the next
-probe is sent. The callback is the controller's transmit-complete signal, not a
-device state report. The whole attempt shares one `responseTimeout` deadline.
-When the last callback arrives, the attempt ends immediately and the service is
-released for the next node.
+outgoing frame is written. A synchronous response with `retVal` `0` fails the
+attempt immediately. The callback is the controller's transmit-complete signal,
+not a device state report. If the callback does not arrive within the Z-Wave
+service `sendDataTimeout`, the service sends `ZW_SEND_DATA_ABORT` and waits for
+the abort callback. The whole node attempt no longer uses a separate
+state-engine deadline.
 
 Reports are asynchronous after that. A sent point remains in flight until its
 report arrives or the non-blocking report window (`responseTimeout` from the
-attempt end) expires. A point is never polled again while its previous report
+SendData attempt end) expires. A point is never polled again while its previous report
 window is open; other points and nodes can continue. A report inside the window
 is `polled`; a late report is `unsolicited`. A manual poll waits for the open
 window too, but it bypasses node/point backoff.
@@ -125,11 +127,11 @@ penalty = min(attempt_duration, target.interval)
 next slot = max(attempt_start + interval, attempt_end + penalty)
 ```
 
-Controller-level failures (`Not idle`, callback timeout) open a per-service
-circuit for `2 × responseTimeout`. Three consecutive transmit failures also
-open it. After the cooldown, one canary attempt is allowed. Node-specific
-failures (`No route`, `Fail`, total report silence) back off that node; a single
-silent probe backs off only that point. Backoff is capped by `maxBackoff`.
+Controller-level failures (`Not idle`, abort failure, serial/link failure, and
+an unresponsive controller) open an exponentially backed-off per-service
+circuit. Node-specific failures (`No ACK`, `No route`, `Fail`, total report
+silence) back off that node or point only and do not pause other targets. Backoff
+is capped by `maxBackoff`.
 
 `stateEngine` in `config.yaml` controls the service floor, response wait, and
 backoff cap:
@@ -142,10 +144,12 @@ stateEngine:
 ```
 
 `minPollInterval` is the minimum spacing between node poll attempts on one
-service, across all targets. `responseTimeout` is the whole-attempt SendData
-callback deadline and the following non-blocking report window. `maxBackoff`
-defaults to 5 minutes; its effective minimum is `2 × responseTimeout`, and lower
-configured values are clamped with a warning.
+service, across all targets, measured from attempt end. `responseTimeout` is the
+non-blocking application report window after a SendData attempt. The controller
+transmit timeout is the Z-Wave service's `sendDataTimeout` (default 15 s), and
+`controllerRecovery` (default true) enables automatic reset/port-reopen
+recovery. `maxBackoff` defaults to 5 minutes; its effective minimum is
+`2 × responseTimeout`, and lower configured values are clamped with a warning.
 
 ## UI
 

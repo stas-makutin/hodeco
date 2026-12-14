@@ -838,6 +838,9 @@ impl StateRuntime {
             return;
         }
         inner.active.remove(service);
+        // Pace from attempt end, not attempt start. A slow node therefore
+        // cannot cause the next target to start immediately after its callback.
+        inner.service_slots.insert(service.clone(), now);
 
         let target_interval = inner
             .targets
@@ -897,7 +900,9 @@ impl StateRuntime {
         let compiled = self.compiled.read().clone();
         let inner = self.inner.lock();
         if inner.active.contains_key(service) {
-            return Some(now + TimeDelta::milliseconds(10));
+            // The task that finishes the active attempt calls `wake()`, so no
+            // polling deadline is needed while a frame is in flight.
+            return None;
         }
         let service_ready = inner
             .service_slots
@@ -1410,27 +1415,27 @@ fn apply_attempt_health(
     max_backoff: Duration,
 ) {
     let health = inner.service_health.entry(service.clone()).or_default();
-    let was_blocked = health.blocked_until.is_some();
     match outcome {
         TxAttemptOutcome::Success => {
             health.failure_streak = 0;
             health.blocked_until = None;
         }
         TxAttemptOutcome::NodeFailure => {
-            if was_blocked {
-                health.failure_streak = 0;
-                health.blocked_until = None;
-            } else {
-                health.failure_streak = health.failure_streak.saturating_add(1);
-                if health.failure_streak >= 3 {
-                    health.blocked_until =
-                        Some(now + duration_delta(response_timeout.saturating_mul(2)));
-                }
-            }
+            // A dead or unreachable node is not a controller failure: the
+            // controller completed the transaction, so it also acts as a
+            // successful controller canary. Node-level backoff is applied below.
+            health.failure_streak = 0;
+            health.blocked_until = None;
         }
         TxAttemptOutcome::ControllerBusy => {
             health.failure_streak = health.failure_streak.saturating_add(1);
-            health.blocked_until = Some(now + duration_delta(response_timeout.saturating_mul(2)));
+            let exponent = health.failure_streak.saturating_sub(1).min(4);
+            let factor = 1u32 << exponent;
+            let cooldown = response_timeout
+                .saturating_mul(2)
+                .saturating_mul(factor)
+                .min(Duration::from_secs(5 * 60));
+            health.blocked_until = Some(now + duration_delta(cooldown));
         }
         TxAttemptOutcome::Cancelled => {}
     }
@@ -2090,7 +2095,7 @@ mod tests {
     }
 
     #[test]
-    fn three_tx_failures_open_the_service_circuit() {
+    fn node_tx_failures_do_not_open_the_service_circuit() {
         let runtime = runtime_for_intervals(
             &["5", "6", "7"],
             false,
@@ -2103,12 +2108,16 @@ mod tests {
             let selection = runtime.select_node(at, &service()).unwrap();
             assert_eq!(selection.node, (5usize + index).to_string());
             finish(&runtime, &selection, TxAttemptOutcome::NodeFailure, at);
+            assert!(
+                runtime
+                    .inner
+                    .lock()
+                    .service_health
+                    .get(&service())
+                    .and_then(|health| health.blocked_until)
+                    .is_none()
+            );
         }
-        assert!(
-            runtime
-                .select_node(now + TimeDelta::seconds(3), &service())
-                .is_none()
-        );
     }
 
     #[test]

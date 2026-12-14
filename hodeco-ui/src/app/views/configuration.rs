@@ -734,7 +734,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                         note_row(
                             ui,
                             theme,
-                            "Deadline for one node poll's SendData callbacks and the report window after it.",
+                            "Application report window after a SendData transaction. The controller transmit timeout is set on the Z-Wave service.",
                         );
                         duration_row(
                             ui,

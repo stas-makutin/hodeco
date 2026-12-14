@@ -10,7 +10,7 @@ pub use hodeco_contract::catalog::{
     SERIAL_PARAM_FLOW_CONTROL, SERIAL_PARAM_PARITY, SERIAL_PARAM_READ_TIMEOUT,
     SERIAL_PARAM_STOP_BITS, SERIAL_PARAM_WRITE_TIMEOUT, SERVICE_PARAM_OPEN_ATTEMPTS_INTERVAL,
     SERVICE_PARAM_OUTGOING_MAX_TTL, TRANSPORT_SERIAL, ZIGBEE_PARAM_ASH_ACK_TIMEOUT,
-    ZIGBEE_PARAM_ASH_MAX_RETRIES,
+    ZIGBEE_PARAM_ASH_MAX_RETRIES, ZWAVE_PARAM_CONTROLLER_RECOVERY, ZWAVE_PARAM_SEND_DATA_TIMEOUT,
 };
 
 /// Transport IDs a protocol can use. `None` means the protocol is unknown.
@@ -127,9 +127,11 @@ mod tests {
         assert_eq!(parsed.get("baudRate"), Some(&json!(57_600)));
         assert_eq!(parsed.get("dataBits"), Some(&json!("7")));
         assert_eq!(parsed.get("readTimeout"), Some(&json!("5 s")));
-        assert_eq!(parsed.get("writeTimeout"), Some(&json!("0 s")));
+        assert_eq!(parsed.get("writeTimeout"), Some(&json!("5 s")));
         assert_eq!(parsed.get("openAttemptsInterval"), Some(&json!("3 s")));
-        assert_eq!(parsed.get("outgoingMaxTTL"), Some(&json!("10 s")));
+        assert_eq!(parsed.get("outgoingMaxTTL"), Some(&json!("30 s")));
+        assert_eq!(parsed.get("sendDataTimeout"), Some(&json!("15 s")));
+        assert_eq!(parsed.get("controllerRecovery"), Some(&json!(true)));
 
         let params = ParamValues::from([("baudRate".to_string(), json!("fast"))]);
         assert!(validate_service(PROTOCOL_ZWAVE, TRANSPORT_SERIAL, &params).is_err());
@@ -142,7 +144,7 @@ mod tests {
         assert_eq!(parsed.get("baudRate"), Some(&json!(57_600)));
         assert_eq!(parsed.get("flowControl"), Some(&json!("none")));
         assert_eq!(parsed.get("openAttemptsInterval"), Some(&json!("3 s")));
-        assert_eq!(parsed.get("outgoingMaxTTL"), Some(&json!("10 s")));
+        assert_eq!(parsed.get("outgoingMaxTTL"), Some(&json!("30 s")));
         assert_eq!(parsed.get("ashAckTimeout"), Some(&json!("1600 ms")));
         assert_eq!(parsed.get("ashMaxRetries"), Some(&json!(5)));
     }

@@ -110,7 +110,9 @@ impl DemoServer {
                 params: BTreeMap::from([
                     ("baudRate".to_string(), json!(115_200)),
                     ("openAttemptsInterval".to_string(), json!("3 s")),
-                    ("outgoingMaxTTL".to_string(), json!("10 s")),
+                    ("outgoingMaxTTL".to_string(), json!("30 s")),
+                    ("sendDataTimeout".to_string(), json!("15 s")),
+                    ("controllerRecovery".to_string(), json!(true)),
                 ]),
             },
             ServiceInfo {
@@ -166,7 +168,7 @@ impl DemoServer {
                     ("baudRate".to_string(), json!(57_600)),
                     ("flowControl".to_string(), json!("none")),
                     ("openAttemptsInterval".to_string(), json!("3 s")),
-                    ("outgoingMaxTTL".to_string(), json!("10 s")),
+                    ("outgoingMaxTTL".to_string(), json!("30 s")),
                 ]),
             },
         ];

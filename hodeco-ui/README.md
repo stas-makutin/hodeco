@@ -303,9 +303,12 @@ source node.
   command's `txOptions` values (`ACK`, `LOW_POWER`, `AUTO_ROUTE`, `NO_ROUTE`,
   `EXPLORE`);
   ACK and `AUTO_ROUTE` are selected by default.
+- SendData, SendDataMulti, and broadcast builders auto-generate a rotating
+  nonzero callback ID (`0xE0..=0xEF`). Uncheck **Auto generate** to enter
+  `1..=255` manually; callback ID `0` is rejected for SendData-style frames.
 - The per-send TTL uses an **Override TTL** checkbox with the same
   integer-and-unit editor as service parameters; unchecked inherits the
-  service's `outgoingMaxTTL` (10 s by default); `0 s` disables expiry.
+  service's `outgoingMaxTTL` (30 s by default); `0 s` disables expiry.
 
 ZigBee adds EZSP operations from `zigbee.json`: `version`, `networkInit`,
 `networkState`, `getNetworkParameters`, `formNetwork`, `permitJoining`,

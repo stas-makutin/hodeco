@@ -4,15 +4,14 @@ mod rotation;
 use hodeco_contract::config::LogConfig;
 use std::fmt;
 use std::sync::RwLock;
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
 
 const LOG_CHANNEL_CAPACITY: usize = 8192;
-/// Bounds how long start, restart, or stop waits for the writer thread. A
+/// Bounds how long start, restart, or stop waits for the writer task. A
 /// wedged filesystem must not hold the service lifecycle forever.
 const LOG_STOP_TIMEOUT: Duration = Duration::from_secs(5);
-const LOG_STOP_POLL: Duration = Duration::from_millis(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -91,8 +90,6 @@ impl Level {
 pub enum LoggingError {
     #[error("failed to open the log file: {0}")]
     File(#[from] std::io::Error),
-    #[error("failed to start the log writer thread: {0}")]
-    Thread(#[source] std::io::Error),
 }
 
 enum LogCommand {
@@ -100,12 +97,12 @@ enum LogCommand {
         time: chrono::DateTime<chrono::Utc>,
         bytes: Vec<u8>,
     },
-    Flush(SyncSender<()>),
+    Flush(oneshot::Sender<()>),
     Shutdown,
 }
 
 struct LoggingHandle {
-    sender: SyncSender<LogCommand>,
+    sender: mpsc::Sender<LogCommand>,
     join: JoinHandle<()>,
 }
 
@@ -200,15 +197,12 @@ static FILTER: RwLock<LogFilter> = RwLock::new(LogFilter {
 /// Starts or replaces the log writer with a fresh rotation configuration and
 /// re-reads the `RUST_LOG` filter. Repeated calls are safe, which makes
 /// in-process restarts work even when the log path or rotation settings change.
-pub fn init(config: &LogConfig, logger: ServiceLogger) -> Result<(), LoggingError> {
-    stop_writer();
+pub async fn init(config: &LogConfig, logger: ServiceLogger) -> Result<(), LoggingError> {
+    stop_writer().await;
 
-    let writer = rotation::RotatingWriter::new(config, logger)?;
-    let (sender, receiver) = sync_channel(LOG_CHANNEL_CAPACITY);
-    let join = thread::Builder::new()
-        .name("hodeco-log".to_string())
-        .spawn(move || run_writer(writer, receiver))
-        .map_err(LoggingError::Thread)?;
+    let writer = rotation::RotatingWriter::new(config, logger).await?;
+    let (sender, receiver) = mpsc::channel(LOG_CHANNEL_CAPACITY);
+    let join = tokio::spawn(run_writer(writer, receiver));
 
     *LOGGING
         .write()
@@ -221,10 +215,8 @@ pub fn init(config: &LogConfig, logger: ServiceLogger) -> Result<(), LoggingErro
     Ok(())
 }
 
-/// Waits until every record queued before this call has been written. This is
-/// a blocking function for maintenance and tests; do not call it from an async
-/// task.
-pub fn flush() {
+/// Waits until every record queued before this call has been written.
+pub async fn flush() {
     let sender = LOGGING
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -234,67 +226,46 @@ pub fn flush() {
         return;
     };
 
-    let (reply, wait) = sync_channel(1);
-    let deadline = Instant::now() + LOG_STOP_TIMEOUT;
-    if enqueue_before(&sender, LogCommand::Flush(reply), deadline) {
-        let _ = wait.recv_timeout(LOG_STOP_TIMEOUT);
+    let (reply, wait) = oneshot::channel();
+    let sent = tokio::time::timeout(LOG_STOP_TIMEOUT, async {
+        if sender.send(LogCommand::Flush(reply)).await.is_ok() {
+            let _ = wait.await;
+        }
+    })
+    .await;
+    if sent.is_err() {
+        eprintln!("log writer did not flush in time");
     }
 }
 
-/// Stops the dedicated writer thread and flushes pending records. A later
-/// [`init`] starts a fresh writer.
-pub fn shutdown() {
-    stop_writer();
+/// Stops the writer and flushes pending records. A later [`init`] starts a
+/// fresh writer.
+pub async fn shutdown() {
+    stop_writer().await;
 }
 
-/// Stops the writer without blocking forever on a wedged filesystem. The
-/// queued records are still written; the writer gets the remaining
-/// `LOG_STOP_TIMEOUT` and is detached if it cannot finish.
-fn stop_writer() {
+/// Stops the writer without waiting forever on a wedged filesystem. The
+/// queued records are still written; the writer gets `LOG_STOP_TIMEOUT` and is
+/// detached if it cannot finish.
+async fn stop_writer() {
     let handle = LOGGING
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .take();
-    let Some(LoggingHandle { sender, join }) = handle else {
+    let Some(LoggingHandle { sender, mut join }) = handle else {
         return;
     };
 
-    let deadline = Instant::now() + LOG_STOP_TIMEOUT;
-    if !enqueue_before(&sender, LogCommand::Shutdown, deadline) {
-        eprintln!("log writer queue did not drain; detaching the writer thread");
-        return;
-    }
-
-    while !join.is_finished() {
-        if Instant::now() >= deadline {
-            eprintln!("log writer did not stop in time; detaching the writer thread");
-            return;
-        }
-        thread::sleep(LOG_STOP_POLL);
-    }
-    let _ = join.join();
-}
-
-/// Enqueues one writer command without blocking past `deadline`. Returns false
-/// when the writer is gone or the queue stayed full. Dropping the sender is
-/// enough to let the writer drain and exit when shutdown cannot be enqueued.
-fn enqueue_before(
-    sender: &SyncSender<LogCommand>,
-    mut command: LogCommand,
-    deadline: Instant,
-) -> bool {
-    loop {
-        match sender.try_send(command) {
-            Ok(()) => return true,
-            Err(TrySendError::Disconnected(_)) => return false,
-            Err(TrySendError::Full(returned)) => {
-                command = returned;
-                if Instant::now() >= deadline {
-                    return false;
-                }
-                thread::sleep(LOG_STOP_POLL);
-            }
-        }
+    let stopped = tokio::time::timeout(LOG_STOP_TIMEOUT, async {
+        let _ = sender.send(LogCommand::Shutdown).await;
+        drop(sender);
+        let _ = (&mut join).await;
+    })
+    .await
+    .is_ok();
+    if !stopped {
+        join.abort();
+        eprintln!("log writer did not stop in time; detaching the writer task");
     }
 }
 
@@ -313,7 +284,7 @@ pub fn field(name: &'static str, value: String) -> (&'static str, String) {
     (name, value)
 }
 
-/// Formats one record and queues it for the writer thread. Never blocks a
+/// Formats one record and queues it for the background writer. Never blocks a
 /// request, service, or Tokio worker: when the writer is not running or cannot
 /// keep up, the record is dropped and the service stays responsive.
 pub fn emit(
@@ -341,8 +312,8 @@ pub fn emit(
     let mut record = String::with_capacity(128);
     {
         use std::fmt::Write as _;
-        // The timestamp is added by the writer thread, where local-time lookup
-        // is allowed to touch the filesystem. Only the level and message are
+        // The timestamp is added by the writer task, where local-time lookup is
+        // allowed to touch the filesystem. Only the level and message are
         // formatted here.
         let _ = write!(record, "{} ", level.prefix());
 
@@ -365,20 +336,19 @@ pub fn emit(
         record.push('\n');
     }
 
-    match sender.try_send(LogCommand::Record {
+    let _ = sender.try_send(LogCommand::Record {
         time: chrono::Utc::now(),
         bytes: record.into_bytes(),
-    }) {
-        Ok(()) | Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {}
-    }
+    });
 }
 
-fn run_writer(mut writer: rotation::RotatingWriter, receiver: Receiver<LogCommand>) {
-    while let Ok(command) = receiver.recv() {
+async fn run_writer(
+    mut writer: rotation::RotatingWriter,
+    mut receiver: mpsc::Receiver<LogCommand>,
+) {
+    while let Some(command) = receiver.recv().await {
         match command {
             LogCommand::Record { time, bytes } => {
-                // Local-time formatting can read the timezone database, so it
-                // belongs on this dedicated writer thread, not on a Tokio worker.
                 let header = format!(
                     "{} ",
                     time.with_timezone(&chrono::Local)
@@ -387,17 +357,17 @@ fn run_writer(mut writer: rotation::RotatingWriter, receiver: Receiver<LogComman
                 let mut line = Vec::with_capacity(header.len() + bytes.len());
                 line.extend_from_slice(header.as_bytes());
                 line.extend_from_slice(&bytes);
-                let _ = std::io::Write::write_all(&mut writer, &line);
+                let _ = writer.write_all(&line).await;
             }
             LogCommand::Flush(reply) => {
-                let _ = std::io::Write::flush(&mut writer);
+                let _ = writer.flush().await;
                 let _ = reply.send(());
             }
             LogCommand::Shutdown => break,
         }
     }
 
-    let _ = std::io::Write::flush(&mut writer);
+    let _ = writer.flush().await;
 }
 
 // Make the macros available as `crate::logging::{debug, error, info, warn}`
@@ -464,9 +434,20 @@ mod tests {
             }
         }
 
-        // The default filter is info, so this debug record must be dropped
-        // before the field's Display implementation runs.
+        impl std::fmt::Debug for Bomb {
+            fn fmt(&self, _formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                panic!("a disabled log field was formatted");
+            }
+        }
+
+        // The default filter is info, so these debug records must be dropped
+        // before any field or message formatting runs.
+        crate::debug!("disabled debug record");
         crate::debug!(value = %Bomb, "disabled debug record");
+        crate::debug!(value = ?Bomb, "disabled debug record");
+        crate::debug!(bomb = Bomb, "disabled debug record");
+        crate::debug!(Bomb, "disabled debug record");
+        crate::debug!(msg = format_args!("{}", Bomb), "disabled debug record");
     }
 
     #[test]

@@ -39,7 +39,7 @@ A successful response looks like:
   "i": "1",
   "q": "server.info",
   "p": {
-    "version": "0.7.4",
+    "version": "0.7.5",
     "apiVersion": "1.0",
     "startedAt": "2026-01-01T12:00:00Z"
   }
@@ -102,10 +102,12 @@ same process; the response does not wait for the new listener.
 `config.get` and `config.update` include `stateEngine.maxBackoff`. The field is
 additive and defaults to `5 min`; the effective value is at least
 `2 × stateEngine.responseTimeout`, and lower configured values are clamped with
-a warning. `states.status` reports collector runtime state without log rows;
-`states.latest` reports the current point values. In both, `nextPoll` includes
-report windows, node/point backoff, and the service circuit cooldown. See
-[States](States).
+a warning. Z-Wave services expose `sendDataTimeout` and `controllerRecovery` as
+protocol parameters. `stateEngine.responseTimeout` is the report window after a
+SendData transaction; the controller transmit timeout is per service.
+`states.status` reports collector runtime state without log rows; `states.latest`
+reports the current point values. In both, `nextPoll` includes report windows,
+node/point backoff, and the service circuit cooldown. See [States](States).
 
 `discovery.*` is a serial-port scan, not device pairing: it probes the host's
 ports with the selected protocol and reports which entries respond, so you can
@@ -216,8 +218,11 @@ refresh.
 ```
 
 `payload` is Base64-encoded bytes. `ttl` is optional and in milliseconds: omit
-it to inherit the service's `outgoingMaxTTL` (10 s by default); set it to `0` to
+it to inherit the service's `outgoingMaxTTL` (30 s by default); set it to `0` to
 disable expiry. The UI builder exposes the same choice as **Override TTL**.
+Z-Wave `ZW_SEND_DATA`, `ZW_SEND_DATA_MULTI`, and broadcast payloads must carry a
+nonzero callback ID; callback ID `0` is rejected with `invalidParams`. The
+message builder auto-generates one by default.
 
 ZigBee payloads are canonical EZSP frames:
 
