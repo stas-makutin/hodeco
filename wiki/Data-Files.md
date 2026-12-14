@@ -295,7 +295,7 @@ within one class.
 | `requestSummary` | string, optional | Summary template for a request frame. |
 | `responseFields` | array, optional | Response layout. |
 | `responseSummary` | string, optional | Summary template for a response frame. |
-| `callback` | object, optional | Callback layout selected by its exact data length. |
+| `callback` | object, optional | Callback layout selected by its parameter data length. |
 
 A callback looks like:
 
@@ -308,13 +308,16 @@ A callback looks like:
 ```
 
 `dataLength` is the number of command-parameter bytes that selects this callback
-layout. Callback fields and summaries work like request/response fields.
+layout. Set `"variableLength": true` for callbacks that can append data, such as
+an embedded node information frame; `dataLength` is then the minimum length.
+Callback fields and summaries work like request/response fields.
 
-A field with `"role": "nodeInfo"` is decoded as a node information frame. For a
-`node info received` status it becomes separate basic, generic, and specific
-device class fields plus supported and controlled command class lists. The
-payload is split at the `0xEF` support/control marker. Other update-status
-payloads (for example Smart Start frames) stay as raw hex.
+A field with `"role": "nodeInfo"` is decoded as a node information frame for a
+`node info received` update status and for the adding or removing slave or
+controller statuses. It becomes separate basic, generic, and specific device
+class fields plus supported and controlled command class lists. The payload is
+split at the `0xEF` support/control marker. Other update-status payloads (for
+example Smart Start frames) stay as raw hex.
 
 `"role": "commandClassList"` decodes a repeated list of command class IDs and
 splits supported and controlled classes at `0xEF` when the marker is present.

@@ -196,6 +196,7 @@ not introduce a UI web server.
 | `src/demo.rs` | in-process fixture gateway |
 | `src/runtime.rs` | loads external `zwave.json`, `zigbee.json`, and `entities.json` overrides |
 | `src/startup.rs` | native CLI and browser-query startup |
+| `src/visibility.rs` | browser tab visibility, instant reconnect, and reload fallback |
 | `src/model.rs` | pure display helpers and message-buffer logic |
 | `src/theme.rs`, `src/ui/` | theme, widgets, structured parameter editors |
 | `../hodeco-codec/` | pure Z-Wave and ZigBee EZSP/ZCL decoding, hex, bundled definitions, builders, entity catalog |
@@ -215,6 +216,12 @@ separate backend-for-frontend. The browser connects to
 `ws(s)://<page-host><page-directory>/api/ws` by default. Reconnects follow the
 gateway's subscribe-then-refresh sequence described in
 [WebSocket](../wiki/WebSocket.md).
+
+Browser tabs can be suspended while the socket is closed without the page
+seeing the close event. The UI listens for `visibilitychange`; when a tab
+becomes visible again it replaces the socket immediately, clears volatile
+state, and reloads the current data through the normal bootstrap and refresh
+path. The reconnect banner includes a full page reload fallback.
 
 ### Services and parameters
 
@@ -254,7 +261,9 @@ retained history plus pending outgoing messages; the UI sends protocol-neutral
   kind-specific enum, flag, boolean, and numeric editors, with raw command data
   as the extra tail. Only checked fields participate in the match. The node field
   offers known nodes from `entities.json`, and classes without named commands use
-  a numeric command ID plus raw parameters.
+  a numeric command ID plus raw parameters. The frame picker also lists Serial
+  API commands by name; `ZW_GET_VERSION` matches requests and responses by
+  default, and every command is listed once.
 - The API schema has no protocol-specific fields, and the gateway does not
   decode protocol frames for filtering. The editor also offers **Recognize
   Z-Wave…** on a raw byte condition: it reconstructs an editable frame condition
@@ -275,6 +284,11 @@ editor. Every protocol gets a universal `Raw message` operation. Z-Wave adds
 the command catalog from `zwave.json`. Command classes and their commands are
 JSON-driven. The command-class picker is filterable; the command picker is a
 normal dropdown.
+
+Send again reopens the stored payload in this builder. Serial API commands
+restore their typed request fields, responses map back to the same command
+request, and incoming application frames map to a `ZW_SEND_DATA` request to the
+source node.
 
 - Commands with fields use typed controls, including packed groups, enums,
   flags, and signed or unsigned variable-width integers. Numeric values are not

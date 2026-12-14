@@ -354,7 +354,7 @@ fn decode_serial_command(
         Some(FrameDirection::Request) => {
             if origin != Some(FrameOrigin::Outgoing)
                 && let Some(callback) = &command_definition.callback
-                && data.len() == callback.data_length
+                && callback.matches_length(data.len())
             {
                 (
                     callback.fields.as_slice(),
@@ -967,7 +967,11 @@ fn decode_node_info(
     }
 
     let status = parsed.values.get("status").and_then(|value| value.number);
-    if !status.is_none_or(|status| status == 0x84) {
+    // ApplicationUpdate carries a node information frame at 0x84. Add, remove,
+    // and controller-change callbacks carry one at adding/removing slave or
+    // controller statuses.
+    let carries_node_info = status.is_none_or(|status| matches!(status, 0x03 | 0x04 | 0x84));
+    if !carries_node_info {
         push_raw_node_info(fields, field, bytes, data_offset, parsed);
         return;
     }
@@ -2460,6 +2464,96 @@ mod tests {
             response.summary,
             "ZW_REQUEST_NODE_NEIGHBOR_UPDATE · Started (0x01)"
         );
+    }
+
+    #[test]
+    fn decodes_add_node_callback_and_request_by_origin() {
+        let callback = [0x01, 0x07, 0x00, 0x4a, 0x0f, 0x01, 0x00, 0x00, 0xbc];
+        let decoded = decode_with_origin(&callback, FrameOrigin::Incoming);
+        assert!(decoded.issues.is_empty());
+        assert_eq!(decoded.frames[0].checksum_ok, Some(true));
+        assert_eq!(
+            decoded.summary,
+            "ZW_ADD_NODE_TO_NETWORK callback · Learn ready (0x01)"
+        );
+        let fields = &decoded.frames[0].fields;
+        for (label, value) in [
+            ("Callback ID", "0x0f"),
+            ("Status", "Learn ready (0x01)"),
+            ("Source node", "0"),
+            ("Node info length", "0"),
+        ] {
+            assert!(
+                fields
+                    .iter()
+                    .any(|field| field.label == label && field.value == value),
+                "missing {label}: {value}; fields={fields:?}"
+            );
+        }
+        assert!(!fields.iter().any(|field| field.label == "Mode"));
+        assert!(!fields.iter().any(|field| field.label == "High power"));
+
+        let outgoing = request(&[0x4a, 0x01, 0x0f]);
+        let decoded = decode_with_origin(&outgoing, FrameOrigin::Outgoing);
+        assert!(decoded.issues.is_empty());
+        assert_eq!(decoded.summary, "ZW_ADD_NODE_TO_NETWORK request");
+        let fields = &decoded.frames[0].fields;
+        for (label, value) in [
+            ("Mode", "Any (0x01)"),
+            ("High power", "Off"),
+            ("Network wide", "Off"),
+            ("Callback ID", "0x0f"),
+        ] {
+            assert!(
+                fields
+                    .iter()
+                    .any(|field| field.label == label && field.value == value),
+                "missing {label}: {value}; fields={fields:?}"
+            );
+        }
+        assert!(!fields.iter().any(|field| field.label == "Status"));
+    }
+
+    #[test]
+    fn decodes_learn_mode_callbacks_with_node_information() {
+        for (command, name, status) in [
+            (0x4a, "ZW_ADD_NODE_TO_NETWORK", "Adding controller (0x04)"),
+            (
+                0x4b,
+                "ZW_REMOVE_NODE_FROM_NETWORK",
+                "Removing controller (0x04)",
+            ),
+            (
+                0x4c,
+                "ZW_ADD_CTRL_AND_ASSIGN_PRIMARY_CTRL",
+                "Adding controller (0x04)",
+            ),
+            (0x4d, "ZW_CONTROLLER_CHANGE", "Adding controller (0x04)"),
+        ] {
+            let frame = request(&[
+                command, 0x20, 0x04, 0x05, 0x05, 0x04, 0x11, 0x06, 0x25, 0x70,
+            ]);
+            let decoded = decode_with_origin(&frame, FrameOrigin::Incoming);
+            assert!(decoded.issues.is_empty(), "{name}: {:?}", decoded.issues);
+            assert_eq!(decoded.summary, format!("{name} callback · {status}"));
+            let fields = &decoded.frames[0].fields;
+            for (label, value) in [
+                ("Callback ID", "0x20"),
+                ("Status", status),
+                ("Source node", "5"),
+                ("Basic device class", "Routing Slave (0x04)"),
+                ("Generic device class", "Multilevel Switch (0x11)"),
+                ("Specific device class", "0x06"),
+                ("Command classes", "SWITCH_BINARY, CONFIGURATION"),
+            ] {
+                assert!(
+                    fields
+                        .iter()
+                        .any(|field| field.label == label && field.value == value),
+                    "{name}: missing {label}: {value}; fields={fields:?}"
+                );
+            }
+        }
     }
 
     #[test]

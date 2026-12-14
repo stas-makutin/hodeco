@@ -1888,7 +1888,13 @@ async fn reconfigure_states(state: &AppState) {
             return;
         }
     };
-    state.state_runtime.reconfigure(compiled);
+    // Installing a new compiled catalog walks every point and target, so keep
+    // that work off the Tokio workers just like the compile itself.
+    let runtime = state.state_runtime.clone();
+    if let Err(error) = tokio::task::spawn_blocking(move || runtime.reconfigure(compiled)).await {
+        warn!(error = %error, "state reconfigure task failed");
+        return;
+    }
     state.state_history.set_limits(limits);
 }
 

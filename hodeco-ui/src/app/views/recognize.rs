@@ -156,7 +156,10 @@ fn candidates_for(frame: ZwaveFrameKind, coverage: &BTreeMap<u32, u8>) -> Vec<Fi
             data_frame_candidates(frame, coverage, Some(0xFF))
         }
         ZwaveFrameKind::SendDataMulti => multi_candidates(coverage),
-        ZwaveFrameKind::Ack | ZwaveFrameKind::Nak | ZwaveFrameKind::Can => Vec::new(),
+        ZwaveFrameKind::Ack
+        | ZwaveFrameKind::Nak
+        | ZwaveFrameKind::Can
+        | ZwaveFrameKind::Serial => Vec::new(),
     }
 }
 

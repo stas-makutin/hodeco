@@ -56,7 +56,7 @@ use std::time::Duration;
 use uuid::Uuid;
 use web_time::Instant;
 
-use views::builder::{BuilderDialog, new_builder, new_task_message_builder};
+use views::builder::{BuilderDialog, new_builder, new_message_builder, new_task_message_builder};
 
 // ---------------------------------------------------------------------------
 // Navigation and shared UI state
@@ -1838,6 +1838,7 @@ pub struct App {
     pub(crate) now: DateTime<Utc>,
     discovery_poll_at: Option<Instant>,
     latest_poll_at: Option<Instant>,
+    visibility_generation: u64,
 }
 
 impl App {
@@ -1848,6 +1849,7 @@ impl App {
         crate::theme::install_native_fallback_fonts(&cc.egui_ctx);
 
         let ctx = cc.egui_ctx.clone();
+        crate::visibility::install(ctx.clone());
         let wake: Wake = Arc::new(move || ctx.request_repaint());
 
         let mut gateway = Gateway::new(startup.endpoint.clone(), startup.demo);
@@ -1890,6 +1892,7 @@ impl App {
             now: Utc::now(),
             discovery_poll_at: None,
             latest_poll_at: None,
+            visibility_generation: crate::visibility::visible_generation(),
         }
     }
 
@@ -1957,6 +1960,15 @@ impl App {
             service,
             &self.services,
             &self.protocols,
+        ))));
+    }
+
+    pub(crate) fn open_message_builder(&mut self, message: &Message) {
+        self.dialog = Some(Dialog::Builder(Box::new(new_message_builder(
+            Some(message.service.clone()),
+            &self.services,
+            &self.protocols,
+            &message.payload,
         ))));
     }
 
@@ -3736,14 +3748,16 @@ impl App {
         };
         self.messages.selected = Some(hit.id);
         self.messages.selected_message = Some(hit.clone());
-        // Keep the absolute cursor even before the anchor window loads.
-        self.messages.cursor_row = result.index;
         self.messages.scroll_to_selected = true;
         if self.messages.message_by_id(hit.id).is_some() {
             self.messages.searching = false;
             self.messages.search_status = None;
             self.messages.upsert_messages(&[hit]);
         } else {
+            // `messages.find` reports the index among the search predicates,
+            // not among the current list filters. Drop any stale cursor so the
+            // first visible row is not selected before the anchor arrives.
+            self.messages.cursor_row = None;
             self.request_message_anchor(hit);
         }
     }
@@ -3801,7 +3815,7 @@ impl App {
 
     fn apply_message_anchor(&mut self, hit: Uuid, result: MessagesListResult) {
         let messages = model::messages_from_rows(result.messages, &result.services);
-        let Some(local) = messages.iter().position(|message| message.id == hit) else {
+        if !messages.iter().any(|message| message.id == hit) {
             self.messages.loading = false;
             self.messages.searching = false;
             self.messages.search_status = None;
@@ -3812,9 +3826,17 @@ impl App {
                 detail: Some("It may have been trimmed from message history.".to_string()),
             });
             return;
-        };
-        let total = result.total;
-        let offset = total.saturating_sub(messages.len() as u64) + local as u64;
+        }
+        // The anchor request is newest-first and ends at the hit, so its
+        // bounded total gives the absolute offset of this window. Keep the
+        // full filtered total; the anchor must not truncate the list.
+        let bounded_total = result.total;
+        let offset = bounded_total.saturating_sub(messages.len() as u64);
+        let total = self
+            .messages
+            .total
+            .max(bounded_total)
+            .max(offset.saturating_add(messages.len() as u64));
         self.messages
             .replace_window(offset, messages, total, result.store_total);
         self.messages.selected = Some(hit);
@@ -4165,22 +4187,35 @@ impl App {
     }
 
     fn reset_data(&mut self) {
+        // Everything below belongs to the current gateway endpoint. Keeping any
+        // of it while switching endpoints can leak stale catalogs, editors, or
+        // selected records into the new connection.
         self.server = None;
         self.protocols.clear();
         self.transports.clear();
         self.services.clear();
         self.config = None;
+        self.config_ui = views::config_ui::ConfigUi::default();
         self.messages = MessagesUi::default();
         self.discovery = DiscoveryUi::default();
-        self.console.entries.clear();
-        self.console.pending = false;
-        self.console.expand_id = None;
+        self.tasks = views::tasks::TasksUi::default();
+        self.schedules = views::schedules::SchedulesUi::default();
+        self.commands = views::commands::CommandsUi::default();
+        self.runs = views::runs::RunsUi::default();
+        self.states = views::states::StatesUi::default();
+        self.console = ConsoleUi::default();
+        self.protocol_params.clear();
+        self.protocol_params_errors.clear();
+        self.catalog_params.clear();
+        self.pending_tab = None;
+        self.toasts.clear();
         self.last_error = None;
         self.last_loaded = None;
         self.protocol_mismatch = false;
         self.stale = false;
         self.restarting = false;
         self.discovery_poll_at = None;
+        self.latest_poll_at = None;
     }
 
     fn upsert_discovery(&mut self, discovery: DiscoveryInfo) {
@@ -4235,6 +4270,90 @@ impl App {
         }
     }
 
+    // -- browser tab visibility --------------------------------------------
+
+    fn check_visibility(&mut self, now: Instant) {
+        let generation = crate::visibility::visible_generation();
+        if generation == self.visibility_generation {
+            return;
+        }
+        self.visibility_generation = generation;
+        self.resume_from_visibility(now);
+    }
+
+    /// Background tabs can lose their socket without delivering a close event.
+    /// Replace it immediately and clear volatile state so the normal bootstrap
+    /// plus a full refresh cannot silently miss notifications.
+    fn resume_from_visibility(&mut self, now: Instant) {
+        if self.gateway.is_demo() {
+            return;
+        }
+        self.gateway.reconnect_now(now);
+        self.reset_after_disconnect(
+            "the browser tab became active again".to_string(),
+            Vec::new(),
+        );
+    }
+
+    fn reset_after_disconnect(&mut self, reason: String, unknown_mutations: Vec<RequestTag>) {
+        self.last_error = Some(reason);
+        self.stale = self.last_loaded.is_some();
+        self.messages.reset();
+        self.messages.loading = false;
+        self.tasks.tasks.clear();
+        self.tasks.loading = false;
+        self.tasks.error = None;
+        self.tasks.selected = None;
+        self.tasks.history = None;
+        self.schedules.schedules.clear();
+        self.schedules.loading = false;
+        self.schedules.error = None;
+        self.schedules.selected = None;
+        self.commands.commands.clear();
+        self.commands.loading = false;
+        self.commands.error = None;
+        self.commands.selected = None;
+        self.runs.runs.clear();
+        self.runs.running.clear();
+        self.runs.loading = false;
+        self.runs.loading_older = false;
+        self.runs.loading_newer = false;
+        self.runs.older_next = None;
+        self.runs.newer_next = None;
+        self.runs.at_bottom = true;
+        self.runs.scroll_to_bottom = false;
+        self.runs.scroll_anchor = None;
+        self.runs.detail = None;
+        self.runs.selected = None;
+        self.runs.selected_running = None;
+        self.runs.selected_index = None;
+        self.runs.cancelling.clear();
+        self.runs.pending_new = 0;
+        self.runs.pending_feed.clear();
+        self.runs.pending_dropped.clear();
+        if let Some(Dialog::Message(dialog)) = &mut self.dialog
+            && dialog.loading
+        {
+            dialog.loading = false;
+            dialog.error = Some("connection lost before the message was loaded".to_string());
+        }
+        self.discovery_poll_at = None;
+        self.console.pending = false;
+        self.protocol_params_errors.clear();
+        self.config_ui.saving = false;
+        self.finish_console(ConsoleOutcome::Timeout);
+        if !unknown_mutations.is_empty() {
+            let labels: Vec<String> = unknown_mutations.iter().map(tag_label).collect();
+            self.toast(
+                Tone::Warning,
+                format!(
+                    "Connection lost while waiting for {}. The outcome is unknown; data will be reloaded after reconnect.",
+                    labels.join(", ")
+                ),
+            );
+        }
+    }
+
     // -- event reduction ---------------------------------------------------
 
     fn reduce(&mut self, event: GatewayEvent, now: Instant) {
@@ -4253,6 +4372,10 @@ impl App {
                 }
                 self.request_message_page(MessagePageKind::Refresh);
                 self.refresh_runs();
+                if self.states_tab == StatesTab::Latest {
+                    self.refresh_states_latest();
+                }
+                self.refresh_states_log();
                 if self
                     .discovery
                     .current
@@ -4267,65 +4390,7 @@ impl App {
             GatewayEvent::Disconnected {
                 reason,
                 unknown_mutations,
-            } => {
-                self.last_error = Some(reason.clone());
-                self.stale = self.last_loaded.is_some();
-                self.messages.reset();
-                self.messages.loading = false;
-                self.tasks.tasks.clear();
-                self.tasks.loading = false;
-                self.tasks.error = None;
-                self.tasks.selected = None;
-                self.tasks.history = None;
-                self.schedules.schedules.clear();
-                self.schedules.loading = false;
-                self.schedules.error = None;
-                self.schedules.selected = None;
-                self.commands.commands.clear();
-                self.commands.loading = false;
-                self.commands.error = None;
-                self.commands.selected = None;
-                self.runs.runs.clear();
-                self.runs.running.clear();
-                self.runs.loading = false;
-                self.runs.loading_older = false;
-                self.runs.loading_newer = false;
-                self.runs.older_next = None;
-                self.runs.newer_next = None;
-                self.runs.at_bottom = true;
-                self.runs.scroll_to_bottom = false;
-                self.runs.scroll_anchor = None;
-                self.runs.detail = None;
-                self.runs.selected = None;
-                self.runs.selected_running = None;
-                self.runs.selected_index = None;
-                self.runs.cancelling.clear();
-                self.runs.pending_new = 0;
-                self.runs.pending_feed.clear();
-                self.runs.pending_dropped.clear();
-                if let Some(Dialog::Message(dialog)) = &mut self.dialog
-                    && dialog.loading
-                {
-                    dialog.loading = false;
-                    dialog.error =
-                        Some("connection lost before the message was loaded".to_string());
-                }
-                self.discovery_poll_at = None;
-                self.console.pending = false;
-                self.protocol_params_errors.clear();
-                self.config_ui.saving = false;
-                self.finish_console(ConsoleOutcome::Timeout);
-                if !unknown_mutations.is_empty() {
-                    let labels: Vec<String> = unknown_mutations.iter().map(tag_label).collect();
-                    self.toast(
-                        Tone::Warning,
-                        format!(
-                            "Connection lost while waiting for {}. The outcome is unknown; data will be reloaded after reconnect.",
-                            labels.join(", ")
-                        ),
-                    );
-                }
-            }
+            } => self.reset_after_disconnect(reason, unknown_mutations),
             GatewayEvent::Response { tag, result } => self.handle_response(tag, result),
             GatewayEvent::ErrorResponse { tag, error } => self.handle_error(tag, error),
             GatewayEvent::Timeout { tag } => self.handle_timeout(tag),
@@ -6043,6 +6108,14 @@ impl App {
                         if ui.button("Change endpoint").clicked() {
                             self.open_connect_dialog();
                         }
+                        #[cfg(target_arch = "wasm32")]
+                        if ui
+                            .button("Reload page")
+                            .on_hover_text("Reload the browser app if reconnecting keeps failing")
+                            .clicked()
+                        {
+                            crate::visibility::reload_page();
+                        }
                     },
                 );
             }
@@ -6059,6 +6132,14 @@ impl App {
                         }
                         if ui.button("Change endpoint").clicked() {
                             self.open_connect_dialog();
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        if ui
+                            .button("Reload page")
+                            .on_hover_text("Reload the browser app if reconnecting keeps failing")
+                            .clicked()
+                        {
+                            crate::visibility::reload_page();
                         }
                     },
                 );
@@ -6108,10 +6189,9 @@ impl App {
         };
         let mut keep_open = true;
         views::dialogs::show(self, ctx, &mut dialog, &mut keep_open);
-        if keep_open {
-            self.dialog = Some(dialog);
-        } else {
-            self.dialog = None;
+        // A handler may have opened a different dialog while this one was shown.
+        if self.dialog.is_none() {
+            self.dialog = keep_open.then_some(dialog);
         }
     }
 }
@@ -6120,6 +6200,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &Context, _frame: &mut Frame) {
         let now = Instant::now();
         self.now = Utc::now();
+        self.check_visibility(now);
 
         let events = self.gateway.poll(now, &self.wake);
         for event in events {
@@ -6948,6 +7029,21 @@ mod tests {
             );
         }
 
+        fn wait_for_messages(&mut self, minimum: usize) {
+            for _ in 0..100 {
+                let _ = self.run(Vec::new());
+                if !self.app.messages.loading && self.app.messages.messages.len() >= minimum {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!(
+                "demo messages did not load: loading={}, len={}, minimum={minimum}",
+                self.app.messages.loading,
+                self.app.messages.messages.len()
+            );
+        }
+
         fn click_dialog_submit(&mut self) {
             let output = self.run(Vec::new());
             let mut buttons = text_rects(&output, "Add service");
@@ -7032,17 +7128,81 @@ mod tests {
     }
 
     #[test]
+    fn returning_to_a_visible_tab_replaces_the_socket_and_clears_volatile_state() {
+        let ctx = egui::Context::default();
+        let creation = eframe::CreationContext::_new_kittest(ctx);
+        let mut app = App::new(
+            &creation,
+            Startup {
+                endpoint: "ws://127.0.0.1:1/api/ws".to_string(),
+                demo: false,
+            },
+        );
+        app.last_loaded = Some(Utc::now());
+        app.messages.messages.push(message(1));
+        app.messages.loading = true;
+
+        app.resume_from_visibility(Instant::now());
+
+        assert_eq!(app.gateway.phase(), Phase::Disconnected);
+        assert_eq!(app.gateway.endpoint(), "ws://127.0.0.1:1/api/ws");
+        assert!(app.messages.messages.is_empty());
+        assert!(!app.messages.loading);
+        assert!(app.stale);
+        assert!(
+            app.last_error
+                .as_deref()
+                .is_some_and(|reason| reason.contains("tab"))
+        );
+    }
+
+    #[test]
+    fn switching_endpoints_clears_gateway_scoped_state() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.messages.messages.push(message(1));
+        demo.app.tasks.loading = true;
+        demo.app.schedules.loading = true;
+        demo.app.commands.loading = true;
+        demo.app.runs.loading = true;
+        demo.app.states.loading = true;
+        demo.app.config_ui.error = Some("old gateway".to_string());
+        demo.app.protocol_params.insert((1, 1), Vec::new());
+        demo.app.catalog_params.insert((1, 1), Vec::new());
+        demo.app.pending_tab = Some(Tab::Messages);
+
+        demo.app.connect("", true).unwrap();
+
+        assert!(demo.app.messages.messages.is_empty());
+        assert!(!demo.app.tasks.loading);
+        assert!(!demo.app.schedules.loading);
+        assert!(!demo.app.commands.loading);
+        assert!(!demo.app.runs.loading);
+        assert!(!demo.app.states.loading);
+        assert!(demo.app.config_ui.error.is_none());
+        assert!(demo.app.protocol_params.is_empty());
+        assert!(demo.app.catalog_params.is_empty());
+        assert!(demo.app.pending_tab.is_none());
+    }
+
+    #[test]
+    fn visibility_resume_keeps_demo_mode_untouched() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        let before = demo.app.messages.messages.clone();
+
+        demo.app.resume_from_visibility(Instant::now());
+
+        assert_eq!(demo.app.messages.messages, before);
+        assert_ne!(demo.app.gateway.phase(), Phase::Disconnected);
+    }
+
+    #[test]
     fn home_scrolls_to_the_cursor_row_before_its_window_loads() {
         let mut demo = DemoUi::new();
         demo.wait_until_ready();
         demo.app.tab = Tab::Messages;
-        for _ in 0..40 {
-            let _ = demo.run(Vec::new());
-            if !demo.app.messages.loading && !demo.app.messages.messages.is_empty() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        demo.wait_for_messages(1);
         // Keep the key press from starting a real window request so the test
         // observes the frame where only the pending row exists.
         demo.app.messages.loading = true;
@@ -7076,17 +7236,144 @@ mod tests {
     }
 
     #[test]
-    fn message_selection_stays_visible_when_the_detail_pane_opens() {
+    fn send_again_opens_a_structured_builder_for_demo_send_data() {
         let mut demo = DemoUi::new();
         demo.wait_until_ready();
         demo.app.tab = Tab::Messages;
-        for _ in 0..40 {
+        demo.wait_for_messages(1);
+        let message = demo
+            .app
+            .messages
+            .messages
+            .iter()
+            .find(|message| message.payload.as_slice().get(3) == Some(&0x13))
+            .cloned()
+            .expect("demo send data message");
+        demo.app.open_message_builder(&message);
+        let Some(Dialog::Builder(builder)) = &demo.app.dialog else {
+            panic!("send again did not open the builder");
+        };
+        assert_eq!(
+            builder.operation,
+            views::builder::BuilderOperation::SerialCommand(0x13)
+        );
+    }
+
+    #[test]
+    fn send_again_opens_the_builder_for_demo_reports_and_version() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Messages;
+        demo.wait_for_messages(1);
+        let messages = demo.app.messages.messages.clone();
+        let find = |command: u8| {
+            messages
+                .iter()
+                .find(|message| message.payload.as_slice().get(3) == Some(&command))
+                .cloned()
+                .expect("demo message")
+        };
+
+        let version = find(0x15);
+        demo.app.open_message_builder(&version);
+        let Some(Dialog::Builder(builder)) = &demo.app.dialog else {
+            panic!("version did not open the builder");
+        };
+        assert_eq!(
+            builder.operation,
+            views::builder::BuilderOperation::SerialCommand(0x15)
+        );
+
+        let report = find(0x04);
+        demo.app.open_message_builder(&report);
+        let Some(Dialog::Builder(builder)) = &demo.app.dialog else {
+            panic!("report did not open the builder");
+        };
+        assert_eq!(
+            builder.operation,
+            views::builder::BuilderOperation::SerialCommand(0x13)
+        );
+    }
+
+    #[test]
+    fn search_selects_an_unloaded_message_without_truncating_the_list() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Messages;
+        demo.wait_for_messages(5);
+        let all = demo.app.messages.messages.clone();
+        assert!(all.len() > 4, "demo messages did not load");
+        // Keep only the newest two rows loaded. The search target comes from
+        // the older part, so the find result has to load an anchor window.
+        let target = all[..all.len() - 2]
+            .iter()
+            .find(|candidate| {
+                let needle = candidate.payload.as_slice();
+                !needle.is_empty()
+                    && needle.len() <= 64
+                    && all.iter().all(|other| {
+                        other.id == candidate.id
+                            || !other
+                                .payload
+                                .as_slice()
+                                .windows(needle.len())
+                                .any(|window| window == needle)
+                    })
+            })
+            .cloned()
+            .expect("a unique demo payload");
+        let total = demo.app.messages.total;
+        let keep = all.len() - 2;
+        demo.app.messages.messages = all[keep..].to_vec();
+        demo.app.messages.window_offset = total.saturating_sub(2);
+        demo.app.messages.total = total;
+        demo.app.messages.store_total = total;
+        demo.app.messages.clear_selection();
+        demo.app.messages.search = hodeco_codec::hex::spaced_hex(target.payload.as_slice());
+        demo.app.messages.search_mode = model::PayloadMode::Binary;
+
+        demo.app.find_message(SearchDirection::Next);
+        for _ in 0..200 {
             let _ = demo.run(Vec::new());
-            if demo.app.messages.total > 0 {
+            if !demo.app.messages.searching
+                && demo.app.messages.selected == Some(target.id)
+                && demo.app.messages.message_by_id(target.id).is_some()
+            {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+
+        assert_eq!(
+            demo.app.messages.selected,
+            Some(target.id),
+            "search should select the unloaded target, not the first loaded row"
+        );
+        assert!(
+            demo.app.messages.message_by_id(target.id).is_some(),
+            "the anchor window should load the target"
+        );
+        let row = demo.app.messages.cursor_row.expect("search cursor row");
+        assert_eq!(
+            demo.app
+                .messages
+                .message_at_global(row as usize)
+                .map(|message| message.id),
+            Some(target.id),
+            "the cursor must point at the search hit"
+        );
+        assert!(
+            demo.app.messages.total >= total,
+            "anchoring must keep the full list total"
+        );
+    }
+
+    #[test]
+    fn message_selection_stays_visible_when_the_detail_pane_opens() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Messages;
+        demo.wait_for_messages(1);
         let last = demo
             .app
             .messages

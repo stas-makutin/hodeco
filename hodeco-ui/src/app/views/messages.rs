@@ -13,10 +13,14 @@ use egui::{Color32, ComboBox, DragValue, FontId, Id, RichText, TextEdit, Ui};
 use egui_extras::{Column, TableBuilder};
 use hodeco_codec::definitions;
 use hodeco_codec::entities;
-use hodeco_codec::filter::{self, Includes, ZwaveFrameKind};
+use hodeco_codec::filter::{self, Includes, SerialFrameType, ZwaveFrameKind};
 use hodeco_codec::hex;
 use hodeco_codec::parsed::{DecodeResult, FieldKind};
 use hodeco_codec::zigbee;
+use hodeco_codec::zwave::{
+    SERIAL_APPLICATION_COMMAND_HANDLER, SERIAL_GET_VERSION, SERIAL_SEND_DATA,
+    SERIAL_SEND_DATA_MULTI,
+};
 use hodeco_contract::catalog::{ProtocolId, TransportId};
 use hodeco_contract::domain::{Message, MessageDirection, MessageState, ServiceInfo, ServiceRef};
 
@@ -754,7 +758,7 @@ fn ui_context(app: &mut App, ui: &mut Ui) {
     let palette = app.palette();
     let services = app.services.clone();
     let live = app.gateway.phase().is_live();
-    let mut resend = false;
+    let mut send_again = false;
     let max_height = (ui.available_height() - 160.0).max(140.0);
 
     egui::Panel::bottom("hodeco-message-context")
@@ -796,12 +800,12 @@ fn ui_context(app: &mut App, ui: &mut Ui) {
                     if ui
                         .add_enabled(
                             live && !message.payload.as_slice().is_empty(),
-                            egui::Button::new("Send again"),
+                            egui::Button::new("Send again..."),
                         )
-                        .on_hover_text("Queue this payload for sending again")
+                        .on_hover_text("Open the Send message dialog with this payload")
                         .clicked()
                     {
-                        resend = true;
+                        send_again = true;
                     }
                     widgets::copy_with_feedback(
                         ui,
@@ -829,8 +833,8 @@ fn ui_context(app: &mut App, ui: &mut Ui) {
                     }
                 });
         });
-    if resend {
-        app.send_service_payload(&message.service, message.payload.as_slice().to_vec(), None);
+    if send_again {
+        app.open_message_builder(&message);
     }
 }
 
@@ -1438,6 +1442,84 @@ fn default_frame_condition() -> filter::FilterSpec {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameChoice {
+    Kind(ZwaveFrameKind),
+    Serial(u8),
+}
+
+impl FrameChoice {
+    fn label_with(self, definitions: &definitions::ZWaveDefinitions) -> String {
+        match self {
+            Self::Kind(kind) => kind.label_with(definitions),
+            Self::Serial(id) => definitions
+                .serial_command(id)
+                .map(definitions::SerialCommandDef::label)
+                .unwrap_or_else(|| format!("Serial API command 0x{id:02x}")),
+        }
+    }
+}
+
+fn apply_frame_choice(spec: &mut filter::FilterSpec, choice: FrameChoice) {
+    let was_serial = spec.frame == ZwaveFrameKind::Serial;
+    match choice {
+        FrameChoice::Kind(kind) => {
+            spec.frame = kind;
+            // GetVersion deliberately matches requests and responses. Every
+            // other frame kind keeps its own frame-type constraint.
+            spec.includes.frame_type = kind != ZwaveFrameKind::GetVersion;
+            if was_serial {
+                spec.includes.serial_command = true;
+                spec.command_data_hex.clear();
+                spec.command_data.clear();
+                spec.includes.command_data = false;
+            }
+        }
+        FrameChoice::Serial(id) => {
+            spec.frame = ZwaveFrameKind::Serial;
+            spec.serial_command = Some(id);
+            spec.includes.serial_command = true;
+            if !was_serial {
+                spec.serial_frame_type = SerialFrameType::Any;
+                spec.includes.frame_type = false;
+                spec.command_data_hex.clear();
+                spec.command_data.clear();
+                spec.includes.command_data = false;
+            }
+        }
+    }
+}
+
+fn frame_choices(definitions: &definitions::ZWaveDefinitions) -> Vec<(FrameChoice, String)> {
+    let mut choices: Vec<(FrameChoice, String)> = ZwaveFrameKind::ALL
+        .into_iter()
+        .filter(|kind| *kind != ZwaveFrameKind::Serial)
+        .map(|kind| {
+            let choice = FrameChoice::Kind(kind);
+            (choice, choice.label_with(definitions))
+        })
+        .collect();
+    choices.extend(
+        definitions
+            .serial_commands
+            .iter()
+            .filter(|command| {
+                !matches!(
+                    command.id,
+                    SERIAL_SEND_DATA
+                        | SERIAL_SEND_DATA_MULTI
+                        | SERIAL_APPLICATION_COMMAND_HANDLER
+                        | SERIAL_GET_VERSION
+                )
+            })
+            .map(|command| {
+                let choice = FrameChoice::Serial(command.id);
+                (choice, choice.label_with(definitions))
+            }),
+    );
+    choices
+}
+
 fn frame_condition_editor(
     app: &App,
     ui: &mut Ui,
@@ -1447,15 +1529,34 @@ fn frame_condition_editor(
     let palette = app.palette();
     let definitions = definitions::current();
     let known_nodes = zwave_known_nodes(app, services);
-    ui.label(RichText::new("Frame type").strong());
-    ComboBox::from_id_salt("condition-frame-type")
-        .selected_text(spec.frame.label())
-        .width(360.0)
-        .show_ui(ui, |ui| {
-            for kind in ZwaveFrameKind::ALL {
-                ui.selectable_value(&mut spec.frame, kind, kind.label());
-            }
-        });
+    let choices = frame_choices(&definitions);
+    let selected_choice = if spec.frame == ZwaveFrameKind::Serial {
+        spec.serial_command.map(FrameChoice::Serial)
+    } else {
+        Some(FrameChoice::Kind(spec.frame))
+    };
+    let selected_text = selected_choice
+        .map(|choice| choice.label_with(&definitions))
+        .unwrap_or_else(|| "Select a frame or Serial API command".to_string());
+    ui.label(RichText::new("Frame").strong());
+    let mut choice = selected_choice;
+    widgets::searchable_combo(
+        ui,
+        "condition-frame-type",
+        selected_text,
+        420.0,
+        &mut choice,
+        widgets::ComboOptions {
+            any_label: None,
+            emphasize: &[],
+        },
+        &choices,
+    );
+    if let Some(choice) = choice
+        && Some(choice) != selected_choice
+    {
+        apply_frame_choice(spec, choice);
+    }
     ui.label(
         RichText::new(format!(
             "{} frame · one OR condition",
@@ -1472,6 +1573,15 @@ fn frame_condition_editor(
                 .size(13.5)
                 .color(palette.muted),
         );
+        frame_preview(ui, app.theme, spec);
+        return;
+    }
+
+    if spec.frame == ZwaveFrameKind::Serial {
+        serial_command_options(ui, spec, palette);
+        ui.add_space(8.0);
+        ui.separator();
+        frame_structural(ui, spec, palette);
         frame_preview(ui, app.theme, spec);
         return;
     }
@@ -1933,16 +2043,96 @@ fn zwave_flags_widget(ui: &mut Ui, field: &definitions::FieldDef, value: &mut u8
     });
 }
 
+fn serial_command_options(
+    ui: &mut Ui,
+    spec: &mut filter::FilterSpec,
+    palette: crate::theme::Palette,
+) {
+    if spec.serial_command.is_none() {
+        ui.label(
+            RichText::new("Select a Serial API command in the Frame picker above.")
+                .size(13.5)
+                .color(palette.red),
+        );
+    }
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Frame type").strong());
+        let mut frame_type = spec.serial_frame_type;
+        ComboBox::from_id_salt("condition-serial-frame-type")
+            .selected_text(frame_type.label())
+            .width(280.0)
+            .show_ui(ui, |ui| {
+                for candidate in SerialFrameType::ALL {
+                    ui.selectable_value(&mut frame_type, candidate, candidate.label());
+                }
+            });
+        if frame_type != spec.serial_frame_type {
+            spec.serial_frame_type = frame_type;
+            spec.includes.frame_type = frame_type.value().is_some();
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Parameters").strong());
+        let mut text = spec.command_data_hex.clone();
+        if widgets::hex_input(
+            ui,
+            &mut text,
+            "bytes after the command, e.g. 0f 01 00 00",
+            false,
+            1,
+            300.0,
+        ) {
+            spec.command_data_hex = text;
+            spec.command_data = hodeco_codec::parse_hex(&spec.command_data_hex).unwrap_or_default();
+            spec.includes.command_data = !spec.command_data_hex.trim().is_empty();
+        }
+        match_checkbox(
+            ui,
+            &mut spec.includes.command_data,
+            !spec.command_data_hex.trim().is_empty(),
+        );
+    });
+    if !spec.command_data_hex.trim().is_empty()
+        && hodeco_codec::parse_hex(&spec.command_data_hex).is_err()
+    {
+        ui.label(
+            RichText::new("parameters need an even number of hex digits")
+                .size(13.5)
+                .color(palette.red),
+        );
+    }
+    ui.label(
+        RichText::new(
+            "Matches the Serial API function byte. Choose Any frame type to match requests, callbacks, and responses.",
+        )
+        .size(13.5)
+        .color(palette.muted),
+    );
+}
+
 fn frame_structural(ui: &mut Ui, spec: &mut filter::FilterSpec, palette: crate::theme::Palette) {
     if spec.requires_derived_length() {
         spec.includes.derived_length = true;
     }
     ui.label(RichText::new("Structural bytes").strong());
+    let frame_type_available =
+        spec.frame != ZwaveFrameKind::Serial || spec.serial_frame_type.value().is_some();
+    let command_byte_label = if spec.frame == ZwaveFrameKind::Serial {
+        "Command byte"
+    } else {
+        "Serial command"
+    };
     ui.horizontal_wrapped(|ui| {
         ui.checkbox(&mut spec.includes.sof, "SOF");
         ui.checkbox(&mut spec.includes.frame_length, "Frame length");
-        ui.checkbox(&mut spec.includes.frame_type, "Frame type");
-        ui.checkbox(&mut spec.includes.serial_command, "Serial command");
+        ui.add_enabled(
+            frame_type_available,
+            egui::Checkbox::new(&mut spec.includes.frame_type, "Frame type"),
+        );
+        if !frame_type_available {
+            spec.includes.frame_type = false;
+        }
+        ui.checkbox(&mut spec.includes.serial_command, command_byte_label);
         ui.add_enabled(
             !spec.requires_derived_length(),
             egui::Checkbox::new(&mut spec.includes.derived_length, "Derived lengths"),
@@ -2763,14 +2953,14 @@ fn command_field_widget(
                 let width = field.kind.fixed_width().unwrap_or(1);
                 widgets::hex_input(ui, text, &command_field_hex_hint(width), false, 1, 120.0);
             } else {
-                widgets::numeric_input(ui, text, &command_field_range_hint(field), 120.0, false);
+                widgets::numeric_input(ui, text, &field.range_hint(), 120.0, false);
             }
         }
         definitions::FieldType::Int => {
-            widgets::signed_numeric_input(ui, text, &command_field_range_hint(field), 140.0);
+            widgets::signed_numeric_input(ui, text, &field.range_hint(), 140.0);
         }
         definitions::FieldType::Uint => {
-            widgets::numeric_input(ui, text, &command_field_range_hint(field), 140.0, false);
+            widgets::numeric_input(ui, text, &field.range_hint(), 140.0, false);
         }
         definitions::FieldType::Text => {
             ui.add(TextEdit::singleline(text).desired_width(f32::INFINITY));
@@ -2805,15 +2995,6 @@ fn command_field_hex_hint(width: usize) -> String {
         2 => "2 hex bytes".to_string(),
         4 => "4 hex bytes".to_string(),
         _ => "hex bytes".to_string(),
-    }
-}
-
-fn command_field_range_hint(field: &definitions::FieldDef) -> String {
-    match (field.min, field.max) {
-        (Some(min), Some(max)) => format!("{min}–{max}"),
-        (Some(min), None) => format!("min {min}"),
-        (None, Some(max)) => format!("max {max}"),
-        (None, None) => "number".to_string(),
     }
 }
 
@@ -3527,6 +3708,84 @@ mod tests {
         assert_eq!(spec.command, None);
         assert!(!spec.includes.command_class);
         assert!(!spec.includes.command);
+    }
+
+    #[test]
+    fn frame_choices_list_each_command_once() {
+        let choices = frame_choices(&definitions::current());
+        let mut labels = std::collections::BTreeSet::new();
+        for (_, label) in &choices {
+            assert!(labels.insert(label.clone()), "duplicate choice {label}");
+        }
+        assert!(choices.iter().any(|(choice, label)| {
+            *choice == FrameChoice::Kind(ZwaveFrameKind::GetVersion)
+                && label == "ZW_GET_VERSION (0x15)"
+        }));
+        assert!(
+            !choices
+                .iter()
+                .any(|(choice, _)| { *choice == FrameChoice::Serial(SERIAL_GET_VERSION) })
+        );
+        assert!(
+            choices
+                .iter()
+                .any(|(choice, _)| *choice == FrameChoice::Serial(0x4b))
+        );
+    }
+
+    #[test]
+    fn frame_choice_makes_get_version_match_both_directions() {
+        let mut spec = default_frame_condition();
+        apply_frame_choice(&mut spec, FrameChoice::Kind(ZwaveFrameKind::GetVersion));
+        assert_eq!(spec.frame, ZwaveFrameKind::GetVersion);
+        assert!(!spec.includes.frame_type);
+        let conditions = spec.conditions().unwrap();
+        assert_eq!(
+            conditions[0].leaves,
+            vec![filter::ByteRun {
+                offset: 3,
+                bytes: vec![SERIAL_GET_VERSION],
+            }]
+        );
+        for frame in [
+            hodeco_codec::builder::build_get_version(),
+            hodeco_codec::builder::build_response(SERIAL_GET_VERSION, &[0x01, 0x02]).unwrap(),
+        ] {
+            for leaf in &conditions[0].leaves {
+                let start = leaf.offset as usize;
+                assert_eq!(&frame[start..start + leaf.bytes.len()], leaf.bytes);
+            }
+        }
+    }
+
+    #[test]
+    fn switching_from_get_version_restores_the_frame_type_constraint() {
+        let mut spec = default_frame_condition();
+        apply_frame_choice(&mut spec, FrameChoice::Kind(ZwaveFrameKind::GetVersion));
+        assert!(!spec.includes.frame_type);
+        apply_frame_choice(&mut spec, FrameChoice::Kind(ZwaveFrameKind::SendData));
+        assert_eq!(spec.frame, ZwaveFrameKind::SendData);
+        assert!(
+            spec.includes.frame_type,
+            "SendData must not inherit GetVersion's any-direction match"
+        );
+    }
+
+    #[test]
+    fn serial_frame_choice_uses_the_command_byte_and_clears_old_data() {
+        let mut spec = default_frame_condition();
+        spec.command_data = vec![0x25, 0x01];
+        spec.command_data_hex = "25 01".to_string();
+        spec.includes.command_data = true;
+        apply_frame_choice(&mut spec, FrameChoice::Serial(0x4b));
+        assert_eq!(spec.frame, ZwaveFrameKind::Serial);
+        assert_eq!(spec.serial_command, Some(0x4b));
+        assert_eq!(spec.serial_frame_type, SerialFrameType::Any);
+        assert!(!spec.includes.frame_type);
+        assert!(spec.includes.serial_command);
+        assert!(!spec.includes.command_data);
+        assert!(spec.command_data.is_empty());
+        assert!(spec.command_data_hex.is_empty());
     }
 
     #[test]

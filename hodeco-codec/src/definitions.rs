@@ -102,15 +102,39 @@ pub struct SerialCommandDef {
     pub callback: Option<SerialCallbackDef>,
 }
 
+impl SerialCommandDef {
+    /// Label shared by the builder and every frame-condition picker.
+    pub fn label(&self) -> String {
+        format!("{} (0x{:02x})", self.name, self.id)
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SerialCallbackDef {
-    /// Exact parameter-byte length that selects this layout.
+    /// Parameter-byte length that selects this layout. This is an exact length
+    /// unless `variable_length` is set.
     pub data_length: usize,
+    /// The callback may contain trailing data, such as an embedded node
+    /// information frame. In that case `data_length` is a minimum.
+    #[serde(default)]
+    pub variable_length: bool,
     #[serde(default)]
     pub fields: Vec<LayoutField>,
     #[serde(default)]
     pub summary: Option<String>,
+}
+
+impl SerialCallbackDef {
+    /// Returns true when a callback parameter payload of `length` bytes uses
+    /// this layout.
+    pub fn matches_length(&self, length: usize) -> bool {
+        if self.variable_length {
+            length >= self.data_length
+        } else {
+            length == self.data_length
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -269,6 +293,18 @@ pub struct FieldDef {
     /// ZCL use little-endian.
     #[serde(default)]
     pub endian: Endian,
+}
+
+impl FieldDef {
+    /// Compact numeric bounds hint shared by the builder and filter editors.
+    pub fn range_hint(&self) -> String {
+        match (self.min, self.max) {
+            (Some(min), Some(max)) => format!("{min}–{max}"),
+            (Some(min), None) => format!("min {min}"),
+            (None, Some(max)) => format!("max {max}"),
+            (None, None) => "number".to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]

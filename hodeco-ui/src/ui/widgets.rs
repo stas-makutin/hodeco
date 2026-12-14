@@ -1143,7 +1143,7 @@ pub(crate) fn copy_text_fallback(value: &str) -> bool {
         .ok()
         .and_then(|document| document.exec_command("copy").ok())
         .unwrap_or(false);
-    let _ = textarea.remove();
+    textarea.remove();
     if let Some(element) =
         previous_focus.and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
     {

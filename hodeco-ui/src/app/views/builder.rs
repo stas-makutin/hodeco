@@ -17,7 +17,9 @@ use hodeco_codec::entities;
 use hodeco_codec::hex::spaced_hex;
 use hodeco_codec::parsed::FrameOrigin;
 use hodeco_codec::zigbee as zigbee_codec;
-use hodeco_contract::catalog::SERVICE_PARAM_OUTGOING_MAX_TTL;
+use hodeco_contract::catalog::{
+    PROTOCOL_ZIGBEE_NAME, PROTOCOL_ZWAVE_NAME, SERVICE_PARAM_OUTGOING_MAX_TTL,
+};
 use hodeco_contract::domain::{ProtocolInfo, ServiceInfo, ServiceRef};
 use hodeco_contract::utils::{Base64Bytes, HumanDuration};
 use std::collections::{BTreeMap, BTreeSet};
@@ -72,7 +74,7 @@ impl BuilderOperation {
             Self::Special(operation) => operation.label().to_string(),
             Self::SerialCommand(id) => definitions::current()
                 .serial_command(id)
-                .map(|command| format!("{} (0x{:02x})", command.name, command.id))
+                .map(SerialCommandDef::label)
                 .unwrap_or_else(|| format!("Serial API command 0x{id:02x}")),
             Self::EzspCommand(id) => zigbee_codec::current()
                 .command(id)
@@ -309,20 +311,58 @@ pub fn new_task_message_builder(
     let mut dialog = new_builder(service, services, protocols);
     dialog.purpose = BuilderPurpose::TaskMessage { action_index };
     dialog.ttl = ttl.map(|ttl| ttl.to_string()).unwrap_or_default();
+    restore_builder_payload(&mut dialog, current.as_slice());
+    dialog
+}
+
+/// Opens the normal Send message dialog with an existing payload restored into
+/// its protocol-specific operation and fields when possible.
+pub fn new_message_builder(
+    service: Option<ServiceRef>,
+    services: &[ServiceInfo],
+    protocols: &[ProtocolInfo],
+    current: &Base64Bytes,
+) -> BuilderDialog {
+    let mut dialog = new_builder(service, services, protocols);
     let bytes = current.as_slice();
-    if !bytes.is_empty() && !restore_protocol_builder(&mut dialog, bytes) {
+    if !bytes.is_empty() && !restore_message_builder(&mut dialog, bytes) {
         dialog.operation = BuilderOperation::RawMessage;
         dialog.raw_payload = spaced_hex(bytes);
     }
     dialog
 }
 
+fn restore_builder_payload(dialog: &mut BuilderDialog, bytes: &[u8]) {
+    if !bytes.is_empty() && !restore_protocol_builder(dialog, bytes) {
+        dialog.operation = BuilderOperation::RawMessage;
+        dialog.raw_payload = spaced_hex(bytes);
+    }
+}
+
+/// Restores a message for "Send again". Unlike task payload restoration, this
+/// also maps Z-Wave responses and incoming application reports to a sendable
+/// request.
+fn restore_message_builder(dialog: &mut BuilderDialog, payload: &[u8]) -> bool {
+    if restore_protocol_builder(dialog, payload) {
+        return true;
+    }
+    if dialog.protocol != PROTOCOL_ZWAVE_NAME {
+        return false;
+    }
+    let original = dialog.clone();
+    if restore_zwave_sendable_mapping(dialog, payload) && dialog.build().is_ok() {
+        return true;
+    }
+    *dialog = original;
+    false
+}
+
 /// Reopens a composed payload in its protocol-specific builder when a parser
 /// exists, otherwise the caller falls back to raw message mode.
 fn restore_protocol_builder(dialog: &mut BuilderDialog, payload: &[u8]) -> bool {
     match dialog.protocol.as_str() {
-        "zwave" => restore_zwave_builder(dialog, payload),
-        "zigbee" => restore_zigbee_builder(dialog, payload),
+        PROTOCOL_ZWAVE_NAME => restore_zwave_builder(dialog, payload),
+        PROTOCOL_ZIGBEE_NAME => restore_zigbee_builder(dialog, payload),
         _ => false,
     }
 }
@@ -343,6 +383,7 @@ fn restore_zigbee_builder(dialog: &mut BuilderDialog, payload: &[u8]) -> bool {
     let Some(field_bytes) = zigbee_codec::parameter_field_bytes(command_id, params) else {
         return false;
     };
+    let original = dialog.clone();
     dialog.operation = BuilderOperation::EzspCommand(command_id);
     dialog.zigbee_sequence = payload[0].to_string();
     dialog.serial_params.clear();
@@ -362,7 +403,12 @@ fn restore_zigbee_builder(dialog: &mut BuilderDialog, payload: &[u8]) -> bool {
             }
         }
     }
-    dialog.build().ok().as_deref() == Some(payload)
+    if dialog.build().ok().as_deref() == Some(payload) {
+        true
+    } else {
+        *dialog = original;
+        false
+    }
 }
 
 fn ezsp_state_from_bytes(field: &FieldDef, bytes: &[u8]) -> Option<SerialFieldState> {
@@ -443,12 +489,106 @@ fn restore_zwave_builder(dialog: &mut BuilderDialog, payload: &[u8]) -> bool {
     true
 }
 
-fn restore_zwave_frame(dialog: &mut BuilderDialog, payload: &[u8]) -> bool {
-    if payload.len() < 4
+struct ZWaveDataFrame<'a> {
+    frame_type: u8,
+    command: u8,
+    params: &'a [u8],
+}
+
+/// Parses a complete Z-Wave data frame shared by exact and best-effort
+/// restoration. Control frames are not supported here.
+fn parse_zwave_data_frame(payload: &[u8]) -> Option<ZWaveDataFrame<'_>> {
+    if payload.len() < 5
         || payload[0] != hodeco_codec::zwave::FRAME_SOF
-        || payload[2] != hodeco_codec::zwave::FRAME_REQUEST
         || usize::from(payload[1]) + 2 != payload.len()
     {
+        return None;
+    }
+    let checksum_index = payload.len() - 1;
+    if payload[checksum_index] != hodeco_codec::zwave::checksum(&payload[1..checksum_index]) {
+        return None;
+    }
+    Some(ZWaveDataFrame {
+        frame_type: payload[2],
+        command: payload[3],
+        params: &payload[4..checksum_index],
+    })
+}
+
+/// Maps a response or an incoming application command/report to the closest
+/// request the builder can send.
+fn restore_zwave_sendable_mapping(dialog: &mut BuilderDialog, payload: &[u8]) -> bool {
+    let Some(frame) = parse_zwave_data_frame(payload) else {
+        return false;
+    };
+    match (frame.frame_type, frame.command) {
+        (
+            hodeco_codec::zwave::FRAME_REQUEST,
+            hodeco_codec::zwave::SERIAL_APPLICATION_COMMAND_HANDLER,
+        ) => restore_application_report_as_send_data(dialog, frame.params),
+        (hodeco_codec::zwave::FRAME_RESPONSE, _) => {
+            restore_serial_response_as_request(dialog, frame.command)
+        }
+        _ => false,
+    }
+}
+
+fn restore_application_report_as_send_data(dialog: &mut BuilderDialog, params: &[u8]) -> bool {
+    if params.len() < 3 {
+        return false;
+    }
+    let source = params[1];
+    let data_len = usize::from(params[2]);
+    if params.len() != 3 + data_len {
+        return false;
+    }
+    let data = &params[3..];
+    if data.len() < 2 {
+        return false;
+    }
+    clear_zwave_payload_state(dialog);
+    dialog.operation = BuilderOperation::SerialCommand(hodeco_codec::zwave::SERIAL_SEND_DATA);
+    dialog.reset_serial_fields(hodeco_codec::zwave::SERIAL_SEND_DATA);
+    dialog.node = source.to_string();
+    dialog.nodes.clear();
+    dialog.callback_id = "0".to_string();
+    dialog.raw_cc = spaced_hex(data);
+    let _ = restore_zwave_command(dialog);
+    true
+}
+
+fn restore_serial_response_as_request(dialog: &mut BuilderDialog, command: u8) -> bool {
+    if definitions::current()
+        .serial_command(command)
+        .is_none_or(|definition| definition.incoming_only)
+    {
+        return false;
+    }
+    clear_zwave_payload_state(dialog);
+    dialog.operation = BuilderOperation::SerialCommand(command);
+    // Response bytes describe the result, not the request. Start from the
+    // command's request defaults instead of decoding them as request fields.
+    dialog.reset_serial_fields(command);
+    true
+}
+
+fn clear_zwave_payload_state(dialog: &mut BuilderDialog) {
+    dialog.raw_payload.clear();
+    dialog.raw_serial.clear();
+    dialog.raw_cc.clear();
+    dialog.command_params.clear();
+    dialog.serial_params.clear();
+    dialog.serial_fields.clear();
+    dialog.raw_command.clear();
+    dialog.command_class = None;
+    dialog.command_id = None;
+}
+
+fn restore_zwave_frame(dialog: &mut BuilderDialog, payload: &[u8]) -> bool {
+    let Some(frame) = parse_zwave_data_frame(payload) else {
+        return false;
+    };
+    if frame.frame_type != hodeco_codec::zwave::FRAME_REQUEST {
         return false;
     }
     let decoded = hodeco_codec::zwave::decode_with_origin(payload, FrameOrigin::Outgoing);
@@ -460,22 +600,13 @@ fn restore_zwave_frame(dialog: &mut BuilderDialog, payload: &[u8]) -> bool {
         return false;
     }
 
-    let command = payload[3];
-    let params = &payload[4..payload.len() - 1];
-    dialog.raw_payload.clear();
-    dialog.raw_serial.clear();
-    dialog.command_params.clear();
-    dialog.serial_params.clear();
-    dialog.serial_fields.clear();
-    dialog.raw_command.clear();
-    dialog.command_class = None;
-    dialog.command_id = None;
-    match command {
-        hodeco_codec::zwave::SERIAL_SEND_DATA => restore_zwave_send_data(dialog, params),
+    clear_zwave_payload_state(dialog);
+    match frame.command {
+        hodeco_codec::zwave::SERIAL_SEND_DATA => restore_zwave_send_data(dialog, frame.params),
         hodeco_codec::zwave::SERIAL_SEND_DATA_MULTI => {
-            restore_zwave_send_data_multi(dialog, params)
+            restore_zwave_send_data_multi(dialog, frame.params)
         }
-        _ => restore_zwave_serial_command(dialog, command, params),
+        _ => restore_zwave_serial_command(dialog, frame.command, frame.params),
     }
 }
 
@@ -553,10 +684,18 @@ fn restore_zwave_serial_command(dialog: &mut BuilderDialog, command: u8, params:
     let Some(definition) = definitions.serial_command(command) else {
         return false;
     };
-    if !definition.no_request_parameters && !definition.fields.is_empty() {
+    if definition.incoming_only {
         return false;
     }
     dialog.operation = BuilderOperation::SerialCommand(command);
+    if !definition.fields.is_empty() {
+        let Some(fields) = decode_fields(&definition.fields, params) else {
+            return false;
+        };
+        dialog.serial_fields = fields;
+        dialog.serial_params.clear();
+        return true;
+    }
     dialog.serial_params = spaced_hex(params);
     true
 }
@@ -1012,25 +1151,30 @@ impl BuilderDialog {
         self.serial_fields.clear();
         self.serial_params.clear();
         if let Some(command) = definitions::current().serial_command(command_id) {
-            let field_map = layout_field_map(&command.fields);
-            for field in command.fields.iter().flat_map(LayoutField::fields) {
-                if !field.combine.is_empty() {
-                    continue;
-                }
-                self.serial_fields
-                    .insert(field.name.clone(), default_serial_state(field));
+            self.reset_layout_fields(&command.fields);
+        }
+    }
+
+    /// Populates the editable state for every field in a layout, including the
+    /// custom combined fields whose value is derived from their sources.
+    fn reset_layout_fields(&mut self, fields: &[LayoutField]) {
+        let field_map = layout_field_map(fields);
+        for field in fields.iter().flat_map(LayoutField::fields) {
+            if !field.combine.is_empty() {
+                continue;
             }
-            for field in command
-                .fields
-                .iter()
-                .flat_map(LayoutField::fields)
-                .filter(|field| field.allow_custom && !field.combine.is_empty())
-            {
-                let value = combined_value_from_states(field, &field_map, &self.serial_fields)
-                    .unwrap_or_default();
-                self.serial_fields
-                    .insert(field.name.clone(), combined_state(field, value));
-            }
+            self.serial_fields
+                .insert(field.name.clone(), default_serial_state(field));
+        }
+        for field in fields
+            .iter()
+            .flat_map(LayoutField::fields)
+            .filter(|field| field.allow_custom && !field.combine.is_empty())
+        {
+            let value = combined_value_from_states(field, &field_map, &self.serial_fields)
+                .unwrap_or_default();
+            self.serial_fields
+                .insert(field.name.clone(), combined_state(field, value));
         }
     }
 
@@ -1248,25 +1392,7 @@ impl BuilderDialog {
         if let (Some(class_id), Some(command_id)) = (self.command_class, self.command_id)
             && let Some(command) = definitions::current().command(class_id, command_id)
         {
-            let field_map = layout_field_map(&command.fields);
-            for field in command.fields.iter().flat_map(LayoutField::fields) {
-                if !field.combine.is_empty() {
-                    continue;
-                }
-                self.serial_fields
-                    .insert(field.name.clone(), default_serial_state(field));
-            }
-            for field in command
-                .fields
-                .iter()
-                .flat_map(LayoutField::fields)
-                .filter(|field| field.allow_custom && !field.combine.is_empty())
-            {
-                let value = combined_value_from_states(field, &field_map, &self.serial_fields)
-                    .unwrap_or_default();
-                self.serial_fields
-                    .insert(field.name.clone(), combined_state(field, value));
-            }
+            self.reset_layout_fields(&command.fields);
         }
     }
 
@@ -1618,7 +1744,7 @@ fn operation_items_for(protocol: &str) -> Vec<(BuilderOperation, String)> {
             items.push((
                 command.priority,
                 BuilderOperation::SerialCommand(command.id),
-                format!("{} (0x{:02x})", command.name, command.id),
+                command.label(),
             ));
         }
     }
@@ -2762,19 +2888,19 @@ fn serial_field_widget(
                     };
                     widgets::hex_input(ui, text, hint, false, 1, 120.0);
                 } else {
-                    widgets::numeric_input(ui, text, &range_hint(field), 120.0, false);
+                    widgets::numeric_input(ui, text, &field.range_hint(), 120.0, false);
                 }
             }
             FieldType::Int => {
                 let hint = if field.min.is_none() && field.max.is_none() {
                     "signed integer".to_string()
                 } else {
-                    range_hint(field)
+                    field.range_hint()
                 };
                 widgets::signed_numeric_input(ui, text, &hint, 140.0);
             }
             FieldType::Uint => {
-                widgets::numeric_input(ui, text, &range_hint(field), 140.0, false);
+                widgets::numeric_input(ui, text, &field.range_hint(), 140.0, false);
             }
             FieldType::Text => {
                 ui.add(TextEdit::singleline(text).desired_width(f32::INFINITY));
@@ -2815,15 +2941,6 @@ fn serial_field_widget(
             }
         }
         SerialFieldState::Flags(value) => flags_widget(ui, field, value),
-    }
-}
-
-fn range_hint(field: &FieldDef) -> String {
-    match (field.min, field.max) {
-        (Some(min), Some(max)) => format!("{min}–{max}"),
-        (Some(min), None) => format!("min {min}"),
-        (None, Some(max)) => format!("max {max}"),
-        (None, None) => "number".to_string(),
     }
 }
 
@@ -2891,7 +3008,7 @@ fn editable_enum_widget(
                     }
                 }
             });
-        widgets::numeric_input(ui, text, &range_hint(field), 84.0, false);
+        widgets::numeric_input(ui, text, &field.range_hint(), 84.0, false);
     });
     if let Some(value) = picked {
         *text = value.to_string();
@@ -4056,6 +4173,119 @@ mod tests {
         assert_eq!(dialog.command_id, Some(0x01));
         assert_eq!(dialog.value, "255");
         assert_eq!(dialog.build().unwrap(), frame);
+    }
+
+    #[test]
+    fn message_builder_opens_configuration_get_with_editable_fields() {
+        let command = [0x70, 0x05, 0x03];
+        let frame = codec::build_send_data(5, &command, codec::TX_OPTION_ACK, 1).unwrap();
+        let dialog = new_message_builder(None, &[], &[], &Base64Bytes::from(frame.clone()));
+        assert_eq!(dialog.purpose, BuilderPurpose::Send);
+        assert_eq!(
+            dialog.operation,
+            BuilderOperation::SerialCommand(hodeco_codec::zwave::SERIAL_SEND_DATA)
+        );
+        assert_eq!(dialog.node, "5");
+        assert_eq!(dialog.command_class, Some(0x70));
+        assert_eq!(dialog.command_id, Some(0x05));
+        assert_eq!(
+            dialog.serial_fields.get("parameterNumber"),
+            Some(&SerialFieldState::Text("3".to_string()))
+        );
+        assert_eq!(dialog.build().unwrap(), frame);
+    }
+
+    #[test]
+    fn message_builder_restores_demo_send_data_payload() {
+        let frame = hodeco_codec::zwave::request(&[0x13, 0x02, 0x03, 0x20, 0x01, 0x63, 0x00, 0x01]);
+        let dialog = new_message_builder(None, &[], &[], &Base64Bytes::from(frame.clone()));
+        assert_eq!(
+            dialog.operation,
+            BuilderOperation::SerialCommand(hodeco_codec::zwave::SERIAL_SEND_DATA)
+        );
+        assert_eq!(dialog.build().unwrap(), frame);
+    }
+
+    #[test]
+    fn message_builder_maps_responses_and_reports_to_sendable_requests() {
+        let response = hodeco_codec::zwave::response(&[0x15, 0x01, 0x02]);
+        let dialog = new_message_builder(None, &[], &[], &Base64Bytes::from(response));
+        assert_eq!(
+            dialog.operation,
+            BuilderOperation::SerialCommand(hodeco_codec::zwave::SERIAL_GET_VERSION)
+        );
+        assert_eq!(
+            dialog.build().unwrap(),
+            hodeco_codec::zwave::request(&[hodeco_codec::zwave::SERIAL_GET_VERSION])
+        );
+
+        let report = hodeco_codec::zwave::request(&[0x04, 0x00, 0x04, 0x03, 0x20, 0x01, 0x2d]);
+        let dialog = new_message_builder(None, &[], &[], &Base64Bytes::from(report));
+        assert_eq!(
+            dialog.operation,
+            BuilderOperation::SerialCommand(hodeco_codec::zwave::SERIAL_SEND_DATA)
+        );
+        assert_eq!(dialog.node, "4");
+        assert_eq!(dialog.command_class, Some(0x20));
+        assert_eq!(dialog.command_id, Some(0x01));
+        assert!(dialog.build().is_ok());
+    }
+
+    #[test]
+    fn message_builder_maps_response_bytes_to_request_defaults() {
+        let response = codec::build_response(0x41, &[0x04, 0x03, 0x01, 0x02]).unwrap();
+        let dialog = new_message_builder(None, &[], &[], &Base64Bytes::from(response));
+        assert_eq!(dialog.operation, BuilderOperation::SerialCommand(0x41));
+        assert_eq!(
+            dialog.serial_fields.get("nodeId"),
+            Some(&SerialFieldState::Text("1".to_string())),
+            "response bytes must not be decoded as request fields"
+        );
+        assert_eq!(
+            dialog.build().unwrap(),
+            codec::build_request(0x41, &[1]).unwrap()
+        );
+    }
+
+    #[test]
+    fn message_builder_opens_any_fielded_serial_command() {
+        let frame = codec::build_request(0x41, &[5]).unwrap();
+        let dialog = new_message_builder(None, &[], &[], &Base64Bytes::from(frame.clone()));
+        assert_eq!(dialog.operation, BuilderOperation::SerialCommand(0x41));
+        assert_eq!(
+            dialog.serial_fields.get("nodeId"),
+            Some(&SerialFieldState::Text("5".to_string()))
+        );
+        assert_eq!(dialog.build().unwrap(), frame);
+    }
+
+    #[test]
+    fn message_builder_restores_every_sendable_serial_command() {
+        let definitions = definitions::current();
+        for command in &definitions.serial_commands {
+            if command.incoming_only
+                || matches!(
+                    command.builder,
+                    SerialBuilderKind::SendData | SerialBuilderKind::SendDataMulti
+                )
+            {
+                continue;
+            }
+            let mut original = new_builder(None, &[], &[]);
+            original.operation = BuilderOperation::SerialCommand(command.id);
+            original.reset_serial_fields(command.id);
+            let Ok(frame) = original.build() else {
+                continue;
+            };
+            let restored = new_message_builder(None, &[], &[], &Base64Bytes::from(frame.clone()));
+            assert_eq!(
+                restored.operation,
+                BuilderOperation::SerialCommand(command.id),
+                "{}",
+                command.name
+            );
+            assert_eq!(restored.build().unwrap(), frame, "{}", command.name);
+        }
     }
 
     #[test]

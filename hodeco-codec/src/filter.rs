@@ -15,7 +15,9 @@
 //! [`FilterError::DerivedLengthRequired`].
 
 use crate::builder::{self, BuildError};
-use crate::definitions::{self, FieldDef, FieldFormat, FieldRole, FieldType, LayoutField};
+use crate::definitions::{
+    self, FieldDef, FieldFormat, FieldRole, FieldType, LayoutField, ZWaveDefinitions,
+};
 use crate::zwave::{
     FRAME_ACK, FRAME_CAN, FRAME_NAK, FRAME_REQUEST, FRAME_RESPONSE, FRAME_SOF,
     SERIAL_APPLICATION_COMMAND_HANDLER, SERIAL_GET_VERSION, SERIAL_SEND_DATA,
@@ -36,10 +38,52 @@ pub enum ZwaveFrameKind {
     Ack,
     Nak,
     Can,
+    /// Any Serial API command selected by ID.
+    Serial,
+}
+
+/// Frame type used by a generic Serial API command condition.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SerialFrameType {
+    /// Match the command byte without constraining the frame type.
+    #[default]
+    Any,
+    /// A host request or controller callback.
+    Request,
+    /// A controller response.
+    Response,
+}
+
+impl SerialFrameType {
+    pub const ALL: [Self; 3] = [Self::Any, Self::Request, Self::Response];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Any => "Any frame type",
+            Self::Request => "Request or callback (0x00)",
+            Self::Response => "Response (0x01)",
+        }
+    }
+
+    pub fn value(self) -> Option<u8> {
+        match self {
+            Self::Any => None,
+            Self::Request => Some(FRAME_REQUEST),
+            Self::Response => Some(FRAME_RESPONSE),
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Any => "any frame type",
+            Self::Request => "request/callback",
+            Self::Response => "response",
+        }
+    }
 }
 
 impl ZwaveFrameKind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::SendData,
         Self::SendDataMulti,
         Self::Broadcast,
@@ -49,11 +93,17 @@ impl ZwaveFrameKind {
         Self::Ack,
         Self::Nak,
         Self::Can,
+        Self::Serial,
     ];
 
     /// Full label used by the filter dialog.
     pub fn label(self) -> String {
-        let definitions = definitions::current();
+        self.label_with(&definitions::current())
+    }
+
+    /// Full label using an already-loaded definition set, for pickers that
+    /// build many labels in one frame.
+    pub fn label_with(self, definitions: &ZWaveDefinitions) -> String {
         if let Some(id) = self.control_id() {
             let name = definitions
                 .control_frame(id)
@@ -69,12 +119,13 @@ impl ZwaveFrameKind {
             .map(|command| command.name.as_str())
             .unwrap_or("Serial API");
         match self {
-            Self::SendData | Self::SendDataMulti | Self::GetVersion => {
-                format!("{name} request (0x{id:02x})")
-            }
-            Self::Broadcast => format!("Broadcast request ({name} 0xFF)"),
-            Self::SendDataCallback => format!("{name} callback (0x{id:02x} response)"),
-            Self::ApplicationCommandHandler => format!("{name} (0x{id:02x})"),
+            Self::SendData
+            | Self::SendDataMulti
+            | Self::ApplicationCommandHandler
+            | Self::GetVersion => format!("{name} (0x{id:02x})"),
+            Self::Broadcast => format!("{name} broadcast (0xFF)"),
+            Self::SendDataCallback => format!("{name} callback (0x{id:02x})"),
+            Self::Serial => "Serial API command".to_string(),
             Self::Ack | Self::Nak | Self::Can => unreachable!(),
         }
     }
@@ -98,14 +149,16 @@ impl ZwaveFrameKind {
         match self {
             Self::Broadcast => "Broadcast".to_string(),
             Self::SendDataCallback => format!("{name} callback"),
+            Self::Serial => "Serial API command".to_string(),
             _ => name,
         }
     }
 
     pub fn direction_label(self) -> &'static str {
         match self {
-            Self::SendData | Self::SendDataMulti | Self::Broadcast | Self::GetVersion => "Outgoing",
+            Self::SendData | Self::SendDataMulti | Self::Broadcast => "Outgoing",
             Self::SendDataCallback | Self::ApplicationCommandHandler => "Incoming",
+            Self::GetVersion | Self::Serial => "Any",
             Self::Ack | Self::Nak | Self::Can => "Control",
         }
     }
@@ -118,7 +171,7 @@ impl ZwaveFrameKind {
             | Self::GetVersion
             | Self::ApplicationCommandHandler => Some(FRAME_REQUEST),
             Self::SendDataCallback => Some(FRAME_RESPONSE),
-            Self::Ack | Self::Nak | Self::Can => None,
+            Self::Ack | Self::Nak | Self::Can | Self::Serial => None,
         }
     }
 
@@ -128,7 +181,7 @@ impl ZwaveFrameKind {
             Self::SendDataMulti => Some(SERIAL_SEND_DATA_MULTI),
             Self::GetVersion => Some(SERIAL_GET_VERSION),
             Self::ApplicationCommandHandler => Some(SERIAL_APPLICATION_COMMAND_HANDLER),
-            Self::Ack | Self::Nak | Self::Can => None,
+            Self::Ack | Self::Nak | Self::Can | Self::Serial => None,
         }
     }
 
@@ -382,6 +435,9 @@ fn set_field_bits(mask: &mut [u8], offset: usize, width: usize, bits: Option<u64
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilterSpec {
     pub frame: ZwaveFrameKind,
+    /// Serial API command selected by a generic `Serial` condition.
+    pub serial_command: Option<u8>,
+    pub serial_frame_type: SerialFrameType,
     pub nodes: Vec<u8>,
     /// Editable node-list text; parsed into `nodes` by the UI.
     pub nodes_text: String,
@@ -406,6 +462,8 @@ impl Default for FilterSpec {
     fn default() -> Self {
         Self {
             frame: ZwaveFrameKind::SendData,
+            serial_command: None,
+            serial_frame_type: SerialFrameType::Any,
             nodes: Vec::new(),
             nodes_text: String::new(),
             command_class: None,
@@ -528,6 +586,15 @@ impl FilterSpec {
             included[prefix_len..].fill(true);
         }
         included
+    }
+
+    /// Raw parameter bytes for a generic Serial API command condition.
+    fn serial_data(&self) -> Result<Vec<u8>, FilterError> {
+        if self.command_data_hex.trim().is_empty() {
+            Ok(self.command_data.clone())
+        } else {
+            crate::parse_hex(&self.command_data_hex).map_err(|_| FilterError::InvalidCommandData)
+        }
     }
 
     /// Full command-class payload: class, command, then typed or raw data.
@@ -669,6 +736,16 @@ impl FilterSpec {
                 params.extend_from_slice(payload);
                 builder::build_request(SERIAL_APPLICATION_COMMAND_HANDLER, &params)
             }
+            ZwaveFrameKind::Serial => {
+                let command = self.serial_command.ok_or(FilterError::NoSerialCommand)?;
+                let mut body = Vec::with_capacity(1 + payload.len());
+                body.push(command);
+                body.extend_from_slice(payload);
+                builder::build_data_frame(
+                    self.serial_frame_type.value().unwrap_or(FRAME_REQUEST),
+                    &body,
+                )
+            }
             ZwaveFrameKind::Ack | ZwaveFrameKind::Nak | ZwaveFrameKind::Can => {
                 Ok(vec![frame.control_id().expect("control frame ID")])
             }
@@ -706,7 +783,11 @@ impl FilterSpec {
         nodes_override: Option<&[u8]>,
         conditions: &mut Vec<FrameCondition>,
     ) -> Result<(), FilterError> {
-        let payload = self.command_payload()?;
+        let payload = if frame == ZwaveFrameKind::Serial {
+            self.serial_data()?
+        } else {
+            self.command_payload()?
+        };
         let reference = self.build_reference(frame, node, nodes_override, &payload)?;
         let layout = self.layout(frame, node, nodes_override, &payload)?;
         if layout.bytes != reference {
@@ -741,17 +822,33 @@ impl FilterSpec {
             return Ok(layout);
         }
 
+        let serial = frame == ZwaveFrameKind::Serial;
+        let (frame_type, command, include_frame_type) = if serial {
+            let frame_type = self.serial_frame_type.value();
+            (
+                frame_type.unwrap_or(FRAME_REQUEST),
+                self.serial_command.ok_or(FilterError::NoSerialCommand)?,
+                self.includes.frame_type && frame_type.is_some(),
+            )
+        } else {
+            (
+                frame.frame_type().unwrap_or(FRAME_REQUEST),
+                frame.serial_command().unwrap_or(SERIAL_GET_VERSION),
+                self.includes.frame_type,
+            )
+        };
+
         layout.push(FRAME_SOF, self.includes.sof);
         layout.push(0, self.includes.frame_length);
-        layout.push(
-            frame.frame_type().unwrap_or(FRAME_REQUEST),
-            self.includes.frame_type,
-        );
-        layout.push(
-            frame.serial_command().unwrap_or(SERIAL_GET_VERSION),
-            self.includes.serial_command,
-        );
-        self.push_definition_layout(&mut layout, frame, node, nodes_override, payload)?;
+        layout.push(frame_type, include_frame_type);
+        layout.push(command, self.includes.serial_command);
+        if serial {
+            for byte in payload {
+                layout.push(*byte, self.includes.command_data);
+            }
+        } else {
+            self.push_definition_layout(&mut layout, frame, node, nodes_override, payload)?;
+        }
         layout.finish(self.includes.frame_length, self.includes.checksum)?;
         Ok(layout)
     }
@@ -851,9 +948,19 @@ impl FilterSpec {
     pub fn summary(&self) -> String {
         let conditions = self.conditions().unwrap_or_default();
         let exact = !conditions.is_empty() && conditions.iter().all(|condition| condition.exact);
+        let label = if self.frame == ZwaveFrameKind::Serial {
+            let definitions = definitions::current();
+            let name = self
+                .serial_command
+                .and_then(|id| definitions.serial_command(id))
+                .map(|command| command.name.clone())
+                .unwrap_or_else(|| "Serial command".to_string());
+            format!("{name} ({})", self.serial_frame_type.short_label())
+        } else {
+            self.frame.short_label()
+        };
         format!(
-            "Z-Wave: {}{}{}",
-            self.frame.short_label(),
+            "Z-Wave: {label}{}{}",
             if conditions.len() > 1 {
                 format!(" ×{}", conditions.len())
             } else {
@@ -912,6 +1019,8 @@ pub enum FilterError {
     DerivedLengthRequired,
     #[error("command data is not valid hex")]
     InvalidCommandData,
+    #[error("select a Serial API command")]
+    NoSerialCommand,
     #[error("{0}")]
     InvalidCommandField(String),
     #[error("{0}")]
@@ -1049,7 +1158,10 @@ fn frame_layout_fields(
                 .serial_command(SERIAL_APPLICATION_COMMAND_HANDLER)?
                 .fields,
         ),
-        ZwaveFrameKind::Ack | ZwaveFrameKind::Nak | ZwaveFrameKind::Can => None,
+        ZwaveFrameKind::Ack
+        | ZwaveFrameKind::Nak
+        | ZwaveFrameKind::Can
+        | ZwaveFrameKind::Serial => None,
     }
 }
 
@@ -1403,6 +1515,93 @@ mod tests {
             vec![(2, vec![FRAME_REQUEST, SERIAL_SEND_DATA])]
         );
         assert!(!conditions[0].exact);
+    }
+
+    #[test]
+    fn serial_command_condition_matches_any_frame_type_by_default() {
+        let spec = FilterSpec {
+            frame: ZwaveFrameKind::Serial,
+            serial_command: Some(0x4b),
+            ..FilterSpec::default()
+        };
+        assert_eq!(
+            spec.summary(),
+            "Z-Wave: ZW_REMOVE_NODE_FROM_NETWORK (any frame type)"
+        );
+        let conditions = spec.conditions().unwrap();
+        assert_eq!(conditions.len(), 1);
+        assert_eq!(bytes(&conditions[0]), vec![(3, vec![0x4b])]);
+
+        let callback = builder::build_request(0x4b, &[0x0f, 0x01, 0x00, 0x00]).unwrap();
+        let response = builder::build_response(0x4b, &[0x0f, 0x01, 0x00, 0x00]).unwrap();
+        for frame in [callback, response] {
+            for leaf in &conditions[0].leaves {
+                let start = leaf.offset as usize;
+                assert_eq!(&frame[start..start + leaf.bytes.len()], leaf.bytes);
+            }
+        }
+    }
+
+    #[test]
+    fn serial_command_condition_can_include_frame_type_and_parameters() {
+        let spec = FilterSpec {
+            frame: ZwaveFrameKind::Serial,
+            serial_command: Some(0x4b),
+            serial_frame_type: SerialFrameType::Request,
+            command_data: vec![0x0f, 0x01, 0x00, 0x00],
+            includes: Includes {
+                command_data: true,
+                ..Includes::default()
+            },
+            ..FilterSpec::default()
+        };
+        let conditions = spec.conditions().unwrap();
+        assert_eq!(
+            bytes(&conditions[0]),
+            vec![(2, vec![FRAME_REQUEST, 0x4b, 0x0f, 0x01, 0x00, 0x00])]
+        );
+
+        let response = FilterSpec {
+            serial_frame_type: SerialFrameType::Response,
+            ..spec
+        };
+        let conditions = response.conditions().unwrap();
+        assert_eq!(
+            bytes(&conditions[0]),
+            vec![(2, vec![FRAME_RESPONSE, 0x4b, 0x0f, 0x01, 0x00, 0x00])]
+        );
+    }
+
+    #[test]
+    fn get_version_condition_can_match_request_and_response() {
+        let spec = FilterSpec {
+            frame: ZwaveFrameKind::GetVersion,
+            includes: Includes {
+                frame_type: false,
+                ..Includes::default()
+            },
+            ..FilterSpec::default()
+        };
+        let conditions = spec.conditions().unwrap();
+        assert_eq!(bytes(&conditions[0]), vec![(3, vec![SERIAL_GET_VERSION])]);
+        for frame in [
+            builder::build_get_version(),
+            builder::build_response(SERIAL_GET_VERSION, &[0x01, 0x02]).unwrap(),
+        ] {
+            for leaf in &conditions[0].leaves {
+                let start = leaf.offset as usize;
+                assert_eq!(&frame[start..start + leaf.bytes.len()], leaf.bytes);
+            }
+        }
+    }
+
+    #[test]
+    fn serial_command_condition_requires_a_command() {
+        let spec = FilterSpec {
+            frame: ZwaveFrameKind::Serial,
+            ..FilterSpec::default()
+        };
+        assert_eq!(spec.conditions(), Err(FilterError::NoSerialCommand));
     }
 
     #[test]

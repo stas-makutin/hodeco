@@ -249,6 +249,8 @@ pub struct MessagesFindParams {
 pub struct MessagesFindResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<Message>,
+    /// Oldest-first position among the full find filters, including the
+    /// payload predicate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index: Option<u64>,
     pub total: u64,

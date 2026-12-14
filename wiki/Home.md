@@ -96,8 +96,9 @@ The detailed version, including serial-port discovery and troubleshooting, is in
 - **Talks to the controller** with a configurable baud rate and timeouts,
   automatic reopen attempts, and live service state.
 - **Keeps the history.** Every frame is stored in a bounded, segmented message
-  history you can page through, filter by time or metadata, and search with
-  masked payload expressions.
+  history you can page through, filter by time or metadata, match Serial API
+  commands by name, search with masked payload expressions, and reopen in the
+  message builder with Send again.
 - **Collects device state.** Background collectors poll Z-Wave targets at a
   controlled pace, expose a fast latest-value cache, and keep per-state record
   logs by default.
@@ -156,7 +157,7 @@ was written.
 
 ## Project status
 
-The project is pre-1.0 (`0.7.3`). The API version is independent of the
+The project is pre-1.0 (`0.7.4`). The API version is independent of the
 crate version and is currently `1.0`. Z-Wave and ZigBee EZSP over serial are
 supported today. New protocols are added behind the same shared contract, so the
 API shape stays consistent as support grows.

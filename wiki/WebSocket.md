@@ -104,7 +104,9 @@ Treat `1013` as a resubscribe signal, not a fatal error.
 4. Continue consuming notifications.
 
 This is exactly what the bundled UI does; keeping the same sequence in your own
-client avoids gaps after a restart or a slow-consumer close.
+client avoids gaps after a restart or a slow-consumer close. The UI also treats
+a browser tab becoming visible again as a reconnect boundary, because a
+suspended tab can miss a close and any notifications sent while it was hidden.
 
 ## Client checklist
 

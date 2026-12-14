@@ -12,6 +12,7 @@ pub mod runtime;
 pub mod startup;
 pub mod theme;
 pub mod ui;
+pub mod visibility;
 
 /// Set while the Messages view can handle F3.
 #[cfg(target_arch = "wasm32")]
@@ -151,12 +152,15 @@ pub fn start() -> Result<(), wasm_bindgen::JsValue> {
     wasm_bindgen_futures::spawn_local(async move {
         runtime::install_adjacent_web().await;
         let runner = eframe::WebRunner::new();
-        let mut web_options = eframe::WebOptions::default();
         // Leave copy/cut default handling to the document-level fallback below;
         // eframe would otherwise prevent the default before the fallback can
         // write `clipboardData`.
-        web_options.should_prevent_default =
-            Box::new(|event| !matches!(event, egui::Event::Copy | egui::Event::Cut));
+        let web_options = eframe::WebOptions {
+            should_prevent_default: Box::new(|event| {
+                !matches!(event, egui::Event::Copy | egui::Event::Cut)
+            }),
+            ..Default::default()
+        };
         let result = runner
             .start(
                 canvas,

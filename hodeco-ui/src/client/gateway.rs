@@ -417,6 +417,15 @@ impl Gateway {
         self.next_attempt_at = Some(now);
     }
 
+    /// Replaces the socket and retries immediately against the current
+    /// endpoint. Used when a suspended browser tab becomes visible again and
+    /// the existing socket may be half-open.
+    pub fn reconnect_now(&mut self, now: Instant) {
+        let endpoint = self.endpoint.clone();
+        let demo = self.demo;
+        self.reconnect(endpoint, demo, now);
+    }
+
     /// Skips the remaining backoff delay. Used by the Retry now button.
     pub fn retry_now(&mut self, now: Instant) {
         if self.transport.is_none() {
@@ -908,6 +917,22 @@ mod tests {
         assert_eq!(gateway.phase, Phase::Backoff);
         assert!(gateway.transport.is_none());
         assert!(gateway.pending.is_empty());
+    }
+
+    #[test]
+    fn reconnect_now_drops_the_socket_and_retries_immediately() {
+        let now = Instant::now();
+        let mut gateway = test_gateway();
+        gateway.endpoint = "ws://new.example/api/ws".to_string();
+        gateway.attempts = 4;
+        add_pending(&mut gateway, RequestTag::Config, "ui-3-1", now);
+        gateway.reconnect_now(now);
+        assert_eq!(gateway.endpoint, "ws://new.example/api/ws");
+        assert_eq!(gateway.phase, Phase::Disconnected);
+        assert_eq!(gateway.next_attempt_at, Some(now));
+        assert_eq!(gateway.attempts, 0);
+        assert!(gateway.pending.is_empty());
+        assert!(gateway.transport.is_none());
     }
 
     #[test]

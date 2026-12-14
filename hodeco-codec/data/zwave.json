@@ -2723,7 +2723,88 @@
           "format": "hex",
           "required": true
         }
-      ]
+      ],
+      "callback": {
+        "dataLength": 4,
+        "variableLength": true,
+        "summary": "ZW_ADD_NODE_TO_NETWORK callback · {status}",
+        "fields": [
+          {
+            "name": "callbackId",
+            "label": "Callback ID",
+            "kind": "callbackId",
+            "description": "Identifier of the original request.",
+            "required": true
+          },
+          {
+            "name": "status",
+            "label": "Status",
+            "kind": "enum",
+            "rawSuffix": true,
+            "description": "Inclusion progress.",
+            "required": true,
+            "values": [
+              {
+                "value": 1,
+                "name": "Learn ready"
+              },
+              {
+                "value": 2,
+                "name": "Node found"
+              },
+              {
+                "value": 3,
+                "name": "Adding slave"
+              },
+              {
+                "value": 4,
+                "name": "Adding controller"
+              },
+              {
+                "value": 5,
+                "name": "Protocol done"
+              },
+              {
+                "value": 6,
+                "name": "Done"
+              },
+              {
+                "value": 7,
+                "name": "Failed"
+              },
+              {
+                "value": 35,
+                "name": "Not primary"
+              }
+            ]
+          },
+          {
+            "name": "sourceNode",
+            "label": "Source node",
+            "kind": "node",
+            "role": "source",
+            "description": "Node being included; 0 until one is found.",
+            "required": true
+          },
+          {
+            "name": "length",
+            "label": "Node info length",
+            "kind": "uint8",
+            "role": "length",
+            "description": "Number of node information bytes that follow.",
+            "required": true
+          },
+          {
+            "name": "nodeInfo",
+            "label": "Node information",
+            "kind": "hex",
+            "role": "nodeInfo",
+            "description": "Basic, generic, and specific device classes followed by supported command classes; 0xEF starts the controlled-class list.",
+            "lengthFrom": "length",
+            "required": false
+          }
+        ]
+      }
     },
     {
       "id": 75,
@@ -2794,7 +2875,84 @@
           "format": "hex",
           "required": true
         }
-      ]
+      ],
+      "callback": {
+        "dataLength": 4,
+        "variableLength": true,
+        "summary": "ZW_REMOVE_NODE_FROM_NETWORK callback · {status}",
+        "fields": [
+          {
+            "name": "callbackId",
+            "label": "Callback ID",
+            "kind": "callbackId",
+            "description": "Identifier of the original request.",
+            "required": true
+          },
+          {
+            "name": "status",
+            "label": "Status",
+            "kind": "enum",
+            "rawSuffix": true,
+            "description": "Exclusion progress.",
+            "required": true,
+            "values": [
+              {
+                "value": 1,
+                "name": "Learn ready"
+              },
+              {
+                "value": 2,
+                "name": "Node found"
+              },
+              {
+                "value": 3,
+                "name": "Removing slave"
+              },
+              {
+                "value": 4,
+                "name": "Removing controller"
+              },
+              {
+                "value": 6,
+                "name": "Done"
+              },
+              {
+                "value": 7,
+                "name": "Failed"
+              },
+              {
+                "value": 35,
+                "name": "Not primary"
+              }
+            ]
+          },
+          {
+            "name": "sourceNode",
+            "label": "Source node",
+            "kind": "node",
+            "role": "source",
+            "description": "Node being removed; 0 until one is found.",
+            "required": true
+          },
+          {
+            "name": "length",
+            "label": "Node info length",
+            "kind": "uint8",
+            "role": "length",
+            "description": "Number of node information bytes that follow.",
+            "required": true
+          },
+          {
+            "name": "nodeInfo",
+            "label": "Node information",
+            "kind": "hex",
+            "role": "nodeInfo",
+            "description": "Basic, generic, and specific device classes followed by supported command classes; 0xEF starts the controlled-class list.",
+            "lengthFrom": "length",
+            "required": false
+          }
+        ]
+      }
     },
     {
       "id": 76,
@@ -2843,7 +3001,84 @@
           "kind": "callbackId",
           "required": true
         }
-      ]
+      ],
+      "callback": {
+        "dataLength": 4,
+        "variableLength": true,
+        "summary": "ZW_ADD_CTRL_AND_ASSIGN_PRIMARY_CTRL callback · {status}",
+        "fields": [
+          {
+            "name": "callbackId",
+            "label": "Callback ID",
+            "kind": "callbackId",
+            "description": "Identifier of the original request.",
+            "required": true
+          },
+          {
+            "name": "status",
+            "label": "Status",
+            "kind": "enum",
+            "rawSuffix": true,
+            "description": "Controller inclusion progress.",
+            "required": true,
+            "values": [
+              {
+                "value": 1,
+                "name": "Learn ready"
+              },
+              {
+                "value": 2,
+                "name": "Node found"
+              },
+              {
+                "value": 4,
+                "name": "Adding controller"
+              },
+              {
+                "value": 5,
+                "name": "Protocol done"
+              },
+              {
+                "value": 6,
+                "name": "Done"
+              },
+              {
+                "value": 7,
+                "name": "Failed"
+              },
+              {
+                "value": 35,
+                "name": "Not primary"
+              }
+            ]
+          },
+          {
+            "name": "sourceNode",
+            "label": "Source node",
+            "kind": "node",
+            "role": "source",
+            "description": "Node being included; 0 until one is found.",
+            "required": true
+          },
+          {
+            "name": "length",
+            "label": "Node info length",
+            "kind": "uint8",
+            "role": "length",
+            "description": "Number of node information bytes that follow.",
+            "required": true
+          },
+          {
+            "name": "nodeInfo",
+            "label": "Node information",
+            "kind": "hex",
+            "role": "nodeInfo",
+            "description": "Basic, generic, and specific device classes followed by supported command classes; 0xEF starts the controlled-class list.",
+            "lengthFrom": "length",
+            "required": false
+          }
+        ]
+      }
     },
     {
       "id": 77,
@@ -2878,7 +3113,84 @@
           "format": "hex",
           "required": true
         }
-      ]
+      ],
+      "callback": {
+        "dataLength": 4,
+        "variableLength": true,
+        "summary": "ZW_CONTROLLER_CHANGE callback · {status}",
+        "fields": [
+          {
+            "name": "callbackId",
+            "label": "Callback ID",
+            "kind": "callbackId",
+            "description": "Identifier of the original request.",
+            "required": true
+          },
+          {
+            "name": "status",
+            "label": "Status",
+            "kind": "enum",
+            "rawSuffix": true,
+            "description": "Controller change progress.",
+            "required": true,
+            "values": [
+              {
+                "value": 1,
+                "name": "Learn ready"
+              },
+              {
+                "value": 2,
+                "name": "Node found"
+              },
+              {
+                "value": 4,
+                "name": "Adding controller"
+              },
+              {
+                "value": 5,
+                "name": "Protocol done"
+              },
+              {
+                "value": 6,
+                "name": "Done"
+              },
+              {
+                "value": 7,
+                "name": "Failed"
+              },
+              {
+                "value": 35,
+                "name": "Not primary"
+              }
+            ]
+          },
+          {
+            "name": "sourceNode",
+            "label": "Source node",
+            "kind": "node",
+            "role": "source",
+            "description": "Node being included; 0 until one is found.",
+            "required": true
+          },
+          {
+            "name": "length",
+            "label": "Node info length",
+            "kind": "uint8",
+            "role": "length",
+            "description": "Number of node information bytes that follow.",
+            "required": true
+          },
+          {
+            "name": "nodeInfo",
+            "label": "Node information",
+            "kind": "hex",
+            "role": "nodeInfo",
+            "description": "Basic, generic, and specific device classes followed by supported command classes; 0xEF starts the controlled-class list.",
+            "lengthFrom": "length",
+            "required": false
+          }
+        ]
+      }
     },
     {
       "id": 79,

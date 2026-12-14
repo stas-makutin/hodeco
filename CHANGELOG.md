@@ -4,6 +4,57 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The API version is listed separately
 because it can stay compatible across releases.
 
+## 0.7.4 - 2026-12-13
+
+This patch fixes Z-Wave inclusion and exclusion callback decoding, message
+history Find, and browser-tab reconnects. It also adds a safer Send again flow
+and named Serial API command filters. The API stays at `1.0`.
+
+### Fixed
+
+- **Learn-mode callbacks.** `ZW_ADD_NODE_TO_NETWORK` (0x4A),
+  `ZW_REMOVE_NODE_FROM_NETWORK` (0x4B), `ZW_ADD_CTRL_AND_ASSIGN_PRIMARY_CTRL`
+  (0x4C), and `ZW_CONTROLLER_CHANGE` (0x4D) callbacks now use their learn-mode
+  layout: callback ID, status, source node, node information length, and an
+  optional node information frame. Previously the callback bytes were decoded
+  as an outgoing request, so the callback ID appeared as the mode and the
+  status appeared as the callback ID. Inclusion callbacks also decode the
+  embedded basic, generic, and specific device classes and supported command
+  classes.
+- **Message history Find.** Find/F3 now selects matches outside the loaded
+  message window. The find result index is relative to the search predicate,
+  not the list filters, so using it as a list cursor selected the first row and
+  discarded the pending window. The anchor now keeps the full filtered total
+  instead of truncating the list at the hit.
+- **Browser tab resume.** Returning to a background browser tab now replaces a
+  possibly half-open WebSocket immediately and reloads the full app data set.
+  Background throttling can hide a disconnect and drop notifications, so the
+  UI no longer stays on stale data or a dead socket. Reconnect banners also
+  offer a full page reload as a fallback.
+- **Endpoint switch cleanup.** Connecting to a different gateway now clears all
+  gateway-scoped state, including task, schedule, command, run, state,
+  configuration, and protocol-parameter editors. Previously some stale data
+  could remain visible until the new gateway answered.
+
+### Added
+
+- **Send again opens the message builder.** The message context panel and
+  detail dialog now open the Send message dialog with the selected payload
+  restored into its protocol-specific operation and fields for any Serial API
+  command. Responses map back to their serial request, incoming application
+  frames map to a SendData request to the source node, and values such as a
+  Configuration Get parameter or node target can be changed before sending.
+  Unsupported payloads fall back to raw message mode.
+- **Serial API command filters.** The Z-Wave frame picker can match any Serial
+  API command by name, such as `ZW_REMOVE_NODE_FROM_NETWORK`, with optional
+  frame type, parameters, and structural bytes. The picker is searchable, uses
+  the same command labels as the Send message dialog, and lists each command
+  once. `ZW_GET_VERSION` matches request and response frames by default.
+
+### API
+
+- API version stays `1.0`. There are no request or response shape changes.
+
 ## 0.7.3 - 2026-12-13
 
 This patch hardens the Z-Wave serial handshake and closes several API, history,

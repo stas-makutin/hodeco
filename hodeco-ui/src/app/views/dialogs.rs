@@ -906,7 +906,7 @@ fn show_message(app: &mut App, ctx: &Context, dialog: &mut MessageDialog, keep_o
         .or_else(|| dialog.message.clone());
     let mut close = false;
     let mut use_filter = false;
-    let mut resend = false;
+    let mut send_again = false;
     let mut retry = false;
 
     let keep = modal(ctx, theme, "hodeco-message-detail", 900.0, |ui| {
@@ -962,12 +962,12 @@ fn show_message(app: &mut App, ctx: &Context, dialog: &mut MessageDialog, keep_o
                     if ui
                         .add_enabled(
                             live && !message.payload.as_slice().is_empty(),
-                            egui::Button::new("Send again"),
+                            egui::Button::new("Send again..."),
                         )
-                        .on_hover_text("Queue this payload for sending again")
+                        .on_hover_text("Open the Send message dialog with this payload")
                         .clicked()
                     {
-                        resend = true;
+                        send_again = true;
                     }
                     widgets::copy_with_feedback(
                         ui,
@@ -1022,8 +1022,9 @@ fn show_message(app: &mut App, ctx: &Context, dialog: &mut MessageDialog, keep_o
     if retry {
         app.fetch_message(dialog.id);
     }
-    if resend && let Some(message) = &message {
-        app.send_service_payload(&message.service, message.payload.as_slice().to_vec(), None);
+    if send_again && let Some(message) = &message {
+        app.open_message_builder(message);
+        *keep_open = false;
     }
     if use_filter {
         if let Some(message) = message {

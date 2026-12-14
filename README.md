@@ -56,9 +56,11 @@ per controller; every client sees the same state and history.
 
 **It keeps a real message history.** Incoming and outgoing frames are stored in
 a bounded, segmented history. You can page through it, filter by time, metadata,
-IDs, or masked payload expressions, and inspect parsed Z-Wave frames and ZigBee
-EZSP/ZCL frames. The message builder can also compose outgoing frames with typed
-fields, packed bit groups, integer widths, TX options, and a per-send TTL.
+IDs, Serial API commands, or masked payload expressions, and inspect parsed
+Z-Wave frames and ZigBee EZSP/ZCL frames. The message builder can also compose
+outgoing frames with typed fields, packed bit groups, integer widths, TX
+options, and a per-send TTL. Send again reopens a stored frame in the builder,
+restoring its command fields when the payload is recognized.
 
 **It collects device state in the background.** Named collectors poll Z-Wave
 targets at a controlled pace, keep a fast in-memory latest value, and keep

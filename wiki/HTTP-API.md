@@ -39,7 +39,7 @@ A successful response looks like:
   "i": "1",
   "q": "server.info",
   "p": {
-    "version": "0.7.3",
+    "version": "0.7.4",
     "apiVersion": "1.0",
     "startedAt": "2026-01-01T12:00:00Z"
   }
@@ -164,6 +164,8 @@ payload query and returns `{ message?, index?, total }`. With `id`, it uses
 exact-ID mode: the index is the matching hit's absolute oldest-first row index,
 `from`/`until`/`order` are ignored for location, and `total` excludes the ID
 restriction. Without `id`, it returns the first matching row and its index.
+The index is relative to the full find filters, including the payload query, so
+it is not necessarily the hit's row in a list that omits the search predicate.
 
 Message history is bounded on disk. After retention deletes old segments,
 subscribed clients receive `events.messageTrimmed` with the oldest retained
