@@ -290,7 +290,8 @@ defaults to `false`. Set it to `true` on a Z-Wave SendData action to have the
 service assign a fresh nonzero callback ID (filled into the stored payload
 placeholder at run time) and update the frame checksum. Unsupported frames and
 other services ignore the option. The builder stores this as **Auto generate**;
-manual actions keep an explicit callback ID and reject callback ID `0`.
+manual actions keep an explicit callback ID, and callback ID `0` is allowed to
+disable completion reporting.
 
 ### Delay
 

@@ -39,7 +39,7 @@ A successful response looks like:
   "i": "1",
   "q": "server.info",
   "p": {
-    "version": "0.7.6",
+    "version": "0.7.7",
     "apiVersion": "1.0",
     "startedAt": "2026-01-01T12:00:00Z"
   }
@@ -241,10 +241,11 @@ broadcast, Ex, Meta, Bridge, and Multi_Bridge variants), `autoCallbackId: true`
 lets the service replace the callback ID byte with a nonzero rotating ID in
 `0x01..=0xDF` (outside the state-poll range `0xE0..=0xEF`) and recalculate the
 checksum before queueing. Unsupported frames and other services ignore the
-option and send the payload unchanged. Without
-`autoCallbackId`, those payloads must carry a nonzero callback ID; callback ID
-`0` is rejected with `invalidParams`. The message builder and task message
-actions use this option by default when **Auto generate** is checked.
+option and send the payload unchanged. Without `autoCallbackId`, payloads are
+sent with their existing callback ID; callback ID `0` is valid and disables
+completion reporting, so the service does not wait for a callback. The message
+builder and task message actions use `autoCallbackId` by default when **Auto
+generate** is checked.
 
 ZigBee payloads are canonical EZSP frames:
 

@@ -706,13 +706,13 @@ impl ZWaveHandle {
         assigned_callback_id: Option<u8>,
     ) -> Result<Vec<u8>, ServiceError> {
         validate_payload(&payload)?;
-        let Some(frame_callback_id) = send_data_callback_id(&payload) else {
+        if send_data_callback_id(&payload).is_none() {
             return if assigned_callback_id.is_some() {
                 Err(ServiceError::InvalidPayload)
             } else {
                 Ok(payload)
             };
-        };
+        }
         if let Some(callback_id) = assigned_callback_id {
             return rewrite_send_data_callback_id(&payload, callback_id)
                 .ok_or(ServiceError::InvalidPayload);
@@ -720,8 +720,6 @@ impl ZWaveHandle {
         if options.auto_callback_id {
             let callback_id = self.callbacks.allocate_id();
             rewrite_send_data_callback_id(&payload, callback_id).ok_or(ServiceError::InvalidPayload)
-        } else if frame_callback_id == 0 {
-            Err(ServiceError::InvalidPayload)
         } else {
             Ok(payload)
         }
@@ -2497,22 +2495,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_send_data_without_a_callback_id() {
-        let (device, _host) = tokio::io::duplex(1024);
+    async fn allows_manual_send_data_with_callback_id_zero() {
+        let (device, mut host) = tokio::io::duplex(1024);
         let opener = MockPortOpener::new(vec![Ok(Box::new(device) as Port)]);
         let store = Arc::new(MessageStore::new(1024 * 1024));
         let cancel = CancellationToken::new();
-        let handle = start_handle(ParamValues::new(), store, opener, &cancel);
+        let handle = start_handle(ParamValues::new(), store.clone(), opener, &cancel);
         wait_running(&handle).await;
 
-        let err = handle
-            .send(
-                data_request(&[SERIAL_SEND_DATA, 5, 2, 0x20, 0x02, 0x05, 0]),
-                None,
-            )
+        let frame = data_request(&[SERIAL_SEND_DATA, 5, 2, 0x20, 0x02, 0x05, 0]);
+        let message = handle.send(frame.clone(), None).await.unwrap();
+        let mut buffer = [0_u8; 64];
+        let count = tokio::time::timeout(Duration::from_secs(1), host.read(&mut buffer))
             .await
-            .unwrap_err();
-        assert!(matches!(err, ServiceError::InvalidPayload));
+            .unwrap()
+            .unwrap();
+        assert_eq!(&buffer[..count], frame.as_slice());
+        host.write_all(&[FRAME_ACK]).await.unwrap();
+        wait_state(&store, message.id, MessageState::Outgoing).await;
+
+        // A callback ID of 0 disables completion reporting, so the next frame
+        // is released without waiting for a SendData callback.
+        let next = data_request(&[SERIAL_SEND_DATA, 6, 2, 0x20, 0x02, 0x05, 0]);
+        let next_message = handle.send(next.clone(), None).await.unwrap();
+        read_until(&mut host, &next, Duration::from_secs(1)).await;
+        host.write_all(&[FRAME_ACK]).await.unwrap();
+        wait_state(&store, next_message.id, MessageState::Outgoing).await;
 
         handle.stop().await;
         cancel.cancel();

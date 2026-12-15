@@ -307,8 +307,8 @@ source node.
   carries a callback placeholder and the Z-Wave service assigns a nonzero
   rotating callback ID in `0x01..=0xDF` (outside the `0xE0..=0xEF` engine poll
   range) when the frame is sent. Unchecking it shows a decimal callback ID field
-  with drag support, initialized with a random nonzero ID in `0x01..=0xDF`.
-  Callback ID `0` is rejected in manual mode for SendData-style frames.
+  with drag support, initialized with a random nonzero ID in `0x01..=0xDF`;
+  manual callback ID `0` is allowed and disables completion reporting.
 - The per-send TTL uses an **Override TTL** checkbox with the same
   integer-and-unit editor as service parameters; unchecked inherits the
   service's `outgoingMaxTTL` (30 s by default); `0 s` disables expiry.

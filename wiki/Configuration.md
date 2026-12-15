@@ -317,14 +317,14 @@ The parameters that usually matter:
 - `dataBits`, `parity`, `stopBits` — the serial framing, normally `8`, `none`,
   and `1`. Change these only when the controller's manual requires it.
 - `openAttemptsInterval` — how often hodeco retries opening the port. Default
-  `3 s`.
+  `3 s`; `0 s` uses `100 ms`.
 - `outgoingMaxTTL` — how long an outgoing message may wait in the service queue
   before it expires. Default `30 s`; `0 s` disables the TTL. The message
   builder's **Override TTL** changes it for one send without touching the
   service configuration.
-- `readTimeout` — bounds the wait for a Z-Wave serial reply; `0 s` uses the
-  1.6 s Z-Wave ACK timeout, and explicit values are clamped to at least 1.6 s.
-  ZigBee uses its ASH timers instead.
+- `readTimeout` — bounds the wait for a Z-Wave serial reply. Default `1.6 s`;
+  `0 s` also uses the 1.6 s Z-Wave ACK timeout, and lower values are clamped to
+  at least 1.6 s. ZigBee uses its ASH timers instead.
 - `writeTimeout` — bounds serial writes; default `5 s`, `0 s` disables the
   timeout.
 - `sendDataTimeout` (Z-Wave) — how long to wait for a SendData callback before

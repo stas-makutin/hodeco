@@ -106,9 +106,10 @@ message builder's **Auto generate** mode (`options.autoCallbackId: true`) and
 get a nonzero rotating callback ID in `0x01..=0xDF`, outside that engine range,
 before queueing the rewritten frame and checksum. Unsupported frames and other
 services ignore the option. Manual frames keep their explicit callback ID;
-callback ID `0` is rejected unless `options.autoCallbackId` requests a
-service-assigned one. All SendData frames share one service-level transaction
-gate, so only one SendData transaction is active per controller.
+callback ID `0` is allowed and disables completion reporting, so the service
+does not wait for a callback on that transaction. All SendData frames share one
+service-level transaction gate, so only one SendData transaction is active per
+controller.
 
 Each probe frame waits for its matching `ZW_SEND_DATA` callback before the next
 outgoing frame is written. A synchronous response with `retVal` `0` fails the

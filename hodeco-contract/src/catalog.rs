@@ -223,7 +223,7 @@ pub fn serial_params() -> Vec<ParamDef> {
             SERIAL_PARAM_BAUD_RATE,
             ParamType::Uint,
             json!(115_200),
-            "Serial port baud rate",
+            "Serial port baud rate (bits per second)",
         ),
         enum_def(
             SERIAL_PARAM_DATA_BITS,
@@ -252,14 +252,14 @@ pub fn serial_params() -> Vec<ParamDef> {
         ParamDef::with_default(
             SERIAL_PARAM_READ_TIMEOUT,
             ParamType::Duration,
-            json!("0 s"),
-            "Maximum wait for a Z-Wave serial reply; zero uses the protocol default",
+            json!("1600 ms"),
+            "Maximum wait for a Z-Wave serial reply; 0 s uses the 1600 ms default",
         ),
         ParamDef::with_default(
             SERIAL_PARAM_WRITE_TIMEOUT,
             ParamType::Duration,
             json!("5 s"),
-            "Maximum serial write duration; zero disables the write timeout",
+            "Maximum serial write duration; 0 s disables the write timeout",
         ),
     ]
 }
@@ -270,13 +270,13 @@ fn service_params() -> Vec<ParamDef> {
             SERVICE_PARAM_OPEN_ATTEMPTS_INTERVAL,
             ParamType::Duration,
             json!("3 s"),
-            "Interval between serial port open attempts",
+            "Interval between serial port open attempts; 0 s uses 100 ms",
         ),
         ParamDef::with_default(
             SERVICE_PARAM_OUTGOING_MAX_TTL,
             ParamType::Duration,
             json!("30 s"),
-            "Maximum time an outgoing message may wait in the send queue",
+            "Maximum time an outgoing message may wait in the send queue; 0 s disables expiry",
         ),
     ]
 }
@@ -288,7 +288,7 @@ pub fn zwave_params() -> Vec<ParamDef> {
         ZWAVE_PARAM_SEND_DATA_TIMEOUT,
         ParamType::Duration,
         json!("15 s"),
-        "Maximum wait for a SendData callback before aborting the transmission",
+        "Maximum wait for a SendData callback before aborting the transmission (1-60 s)",
     );
     send_data_timeout.min = Some(json!("1 s"));
     send_data_timeout.max = Some(json!("60 s"));
@@ -309,7 +309,7 @@ pub fn zigbee_params() -> Vec<ParamDef> {
         ZIGBEE_PARAM_ASH_MAX_RETRIES,
         ParamType::Uint,
         json!(5),
-        "Maximum ASH transmit retries before the link is restarted",
+        "Maximum ASH transmit retries (1-20) before the link is restarted",
     );
     retries.min = Some(json!(1));
     retries.max = Some(json!(20));
@@ -318,7 +318,7 @@ pub fn zigbee_params() -> Vec<ParamDef> {
         ZIGBEE_PARAM_ASH_ACK_TIMEOUT,
         ParamType::Duration,
         json!("1.6 s"),
-        "Maximum wait for an ASH acknowledgement; doubles after a timeout",
+        "Maximum wait for an ASH acknowledgement; doubles after a timeout (100 ms-10 s)",
     );
     ack_timeout.min = Some(json!("100 ms"));
     ack_timeout.max = Some(json!("10 s"));
@@ -453,6 +453,35 @@ mod tests {
 
         assert!(serde_json::from_str::<Protocol>(r#"{"value":"wifi"}"#).is_err());
         assert!(serde_json::from_str::<Protocols>(r#"{"values":[99]}"#).is_err());
+    }
+
+    #[test]
+    fn zwave_params_have_defaults_and_units_in_help() {
+        let params = serial_protocol_params(PROTOCOL_ZWAVE).expect("zwave params");
+        assert!(params.iter().all(|param| param.default.is_some()));
+        for param in &params {
+            if param.kind == ParamType::Duration {
+                let description = param.description.as_deref().unwrap_or_default();
+                let has_unit = description.split_whitespace().any(|word| {
+                    let word = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+                    matches!(word, "s" | "ms")
+                });
+                assert!(
+                    has_unit,
+                    "{} help lacks time units: {description}",
+                    param.name
+                );
+            }
+        }
+        let baud = params
+            .iter()
+            .find(|param| param.name == SERIAL_PARAM_BAUD_RATE)
+            .unwrap();
+        assert!(
+            baud.description
+                .as_deref()
+                .is_some_and(|description| description.contains("bits per second"))
+        );
     }
 
     #[test]

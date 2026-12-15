@@ -379,8 +379,9 @@ a nonzero rotating value in `0x01..=0xDF`, outside the `0xE0..=0xEF` range used
 by engine state polls, and recalculates the checksum when the frame is sent.
 Unsupported frames and other services ignore the option. Unchecking **Auto
 generate** shows a decimal callback ID field with drag support, populated with a
-random nonzero ID in `0x01..=0xDF` when it has no value yet. Callback ID `0` is
-rejected in manual mode for SendData, SendDataMulti, and broadcast frames.
+random nonzero ID in `0x01..=0xDF` when it has no value yet. Manual callback ID
+`0` is allowed and disables completion reporting for SendData, SendDataMulti,
+and broadcast frames.
 
 The Z-Wave payload filter derives frame labels and offsets from the serial
 command layouts in `zwave.json`. It uses field roles and kinds rather than fixed

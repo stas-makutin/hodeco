@@ -4,6 +4,32 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The API version is listed separately
 because it can stay compatible across releases.
 
+## 0.7.7 - 2026-12-14
+
+This update improves service parameter help text, normalizes duration and size
+values in the UI, and allows manual SendData-style frames to use callback ID `0`
+to disable completion reporting. The API stays at `1.0`.
+
+### Changed
+
+- **Parameter help text.** Service parameter descriptions include units and
+  ranges where useful, and the reported `readTimeout` default is `1600 ms`
+  (`0 s` still selects the 1.6 s timeout).
+- **Parameter value display.** API duration values in milliseconds and size
+  values in bytes display as human-readable units in the UI and compare
+  correctly against defaults and overrides, so unchanged values are not shown
+  as custom overrides.
+- **Manual callback ID zero.** SendData-style frames with callback ID `0` are
+  accepted in manual mode and disable completion reporting; the transaction gate
+  and timeout tracker do not wait for a callback for them.
+
+### API
+
+- API version stays `1.0`. `protocols.catalog` reports the `readTimeout`
+  default as `1600 ms` instead of `0 s`; both select the same 1.6 s timeout.
+  Manual SendData-style payloads may carry callback ID `0` to disable completion
+  reporting.
+
 ## 0.7.6 - 2026-12-14
 
 This release adds service-assigned Z-Wave callback IDs and extends SendData

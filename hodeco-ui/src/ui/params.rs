@@ -14,7 +14,7 @@ use super::time::{self, TimeUnit};
 use crate::theme::{UiTheme, palette};
 use egui::{ComboBox, DragValue, RichText, TextEdit, Ui};
 use hodeco_contract::domain::{ParamDef, ParamError, ParamType, ParamValues};
-use hodeco_contract::utils::HumanDuration;
+use hodeco_contract::utils::{HumanDuration, Size};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -39,7 +39,7 @@ impl DurationDraft {
                 .parse::<HumanDuration>()
                 .ok()
                 .map(HumanDuration::as_std),
-            Some(value) => value.as_u64().map(Duration::from_secs),
+            Some(value) => value.as_u64().map(Duration::from_millis),
             None => None,
         };
         Self::from_std(duration.unwrap_or_default())
@@ -136,15 +136,16 @@ pub struct ParamEdit {
 
 impl ParamEdit {
     pub fn new(def: ParamDef, value: Option<&Value>) -> Self {
-        let source = value.or(def.default.as_ref());
-        let draft = draft_from_source(&def, source);
-        let initial = value
-            .cloned()
+        let def = normalize_param_def(def);
+        let value = value
+            .map(|value| normalize_param_value(def.kind, value))
             .filter(|value| def.default.as_ref() != Some(value));
+        let source = value.as_ref().or(def.default.as_ref());
+        let draft = draft_from_source(&def, source);
         let mut edit = Self {
             def,
             draft,
-            initial,
+            initial: value,
             previous: Value::Null,
             error: None,
         };
@@ -347,6 +348,62 @@ fn is_empty_value(value: &Value) -> bool {
     }
 }
 
+/// Formats an API duration value (milliseconds or duration text) as readable
+/// units. Returns `None` when the value cannot be parsed.
+pub(crate) fn format_duration_value(value: &Value) -> Option<String> {
+    let duration = match value {
+        Value::String(text) => text
+            .parse::<HumanDuration>()
+            .ok()
+            .map(HumanDuration::as_std),
+        _ => value.as_u64().map(Duration::from_millis),
+    }?;
+    Some(HumanDuration::from_std(duration).to_string())
+}
+
+/// Formats an API size value (bytes or size text) as readable units. Returns
+/// `None` when the value cannot be parsed.
+pub(crate) fn format_size_value(value: &Value) -> Option<String> {
+    let size = match value {
+        Value::String(text) => text.parse::<Size>().ok(),
+        _ => value.as_u64().map(Size::from_bytes),
+    }?;
+    Some(size.to_string())
+}
+
+/// API parameter definitions and overrides use integer milliseconds for
+/// durations and integer bytes for sizes. Convert them to the human-readable
+/// form used by the domain and by dirty/override comparisons.
+fn normalize_param_value(kind: ParamType, value: &Value) -> Value {
+    match kind {
+        ParamType::Duration => format_duration_value(value)
+            .map(Value::String)
+            .unwrap_or_else(|| value.clone()),
+        ParamType::Size => format_size_value(value)
+            .map(Value::String)
+            .unwrap_or_else(|| value.clone()),
+        _ => value.clone(),
+    }
+}
+
+fn normalize_param_def(mut def: ParamDef) -> ParamDef {
+    if matches!(def.kind, ParamType::Duration | ParamType::Size) {
+        def.default = def
+            .default
+            .as_ref()
+            .map(|value| normalize_param_value(def.kind, value));
+        def.min = def
+            .min
+            .as_ref()
+            .map(|value| normalize_param_value(def.kind, value));
+        def.max = def
+            .max
+            .as_ref()
+            .map(|value| normalize_param_value(def.kind, value));
+    }
+    def
+}
+
 fn draft_from_source(def: &ParamDef, source: Option<&Value>) -> Draft {
     match def.kind {
         ParamType::Bool => Draft::Bool(source.and_then(Value::as_bool).unwrap_or(false)),
@@ -466,6 +523,34 @@ mod tests {
         def.min = Some(json!(1));
         edit.def = def;
         assert!(edit.validate().is_err());
+    }
+
+    #[test]
+    fn api_duration_values_are_milliseconds_and_compare_as_normalized() {
+        let mut def = ParamDef::with_default("timeout", ParamType::Duration, json!(15_000), "t");
+        def.min = Some(json!(1_000));
+        def.max = Some(json!(60_000));
+        let mut editor = ParamEditor::new_overrides(&[def.clone()], &ParamValues::new());
+        assert_eq!(editor.edits[0].def.default, Some(json!("15 s")));
+        assert_eq!(editor.edits[0].value(), json!("15 s"));
+        assert!(!editor.is_dirty());
+        let values = editor.collect().unwrap();
+        assert!(values.is_empty());
+
+        let values = ParamValues::from([("timeout".to_string(), json!(20_000))]);
+        let mut editor = ParamEditor::new_overrides(&[def], &values);
+        assert_eq!(editor.edits[0].value(), json!("20 s"));
+        assert!(!editor.is_dirty());
+        let values = editor.collect().unwrap();
+        assert_eq!(values.get("timeout"), Some(&json!("20 s")));
+
+        assert_eq!(
+            DurationDraft::from_value(Some(&json!(1_500))),
+            DurationDraft {
+                amount: 1_500,
+                unit: TimeUnit::Milliseconds,
+            }
+        );
     }
 
     #[test]

@@ -350,10 +350,10 @@ The **Messages** view shows the history and a decoded view for each frame. The
   `options.autoCallbackId` (and updates the checksum). Unsupported frames and
   other services ignore that option. Unchecking Auto generate shows a decimal
   callback ID field with drag support, populated with a random ID in
-  `0x01..=0xDF` when it has no value yet. Callback ID `0` is rejected in manual
-  mode because those transactions wait for controller completion. The service
-  recognizes standard, multi, broadcast, Ex, Meta, Bridge, Meta_Bridge, and
-  Multi_Bridge SendData-style frames for callback handling and transaction
+  `0x01..=0xDF` when it has no value yet. Manual callback ID `0` is allowed and
+  disables completion reporting (the service does not wait for a callback). The
+  service recognizes standard, multi, broadcast, Ex, Meta, Bridge, Meta_Bridge,
+  and Multi_Bridge SendData-style frames for callback handling and transaction
   gating.
 - The per-send TTL overrides the service's `outgoingMaxTTL` for one message
   without changing the service configuration.

@@ -127,6 +127,9 @@ mod tests {
         assert_eq!(parsed.get("baudRate"), Some(&json!(57_600)));
         assert_eq!(parsed.get("dataBits"), Some(&json!("7")));
         assert_eq!(parsed.get("readTimeout"), Some(&json!("5 s")));
+        let defaults = validate_service(PROTOCOL_ZWAVE, TRANSPORT_SERIAL, &ParamValues::new())
+            .expect("zwave defaults");
+        assert_eq!(defaults.get("readTimeout"), Some(&json!("1600 ms")));
         assert_eq!(parsed.get("writeTimeout"), Some(&json!("5 s")));
         assert_eq!(parsed.get("openAttemptsInterval"), Some(&json!("3 s")));
         assert_eq!(parsed.get("outgoingMaxTTL"), Some(&json!("30 s")));

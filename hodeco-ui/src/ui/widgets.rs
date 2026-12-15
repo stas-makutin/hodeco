@@ -3,6 +3,7 @@
 //! These helpers keep the views visually consistent and centralise the places
 //! where colours from [`crate::theme`] are turned into egui paint calls.
 
+use super::params::{format_duration_value, format_size_value};
 use super::time::{self, TimeUnit};
 use crate::theme::{UiTheme, palette};
 use egui::{
@@ -1679,7 +1680,13 @@ pub fn param_value_text(
         ParamType::Int | ParamType::Uint => value.to_string(),
         ParamType::String => value.as_str().unwrap_or_default().to_string(),
         ParamType::Bytes => value.as_str().unwrap_or_default().to_string(),
-        ParamType::Size | ParamType::Duration | ParamType::FileMode => value
+        ParamType::Duration => format_duration_value(value)
+            .or_else(|| value.as_str().map(str::to_string))
+            .unwrap_or_else(|| value.to_string()),
+        ParamType::Size => format_size_value(value)
+            .or_else(|| value.as_str().map(str::to_string))
+            .unwrap_or_else(|| value.to_string()),
+        ParamType::FileMode => value
             .as_str()
             .map(str::to_string)
             .unwrap_or_else(|| value.to_string()),
@@ -1690,6 +1697,27 @@ pub fn param_value_text(
 mod tests {
     use super::*;
     use egui::TextBuffer as _;
+
+    #[test]
+    fn param_value_text_formats_duration_and_size_units() {
+        use hodeco_contract::domain::ParamType;
+        assert_eq!(
+            param_value_text(ParamType::Duration, &serde_json::json!(5_000)),
+            "5 s"
+        );
+        assert_eq!(
+            param_value_text(ParamType::Duration, &serde_json::json!(1_600)),
+            "1600 ms"
+        );
+        assert_eq!(
+            param_value_text(ParamType::Size, &serde_json::json!(10_485_760)),
+            "10 MiB"
+        );
+        assert_eq!(
+            param_value_text(ParamType::Duration, &serde_json::json!("15 s")),
+            "15 s"
+        );
+    }
 
     #[test]
     fn page_navigation_uses_the_supplied_visible_page_size() {

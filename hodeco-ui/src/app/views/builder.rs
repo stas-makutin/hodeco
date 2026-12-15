@@ -340,21 +340,13 @@ pub fn new_task_message_builder(
     dialog.purpose = BuilderPurpose::TaskMessage { action_index };
     dialog.ttl = ttl.map(|ttl| ttl.to_string()).unwrap_or_default();
     restore_builder_payload(&mut dialog, current.as_slice());
-    normalize_restored_callback(&mut dialog);
     if auto_callback_id && dialog.operation.uses_callback() {
         dialog.callback_auto = true;
+        if dialog.callback_id == Some(0) {
+            dialog.callback_id = None;
+        }
     }
     dialog
-}
-
-fn normalize_restored_callback(dialog: &mut BuilderDialog) {
-    if !dialog.operation.uses_callback() {
-        return;
-    }
-    if dialog.callback_id == Some(0) {
-        dialog.callback_auto = true;
-        dialog.callback_id = None;
-    }
 }
 
 /// Opens the normal Send message dialog with an existing payload restored into
@@ -371,7 +363,6 @@ pub fn new_message_builder(
         dialog.operation = BuilderOperation::RawMessage;
         dialog.raw_payload = spaced_hex(bytes);
     }
-    normalize_restored_callback(&mut dialog);
     dialog
 }
 
@@ -679,8 +670,8 @@ fn restore_zwave_send_data(dialog: &mut BuilderDialog, params: &[u8]) -> bool {
         node.to_string()
     };
     dialog.nodes.clear();
-    dialog.callback_auto = callback_id == 0;
-    dialog.callback_id = (callback_id != 0).then_some(callback_id);
+    dialog.callback_auto = false;
+    dialog.callback_id = Some(callback_id);
     if !broadcast {
         dialog
             .serial_fields
@@ -716,8 +707,8 @@ fn restore_zwave_send_data_multi(dialog: &mut BuilderDialog, params: &[u8]) -> b
         .map(u8::to_string)
         .collect::<Vec<_>>()
         .join(", ");
-    dialog.callback_auto = callback_id == 0;
-    dialog.callback_id = (callback_id != 0).then_some(callback_id);
+    dialog.callback_auto = false;
+    dialog.callback_id = Some(callback_id);
     dialog
         .serial_fields
         .insert("txOptions".to_string(), SerialFieldState::Flags(tx_options));
@@ -1503,7 +1494,6 @@ impl BuilderDialog {
             return Ok(0);
         }
         match self.callback_id {
-            Some(0) => Err("callback ID 0 disables completion reporting; use 1-255".to_string()),
             Some(id) => Ok(id),
             None => Ok(generate_callback_id()),
         }
@@ -3621,14 +3611,14 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                     if dialog.operation.uses_callback() {
                         ui.horizontal(|ui| {
                             ui.label("Callback ID").on_hover_text(
-                                "Nonzero callback IDs let the gateway wait for transmit completion. Auto generate lets the Z-Wave service assign one when the frame is sent.",
+                                "Nonzero callback IDs let the gateway wait for transmit completion; 0 disables completion reporting. Auto generate lets the Z-Wave service assign one when the frame is sent.",
                             );
                             ui.checkbox(&mut dialog.callback_auto, "Auto generate");
                             if !dialog.callback_auto {
                                 let value = dialog
                                     .callback_id
                                     .get_or_insert_with(generate_callback_id);
-                                ui.add(DragValue::new(value).range(1..=255).speed(1.0));
+                                ui.add(DragValue::new(value).range(0..=255).speed(1.0));
                             }
                         });
                     }
@@ -4179,14 +4169,16 @@ mod tests {
     }
 
     #[test]
-    fn send_data_builder_rejects_a_zero_callback_id() {
+    fn send_data_builder_allows_a_zero_callback_id() {
         let mut dialog = new_builder(None, &[], &[]);
         dialog.node = "1".to_string();
         dialog.callback_auto = false;
         dialog.callback_id = Some(0);
-        assert!(dialog.build().is_err());
+        let frame = dialog.build().unwrap();
+        assert_eq!(frame[frame.len() - 2], 0);
         dialog.callback_id = Some(1);
-        assert!(dialog.build().is_ok());
+        let frame = dialog.build().unwrap();
+        assert_eq!(frame[frame.len() - 2], 1);
     }
 
     #[test]
