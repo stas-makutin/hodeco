@@ -7,7 +7,7 @@
 use super::super::App;
 use crate::model;
 use crate::ui::{params, widgets};
-use egui::{ComboBox, Context, Id, RichText, TextEdit, Ui};
+use egui::{ComboBox, Context, DragValue, Id, RichText, TextEdit, Ui};
 use hodeco_codec::builder::{self as codec, SpecialOperation};
 use hodeco_codec::definitions::{
     self, Endian, FieldDef, FieldFormat, FieldRole, FieldType, LayoutField, PackedGroupDef,
@@ -23,16 +23,27 @@ use hodeco_contract::catalog::{
 use hodeco_contract::domain::{ProtocolInfo, ServiceInfo, ServiceRef};
 use hodeco_contract::utils::{Base64Bytes, HumanDuration};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
-const AUTO_CALLBACK_MIN: u8 = 0xE0;
-const AUTO_CALLBACK_MAX: u8 = 0xEF;
-const AUTO_CALLBACK_COUNT: u8 = AUTO_CALLBACK_MAX - AUTO_CALLBACK_MIN + 1;
-static AUTO_CALLBACK_NEXT: AtomicU8 = AtomicU8::new(0);
+/// Engine-managed state polls use this range. Manual random fallback IDs stay
+/// below it so the two never look like the same value class.
+const ENGINE_CALLBACK_MIN: u8 = 0xE0;
+const ENGINE_CALLBACK_MAX: u8 = 0xEF;
+const AUTO_CALLBACK_MIN: u8 = 0x01;
+const AUTO_CALLBACK_MAX: u8 = 0xDF;
+const AUTO_CALLBACK_COUNT: u16 = (AUTO_CALLBACK_MAX - AUTO_CALLBACK_MIN + 1) as u16;
+static AUTO_CALLBACK_SEQUENCE: AtomicU32 = AtomicU32::new(0);
 
 fn generate_callback_id() -> u8 {
-    let slot = AUTO_CALLBACK_NEXT.fetch_add(1, Ordering::Relaxed) % AUTO_CALLBACK_COUNT;
-    AUTO_CALLBACK_MIN + slot
+    let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0) as u64;
+    let sequence = u64::from(AUTO_CALLBACK_SEQUENCE.fetch_add(1, Ordering::Relaxed));
+    let mut mixed = nanos ^ sequence.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    mixed ^= mixed >> 33;
+    mixed = mixed.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+    mixed ^= mixed >> 33;
+    let id = AUTO_CALLBACK_MIN + (mixed % u64::from(AUTO_CALLBACK_COUNT)) as u8;
+    debug_assert!(!(ENGINE_CALLBACK_MIN..=ENGINE_CALLBACK_MAX).contains(&id));
+    id
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,9 +237,11 @@ pub struct BuilderDialog {
     /// `None` selects the raw command-class byte editor.
     pub command_class: Option<u8>,
     pub command_id: Option<u8>,
-    /// Callback ID for SendData-style operations. Auto generation is enabled
-    /// by default and rotates through `0xE0..=0xEF`.
-    pub callback_id: String,
+    /// Callback ID for SendData-style operations. While auto generation is on,
+    /// the Z-Wave service assigns the ID when the frame is sent. Manual mode
+    /// displays this value, initially populated with a random nonzero ID in
+    /// `0x01..=0xDF` outside the engine's `0xE0..=0xEF` state-poll range.
+    pub callback_id: Option<u8>,
     pub callback_auto: bool,
     pub node: String,
     pub nodes: String,
@@ -282,7 +295,7 @@ pub fn new_builder(
         operation: BuilderOperation::default_for_protocol(&protocol),
         command_class: Some(hodeco_codec::builder::CC_BASIC),
         command_id: Some(hodeco_codec::builder::BASIC_SET),
-        callback_id: generate_callback_id().to_string(),
+        callback_id: None,
         callback_auto: true,
         node: String::new(),
         nodes: String::new(),
@@ -318,6 +331,7 @@ pub fn new_task_message_builder(
     action_index: usize,
     current: &Base64Bytes,
     ttl: Option<HumanDuration>,
+    auto_callback_id: bool,
 ) -> BuilderDialog {
     let service = service.filter(
         |reference| !matches!(reference, ServiceRef::Alias { alias } if alias.trim().is_empty()),
@@ -327,6 +341,9 @@ pub fn new_task_message_builder(
     dialog.ttl = ttl.map(|ttl| ttl.to_string()).unwrap_or_default();
     restore_builder_payload(&mut dialog, current.as_slice());
     normalize_restored_callback(&mut dialog);
+    if auto_callback_id && dialog.operation.uses_callback() {
+        dialog.callback_auto = true;
+    }
     dialog
 }
 
@@ -334,9 +351,9 @@ fn normalize_restored_callback(dialog: &mut BuilderDialog) {
     if !dialog.operation.uses_callback() {
         return;
     }
-    if dialog.callback_id.trim() == "0" {
+    if dialog.callback_id == Some(0) {
         dialog.callback_auto = true;
-        dialog.callback_id = generate_callback_id().to_string();
+        dialog.callback_id = None;
     }
 }
 
@@ -578,7 +595,7 @@ fn restore_application_report_as_send_data(dialog: &mut BuilderDialog, params: &
     dialog.node = source.to_string();
     dialog.nodes.clear();
     dialog.callback_auto = true;
-    dialog.callback_id = generate_callback_id().to_string();
+    dialog.callback_id = None;
     dialog.raw_cc = spaced_hex(data);
     let _ = restore_zwave_command(dialog);
     true
@@ -662,8 +679,8 @@ fn restore_zwave_send_data(dialog: &mut BuilderDialog, params: &[u8]) -> bool {
         node.to_string()
     };
     dialog.nodes.clear();
-    dialog.callback_id = callback_id.to_string();
-    dialog.callback_auto = false;
+    dialog.callback_auto = callback_id == 0;
+    dialog.callback_id = (callback_id != 0).then_some(callback_id);
     if !broadcast {
         dialog
             .serial_fields
@@ -699,8 +716,8 @@ fn restore_zwave_send_data_multi(dialog: &mut BuilderDialog, params: &[u8]) -> b
         .map(u8::to_string)
         .collect::<Vec<_>>()
         .join(", ");
-    dialog.callback_id = callback_id.to_string();
-    dialog.callback_auto = false;
+    dialog.callback_auto = callback_id == 0;
+    dialog.callback_id = (callback_id != 0).then_some(callback_id);
     dialog
         .serial_fields
         .insert("txOptions".to_string(), SerialFieldState::Flags(tx_options));
@@ -1472,12 +1489,24 @@ impl BuilderDialog {
         }
     }
 
+    fn auto_callback_id(&self) -> bool {
+        self.callback_auto && self.operation.uses_callback()
+    }
+
     fn callback(&self) -> Result<u8, String> {
-        let id = parse_u8(&self.callback_id, "callback ID")?;
-        if self.operation.uses_callback() && id == 0 {
-            return Err("callback ID 0 disables completion reporting; use 1-255".to_string());
+        if !self.operation.uses_callback() {
+            return Ok(1);
         }
-        Ok(id)
+        if self.callback_auto {
+            // Placeholder byte; the Z-Wave service replaces it when the frame
+            // is sent with autoCallbackId enabled.
+            return Ok(0);
+        }
+        match self.callback_id {
+            Some(0) => Err("callback ID 0 disables completion reporting; use 1-255".to_string()),
+            Some(id) => Ok(id),
+            None => Ok(generate_callback_id()),
+        }
     }
 
     fn tx_options(&self) -> u8 {
@@ -3592,31 +3621,14 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                     if dialog.operation.uses_callback() {
                         ui.horizontal(|ui| {
                             ui.label("Callback ID").on_hover_text(
-                                "Nonzero callback IDs let the gateway wait for transmit completion",
+                                "Nonzero callback IDs let the gateway wait for transmit completion. Auto generate lets the Z-Wave service assign one when the frame is sent.",
                             );
-                            if ui.checkbox(&mut dialog.callback_auto, "Auto generate").changed()
-                                && dialog.callback_auto
-                            {
-                                dialog.callback_id = generate_callback_id().to_string();
-                            }
-                            if dialog.callback_auto {
-                                let id = parse_u8(&dialog.callback_id, "callback ID")
-                                    .ok()
-                                    .filter(|id| *id != 0)
-                                    .unwrap_or_else(|| {
-                                        let id = generate_callback_id();
-                                        dialog.callback_id = id.to_string();
-                                        id
-                                    });
-                                ui.monospace(format!("0x{id:02X}"));
-                            } else {
-                                widgets::numeric_input(
-                                    ui,
-                                    &mut dialog.callback_id,
-                                    "1-255",
-                                    80.0,
-                                    false,
-                                );
+                            ui.checkbox(&mut dialog.callback_auto, "Auto generate");
+                            if !dialog.callback_auto {
+                                let value = dialog
+                                    .callback_id
+                                    .get_or_insert_with(generate_callback_id);
+                                ui.add(DragValue::new(value).range(1..=255).speed(1.0));
                             }
                         });
                     }
@@ -3952,7 +3964,12 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                         if let BuilderOutcome::Send(frame) = outcome {
                             match dialog.ttl() {
                                 Ok(ttl) => {
-                                    app.send_service_payload(&service, frame, ttl);
+                                    app.send_service_payload(
+                                        &service,
+                                        frame,
+                                        ttl,
+                                        dialog.auto_callback_id(),
+                                    );
                                     keep_open = false;
                                 }
                                 Err(error) => dialog.error = Some(error),
@@ -3971,6 +3988,7 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                                     service,
                                     payload,
                                     ttl,
+                                    dialog.auto_callback_id(),
                                 ) {
                                     keep_open = false;
                                 } else {
@@ -4154,7 +4172,9 @@ mod tests {
         assert_eq!(dialog.command_class, Some(hodeco_codec::builder::CC_BASIC));
         assert_eq!(dialog.command_id, Some(hodeco_codec::builder::BASIC_SET));
         assert!(dialog.callback_auto);
-        assert!(dialog.callback_id.parse::<u8>().is_ok_and(|id| id != 0));
+        assert!(dialog.auto_callback_id());
+        assert_eq!(dialog.callback_id, None);
+        assert_eq!(dialog.callback().unwrap(), 0);
         assert_eq!(dialog.command_preset(), CommandPreset::BasicSet);
     }
 
@@ -4163,10 +4183,89 @@ mod tests {
         let mut dialog = new_builder(None, &[], &[]);
         dialog.node = "1".to_string();
         dialog.callback_auto = false;
-        dialog.callback_id = "0".to_string();
+        dialog.callback_id = Some(0);
         assert!(dialog.build().is_err());
-        dialog.callback_id = "1".to_string();
+        dialog.callback_id = Some(1);
         assert!(dialog.build().is_ok());
+    }
+
+    #[test]
+    fn auto_callback_builds_a_placeholder_and_manual_uses_a_random_id_outside_engine_range() {
+        let mut dialog = new_builder(None, &[], &[]);
+        dialog.node = "1".to_string();
+        let frame = dialog.build().unwrap();
+        assert_eq!(frame[frame.len() - 2], 0);
+        assert!(dialog.auto_callback_id());
+
+        dialog.callback_auto = false;
+        assert!(!dialog.auto_callback_id());
+        let first = dialog.callback().unwrap();
+        assert!(first != 0 && !(ENGINE_CALLBACK_MIN..=ENGINE_CALLBACK_MAX).contains(&first));
+
+        // The UI populates the field only when it has no value yet.
+        let value = *dialog.callback_id.get_or_insert_with(generate_callback_id);
+        assert!(value != 0 && !(ENGINE_CALLBACK_MIN..=ENGINE_CALLBACK_MAX).contains(&value));
+        let frame = dialog.build().unwrap();
+        let id = frame[frame.len() - 2];
+        assert_eq!(id, value);
+        assert_eq!(dialog.build().unwrap(), frame);
+
+        // Turning Auto back on leaves the previously entered value untouched.
+        dialog.callback_auto = true;
+        assert_eq!(dialog.callback_id, Some(value));
+        dialog.callback_auto = false;
+        assert_eq!(
+            *dialog.callback_id.get_or_insert_with(generate_callback_id),
+            value
+        );
+    }
+
+    #[test]
+    fn task_message_builder_restores_the_auto_callback_flag() {
+        let frame = codec::build_send_data(5, &codec::basic_set(0xff), 5, 7).unwrap();
+        let auto = new_task_message_builder(
+            None,
+            &[],
+            &[],
+            0,
+            &Base64Bytes::from(frame.clone()),
+            None,
+            true,
+        );
+        assert!(auto.callback_auto);
+        assert!(auto.auto_callback_id());
+        let auto_frame = auto.build().unwrap();
+        assert_eq!(auto_frame[auto_frame.len() - 2], 0);
+
+        let manual = new_task_message_builder(
+            None,
+            &[],
+            &[],
+            0,
+            &Base64Bytes::from(frame.clone()),
+            None,
+            false,
+        );
+        assert!(!manual.callback_auto);
+        assert!(!manual.auto_callback_id());
+        assert_eq!(manual.build().unwrap(), frame);
+
+        let placeholder = codec::build_send_data(5, &codec::basic_set(0xff), 5, 0).unwrap();
+        let restored = new_task_message_builder(
+            None,
+            &[],
+            &[],
+            0,
+            &Base64Bytes::from(placeholder.clone()),
+            None,
+            true,
+        );
+        assert_eq!(
+            restored.operation,
+            BuilderOperation::SerialCommand(hodeco_codec::zwave::SERIAL_SEND_DATA)
+        );
+        assert!(restored.auto_callback_id());
+        assert_eq!(restored.build().unwrap(), placeholder);
     }
 
     #[test]
@@ -4371,8 +4470,15 @@ mod tests {
         // Heating, size=2, Celsius, precision=1, value=20.0 °C.
         let command = [0x43, 0x01, 0x01, 0x22, 0x00, 0xC8];
         let frame = codec::build_send_data(5, &command, codec::TX_OPTION_ACK, 9).unwrap();
-        let dialog =
-            new_task_message_builder(None, &[], &[], 4, &Base64Bytes::from(frame.clone()), None);
+        let dialog = new_task_message_builder(
+            None,
+            &[],
+            &[],
+            4,
+            &Base64Bytes::from(frame.clone()),
+            None,
+            false,
+        );
         assert_eq!(
             dialog.operation,
             BuilderOperation::SerialCommand(hodeco_codec::zwave::SERIAL_SEND_DATA)
@@ -4486,7 +4592,7 @@ mod tests {
         dialog.command_id = None;
         dialog.raw_command = "01 1e".to_string();
         dialog.callback_auto = false;
-        dialog.callback_id = "1".to_string();
+        dialog.callback_id = Some(1);
         assert_eq!(dialog.command_bytes().unwrap(), vec![0x23, 0x01, 0x1e]);
         assert_eq!(
             dialog.build().unwrap(),
@@ -4536,6 +4642,7 @@ mod tests {
             2,
             &Base64Bytes::from(vec![0x01, 0x02]),
             None,
+            false,
         );
         assert_eq!(
             dialog.purpose,

@@ -344,9 +344,17 @@ The **Messages** view shows the history and a decoded view for each frame. The
   computed where the definition allows it.
 - Z-Wave `ZW_SEND_DATA` and `ZW_SEND_DATA_MULTI` read TX options from the
   serial command definition. Broadcast keeps its fixed recommended options.
-  SendData-style builders auto-generate a rotating nonzero callback ID
-  (`0xE0..=0xEF`); callback ID `0` is rejected because those transactions wait
-  for controller completion.
+  SendData-style builders have **Auto generate** checked by default: the Z-Wave
+  service assigns a nonzero callback ID in `0x01..=0xDF`, outside the engine's
+  `0xE0..=0xEF` state-poll range, when the frame is sent with
+  `options.autoCallbackId` (and updates the checksum). Unsupported frames and
+  other services ignore that option. Unchecking Auto generate shows a decimal
+  callback ID field with drag support, populated with a random ID in
+  `0x01..=0xDF` when it has no value yet. Callback ID `0` is rejected in manual
+  mode because those transactions wait for controller completion. The service
+  recognizes standard, multi, broadcast, Ex, Meta, Bridge, Meta_Bridge, and
+  Multi_Bridge SendData-style frames for callback handling and transaction
+  gating.
 - The per-send TTL overrides the service's `outgoingMaxTTL` for one message
   without changing the service configuration.
 - ZigBee operations cover the EZSP coordinator commands in `zigbee.json`. The

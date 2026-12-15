@@ -1978,6 +1978,7 @@ impl App {
         action_index: usize,
         payload: Base64Bytes,
         ttl: Option<HumanDuration>,
+        auto_callback_id: bool,
     ) {
         self.dialog = Some(Dialog::Builder(Box::new(new_task_message_builder(
             service,
@@ -1986,6 +1987,7 @@ impl App {
             action_index,
             &payload,
             ttl,
+            auto_callback_id,
         ))));
     }
 
@@ -1995,6 +1997,7 @@ impl App {
         service: ServiceRef,
         payload: Base64Bytes,
         ttl: Option<HumanDuration>,
+        auto_callback_id: bool,
     ) -> bool {
         let Some(editor) = self.tasks.editor.as_mut() else {
             return false;
@@ -2008,6 +2011,7 @@ impl App {
         message.message.service = service;
         message.message.payload = payload;
         message.message.ttl = ttl;
+        message.message.options.auto_callback_id = auto_callback_id;
         true
     }
 
@@ -4025,6 +4029,7 @@ impl App {
         service: &ServiceRef,
         payload: Vec<u8>,
         ttl: Option<HumanDuration>,
+        auto_callback_id: bool,
     ) {
         let mut params = json!({
             "service": service,
@@ -4032,6 +4037,9 @@ impl App {
         });
         if let Some(ttl) = ttl {
             params["ttl"] = json!(ttl.as_std().as_millis() as u64);
+        }
+        if auto_callback_id {
+            params["options"] = json!({"autoCallbackId": true});
         }
         self.rpc(RequestTag::ServiceSend, Method::ServicesSend, params);
     }

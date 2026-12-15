@@ -2143,6 +2143,7 @@ fn action_detail(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor, selected_i
                                 },
                                 payload: Base64Bytes::default(),
                                 ttl: None,
+                                options: Default::default(),
                             },
                         }),
                         ActionEditKind::Delay => ActionKind::Delay(DelayAction {
@@ -2267,6 +2268,7 @@ fn action_detail(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor, selected_i
                             Some(message.message.service.clone()),
                             message.message.payload.clone(),
                             message.message.ttl,
+                            message.message.options.auto_callback_id,
                         ));
                     }
                     egui::Grid::new(("action-message-summary", index))
@@ -2279,6 +2281,11 @@ fn action_detail(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor, selected_i
                             ui.label(RichText::new("TTL").small().color(palette.muted));
                             ui.label(ttl_label);
                             ui.end_row();
+                            if message.message.options.auto_callback_id {
+                                ui.label(RichText::new("Callback ID").small().color(palette.muted));
+                                ui.label("Auto");
+                                ui.end_row();
+                            }
                             ui.label(RichText::new("Payload").small().color(palette.muted));
                             ui.label(format!(
                                 "{} bytes",
@@ -2406,8 +2413,8 @@ fn action_detail(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor, selected_i
             action_delays.remove(index);
         }
     }
-    if let Some((action_index, service, payload, ttl)) = compose_payload {
-        app.open_task_message_builder(service, action_index, payload, ttl);
+    if let Some((action_index, service, payload, ttl, auto_callback_id)) = compose_payload {
+        app.open_task_message_builder(service, action_index, payload, ttl, auto_callback_id);
     }
     if let Some((index, delta)) = move_action {
         editor.after_move_action(index, delta);
@@ -2498,6 +2505,7 @@ fn default_action(kind: ActionEditKind, id: String) -> TaskAction {
                     },
                     payload: Base64Bytes::default(),
                     ttl: None,
+                    options: Default::default(),
                 },
             }),
             ActionEditKind::Delay => ActionKind::Delay(DelayAction {
@@ -4300,6 +4308,7 @@ mod tests {
                         service: key,
                         payload: Base64Bytes::default(),
                         ttl: None,
+                        options: Default::default(),
                     },
                 }),
             }],

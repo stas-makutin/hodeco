@@ -777,16 +777,28 @@ async fn execute_action(
                 Ok(key) => {
                     let service = ServiceRef::from(&key);
                     (
-                        state.registry.send(&service, payload.clone(), ttl).await,
+                        state
+                            .registry
+                            .send_with_options(
+                                &service,
+                                payload.clone(),
+                                ttl,
+                                message_action.message.options.clone(),
+                            )
+                            .await,
                         service,
                     )
                 }
                 Err(error) => (Err(error), message_action.message.service.clone()),
             };
-            let (status, message_id, error) = match sent {
+            let (status, message_id, error) = match &sent {
                 Ok(message) => (ActionOutcome::Succeeded, Some(message.id), None),
                 Err(error) => (ActionOutcome::Failed, None, Some(error.to_string())),
             };
+            let recorded_payload = sent
+                .as_ref()
+                .map(|message| message.payload.as_slice().to_vec())
+                .unwrap_or(payload);
             RunAction {
                 id: action.id.clone(),
                 started_at: action_started,
@@ -795,7 +807,7 @@ async fn execute_action(
                 command: None,
                 message: Some(RunMessageAction {
                     service,
-                    payload: Base64Bytes::from(payload),
+                    payload: Base64Bytes::from(recorded_payload),
                     message_id,
                     ttl: message_action.message.ttl,
                 }),

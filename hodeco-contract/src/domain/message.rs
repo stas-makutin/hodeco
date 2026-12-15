@@ -1,5 +1,5 @@
 use super::service::{ServiceKey, ServiceRef};
-use crate::utils::Base64Bytes;
+use crate::utils::{Base64Bytes, is_false};
 use chrono::{DateTime, Utc};
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -228,6 +228,23 @@ impl<'de> Deserialize<'de> for MessageDirection {
         }
 
         deserializer.deserialize_any(DirectionVisitor)
+    }
+}
+
+/// Optional protocol-neutral send modifiers shared by `services.send` and task
+/// message actions. Omitted options mean defaults; unsupported options are
+/// ignored by services that do not act on them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct SendOptions {
+    /// Let the Z-Wave service replace a supported SendData callback ID.
+    #[serde(skip_serializing_if = "is_false")]
+    pub auto_callback_id: bool,
+}
+
+impl SendOptions {
+    pub fn is_empty(&self) -> bool {
+        !self.auto_callback_id
     }
 }
 

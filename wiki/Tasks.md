@@ -276,13 +276,21 @@ actions:
 ```
 
 Message payloads are Base64-encoded bytes in JSON and YAML. In the UI, message
-actions are configured with the Send message builder; service, payload, and TTL
-are stored on the action. Z-Wave payloads are decoded back into the builder when
-possible; other payloads open as Raw message. The builder's Raw message field is
-the escape hatch for payloads that are not generated from a protocol operation.
+actions are configured with the Send message builder; service, payload, TTL, and
+the callback mode are stored on the action. Z-Wave payloads are decoded back
+into the builder when possible; other payloads open as Raw message. The
+builder's Raw message field is the escape hatch for payloads that are not
+generated from a protocol operation.
 
 `ttl` is optional. Omit it to inherit the service's `outgoingMaxTTL` (30 s by
 default); set it to `0 s` to disable expiry.
+
+`options` is an optional send-modifier section; `options.autoCallbackId`
+defaults to `false`. Set it to `true` on a Z-Wave SendData action to have the
+service assign a fresh nonzero callback ID (filled into the stored payload
+placeholder at run time) and update the frame checksum. Unsupported frames and
+other services ignore the option. The builder stores this as **Auto generate**;
+manual actions keep an explicit callback ID and reject callback ID `0`.
 
 ### Delay
 

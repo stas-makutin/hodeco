@@ -473,7 +473,12 @@ async fn dispatch(
             let ttl = params.ttl.map(std::time::Duration::from_millis);
             let message = state
                 .registry
-                .send(&params.service, params.payload.into_inner(), ttl)
+                .send_with_options(
+                    &params.service,
+                    params.payload.into_inner(),
+                    ttl,
+                    params.options,
+                )
                 .await
                 .map_err(|error| service_ref_error(error, &params.service))?;
             ok(ServicesSendResult {
@@ -2550,6 +2555,7 @@ fn task_list_row(
                         .message
                         .ttl
                         .map(hodeco_contract::utils::HumanDuration::as_millis),
+                    options: message.message.options.clone(),
                 });
             }
             hodeco_contract::domain::ActionKind::Delay(delay) => {
@@ -2755,6 +2761,7 @@ mod tests {
             },
             payload: hodeco_contract::utils::Base64Bytes::default(),
             ttl: None,
+            options: Default::default(),
         });
         task.actions = vec![action];
         assert!(validate_task_actions(&task).is_err());

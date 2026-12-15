@@ -138,11 +138,20 @@ async fn send_selection(state: &AppState, selection: StateSelection, cancel: &Ca
             outcome = TxAttemptOutcome::Cancelled;
             break;
         };
+        let Some(payload) =
+            zwave::build_send_data(node, command_class, command, params, endpoint, 0)
+        else {
+            state.state_runtime.mark_failed(
+                key,
+                "unable to build Z-Wave poll frame".to_string(),
+                Utc::now(),
+            );
+            outcome = TxAttemptOutcome::Cancelled;
+            break;
+        };
         let tracked = state
             .registry
-            .send_tracked_poll(&service_ref, None, |callback_id| {
-                zwave::build_send_data(node, command_class, command, params, endpoint, callback_id)
-            })
+            .send_tracked_poll(&service_ref, payload, None)
             .await;
         let tracked = match tracked {
             Ok(tracked) => tracked,

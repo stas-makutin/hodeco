@@ -4,6 +4,45 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The API version is listed separately
 because it can stay compatible across releases.
 
+## 0.7.6 - 2026-12-14
+
+This release adds service-assigned Z-Wave callback IDs and extends SendData
+callback handling to the extended, meta, and bridge command variants. The API
+stays at `1.0`.
+
+### Added
+
+- **Service-assigned auto callback IDs.** `services.send` and task message
+  actions accept an optional `options` section with `options.autoCallbackId`
+  (default `false`). When it is true for a supported Z-Wave SendData-style
+  frame (`ZW_SEND_DATA`, `ZW_SEND_DATA_MULTI`, broadcast, `ZW_SEND_DATA_EX`,
+  `ZW_SEND_DATA_MULTI_EX`, `ZW_SEND_DATA_META`, `ZW_SEND_DATA_BRIDGE`,
+  `ZW_SEND_DATA_META_BRIDGE`, `ZW_SEND_DATA_MULTI_BRIDGE`), the Z-Wave service
+  replaces the callback ID with a nonzero rotating ID in `0x01..=0xDF` (outside
+  the engine's `0xE0..=0xEF` state-poll range) and recalculates the frame
+  checksum; other frames and services ignore the option.
+- **Callback controls in the message builder.** **Auto generate** is checked by
+  default and delegates callback ID assignment to the Z-Wave service. Unchecking
+  it shows a decimal callback ID field with drag support, populated with a random
+  nonzero ID in `0x01..=0xDF` when it has no value yet. Task message actions
+  store the option and show the automatic callback mode in the action summary.
+
+### Changed
+
+- **Extended SendData callback handling.** The Z-Wave service recognizes
+  extended, meta, and bridge SendData variants for callback matching,
+  synchronous rejection, and transaction gating.
+- **SendData callback ID validation.** SendData-style frames with callback ID
+  `0` are rejected unless `options.autoCallbackId` asks the service to assign
+  one.
+
+### API
+
+- API version stays `1.0`. `services.send` and task message actions accept an
+  optional `options` section; task definitions return it from `tasks.get` and
+  `tasks.list`. Without `options.autoCallbackId`, `services.send` rejects
+  SendData-style payloads with callback ID `0`.
+
 ## 0.7.5 - 2026-12-14
 
 This release hardens Z-Wave SendData transactions and controller recovery, and

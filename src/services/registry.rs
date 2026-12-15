@@ -6,7 +6,7 @@ use super::{ServiceError, StatusEvent};
 use crate::logging::warn;
 use crate::messages::MessageStore;
 use hodeco_contract::domain::{
-    Message, ParamValues, ServiceInfo, ServiceKey, ServiceRef, ServiceStatus,
+    Message, ParamValues, SendOptions, ServiceInfo, ServiceKey, ServiceRef, ServiceStatus,
 };
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -31,23 +31,25 @@ impl ProtocolHandle {
         }
     }
 
-    async fn send(&self, payload: Vec<u8>, ttl: Option<Duration>) -> Result<Message, ServiceError> {
+    async fn send(
+        &self,
+        payload: Vec<u8>,
+        ttl: Option<Duration>,
+        options: SendOptions,
+    ) -> Result<Message, ServiceError> {
         match self {
-            Self::ZWave(handle) => handle.send(payload, ttl).await,
+            Self::ZWave(handle) => handle.send_with_options(payload, ttl, options).await,
             Self::ZigBee(handle) => handle.send(payload, ttl).await,
         }
     }
 
-    async fn send_tracked_poll<F>(
+    async fn send_tracked_poll(
         &self,
+        payload: Vec<u8>,
         ttl: Option<Duration>,
-        build: F,
-    ) -> Result<TrackedSend, ServiceError>
-    where
-        F: FnOnce(u8) -> Option<Vec<u8>> + Send,
-    {
+    ) -> Result<TrackedSend, ServiceError> {
         match self {
-            Self::ZWave(handle) => handle.send_tracked_poll(ttl, build).await,
+            Self::ZWave(handle) => handle.send_tracked_poll(payload, ttl).await,
             Self::ZigBee(_) => Err(ServiceError::SendFailed),
         }
     }
@@ -346,20 +348,30 @@ impl ServiceRegistry {
         payload: Vec<u8>,
         ttl: Option<Duration>,
     ) -> Result<Message, ServiceError> {
-        self.handle(service)?.send(payload, ttl).await
+        self.send_with_options(service, payload, ttl, SendOptions::default())
+            .await
+    }
+
+    /// Enqueues a frame with send options. The selected protocol service
+    /// decides which options and frames it supports.
+    pub async fn send_with_options(
+        &self,
+        service: &ServiceRef,
+        payload: Vec<u8>,
+        ttl: Option<Duration>,
+        options: SendOptions,
+    ) -> Result<Message, ServiceError> {
+        self.handle(service)?.send(payload, ttl, options).await
     }
 
     /// Enqueues a state-poll frame from the reserved poll callback range.
-    pub async fn send_tracked_poll<F>(
+    pub async fn send_tracked_poll(
         &self,
         service: &ServiceRef,
+        payload: Vec<u8>,
         ttl: Option<Duration>,
-        build: F,
-    ) -> Result<TrackedSend, ServiceError>
-    where
-        F: FnOnce(u8) -> Option<Vec<u8>> + Send,
-    {
-        self.handle(service)?.send_tracked_poll(ttl, build).await
+    ) -> Result<TrackedSend, ServiceError> {
+        self.handle(service)?.send_tracked_poll(payload, ttl).await
     }
 
     fn handle(&self, service: &ServiceRef) -> Result<ProtocolHandle, ServiceError> {
@@ -538,6 +550,41 @@ mod tests {
             registry.status(&alias_ref("ZW")),
             Err(ServiceError::NotFound)
         ));
+
+        registry.shutdown().await;
+        cancel.cancel();
+    }
+
+    #[tokio::test]
+    async fn forwards_the_auto_callback_flag_to_the_zwave_service() {
+        let (device, mut host) = tokio::io::duplex(1024);
+        let opener =
+            MockPortOpener::new(vec![Ok(Box::new(device) as crate::services::serial::Port)]);
+        let (registry, cancel) = registry(opener);
+
+        registry
+            .add(key("COM3"), &ParamValues::new(), Some("ZW".to_string()))
+            .unwrap();
+        wait_running(&registry, &alias_ref("ZW")).await;
+
+        let placeholder = crate::services::zwave::data_request(&[0x13, 5, 2, 0x20, 0x02, 0x05, 0]);
+        let message = registry
+            .send_with_options(
+                &alias_ref("ZW"),
+                placeholder,
+                None,
+                SendOptions {
+                    auto_callback_id: true,
+                },
+            )
+            .await
+            .unwrap();
+        let expected = crate::services::zwave::data_request(&[0x13, 5, 2, 0x20, 0x02, 0x05, 1]);
+        assert_eq!(message.payload.as_slice(), expected.as_slice());
+
+        let mut buffer = [0_u8; 64];
+        let count = host.read(&mut buffer).await.unwrap();
+        assert_eq!(&buffer[..count], expected.as_slice());
 
         registry.shutdown().await;
         cancel.cancel();

@@ -373,9 +373,14 @@ command's `txOptions` field. The bundled definitions expose `ACK`, `LOW_POWER`,
 `NO_ROUTE` on). Switching between the single- and multi-node sends carries the
 entered node ID across; switching to a single-node send uses the first node from
 a multi-node list while keeping the full list for switching back. SendData-style
-builders generate a nonzero callback ID by default (rotating through
-`0xE0..=0xEF`); uncheck **Auto generate** to enter one manually. Callback ID `0`
-is rejected for SendData, SendDataMulti, and broadcast frames.
+builders have **Auto generate** checked by default: the frame/action carries
+`options.autoCallbackId: true` and the Z-Wave service fills the callback ID with
+a nonzero rotating value in `0x01..=0xDF`, outside the `0xE0..=0xEF` range used
+by engine state polls, and recalculates the checksum when the frame is sent.
+Unsupported frames and other services ignore the option. Unchecking **Auto
+generate** shows a decimal callback ID field with drag support, populated with a
+random nonzero ID in `0x01..=0xDF` when it has no value yet. Callback ID `0` is
+rejected in manual mode for SendData, SendDataMulti, and broadcast frames.
 
 The Z-Wave payload filter derives frame labels and offsets from the serial
 command layouts in `zwave.json`. It uses field roles and kinds rather than fixed

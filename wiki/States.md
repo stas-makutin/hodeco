@@ -100,10 +100,15 @@ never overlap or get skipped.
 
 Z-Wave polls use `ACK | AUTO_ROUTE` (`0x05`) transmit options. Explorer fallback
 is intentionally not used because explore frames are broadcast-like and can
-overload a busy controller. State polls and task/manual SendData frames share one
-callback-ID pool in the `0xE0..=0xEF` range and one service-level transaction
-gate. Only one SendData transaction is active per controller. SendData frames
-with callback ID `0` are rejected.
+overload a busy controller. State polls route through the same service path and
+receive callback IDs from `0xE0..=0xEF`. User/task SendData frames use the
+message builder's **Auto generate** mode (`options.autoCallbackId: true`) and
+get a nonzero rotating callback ID in `0x01..=0xDF`, outside that engine range,
+before queueing the rewritten frame and checksum. Unsupported frames and other
+services ignore the option. Manual frames keep their explicit callback ID;
+callback ID `0` is rejected unless `options.autoCallbackId` requests a
+service-assigned one. All SendData frames share one service-level transaction
+gate, so only one SendData transaction is active per controller.
 
 Each probe frame waits for its matching `ZW_SEND_DATA` callback before the next
 outgoing frame is written. A synchronous response with `retVal` `0` fails the
