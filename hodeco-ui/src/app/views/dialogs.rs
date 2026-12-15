@@ -906,7 +906,7 @@ fn show_message(app: &mut App, ctx: &Context, dialog: &mut MessageDialog, keep_o
         .or_else(|| dialog.message.clone());
     let mut close = false;
     let mut use_filter = false;
-    let mut send_again = false;
+    let mut use_action = messages::UsePayloadAction::None;
     let mut retry = false;
 
     let keep = modal(ctx, theme, "hodeco-message-detail", 900.0, |ui| {
@@ -959,16 +959,11 @@ fn show_message(app: &mut App, ctx: &Context, dialog: &mut MessageDialog, keep_o
                     {
                         use_filter = true;
                     }
-                    if ui
-                        .add_enabled(
-                            live && !message.payload.as_slice().is_empty(),
-                            egui::Button::new("Send again..."),
-                        )
-                        .on_hover_text("Open the Send message dialog with this payload")
-                        .clicked()
-                    {
-                        send_again = true;
-                    }
+                    use_action = messages::use_payload_menu(
+                        ui,
+                        live,
+                        !message.payload.as_slice().is_empty(),
+                    );
                     widgets::copy_with_feedback(
                         ui,
                         &hodeco_codec::hex::spaced_hex(message.payload.as_slice()),
@@ -1022,9 +1017,25 @@ fn show_message(app: &mut App, ctx: &Context, dialog: &mut MessageDialog, keep_o
     if retry {
         app.fetch_message(dialog.id);
     }
-    if send_again && let Some(message) = &message {
-        app.open_message_builder(message);
-        *keep_open = false;
+    if let Some(message) = &message {
+        match use_action {
+            messages::UsePayloadAction::SendAgain => {
+                app.open_message_builder(message);
+                *keep_open = false;
+            }
+            messages::UsePayloadAction::AddFilter => {
+                app.add_message_filter_condition(message, super::super::FilterDialogMode::Filters);
+                *keep_open = false;
+            }
+            messages::UsePayloadAction::AddSearchOption => {
+                app.add_message_filter_condition(
+                    message,
+                    super::super::FilterDialogMode::SearchOptions,
+                );
+                *keep_open = false;
+            }
+            messages::UsePayloadAction::None => {}
+        }
     }
     if use_filter {
         if let Some(message) = message {

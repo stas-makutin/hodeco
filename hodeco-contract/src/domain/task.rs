@@ -3,7 +3,7 @@
 //! The same types are used by the YAML catalogs, the JSON API, and the
 //! UI. Optional fields are omitted on the wire so the shapes stay compact.
 
-use crate::domain::{MessageDirection, MessageState, PayloadExpr, SendOptions, ServiceRef};
+use crate::domain::{MessageDirection, MessageState, PayloadExpr, ServiceRef};
 use crate::utils::{Base64Bytes, HumanDuration, Size, is_false, is_zero_u64};
 use chrono::{DateTime, Utc};
 use serde::de;
@@ -475,9 +475,6 @@ pub struct MessageActionPayload {
     pub payload: Base64Bytes,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl: Option<HumanDuration>,
-    /// Protocol-neutral send modifiers.
-    #[serde(default, skip_serializing_if = "SendOptions::is_empty")]
-    pub options: SendOptions,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1565,7 +1562,6 @@ actions:
                         service: key,
                         payload: Base64Bytes::from(vec![1, 2, 3]),
                         ttl: None,
-                        options: SendOptions::default(),
                     },
                 }),
             }],
@@ -1600,9 +1596,6 @@ actions:
                         },
                         payload: Base64Bytes::from(b"hello".to_vec()),
                         ttl: Some(HumanDuration::from_std(Duration::from_secs(30))),
-                        options: SendOptions {
-                            auto_callback_id: true,
-                        },
                     },
                 }),
             },
@@ -1622,8 +1615,7 @@ actions:
             },
         ];
         let yaml = serde_yaml_ng::to_string(&actions).unwrap();
-        assert!(yaml.contains("options:"), "{yaml}");
-        assert!(yaml.contains("autoCallbackId: true"), "{yaml}");
+        assert!(!yaml.contains("options:"), "{yaml}");
         let parsed: Vec<TaskAction> = serde_yaml_ng::from_str(&yaml).unwrap();
         assert_eq!(parsed, actions);
     }

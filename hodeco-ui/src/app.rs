@@ -193,7 +193,7 @@ pub struct MessageFilters {
     pub protocols: Vec<ProtocolId>,
     pub transports: Vec<TransportId>,
     pub services: Vec<ServiceRef>,
-    pub payload_conditions: Vec<PayloadConditionDraft>,
+    pub payload_conditions: Vec<PayloadCondition>,
 }
 
 impl MessageFilters {
@@ -203,18 +203,25 @@ impl MessageFilters {
             && self.protocols.is_empty()
             && self.transports.is_empty()
             && self.services.is_empty()
-            && self.payload_conditions.is_empty()
+            && self
+                .payload_conditions
+                .iter()
+                .all(|condition| !condition.enabled)
     }
 
-    /// Number of selected filter values. Each selected value is also shown as
-    /// its own chip; each payload condition is one chip.
+    /// Number of active selected filter values. Each selected value is also
+    /// shown as its own chip; each enabled payload condition is one chip.
     pub fn count(&self) -> usize {
         self.states.len()
             + self.directions.len()
             + self.protocols.len()
             + self.transports.len()
             + self.services.len()
-            + self.payload_conditions.len()
+            + self
+                .payload_conditions
+                .iter()
+                .filter(|condition| condition.enabled)
+                .count()
     }
 }
 
@@ -998,6 +1005,23 @@ pub enum PayloadConditionDraft {
     Raw(RawConditionDraft),
 }
 
+/// One payload condition card in a filter or search-options draft. Disabled
+/// cards stay in the editor but do not contribute to the compiled expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PayloadCondition {
+    pub enabled: bool,
+    pub draft: PayloadConditionDraft,
+}
+
+impl PayloadCondition {
+    pub fn new(draft: PayloadConditionDraft) -> Self {
+        Self {
+            enabled: true,
+            draft,
+        }
+    }
+}
+
 impl PayloadConditionDraft {
     pub fn summary(&self) -> String {
         match self {
@@ -1199,7 +1223,7 @@ pub struct FilterDraft {
     pub transports: Vec<TransportId>,
     pub services: Vec<ServiceRef>,
     pub service_query: String,
-    pub payload_conditions: Vec<PayloadConditionDraft>,
+    pub payload_conditions: Vec<PayloadCondition>,
     pub error: Option<String>,
 }
 
@@ -1232,8 +1256,12 @@ impl FilterDraft {
 
     pub fn payload_expr(&self) -> Result<Option<PayloadExpr>, String> {
         let mut conditions = Vec::new();
-        for condition in &self.payload_conditions {
-            let expression = condition.to_expr()?;
+        for condition in self
+            .payload_conditions
+            .iter()
+            .filter(|condition| condition.enabled)
+        {
+            let expression = condition.draft.to_expr()?;
             match expression {
                 PayloadExpr::Group(group) if group.op == PayloadOp::Or && !group.neg => {
                     conditions.extend(group.args);
@@ -1257,23 +1285,30 @@ impl FilterDraft {
     pub fn leaf_count(&self) -> usize {
         self.payload_conditions
             .iter()
-            .map(PayloadConditionDraft::leaf_count)
+            .filter(|condition| condition.enabled)
+            .map(|condition| condition.draft.leaf_count())
             .sum()
     }
 
     pub fn byte_count(&self) -> usize {
         self.payload_conditions
             .iter()
-            .map(PayloadConditionDraft::byte_count)
+            .filter(|condition| condition.enabled)
+            .map(|condition| condition.draft.byte_count())
             .sum()
     }
 
     pub fn exceeds_limits(&self) -> bool {
         self.leaf_count() > hodeco_contract::domain::MAX_PAYLOAD_LEAVES
             || self.byte_count() > hodeco_contract::domain::MAX_PAYLOAD_TOTAL_BYTES
-            || self.payload_conditions.iter().any(|condition| {
-                condition.max_leaf_bytes() > hodeco_contract::domain::MAX_PAYLOAD_LEAF_BYTES
-            })
+            || self
+                .payload_conditions
+                .iter()
+                .filter(|condition| condition.enabled)
+                .any(|condition| {
+                    condition.draft.max_leaf_bytes()
+                        > hodeco_contract::domain::MAX_PAYLOAD_LEAF_BYTES
+                })
     }
 }
 
@@ -1775,6 +1810,9 @@ pub struct RecognitionDialog {
 pub struct MessageFiltersDialog {
     pub mode: FilterDialogMode,
     pub editor: Option<ConditionEditor>,
+    /// Editor opened by a message action is promoted on the next frame so the
+    /// filter dialog is already established as the outer modal first.
+    pub pending_editor: Option<Box<ConditionEditor>>,
 }
 
 #[derive(Debug, Clone)]
@@ -1978,7 +2016,6 @@ impl App {
         action_index: usize,
         payload: Base64Bytes,
         ttl: Option<HumanDuration>,
-        auto_callback_id: bool,
     ) {
         self.dialog = Some(Dialog::Builder(Box::new(new_task_message_builder(
             service,
@@ -1987,7 +2024,6 @@ impl App {
             action_index,
             &payload,
             ttl,
-            auto_callback_id,
         ))));
     }
 
@@ -1997,7 +2033,6 @@ impl App {
         service: ServiceRef,
         payload: Base64Bytes,
         ttl: Option<HumanDuration>,
-        auto_callback_id: bool,
     ) -> bool {
         let Some(editor) = self.tasks.editor.as_mut() else {
             return false;
@@ -2011,7 +2046,6 @@ impl App {
         message.message.service = service;
         message.message.payload = payload;
         message.message.ttl = ttl;
-        message.message.options.auto_callback_id = auto_callback_id;
         true
     }
 
@@ -2203,6 +2237,7 @@ impl App {
         self.dialog = Some(Dialog::MessageFilters(MessageFiltersDialog {
             mode: FilterDialogMode::Filters,
             editor: None,
+            pending_editor: None,
         }));
     }
 
@@ -2211,7 +2246,39 @@ impl App {
         self.dialog = Some(Dialog::MessageFilters(MessageFiltersDialog {
             mode: FilterDialogMode::SearchOptions,
             editor: None,
+            pending_editor: None,
         }));
+    }
+
+    pub(crate) fn add_message_filter_condition(
+        &mut self,
+        message: &Message,
+        mode: FilterDialogMode,
+    ) {
+        let Some(mut editor) = views::messages::condition_from_message(self, message) else {
+            return;
+        };
+        let draft = match mode {
+            FilterDialogMode::Filters => {
+                self.open_message_filters();
+                &mut self.messages.draft
+            }
+            FilterDialogMode::SearchOptions => {
+                self.open_search_options();
+                &mut self.messages.options_draft
+            }
+        };
+        let index = draft.payload_conditions.len();
+        draft
+            .payload_conditions
+            .push(PayloadCondition::new(editor.draft.clone()));
+        editor.index = Some(index);
+        if let Some(Dialog::MessageFilters(dialog)) = &mut self.dialog {
+            // egui leaves the order of two newly shown modals undefined. Show
+            // the filter dialog alone first, then promote the editor next frame
+            // so it is reliably painted on top.
+            dialog.pending_editor = Some(Box::new(editor));
+        }
     }
 
     pub(crate) fn open_service_status(&mut self, service: &ServiceInfo) {
@@ -4029,7 +4096,6 @@ impl App {
         service: &ServiceRef,
         payload: Vec<u8>,
         ttl: Option<HumanDuration>,
-        auto_callback_id: bool,
     ) {
         let mut params = json!({
             "service": service,
@@ -4037,9 +4103,6 @@ impl App {
         });
         if let Some(ttl) = ttl {
             params["ttl"] = json!(ttl.as_std().as_millis() as u64);
-        }
-        if auto_callback_id {
-            params["options"] = json!({"autoCallbackId": true});
         }
         self.rpc(RequestTag::ServiceSend, Method::ServicesSend, params);
     }
@@ -6436,7 +6499,7 @@ pub(crate) fn message_states() -> &'static [MessageState] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hodeco_codec::filter::{Includes, ZwaveFrameKind};
+    use hodeco_codec::filter::{Includes, SerialFrameType, ZwaveFrameKind};
 
     fn message(index: u8) -> Message {
         Message {
@@ -6638,9 +6701,9 @@ mod tests {
         };
         let draft = FilterDraft {
             payload_conditions: vec![
-                PayloadConditionDraft::Frame(frame),
-                PayloadConditionDraft::Raw(raw),
-                PayloadConditionDraft::Zigbee(zigbee),
+                PayloadCondition::new(PayloadConditionDraft::Frame(frame)),
+                PayloadCondition::new(PayloadConditionDraft::Raw(raw)),
+                PayloadCondition::new(PayloadConditionDraft::Zigbee(zigbee)),
             ],
             ..FilterDraft::default()
         };
@@ -6649,6 +6712,230 @@ mod tests {
         assert!(expression.matches(&[9, 1, 2]));
         assert!(expression.matches(&[0, 0, 1, 0x22, 0, 0xb4]));
         assert_eq!(draft.leaf_count(), 4);
+    }
+
+    #[test]
+    fn disabled_payload_conditions_are_excluded_but_preserved() {
+        let raw = |bytes: &str| {
+            PayloadCondition::new(PayloadConditionDraft::Raw(RawConditionDraft {
+                leaves: vec![RawLeafDraft {
+                    offset: "0".to_string(),
+                    bytes: bytes.to_string(),
+                    ..RawLeafDraft::default()
+                }],
+            }))
+        };
+        let enabled = raw("01 02");
+        let mut disabled = raw("03 04");
+        disabled.enabled = false;
+        let draft = FilterDraft {
+            payload_conditions: vec![enabled, disabled],
+            ..FilterDraft::default()
+        };
+        let expression = draft.payload_expr().unwrap().expect("expression");
+        assert!(expression.matches(&[0x01, 0x02]));
+        assert!(!expression.matches(&[0x03, 0x04]));
+        assert_eq!(draft.leaf_count(), 1);
+        assert_eq!(draft.byte_count(), 2);
+
+        let filters = draft.to_filters().unwrap();
+        assert_eq!(filters.count(), 1);
+        assert!(!filters.is_empty());
+        let reopened = FilterDraft::from_filters(&filters);
+        assert_eq!(reopened.payload_conditions.len(), 2);
+        assert!(!reopened.payload_conditions[1].enabled);
+
+        let mut inactive = filters.clone();
+        inactive.payload_conditions[0].enabled = false;
+        assert_eq!(inactive.count(), 0);
+        assert!(inactive.is_empty());
+        assert!(inactive.payload_expr().unwrap().is_none());
+    }
+
+    #[test]
+    fn message_payload_conditions_use_the_message_protocol() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        let zwave = hodeco_codec::builder::build_send_data(5, &[0x25, 0x01, 0xff], 1, 7)
+            .expect("Z-Wave frame");
+        let zigbee = zigbee::build_request(1, zigbee::EZSP_PERMIT_JOINING, &[180]);
+        let message = |service: &str, payload: Vec<u8>| Message {
+            id: Uuid::new_v4(),
+            time: Utc::now(),
+            service: ServiceRef::Alias {
+                alias: service.to_string(),
+            },
+            state: MessageState::Incoming,
+            payload: Base64Bytes::from(payload),
+        };
+
+        let zwave_message = message("ZW", zwave.clone());
+        let editor = views::messages::condition_from_message(&demo.app, &zwave_message)
+            .expect("Z-Wave condition");
+        assert!(editor.recognition.is_none());
+        let PayloadConditionDraft::Frame(spec) = &editor.draft else {
+            panic!("expected a Z-Wave frame condition");
+        };
+        assert!(spec.includes.sof);
+        assert!(spec.includes.frame_length);
+        assert!(spec.includes.frame_type);
+        assert!(spec.includes.serial_command);
+        assert!(spec.includes.node);
+        assert!(spec.includes.derived_length);
+        assert!(spec.includes.command_class);
+        assert!(spec.includes.command);
+        assert!(spec.includes.command_data);
+        assert!(spec.includes.tx_options);
+        assert!(spec.includes.callback_id);
+        assert!(spec.includes.checksum);
+        assert!(spec.command_fields.values().all(|field| field.enabled));
+        assert!(editor.draft.to_expr().unwrap().matches(zwave.as_slice()));
+
+        let response = hodeco_codec::zwave::response(&[0x15, 0x03]);
+        let response_message = message("ZW", response.clone());
+        let editor = views::messages::condition_from_message(&demo.app, &response_message)
+            .expect("serial frame condition");
+        let PayloadConditionDraft::Frame(spec) = &editor.draft else {
+            panic!("expected a serial frame condition");
+        };
+        assert_eq!(spec.frame, ZwaveFrameKind::Serial);
+        assert_eq!(spec.serial_command, Some(0x15));
+        assert_eq!(spec.serial_frame_type, SerialFrameType::Response);
+        assert!(spec.includes.command_data);
+        assert!(editor.draft.to_expr().unwrap().matches(response.as_slice()));
+
+        let request = hodeco_codec::zwave::request(&[0x5a]);
+        let request_message = message("ZW", request.clone());
+        let editor = views::messages::condition_from_message(&demo.app, &request_message)
+            .expect("parameterless serial frame condition");
+        let PayloadConditionDraft::Frame(spec) = &editor.draft else {
+            panic!("expected a serial frame condition");
+        };
+        assert_eq!(spec.frame, ZwaveFrameKind::Serial);
+        assert_eq!(spec.serial_command, Some(0x5a));
+        assert_eq!(spec.serial_frame_type, SerialFrameType::Request);
+        assert!(!spec.includes.command_data);
+        assert!(!spec.includes.derived_length);
+        assert!(editor.draft.to_expr().unwrap().matches(request.as_slice()));
+
+        let zigbee_message = message("ZB", zigbee.clone());
+        let editor = views::messages::condition_from_message(&demo.app, &zigbee_message)
+            .expect("ZigBee condition");
+        assert!(matches!(editor.draft, PayloadConditionDraft::Zigbee(_)));
+        assert!(editor.draft.to_expr().unwrap().matches(zigbee.as_slice()));
+
+        let raw_message = message("HTTP", vec![0xaa, 0xbb]);
+        let editor = views::messages::condition_from_message(&demo.app, &raw_message)
+            .expect("raw condition");
+        assert!(matches!(editor.draft, PayloadConditionDraft::Raw(_)));
+        assert!(editor.draft.to_expr().unwrap().matches(&[0xaa, 0xbb]));
+
+        demo.app.messages.filters.protocols = vec![hodeco_contract::catalog::PROTOCOL_ZWAVE];
+        demo.app
+            .add_message_filter_condition(&zwave_message, FilterDialogMode::SearchOptions);
+        let Some(Dialog::MessageFilters(dialog)) = &demo.app.dialog else {
+            panic!("filter dialog did not open");
+        };
+        assert_eq!(dialog.mode, FilterDialogMode::SearchOptions);
+        assert!(dialog.pending_editor.is_some());
+        assert_eq!(
+            demo.app.messages.options_draft.protocols,
+            Vec::<hodeco_contract::catalog::ProtocolId>::new()
+        );
+    }
+
+    #[test]
+    fn use_payload_menu_opens_a_prefilled_frame_condition_editor() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Messages;
+        demo.wait_for_messages(1);
+        let services = demo.app.services.clone();
+        let message = demo
+            .app
+            .messages
+            .messages
+            .iter()
+            .find(|message| {
+                !message.payload.as_slice().is_empty()
+                    && model::find_service(&services, &message.service).is_some_and(|service| {
+                        service.protocol == hodeco_contract::catalog::PROTOCOL_ZWAVE
+                    })
+            })
+            .cloned()
+            .expect("demo Z-Wave message");
+        demo.app.messages.selected = Some(message.id);
+        demo.app.messages.selected_message = Some(message);
+
+        let output = demo.run(Vec::new());
+        let menu = text_rect(&output, "Use payload");
+        demo.click(menu.center());
+        let output = demo.run(Vec::new());
+        let add_filter = text_rect(&output, "Add to filters…");
+        demo.click(add_filter.center());
+        let mut output = demo.run(Vec::new());
+        for _ in 0..3 {
+            if !text_rects(&output, "Z-Wave frame condition").is_empty() {
+                break;
+            }
+            output = demo.run(Vec::new());
+        }
+        assert!(
+            !text_rects(&output, "Z-Wave frame condition").is_empty(),
+            "frame condition editor was not rendered; texts: {:?}",
+            output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(shape) => Some(shape.galley.text().to_string()),
+                    _ => None,
+                })
+                .filter(|text| text.contains("condition") || text.contains("filters"))
+                .collect::<Vec<_>>()
+        );
+
+        let Some(Dialog::MessageFilters(dialog)) = &demo.app.dialog else {
+            panic!("filter dialog did not open");
+        };
+        assert_eq!(dialog.mode, FilterDialogMode::Filters);
+        let editor = dialog.editor.as_ref().expect("condition editor");
+        assert_eq!(editor.index, Some(0));
+        assert!(
+            matches!(editor.draft, PayloadConditionDraft::Frame(_)),
+            "expected prefilled frame editor, got {:?}",
+            editor.draft
+        );
+        let Some(Dialog::MessageFilters(dialog)) = &demo.app.dialog else {
+            panic!("filter dialog did not open");
+        };
+        assert_eq!(
+            dialog.editor.as_ref().and_then(|editor| editor.index),
+            Some(0)
+        );
+        assert_eq!(demo.app.messages.draft.payload_conditions.len(), 1);
+        assert!(
+            matches!(
+                demo.app.messages.draft.payload_conditions[0].draft,
+                PayloadConditionDraft::Frame(_)
+            ),
+            "the new frame condition entry was not added to the draft"
+        );
+
+        let save = text_rect(&output, "Save condition");
+        demo.click(save.center());
+        let _ = demo.run(Vec::new());
+        let Some(Dialog::MessageFilters(dialog)) = &demo.app.dialog else {
+            panic!("filter dialog closed after saving the condition");
+        };
+        assert!(dialog.editor.is_none());
+        assert_eq!(demo.app.messages.draft.payload_conditions.len(), 1);
+        assert!(
+            matches!(
+                demo.app.messages.draft.payload_conditions[0].draft,
+                PayloadConditionDraft::Frame(_)
+            ),
+            "the frame condition entry was not kept after saving"
+        );
     }
 
     #[test]
@@ -7722,7 +8009,7 @@ mod tests {
                 .draft
                 .payload_conditions
                 .iter()
-                .all(|condition| matches!(condition, PayloadConditionDraft::Raw(_))),
+                .all(|condition| matches!(condition.draft, PayloadConditionDraft::Raw(_))),
             "opening the filter must keep every condition raw"
         );
         assert!(dialog.condition_editor.is_none());
@@ -7774,7 +8061,11 @@ mod tests {
             .expect("payload filter dialog");
         assert!(dialog.condition_editor.is_none());
         assert!(matches!(
-            dialog.draft.payload_conditions.first(),
+            dialog
+                .draft
+                .payload_conditions
+                .first()
+                .map(|condition| &condition.draft),
             Some(PayloadConditionDraft::Frame(_))
         ));
     }

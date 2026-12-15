@@ -777,15 +777,7 @@ async fn execute_action(
                 Ok(key) => {
                     let service = ServiceRef::from(&key);
                     (
-                        state
-                            .registry
-                            .send_with_options(
-                                &service,
-                                payload.clone(),
-                                ttl,
-                                message_action.message.options.clone(),
-                            )
-                            .await,
+                        state.registry.send(&service, payload.clone(), ttl).await,
                         service,
                     )
                 }

@@ -6,8 +6,7 @@ use super::{
 use crate::logging::{info, warn};
 use crate::messages::MessageStore;
 use hodeco_contract::domain::{
-    Message, MessageState, ParamValues, SendOptions, ServiceKey, ServiceState, ServiceStatus,
-    param_duration,
+    Message, MessageState, ParamValues, ServiceKey, ServiceState, ServiceStatus, param_duration,
 };
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -256,21 +255,6 @@ fn send_data_callback_id(payload: &[u8]) -> Option<u8> {
     payload.get(payload.len().checked_sub(2)?).copied()
 }
 
-/// Replaces the callback-ID placeholder of a valid SendData request and
-/// recalculates its checksum. Used by the service when the caller leaves
-/// callback ID generation to the Z-Wave service.
-fn rewrite_send_data_callback_id(payload: &[u8], callback_id: u8) -> Option<Vec<u8>> {
-    if callback_id == 0 || send_data_callback_id(payload).is_none() {
-        return None;
-    }
-    let mut frame = payload.to_vec();
-    let callback_index = frame.len().checked_sub(2)?;
-    let checksum_index = frame.len().checked_sub(1)?;
-    frame[callback_index] = callback_id;
-    frame[checksum_index] = checksum(&frame[1..checksum_index]);
-    Some(frame)
-}
-
 fn send_data_abort_frame() -> Vec<u8> {
     data_request(&[SERIAL_SEND_DATA_ABORT])
 }
@@ -375,20 +359,8 @@ struct PendingCallback {
 
 #[derive(Debug, Default)]
 struct CallbackState {
-    next_poll: u8,
-    next_auto: u8,
     pending: HashMap<u8, PendingCallback>,
 }
-
-const POLL_CALLBACK_MIN: u8 = 0xE0;
-const POLL_CALLBACK_MAX: u8 = 0xEF;
-const POLL_CALLBACK_COUNT: usize = (POLL_CALLBACK_MAX - POLL_CALLBACK_MIN + 1) as usize;
-
-/// Service-assigned SendData callback IDs stay outside the state-poll range.
-const AUTO_CALLBACK_MIN: u8 = 0x01;
-const AUTO_CALLBACK_MAX: u8 = 0xDF;
-#[cfg(test)]
-const AUTO_CALLBACK_COUNT: usize = (AUTO_CALLBACK_MAX - AUTO_CALLBACK_MIN + 1) as usize;
 
 struct CallbackTracker {
     state: Mutex<CallbackState>,
@@ -397,44 +369,31 @@ struct CallbackTracker {
 impl CallbackTracker {
     fn new() -> Self {
         Self {
-            state: Mutex::new(CallbackState {
-                next_poll: POLL_CALLBACK_MIN,
-                next_auto: AUTO_CALLBACK_MIN,
-                pending: HashMap::new(),
-            }),
+            state: Mutex::new(CallbackState::default()),
         }
     }
 
-    fn advance(counter: &mut u8, min: u8, max: u8) -> u8 {
-        let id = (*counter).clamp(min, max);
-        *counter = if id == max { min } else { id + 1 };
-        id
-    }
-
-    fn allocate_id(&self) -> u8 {
-        let mut state = self.state.lock();
-        Self::advance(&mut state.next_auto, AUTO_CALLBACK_MIN, AUTO_CALLBACK_MAX)
-    }
-
-    fn reserve(self: &Arc<Self>) -> Option<CallbackReservation> {
+    /// Registers a waiter for the callback ID already present in the outgoing
+    /// frame. Only one tracked request may be outstanding per ID.
+    fn track(self: &Arc<Self>, id: u8) -> Option<CallbackReservation> {
+        if id == 0 {
+            return None;
+        }
         let (sender, receiver) = oneshot::channel();
         let mut state = self.state.lock();
-        for _ in 0..POLL_CALLBACK_COUNT {
-            let id = Self::advance(&mut state.next_poll, POLL_CALLBACK_MIN, POLL_CALLBACK_MAX);
-            if let std::collections::hash_map::Entry::Vacant(entry) = state.pending.entry(id) {
-                entry.insert(PendingCallback {
-                    sender,
-                    expected_message_id: None,
-                    deferred: None,
-                });
-                return Some(CallbackReservation {
-                    tracker: self.clone(),
-                    id,
-                    receiver: Some(receiver),
-                });
-            }
-        }
-        None
+        let std::collections::hash_map::Entry::Vacant(entry) = state.pending.entry(id) else {
+            return None;
+        };
+        entry.insert(PendingCallback {
+            sender,
+            expected_message_id: None,
+            deferred: None,
+        });
+        Some(CallbackReservation {
+            tracker: self.clone(),
+            id,
+            receiver: Some(receiver),
+        })
     }
 
     fn expect_message_id(&self, id: u8, message_id: Uuid) {
@@ -508,10 +467,6 @@ struct CallbackReservation {
 }
 
 impl CallbackReservation {
-    fn id(&self) -> u8 {
-        self.id
-    }
-
     fn into_wait(mut self) -> CallbackWait {
         CallbackWait {
             tracker: self.tracker.clone(),
@@ -657,72 +612,30 @@ impl ZWaveHandle {
         payload: Vec<u8>,
         ttl: Option<Duration>,
     ) -> Result<Message, ServiceError> {
-        self.send_with_options(payload, ttl, SendOptions::default())
-            .await
-    }
-
-    /// Enqueues a frame after applying send options. This is the single place
-    /// where Z-Wave SendData-style frames and `options.autoCallbackId` are
-    /// handled: supported frames get a service-assigned callback ID and
-    /// checksum when requested; other frames ignore the option and are sent
-    /// unchanged.
-    pub async fn send_with_options(
-        &self,
-        payload: Vec<u8>,
-        ttl: Option<Duration>,
-        options: SendOptions,
-    ) -> Result<Message, ServiceError> {
-        let payload = self.prepare_outgoing_payload(payload, &options, None)?;
+        validate_payload(&payload)?;
         self.core.send(payload, ttl).await
     }
 
-    /// Enqueues a state-poll frame from the reserved poll callback range and
-    /// returns a waiter for the matching Serial API callback.
+    /// Enqueues a state-poll frame whose callback ID is already present in the
+    /// payload and returns a waiter for the matching Serial API callback.
     pub async fn send_tracked_poll(
         &self,
         payload: Vec<u8>,
         ttl: Option<Duration>,
     ) -> Result<TrackedSend, ServiceError> {
-        let reservation = self.callbacks.reserve().ok_or(ServiceError::SendFailed)?;
-        let payload = self.prepare_outgoing_payload(
-            payload,
-            &SendOptions::default(),
-            Some(reservation.id()),
-        )?;
+        validate_payload(&payload)?;
+        let callback_id = send_data_callback_id(&payload)
+            .filter(|id| *id != 0)
+            .ok_or(ServiceError::InvalidPayload)?;
+        let reservation = self
+            .callbacks
+            .track(callback_id)
+            .ok_or(ServiceError::SendFailed)?;
         let message = self.core.send(payload, ttl).await?;
-        self.callbacks
-            .expect_message_id(reservation.id(), message.id);
+        self.callbacks.expect_message_id(callback_id, message.id);
         Ok(TrackedSend {
             wait: Some(reservation.into_wait()),
         })
-    }
-
-    /// Validates and prepares an outgoing frame. A tracked poll passes its
-    /// reserved callback ID explicitly; regular sends use `options`.
-    fn prepare_outgoing_payload(
-        &self,
-        payload: Vec<u8>,
-        options: &SendOptions,
-        assigned_callback_id: Option<u8>,
-    ) -> Result<Vec<u8>, ServiceError> {
-        validate_payload(&payload)?;
-        if send_data_callback_id(&payload).is_none() {
-            return if assigned_callback_id.is_some() {
-                Err(ServiceError::InvalidPayload)
-            } else {
-                Ok(payload)
-            };
-        }
-        if let Some(callback_id) = assigned_callback_id {
-            return rewrite_send_data_callback_id(&payload, callback_id)
-                .ok_or(ServiceError::InvalidPayload);
-        }
-        if options.auto_callback_id {
-            let callback_id = self.callbacks.allocate_id();
-            rewrite_send_data_callback_id(&payload, callback_id).ok_or(ServiceError::InvalidPayload)
-        } else {
-            Ok(payload)
-        }
     }
 
     pub async fn stop(&self) {
@@ -1501,6 +1414,8 @@ mod tests {
     use crate::services::test_support::MockPortOpener;
     use proptest::prelude::*;
 
+    const TEST_POLL_ID: u8 = 0xE5;
+
     fn service_key() -> ServiceKey {
         ServiceKey {
             protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
@@ -2143,22 +2058,6 @@ mod tests {
     }
 
     #[test]
-    fn poll_callback_ids_stay_in_the_reserved_range() {
-        let tracker = Arc::new(CallbackTracker::new());
-        for expected in POLL_CALLBACK_MIN..=POLL_CALLBACK_MAX {
-            let reservation = tracker.reserve().unwrap();
-            assert_eq!(reservation.id(), expected);
-        }
-        // The range wraps after 0xEF and reuses ids as reservations are dropped.
-        let reservations: Vec<_> = (0..POLL_CALLBACK_COUNT)
-            .map(|_| tracker.reserve().unwrap())
-            .collect();
-        assert!(tracker.reserve().is_none());
-        drop(reservations);
-        assert_eq!(tracker.reserve().unwrap().id(), POLL_CALLBACK_MIN);
-    }
-
-    #[test]
     fn recognizes_all_send_data_variants() {
         let frames = [
             vec![SERIAL_SEND_DATA, 5, 2, 0x20, 0x02, 0x05, 0],
@@ -2215,12 +2114,10 @@ mod tests {
         for body in frames {
             let frame = data_request(&body);
             assert_eq!(send_data_callback_id(&frame), Some(0), "{body:02x?}");
-            let rewritten = rewrite_send_data_callback_id(&frame, 0x2a).unwrap();
-            assert_eq!(send_data_callback_id(&rewritten), Some(0x2a));
-            assert_eq!(
-                validate_data_frame(&rewritten),
-                (FrameValidation::Ok, rewritten.len())
-            );
+            let mut with_id = body.clone();
+            *with_id.last_mut().unwrap() = 0x2a;
+            let frame_with_id = data_request(&with_id);
+            assert_eq!(send_data_callback_id(&frame_with_id), Some(0x2a));
             assert_eq!(
                 parse_send_data_callback(&data_request(&[body[0], 0x2a, 0])),
                 Some((0x2a, TxOutcome::Complete))
@@ -2232,25 +2129,8 @@ mod tests {
         assert_eq!(send_data_callback_id(&data_request(&[ZW_VERSION, 0])), None);
     }
 
-    #[test]
-    fn auto_callback_ids_stay_outside_the_poll_range_and_rotate() {
-        let tracker = Arc::new(CallbackTracker::new());
-        let mut seen = std::collections::BTreeSet::new();
-        for _ in 0..AUTO_CALLBACK_COUNT {
-            let id = tracker.allocate_id();
-            assert!(!(POLL_CALLBACK_MIN..=POLL_CALLBACK_MAX).contains(&id));
-            assert!(
-                seen.insert(id),
-                "auto callback IDs must not repeat before wrapping"
-            );
-        }
-        assert!(seen.contains(&AUTO_CALLBACK_MIN));
-        assert!(seen.contains(&AUTO_CALLBACK_MAX));
-        assert_eq!(tracker.allocate_id(), AUTO_CALLBACK_MIN);
-    }
-
     #[tokio::test]
-    async fn auto_callback_rewrites_send_data_and_checksum() {
+    async fn send_preserves_send_data_callback_id_and_checksum() {
         let (device, mut host) = tokio::io::duplex(1024);
         let opener = MockPortOpener::new(vec![Ok(Box::new(device) as Port)]);
         let store = Arc::new(MessageStore::new(1024 * 1024));
@@ -2258,67 +2138,14 @@ mod tests {
         let handle = start_handle(ParamValues::new(), store.clone(), opener, &cancel);
         wait_running(&handle).await;
 
-        let placeholder = data_request(&[SERIAL_SEND_DATA, 5, 2, 0x20, 0x02, 0x05, 0]);
-        let message = handle
-            .send_with_options(
-                placeholder,
-                None,
-                SendOptions {
-                    auto_callback_id: true,
-                },
-            )
-            .await
-            .unwrap();
-        let expected = data_request(&[SERIAL_SEND_DATA, 5, 2, 0x20, 0x02, 0x05, AUTO_CALLBACK_MIN]);
-        assert_eq!(send_data_callback_id(&expected), Some(AUTO_CALLBACK_MIN));
-        assert_eq!(
-            validate_data_frame(expected.as_slice()),
-            (FrameValidation::Ok, expected.len())
-        );
-        assert_eq!(message.payload.as_slice(), expected.as_slice());
+        let frame = data_request(&[SERIAL_SEND_DATA, 5, 2, 0x20, 0x02, 0x05, 0x2a]);
+        assert_eq!(send_data_callback_id(&frame), Some(0x2a));
+        let message = handle.send(frame.clone(), None).await.unwrap();
+        assert_eq!(message.payload.as_slice(), frame.as_slice());
         assert_eq!(
             store.get(message.id).unwrap().payload.as_slice(),
-            expected.as_slice()
+            frame.as_slice()
         );
-
-        let mut buffer = [0_u8; 64];
-        let count = tokio::time::timeout(Duration::from_secs(1), host.read(&mut buffer))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(&buffer[..count], expected.as_slice());
-
-        host.write_all(&[FRAME_ACK]).await.unwrap();
-        wait_state(&store, message.id, MessageState::Outgoing).await;
-        host.write_all(&data_request(&[SERIAL_SEND_DATA, AUTO_CALLBACK_MIN, 0]))
-            .await
-            .unwrap();
-
-        handle.stop().await;
-        cancel.cancel();
-    }
-
-    #[tokio::test]
-    async fn auto_callback_flag_ignores_non_send_data_frames() {
-        let (device, mut host) = tokio::io::duplex(1024);
-        let opener = MockPortOpener::new(vec![Ok(Box::new(device) as Port)]);
-        let store = Arc::new(MessageStore::new(1024 * 1024));
-        let cancel = CancellationToken::new();
-        let handle = start_handle(ParamValues::new(), store.clone(), opener, &cancel);
-        wait_running(&handle).await;
-
-        let frame = data_request(&[ZW_VERSION]);
-        let message = handle
-            .send_with_options(
-                frame.clone(),
-                None,
-                SendOptions {
-                    auto_callback_id: true,
-                },
-            )
-            .await
-            .unwrap();
-        assert_eq!(message.payload.as_slice(), frame.as_slice());
 
         let mut buffer = [0_u8; 64];
         let count = tokio::time::timeout(Duration::from_secs(1), host.read(&mut buffer))
@@ -2326,8 +2153,12 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(&buffer[..count], frame.as_slice());
+
         host.write_all(&[FRAME_ACK]).await.unwrap();
         wait_state(&store, message.id, MessageState::Outgoing).await;
+        host.write_all(&data_request(&[SERIAL_SEND_DATA, 0x2a, 0]))
+            .await
+            .unwrap();
 
         handle.stop().await;
         cancel.cancel();
@@ -2336,8 +2167,8 @@ mod tests {
     #[tokio::test]
     async fn callback_tracker_ignores_an_unexpected_message_id() {
         let tracker = Arc::new(CallbackTracker::new());
-        let reservation = tracker.reserve().unwrap();
-        let id = reservation.id();
+        let reservation = tracker.track(0x2a).unwrap();
+        let id = 0x2a;
         let expected = Uuid::new_v4();
         tracker.expect_message_id(id, expected);
         tracker.complete(id, Uuid::new_v4(), TxOutcome::Complete);
@@ -2351,8 +2182,8 @@ mod tests {
     #[tokio::test]
     async fn callback_tracker_keeps_a_callback_that_raced_the_message_id() {
         let tracker = Arc::new(CallbackTracker::new());
-        let reservation = tracker.reserve().unwrap();
-        let id = reservation.id();
+        let reservation = tracker.track(0x2a).unwrap();
+        let id = 0x2a;
         let expected = Uuid::new_v4();
         tracker.complete(id, expected, TxOutcome::Complete);
         tracker.expect_message_id(id, expected);
@@ -2363,7 +2194,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tracked_poll_rejects_a_non_send_data_payload() {
+    async fn tracked_poll_rejects_non_send_data_and_zero_callback_id() {
         let (device, _host) = tokio::io::duplex(1024);
         let opener = MockPortOpener::new(vec![Ok(Box::new(device) as Port)]);
         let store = Arc::new(MessageStore::new(1024 * 1024));
@@ -2373,6 +2204,13 @@ mod tests {
 
         let result = handle
             .send_tracked_poll(data_request(&[ZW_VERSION]), None)
+            .await;
+        assert!(matches!(result, Err(ServiceError::InvalidPayload)));
+        let result = handle
+            .send_tracked_poll(
+                data_request(&[SERIAL_SEND_DATA, 5, 2, 0x20, 0x02, 0x05, 0]),
+                None,
+            )
             .await;
         assert!(matches!(result, Err(ServiceError::InvalidPayload)));
 
@@ -2389,20 +2227,18 @@ mod tests {
         let handle = start_handle(ParamValues::new(), store, opener, &cancel);
         wait_running(&handle).await;
 
+        let id = TEST_POLL_ID;
+        let expected = data_request(&[SERIAL_SEND_DATA, 5, 2, 0x25, 0x02, 0x05, id]);
         let tracked = handle
-            .send_tracked_poll(
-                data_request(&[SERIAL_SEND_DATA, 5, 2, 0x25, 0x02, 0x05, 0]),
-                None,
-            )
+            .send_tracked_poll(expected.clone(), None)
             .await
             .unwrap();
-        let id = POLL_CALLBACK_MIN;
         let mut frame = [0_u8; 32];
         let count = tokio::time::timeout(Duration::from_secs(1), host.read(&mut frame))
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(frame[count - 2], id);
+        assert_eq!(&frame[..count], expected.as_slice());
 
         host.write_all(&[FRAME_ACK]).await.unwrap();
         host.write_all(&data_request(&[SERIAL_SEND_DATA, id, 0]))
@@ -2426,7 +2262,7 @@ mod tests {
 
         let tracked = handle
             .send_tracked_poll(
-                data_request(&[SERIAL_SEND_DATA, 5, 2, 0x25, 0x02, 0x05, 0]),
+                data_request(&[SERIAL_SEND_DATA, 5, 2, 0x25, 0x02, 0x05, TEST_POLL_ID]),
                 None,
             )
             .await
@@ -2436,7 +2272,8 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let id = frame[count - 2];
+        let id = TEST_POLL_ID;
+        assert_eq!(frame[count - 2], id);
         host.write_all(&[FRAME_ACK]).await.unwrap();
         host.write_all(&data_request(&[SERIAL_SEND_DATA, id, 3]))
             .await
@@ -2459,15 +2296,12 @@ mod tests {
         let handle = start_handle(ParamValues::new(), store, opener, &cancel);
         wait_running(&handle).await;
 
+        let poll_id = TEST_POLL_ID;
+        let poll_frame = data_request(&[SERIAL_SEND_DATA, 5, 2, 0x20, 0x02, 0x05, poll_id]);
         let tracked = handle
-            .send_tracked_poll(
-                data_request(&[SERIAL_SEND_DATA, 5, 2, 0x20, 0x02, 0x05, 0]),
-                None,
-            )
+            .send_tracked_poll(poll_frame.clone(), None)
             .await
             .unwrap();
-        let poll_id = POLL_CALLBACK_MIN;
-        let poll_frame = data_request(&[SERIAL_SEND_DATA, 5, 2, 0x20, 0x02, 0x05, poll_id]);
         read_until(&mut host, &poll_frame, Duration::from_secs(1)).await;
         host.write_all(&[FRAME_ACK]).await.unwrap();
 
@@ -2536,15 +2370,12 @@ mod tests {
         let handle = start_handle(params, store, opener, &cancel);
         wait_running(&handle).await;
 
+        let poll_id = TEST_POLL_ID;
+        let poll_frame = data_request(&[SERIAL_SEND_DATA, 17, 2, 0x20, 0x02, 0x05, poll_id]);
         let tracked = handle
-            .send_tracked_poll(
-                data_request(&[SERIAL_SEND_DATA, 17, 2, 0x20, 0x02, 0x05, 0]),
-                None,
-            )
+            .send_tracked_poll(poll_frame.clone(), None)
             .await
             .unwrap();
-        let poll_id = POLL_CALLBACK_MIN;
-        let poll_frame = data_request(&[SERIAL_SEND_DATA, 17, 2, 0x20, 0x02, 0x05, poll_id]);
         read_until(&mut host, &poll_frame, Duration::from_secs(1)).await;
         host.write_all(&[FRAME_ACK]).await.unwrap();
 
@@ -2572,19 +2403,13 @@ mod tests {
         let handle = start_handle(ParamValues::new(), store.clone(), opener, &cancel);
         wait_running(&handle).await;
 
+        let poll_id = TEST_POLL_ID;
+        let poll_frame = data_request(&[SERIAL_SEND_DATA, 5, 2, 0x20, 0x02, 0x05, poll_id]);
         let tracked = handle
-            .send_tracked_poll(
-                data_request(&[SERIAL_SEND_DATA, 5, 2, 0x20, 0x02, 0x05, 0]),
-                None,
-            )
+            .send_tracked_poll(poll_frame.clone(), None)
             .await
             .unwrap();
-        let mut frame = [0_u8; 32];
-        let count = tokio::time::timeout(Duration::from_secs(1), host.read(&mut frame))
-            .await
-            .unwrap()
-            .unwrap();
-        let poll_id = frame[count - 2];
+        read_until(&mut host, &poll_frame, Duration::from_secs(1)).await;
         host.write_all(&[FRAME_ACK]).await.unwrap();
         host.write_all(&data_response(&[SERIAL_SEND_DATA, 0]))
             .await
@@ -2595,7 +2420,7 @@ mod tests {
         );
 
         // The transaction slot is released, so the next frame is written.
-        let next_frame = data_request(&[SERIAL_SEND_DATA, 6, 2, 0x20, 0x02, 0x05, poll_id + 1]);
+        let next_frame = data_request(&[SERIAL_SEND_DATA, 6, 2, 0x20, 0x02, 0x05, 0x2a]);
         let next = handle.send(next_frame.clone(), None).await.unwrap();
         read_until(&mut host, &next_frame, Duration::from_secs(1)).await;
         host.write_all(&[FRAME_ACK]).await.unwrap();
@@ -2614,21 +2439,18 @@ mod tests {
         let handle = start_handle(ParamValues::new(), store, opener, &cancel);
         wait_running(&handle).await;
 
+        let poll_id = TEST_POLL_ID;
+        let poll_frame = data_request(&[SERIAL_SEND_DATA, 5, 2, 0x20, 0x02, 0x05, poll_id]);
         let first = handle
-            .send_tracked_poll(
-                data_request(&[SERIAL_SEND_DATA, 5, 2, 0x20, 0x02, 0x05, 0]),
-                None,
-            )
+            .send_tracked_poll(poll_frame.clone(), None)
             .await
             .unwrap();
-        let poll_id = POLL_CALLBACK_MIN;
-        let poll_frame = data_request(&[SERIAL_SEND_DATA, 5, 2, 0x20, 0x02, 0x05, poll_id]);
         read_until(&mut host, &poll_frame, Duration::from_secs(1)).await;
         host.write_all(&[FRAME_ACK]).await.unwrap();
 
         let second = handle
             .send_tracked_poll(
-                data_request(&[SERIAL_SEND_DATA, 6, 2, 0x20, 0x02, 0x05, 0]),
+                data_request(&[SERIAL_SEND_DATA, 6, 2, 0x20, 0x02, 0x05, 0x2a]),
                 Some(Duration::from_millis(1)),
             )
             .await
@@ -2662,7 +2484,7 @@ mod tests {
 
         let tracked = handle
             .send_tracked_poll(
-                data_request(&[SERIAL_SEND_DATA, 5, 2, 0x25, 0x02, 0x05, 0]),
+                data_request(&[SERIAL_SEND_DATA, 5, 2, 0x25, 0x02, 0x05, TEST_POLL_ID]),
                 None,
             )
             .await

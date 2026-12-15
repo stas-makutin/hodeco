@@ -4,6 +4,33 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The API version is listed separately
 because it can stay compatible across releases.
 
+## 0.7.8 - 2026-12-15
+
+The API stays at `1.0`.
+
+### Changed
+
+- **Send callback IDs are passed through unchanged.** `services.send` and task
+  message actions no longer accept `options.autoCallbackId`; the Z-Wave service
+  no longer rewrites callback IDs or recalculates checksums. Callback ID `0`
+  remains valid and disables completion reporting. Existing task files with an
+  `options` block on message actions must remove that block.
+- **Message builder callback defaults.** SendData-style operations always show
+  an editable callback ID (`0..=255`), initialized with a random nonzero ID in
+  `0x01..=0xDF` for new messages and task actions. Restored payloads keep their
+  stored callback ID. State polls generate random callback IDs in
+  `0xE0..=0xEF` per probe.
+- **Use payload menu.** The selected-message context pane and expanded dialog
+  replace the standalone **Send again…** button with a **Use payload** menu
+  containing **Send again…**, **Add to filters…**, and **Add to search
+  options…**. The add actions open the matching dialog's condition editor
+  directly from the message payload; Z-Wave frames open the frame editor with
+  all applicable checks enabled so fields can be unchecked before adding.
+- **Disabled payload conditions.** Payload condition cards in the message
+  Filters and Search options dialogs can be temporarily disabled without being
+  removed; disabled cards persist in the dialog but are excluded from matching,
+  counts, chips, and Find.
+
 ## 0.7.7 - 2026-12-14
 
 This update improves service parameter help text, normalizes duration and size

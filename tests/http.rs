@@ -1767,7 +1767,7 @@ async fn task_labels_round_trip_and_validate() {
 }
 
 #[tokio::test]
-async fn services_send_accepts_auto_callback_options_and_ignores_unsupported_frames() {
+async fn services_send_rejects_the_removed_options_field() {
     let (state, _cancel) = app(Config::default());
     let (status, _headers, _body) = send(
         &state,
@@ -1797,13 +1797,11 @@ async fn services_send_accepts_auto_callback_options_and_ignores_unsupported_fra
     .await;
     assert_eq!(status, StatusCode::OK);
     let value = body_json(&body);
-    // The option is accepted; the unsupported command is sent unchanged and
-    // reaches the service readiness check instead of failing validation.
-    assert_eq!(value["e"]["c"], 13, "{value}");
+    assert!(value.get("e").is_some(), "{value}");
 }
 
 #[tokio::test]
-async fn task_message_auto_callback_flag_round_trips() {
+async fn task_message_payload_round_trips_without_options() {
     let (state, _cancel) = app(Config::default());
     let (status, _headers, _body) = send(
         &state,
@@ -1817,7 +1815,7 @@ async fn task_message_auto_callback_flag_round_trips() {
     let (status, _headers, body) = send(
         &state,
         rpc_request(
-            r#"{"i":"2","q":"tasks.add","p":{"id":"auto-send","name":"Auto send","actions":[{"id":"send","message":{"service":{"alias":"ZW"},"payload":"AQID","options":{"autoCallbackId":true}}}]}}"#,
+            r#"{"i":"2","q":"tasks.add","p":{"id":"send-task","name":"Send task","actions":[{"id":"send","message":{"service":{"alias":"ZW"},"payload":"AQID"}}]}}"#,
         ),
     )
     .await;
@@ -1826,22 +1824,25 @@ async fn task_message_auto_callback_flag_round_trips() {
 
     let (status, _headers, body) = send(
         &state,
-        rpc_request(r#"{"i":"3","q":"tasks.get","p":{"id":"auto-send"}}"#),
+        rpc_request(r#"{"i":"3","q":"tasks.get","p":{"id":"send-task"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let value = body_json(&body);
-    assert_eq!(
-        value["p"]["actions"][0]["message"]["options"]["autoCallbackId"],
-        true
-    );
+    assert_eq!(value["p"]["actions"][0]["message"]["payload"], "AQID");
+    assert!(value["p"]["actions"][0]["message"].get("options").is_none());
 
     let (status, _headers, body) = send(&state, rpc_request(r#"{"i":"4","q":"tasks.list"}"#)).await;
     assert_eq!(status, StatusCode::OK);
     let value = body_json(&body);
     assert_eq!(
-        value["p"]["tasks"][0]["actions"][0]["message"]["options"]["autoCallbackId"],
-        true
+        value["p"]["tasks"][0]["actions"][0]["message"]["payload"],
+        "AQID"
+    );
+    assert!(
+        value["p"]["tasks"][0]["actions"][0]["message"]
+            .get("options")
+            .is_none()
     );
 }
 

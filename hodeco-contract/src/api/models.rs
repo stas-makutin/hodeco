@@ -10,8 +10,8 @@ use crate::catalog::{
 };
 use crate::domain::{
     ActionKind, DelayAction, HttpTrigger, MessageAction, MessageActionPayload, MessageTrigger,
-    MessageTriggerWhen, NextRule, ScheduleTrigger, SendOptions, ServiceRef, StateHistoryConfig,
-    StateProbe, StateTarget, TaskAction, TaskEnabledAction, TaskHistoryConfig, TaskTrigger,
+    MessageTriggerWhen, NextRule, ScheduleTrigger, ServiceRef, StateHistoryConfig, StateProbe,
+    StateTarget, TaskAction, TaskEnabledAction, TaskHistoryConfig, TaskTrigger,
 };
 use crate::utils::{Base64Bytes, HumanDuration, Size, is_false};
 use serde::{Deserialize, Serialize};
@@ -253,8 +253,6 @@ pub struct MessageActionDefinition {
     pub payload: Base64Bytes,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl: Option<u64>,
-    #[serde(default, skip_serializing_if = "SendOptions::is_empty")]
-    pub options: SendOptions,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -379,7 +377,6 @@ impl From<&TaskAction> for TaskActionDefinition {
                     service: message.message.service.clone(),
                     payload: message.message.payload.clone(),
                     ttl: message.message.ttl.map(HumanDuration::as_millis),
-                    options: message.message.options.clone(),
                 });
             }
             ActionKind::Delay(delay) => {
@@ -469,7 +466,6 @@ impl From<TaskActionDefinition> for TaskAction {
                     service: message.service,
                     payload: message.payload,
                     ttl: message.ttl.map(HumanDuration::from_millis),
-                    options: message.options,
                 },
             })
         } else if let Some(delay) = definition.delay {
@@ -567,8 +563,6 @@ pub struct MessageActionListRow {
     pub payload: Base64Bytes,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl: Option<u64>,
-    #[serde(default, skip_serializing_if = "SendOptions::is_empty")]
-    pub options: SendOptions,
 }
 
 // ---------------------------------------------------------------------------

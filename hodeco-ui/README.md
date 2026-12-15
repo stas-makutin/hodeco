@@ -254,6 +254,21 @@ conditions without hiding rows. Filters are evaluated by the gateway over the
 retained history plus pending outgoing messages; the UI sends protocol-neutral
 `PayloadExpr` trees of masked byte leaves.
 
+Payload condition cards in the Filters and Options dialogs have an enabled
+checkbox. Disabled cards stay in the dialog (so they can be edited or
+re-enabled later) but do not contribute to the applied payload expression,
+active counts, filter chips, or Find. Task trigger payload filters do not show
+this toggle because task triggers store only the compiled expression.
+
+The selected-message context pane and expanded message dialog share one
+**Use payload** menu with **Send again…**, **Add to filters…**, and **Add to
+search options…**. The add actions open the matching dialog, add a new payload
+condition entry, and open its editor from the message payload: Z-Wave frames
+open the frame editor with every applicable field and match switch enabled
+(generic serial frames use the Serial frame editor), ZigBee frames parse the
+EZSP command and parameters, and unknown payloads fall back to a raw-bytes
+condition at offset 0.
+
 - Z-Wave frame conditions are prepared by the UI and emitted as OR-of-AND
   conditions: one frame kind per condition, coalesced contiguous leaves, and no
   wildcard padding. Frame layouts derive from `zwave.json` serial command
@@ -301,14 +316,12 @@ source node.
   data; lengths and counts are computed automatically.
 - `ZW_SEND_DATA` and `ZW_SEND_DATA_MULTI` read TX options from the serial
   command's `txOptions` values (`ACK`, `LOW_POWER`, `AUTO_ROUTE`, `NO_ROUTE`,
-  `EXPLORE`);
-  ACK and `AUTO_ROUTE` are selected by default.
-- SendData-style builders have **Auto generate** checked by default: the frame
-  carries a callback placeholder and the Z-Wave service assigns a nonzero
-  rotating callback ID in `0x01..=0xDF` (outside the `0xE0..=0xEF` engine poll
-  range) when the frame is sent. Unchecking it shows a decimal callback ID field
-  with drag support, initialized with a random nonzero ID in `0x01..=0xDF`;
-  manual callback ID `0` is allowed and disables completion reporting.
+  `EXPLORE`); ACK and `AUTO_ROUTE` are selected by default.
+- SendData-style builders start with a random nonzero callback ID in
+  `0x01..=0xDF` (outside the `0xE0..=0xEF` engine poll range) and always show a
+  decimal callback ID field with drag support (`0..=255`); callback ID `0` is
+  allowed and disables completion reporting. Restored payloads keep their
+  concrete callback ID, and the service sends it unchanged.
 - The per-send TTL uses an **Override TTL** checkbox with the same
   integer-and-unit editor as service parameters; unchecked inherits the
   service's `outgoingMaxTTL` (30 s by default); `0 s` disables expiry.

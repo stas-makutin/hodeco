@@ -9,6 +9,27 @@ use crate::services::zwave::{
     FRAME_REQUEST, FRAME_SOF, SERIAL_SEND_DATA, SERIAL_SEND_DATA_MULTI, data_request,
 };
 use hodeco_contract::domain::{StateRequest, StateResponse};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Callback ID range used by engine-managed state polls.
+pub const POLL_CALLBACK_MIN: u8 = 0xE0;
+pub const POLL_CALLBACK_MAX: u8 = 0xEF;
+const POLL_CALLBACK_COUNT: u16 = (POLL_CALLBACK_MAX - POLL_CALLBACK_MIN + 1) as u16;
+static POLL_CALLBACK_SEQUENCE: AtomicU32 = AtomicU32::new(0);
+
+/// Generates a random callback ID in the state-poll range.
+pub fn random_callback_id() -> u8 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64;
+    let sequence = u64::from(POLL_CALLBACK_SEQUENCE.fetch_add(1, Ordering::Relaxed));
+    let mut mixed = nanos ^ sequence.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    mixed ^= mixed >> 33;
+    mixed = mixed.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+    mixed ^= mixed >> 33;
+    POLL_CALLBACK_MIN + (mixed % u64::from(POLL_CALLBACK_COUNT)) as u8
+}
 
 pub const SERIAL_APPLICATION_COMMAND_HANDLER: u8 = 0x04;
 pub const CC_MULTI_CHANNEL: u8 = 0x60;
@@ -295,6 +316,17 @@ mod tests {
         assert_eq!(frame[frame.len() - 3], TX_OPTIONS);
         assert_eq!(frame[frame.len() - 2], 1);
         assert_eq!(frame[frame.len() - 1], checksum(&frame[1..frame.len() - 1]));
+    }
+
+    #[test]
+    fn random_callback_ids_stay_in_the_poll_range() {
+        for _ in 0..64 {
+            let id = random_callback_id();
+            assert!(
+                (POLL_CALLBACK_MIN..=POLL_CALLBACK_MAX).contains(&id),
+                "{id:#04x}"
+            );
+        }
     }
 
     #[test]

@@ -138,9 +138,14 @@ async fn send_selection(state: &AppState, selection: StateSelection, cancel: &Ca
             outcome = TxAttemptOutcome::Cancelled;
             break;
         };
-        let Some(payload) =
-            zwave::build_send_data(node, command_class, command, params, endpoint, 0)
-        else {
+        let Some(payload) = zwave::build_send_data(
+            node,
+            command_class,
+            command,
+            params,
+            endpoint,
+            zwave::random_callback_id(),
+        ) else {
             state.state_runtime.mark_failed(
                 key,
                 "unable to build Z-Wave poll frame".to_string(),

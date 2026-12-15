@@ -531,7 +531,6 @@ impl DemoServer {
                         },
                         payload: Base64Bytes::from(b"Motion detected".to_vec()),
                         ttl: None,
-                        options: Default::default(),
                     },
                 }),
             }],
@@ -581,7 +580,6 @@ impl DemoServer {
                         },
                         payload: Base64Bytes::from(b"Switch report matched".to_vec()),
                         ttl: None,
-                        options: Default::default(),
                     },
                 }),
             }],
@@ -2232,7 +2230,6 @@ impl DemoServer {
                                     .message
                                     .ttl
                                     .map(|ttl| ttl.as_std().as_millis() as u64),
-                                options: message.message.options.clone(),
                             });
                         }
                         ActionKind::Delay(delay) => {

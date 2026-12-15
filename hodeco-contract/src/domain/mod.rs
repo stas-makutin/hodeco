@@ -12,7 +12,7 @@ pub mod transport;
 
 pub use command::*;
 pub use discovery::{DiscoveryEntry, DiscoveryInfo, DiscoveryState};
-pub use message::{Message, MessageDirection, MessageOrder, MessageState, SendOptions};
+pub use message::{Message, MessageDirection, MessageOrder, MessageState};
 pub use params::{
     ParamDef, ParamError, ParamType, ParamValues, param_duration, param_str, param_u64,
     parse_param_values,

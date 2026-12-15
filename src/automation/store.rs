@@ -269,7 +269,6 @@ mod tests {
                         service: alias.clone(),
                         payload: Base64Bytes::default(),
                         ttl: None,
-                        options: Default::default(),
                     },
                 }),
             }],

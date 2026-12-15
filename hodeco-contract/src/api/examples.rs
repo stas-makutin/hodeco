@@ -19,8 +19,8 @@ use super::payloads::{
 use crate::catalog::{PROTOCOL_ZWAVE, TRANSPORT_SERIAL};
 use crate::config::Config;
 use crate::domain::{
-    AtSpec, Location, OneOrMany, ScheduleDefinition, SendOptions, ServiceRef, StateProbe,
-    StateRequest, StateResponse, StateZWaveCommand, StateZWaveResponse,
+    AtSpec, Location, OneOrMany, ScheduleDefinition, ServiceRef, StateProbe, StateRequest,
+    StateResponse, StateZWaveCommand, StateZWaveResponse,
 };
 use crate::utils::{Base64Bytes, HumanDuration};
 use chrono::NaiveDate;
@@ -87,7 +87,6 @@ pub fn example_params(method: Method) -> Value {
             service: service_ref(),
             payload: Base64Bytes::from(vec![0x01, 0x03, 0x00, 0x15]),
             ttl: Some(10_000),
-            options: SendOptions::default(),
         }),
         Method::MessagesGet => encode(MessagesGetParams { id: Uuid::nil() }),
         Method::StatesGet => encode(StatesGetParams {

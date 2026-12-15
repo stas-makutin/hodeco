@@ -833,7 +833,6 @@ fn task_action_from_row(
                     }),
                 payload: message.payload,
                 ttl: message.ttl.map(HumanDuration::from_millis),
-                options: message.options,
             },
         })
     } else if let Some(delay) = row.delay {
@@ -1576,7 +1575,6 @@ mod tests {
                             service: key.clone(),
                             payload: Default::default(),
                             ttl: None,
-                            options: Default::default(),
                         },
                     },
                 ),

@@ -2,8 +2,8 @@
 
 use super::super::{
     App, ConditionEditor, FilterDialogMode, FilterDraft, MessageFiltersDialog, MessageView,
-    PayloadConditionDraft, RawConditionDraft, RawLeafDraft, SearchDirection, ZigbeeConditionDraft,
-    ZigbeeFieldMatch, parse_hex_u16, zcl_field_spans,
+    PayloadCondition, PayloadConditionDraft, RawConditionDraft, RawLeafDraft, SearchDirection,
+    ZigbeeConditionDraft, ZigbeeFieldMatch, parse_hex_u16, zcl_field_spans,
 };
 use crate::model;
 use crate::theme::UiTheme;
@@ -21,7 +21,7 @@ use hodeco_codec::zwave::{
     SERIAL_APPLICATION_COMMAND_HANDLER, SERIAL_GET_VERSION, SERIAL_SEND_DATA,
     SERIAL_SEND_DATA_MULTI,
 };
-use hodeco_contract::catalog::{ProtocolId, TransportId};
+use hodeco_contract::catalog::{PROTOCOL_ZIGBEE, PROTOCOL_ZWAVE, ProtocolId, TransportId};
 use hodeco_contract::domain::{Message, MessageDirection, MessageState, ServiceInfo, ServiceRef};
 
 const MESSAGE_TABLE_HEADER: f32 = 28.0;
@@ -657,7 +657,9 @@ fn filter_chips(app: &mut App, ui: &mut Ui, theme: UiTheme) {
         ));
     }
     for (index, condition) in app.messages.filters.payload_conditions.iter().enumerate() {
-        chips.push((condition.summary(), FilterChipAction::Payload(index)));
+        if condition.enabled {
+            chips.push((condition.draft.summary(), FilterChipAction::Payload(index)));
+        }
     }
 
     let mut remove = None;
@@ -758,7 +760,7 @@ fn ui_context(app: &mut App, ui: &mut Ui) {
     let palette = app.palette();
     let services = app.services.clone();
     let live = app.gateway.phase().is_live();
-    let mut send_again = false;
+    let mut use_action = UsePayloadAction::None;
     let max_height = (ui.available_height() - 160.0).max(140.0);
 
     egui::Panel::bottom("hodeco-message-context")
@@ -797,16 +799,7 @@ fn ui_context(app: &mut App, ui: &mut Ui) {
                     if ui.button("Expand").clicked() {
                         app.open_message(message.id);
                     }
-                    if ui
-                        .add_enabled(
-                            live && !message.payload.as_slice().is_empty(),
-                            egui::Button::new("Send again..."),
-                        )
-                        .on_hover_text("Open the Send message dialog with this payload")
-                        .clicked()
-                    {
-                        send_again = true;
-                    }
+                    use_action = use_payload_menu(ui, live, !message.payload.as_slice().is_empty());
                     widgets::copy_with_feedback(
                         ui,
                         &hex::spaced_hex(message.payload.as_slice()),
@@ -833,9 +826,156 @@ fn ui_context(app: &mut App, ui: &mut Ui) {
                     }
                 });
         });
-    if send_again {
-        app.open_message_builder(&message);
+    match use_action {
+        UsePayloadAction::SendAgain => app.open_message_builder(&message),
+        UsePayloadAction::AddFilter => {
+            app.add_message_filter_condition(&message, FilterDialogMode::Filters);
+        }
+        UsePayloadAction::AddSearchOption => {
+            app.add_message_filter_condition(&message, FilterDialogMode::SearchOptions);
+        }
+        UsePayloadAction::None => {}
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UsePayloadAction {
+    None,
+    SendAgain,
+    AddFilter,
+    AddSearchOption,
+}
+
+pub(crate) fn use_payload_menu(ui: &mut Ui, live: bool, has_payload: bool) -> UsePayloadAction {
+    let mut action = UsePayloadAction::None;
+    ui.menu_button("Use payload", |ui| {
+        if ui
+            .add_enabled(live && has_payload, egui::Button::new("Send again…"))
+            .on_hover_text("Open the Send message dialog with this payload")
+            .clicked()
+        {
+            action = UsePayloadAction::SendAgain;
+            ui.close();
+        }
+        ui.separator();
+        if ui
+            .add_enabled(has_payload, egui::Button::new("Add to filters…"))
+            .on_hover_text("Start a new payload condition from this message in Filters")
+            .clicked()
+        {
+            action = UsePayloadAction::AddFilter;
+            ui.close();
+        }
+        if ui
+            .add_enabled(has_payload, egui::Button::new("Add to search options…"))
+            .on_hover_text("Start a new payload condition from this message in Search options")
+            .clicked()
+        {
+            action = UsePayloadAction::AddSearchOption;
+            ui.close();
+        }
+    })
+    .response
+    .on_hover_text("Use this message payload as a source for another action");
+    action
+}
+
+/// Builds a new payload-condition editor from a selected message's raw bytes.
+pub(crate) fn condition_from_message(app: &App, message: &Message) -> Option<ConditionEditor> {
+    let payload = message.payload.as_slice();
+    if payload.is_empty() {
+        return None;
+    }
+    let protocol =
+        model::find_service(&app.services, &message.service).map(|service| service.protocol);
+    let draft = match protocol {
+        Some(PROTOCOL_ZWAVE) => zwave_frame_condition_from_payload(payload)
+            .map(PayloadConditionDraft::Frame)
+            .unwrap_or_else(|| raw_condition_draft(payload)),
+        Some(PROTOCOL_ZIGBEE) => zigbee_condition_from_payload(payload)
+            .map(PayloadConditionDraft::Zigbee)
+            .unwrap_or_else(|| raw_condition_draft(payload)),
+        _ => raw_condition_draft(payload),
+    };
+    Some(ConditionEditor {
+        index: None,
+        draft,
+        error: None,
+        recognition: None,
+    })
+}
+
+fn raw_condition_draft(payload: &[u8]) -> PayloadConditionDraft {
+    PayloadConditionDraft::Raw(RawConditionDraft {
+        leaves: vec![RawLeafDraft {
+            anywhere: false,
+            offset: "0".to_string(),
+            bytes: hex::spaced_hex(payload),
+            mask: String::new(),
+        }],
+    })
+}
+
+fn zwave_frame_condition_from_payload(payload: &[u8]) -> Option<filter::FilterSpec> {
+    if let Ok(expression) = raw_condition_draft(payload).to_expr()
+        && let Some(mut candidate) = super::recognize::recognize(&expression).into_iter().next()
+    {
+        // The frame editor treats typed command fields as including extra
+        // command data, so show every applicable switch checked from the start.
+        candidate.spec.includes.command_data = true;
+        return Some(candidate.spec);
+    }
+    serial_frame_condition_from_payload(payload)
+}
+
+fn serial_frame_condition_from_payload(payload: &[u8]) -> Option<filter::FilterSpec> {
+    if payload.len() < 5
+        || payload[0] != hodeco_codec::zwave::FRAME_SOF
+        || usize::from(payload[1]) + 2 != payload.len()
+    {
+        return None;
+    }
+    let checksum_index = payload.len() - 1;
+    if payload[checksum_index] != hodeco_codec::zwave::checksum(&payload[1..checksum_index]) {
+        return None;
+    }
+    let frame_type = match payload[2] {
+        hodeco_codec::zwave::FRAME_REQUEST => SerialFrameType::Request,
+        hodeco_codec::zwave::FRAME_RESPONSE => SerialFrameType::Response,
+        _ => SerialFrameType::Any,
+    };
+    let params = &payload[4..checksum_index];
+    Some(filter::FilterSpec {
+        frame: ZwaveFrameKind::Serial,
+        serial_command: Some(payload[3]),
+        serial_frame_type: frame_type,
+        command_data: params.to_vec(),
+        command_data_hex: hex::spaced_hex(params),
+        includes: Includes {
+            sof: true,
+            frame_length: true,
+            frame_type: frame_type.value().is_some(),
+            serial_command: true,
+            command_data: !params.is_empty(),
+            checksum: true,
+            ..Includes::default()
+        },
+        ..filter::FilterSpec::default()
+    })
+}
+
+fn zigbee_condition_from_payload(payload: &[u8]) -> Option<ZigbeeConditionDraft> {
+    if payload.len() < zigbee::EZSP_HEADER_LEN || payload[2] & 0x03 != 1 {
+        return None;
+    }
+    let command_id = u16::from_le_bytes([payload[3], payload[4]]);
+    zigbee::current().command(command_id)?;
+    Some(ZigbeeConditionDraft {
+        command: Some(command_id),
+        params: hex::spaced_hex(&payload[zigbee::EZSP_HEADER_LEN..]),
+        ezsp_response: payload[1] & 0x80 != 0,
+        ..ZigbeeConditionDraft::default()
+    })
 }
 
 fn reset_view_for_message(app: &mut App, services: &[ServiceInfo]) {
@@ -918,7 +1058,7 @@ pub(crate) fn show_filters_dialog(
                 );
                 ui.add_space(8.0);
                 ui.separator();
-                payload_conditions_list(app, ui, &mut draft, &mut dialog.editor);
+                payload_conditions_list(app, ui, &mut draft, &mut dialog.editor, true);
             });
             widgets::dialog_footer(ui, theme, draft.error.as_deref(), |ui| {
                 if ui.button("Cancel").clicked() {
@@ -977,6 +1117,9 @@ pub(crate) fn show_filters_dialog(
         FilterDialogMode::Filters => app.messages.draft = draft,
         FilterDialogMode::SearchOptions => app.messages.options_draft = draft,
     }
+    if dialog.editor.is_none() {
+        dialog.editor = dialog.pending_editor.take().map(|editor| *editor);
+    }
 }
 
 pub(crate) fn payload_conditions_list(
@@ -984,6 +1127,7 @@ pub(crate) fn payload_conditions_list(
     ui: &mut Ui,
     draft: &mut FilterDraft,
     editor: &mut Option<ConditionEditor>,
+    allow_disable: bool,
 ) {
     let palette = app.palette();
     ui.label(RichText::new("Payload matches any of").strong());
@@ -997,11 +1141,22 @@ pub(crate) fn payload_conditions_list(
     let mut edit = None;
     let mut remove = None;
     let mut recognize = None;
-    for (index, condition) in draft.payload_conditions.iter().enumerate() {
+    for (index, condition) in draft.payload_conditions.iter_mut().enumerate() {
         ui.add_space(4.0);
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(condition.summary()).strong());
+                if allow_disable {
+                    ui.checkbox(&mut condition.enabled, "")
+                        .on_hover_text(
+                            "Include this condition in the applied filter. Disabled conditions stay in this dialog but are not matched.",
+                        );
+                }
+                let summary = condition.draft.summary();
+                if condition.enabled {
+                    ui.label(RichText::new(summary).strong());
+                } else {
+                    ui.label(RichText::new(summary).color(palette.muted).italics());
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("Remove").clicked() {
                         remove = Some(index);
@@ -1009,7 +1164,7 @@ pub(crate) fn payload_conditions_list(
                     if ui.small_button("Edit").clicked() {
                         edit = Some(index);
                     }
-                    if matches!(condition, PayloadConditionDraft::Raw(_))
+                    if matches!(&condition.draft, PayloadConditionDraft::Raw(_))
                         && ui
                             .small_button("Recognize Z-Wave…")
                             .on_hover_text("Try to edit these bytes as a Z-Wave frame")
@@ -1028,7 +1183,7 @@ pub(crate) fn payload_conditions_list(
         let condition = draft.payload_conditions[index].clone();
         *editor = Some(ConditionEditor {
             index: Some(index),
-            draft: condition,
+            draft: condition.draft,
             error: None,
             recognition: None,
         });
@@ -1038,7 +1193,7 @@ pub(crate) fn payload_conditions_list(
     {
         let mut current = ConditionEditor {
             index: Some(index),
-            draft: condition,
+            draft: condition.draft,
             error: None,
             recognition: None,
         };
@@ -1221,11 +1376,13 @@ pub(crate) fn payload_condition_modal(
         match current.draft.to_expr() {
             Ok(_) => {
                 if let Some(index) = current.index {
-                    if index < draft.payload_conditions.len() {
-                        draft.payload_conditions[index] = current.draft;
+                    if let Some(condition) = draft.payload_conditions.get_mut(index) {
+                        condition.draft = current.draft;
                     }
                 } else {
-                    draft.payload_conditions.push(current.draft);
+                    draft
+                        .payload_conditions
+                        .push(PayloadCondition::new(current.draft));
                 }
             }
             Err(error) => {

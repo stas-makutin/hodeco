@@ -6,7 +6,7 @@ use super::{ServiceError, StatusEvent};
 use crate::logging::warn;
 use crate::messages::MessageStore;
 use hodeco_contract::domain::{
-    Message, ParamValues, SendOptions, ServiceInfo, ServiceKey, ServiceRef, ServiceStatus,
+    Message, ParamValues, ServiceInfo, ServiceKey, ServiceRef, ServiceStatus,
 };
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -31,14 +31,9 @@ impl ProtocolHandle {
         }
     }
 
-    async fn send(
-        &self,
-        payload: Vec<u8>,
-        ttl: Option<Duration>,
-        options: SendOptions,
-    ) -> Result<Message, ServiceError> {
+    async fn send(&self, payload: Vec<u8>, ttl: Option<Duration>) -> Result<Message, ServiceError> {
         match self {
-            Self::ZWave(handle) => handle.send_with_options(payload, ttl, options).await,
+            Self::ZWave(handle) => handle.send(payload, ttl).await,
             Self::ZigBee(handle) => handle.send(payload, ttl).await,
         }
     }
@@ -348,23 +343,10 @@ impl ServiceRegistry {
         payload: Vec<u8>,
         ttl: Option<Duration>,
     ) -> Result<Message, ServiceError> {
-        self.send_with_options(service, payload, ttl, SendOptions::default())
-            .await
+        self.handle(service)?.send(payload, ttl).await
     }
 
-    /// Enqueues a frame with send options. The selected protocol service
-    /// decides which options and frames it supports.
-    pub async fn send_with_options(
-        &self,
-        service: &ServiceRef,
-        payload: Vec<u8>,
-        ttl: Option<Duration>,
-        options: SendOptions,
-    ) -> Result<Message, ServiceError> {
-        self.handle(service)?.send(payload, ttl, options).await
-    }
-
-    /// Enqueues a state-poll frame from the reserved poll callback range.
+    /// Enqueues a state-poll frame whose callback ID is supplied by the caller.
     pub async fn send_tracked_poll(
         &self,
         service: &ServiceRef,
@@ -556,7 +538,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forwards_the_auto_callback_flag_to_the_zwave_service() {
+    async fn passes_send_data_callback_id_and_checksum_unchanged() {
         let (device, mut host) = tokio::io::duplex(1024);
         let opener =
             MockPortOpener::new(vec![Ok(Box::new(device) as crate::services::serial::Port)]);
@@ -567,24 +549,16 @@ mod tests {
             .unwrap();
         wait_running(&registry, &alias_ref("ZW")).await;
 
-        let placeholder = crate::services::zwave::data_request(&[0x13, 5, 2, 0x20, 0x02, 0x05, 0]);
+        let frame = crate::services::zwave::data_request(&[0x13, 5, 2, 0x20, 0x02, 0x05, 0x2a]);
         let message = registry
-            .send_with_options(
-                &alias_ref("ZW"),
-                placeholder,
-                None,
-                SendOptions {
-                    auto_callback_id: true,
-                },
-            )
+            .send(&alias_ref("ZW"), frame.clone(), None)
             .await
             .unwrap();
-        let expected = crate::services::zwave::data_request(&[0x13, 5, 2, 0x20, 0x02, 0x05, 1]);
-        assert_eq!(message.payload.as_slice(), expected.as_slice());
+        assert_eq!(message.payload.as_slice(), frame.as_slice());
 
         let mut buffer = [0_u8; 64];
         let count = host.read(&mut buffer).await.unwrap();
-        assert_eq!(&buffer[..count], expected.as_slice());
+        assert_eq!(&buffer[..count], frame.as_slice());
 
         registry.shutdown().await;
         cancel.cancel();

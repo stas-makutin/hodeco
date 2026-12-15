@@ -8,7 +8,7 @@ use crate::catalog::{ProtocolId, TransportId};
 use crate::config::Config;
 use crate::domain::{
     Location, Message, MessageOrder, ParamDef, PayloadExpr, RunOutcome, ScheduleDefinition,
-    ScheduleOccurrence, SendOptions, ServiceKey, ServiceRef, SolarEvent, StateSource, TriggerType,
+    ScheduleOccurrence, ServiceKey, ServiceRef, SolarEvent, StateSource, TriggerType,
 };
 use crate::utils::{Base64Bytes, is_zero_u64};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -194,9 +194,6 @@ pub struct ServicesSendParams {
     /// Milliseconds. Omit to inherit, `0` disables expiry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl: Option<u64>,
-    /// Optional protocol-neutral send modifiers.
-    #[serde(default, skip_serializing_if = "SendOptions::is_empty")]
-    pub options: SendOptions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -761,30 +758,23 @@ mod tests {
         .unwrap();
         assert_eq!(params.payload.as_slice(), &[1, 2, 3]);
         assert_eq!(params.ttl, Some(10_000));
-        assert!(!params.options.auto_callback_id);
         let value = serde_json::to_value(&params).unwrap();
-        assert!(value.get("options").is_none());
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "service": {"alias": "ZW"},
+                "payload": "AQID",
+                "ttl": 10_000
+            })
+        );
     }
 
     #[test]
-    fn send_params_reads_the_auto_callback_option() {
-        let params: ServicesSendParams = serde_json::from_value(serde_json::json!({
-            "service": {"alias": "ZW"},
-            "payload": "AQID",
-            "options": {"autoCallbackId": true}
-        }))
-        .unwrap();
-        assert!(params.options.auto_callback_id);
-        let value = serde_json::to_value(&params).unwrap();
-        assert_eq!(value["options"]["autoCallbackId"], true);
-    }
-
-    #[test]
-    fn send_params_reject_unknown_options() {
+    fn send_params_reject_removed_options() {
         let result = serde_json::from_value::<ServicesSendParams>(serde_json::json!({
             "service": {"alias": "ZW"},
             "payload": "AQID",
-            "options": {"unknown": true}
+            "options": {"autoCallbackId": true}
         }));
         assert!(result.is_err());
     }

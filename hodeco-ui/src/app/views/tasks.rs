@@ -1,7 +1,8 @@
 //! Tasks list, full-page task editor, and run-now dialog.
 
 use super::super::{
-    App, ConditionEditor, FilterDraft, PayloadConditionDraft, RawConditionDraft, RawLeafDraft,
+    App, ConditionEditor, FilterDraft, PayloadCondition, PayloadConditionDraft, RawConditionDraft,
+    RawLeafDraft,
 };
 use super::configuration;
 use crate::model;
@@ -2143,7 +2144,6 @@ fn action_detail(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor, selected_i
                                 },
                                 payload: Base64Bytes::default(),
                                 ttl: None,
-                                options: Default::default(),
                             },
                         }),
                         ActionEditKind::Delay => ActionKind::Delay(DelayAction {
@@ -2268,7 +2268,6 @@ fn action_detail(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor, selected_i
                             Some(message.message.service.clone()),
                             message.message.payload.clone(),
                             message.message.ttl,
-                            message.message.options.auto_callback_id,
                         ));
                     }
                     egui::Grid::new(("action-message-summary", index))
@@ -2281,11 +2280,6 @@ fn action_detail(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor, selected_i
                             ui.label(RichText::new("TTL").small().color(palette.muted));
                             ui.label(ttl_label);
                             ui.end_row();
-                            if message.message.options.auto_callback_id {
-                                ui.label(RichText::new("Callback ID").small().color(palette.muted));
-                                ui.label("Auto");
-                                ui.end_row();
-                            }
                             ui.label(RichText::new("Payload").small().color(palette.muted));
                             ui.label(format!(
                                 "{} bytes",
@@ -2413,8 +2407,8 @@ fn action_detail(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor, selected_i
             action_delays.remove(index);
         }
     }
-    if let Some((action_index, service, payload, ttl, auto_callback_id)) = compose_payload {
-        app.open_task_message_builder(service, action_index, payload, ttl, auto_callback_id);
+    if let Some((action_index, service, payload, ttl)) = compose_payload {
+        app.open_task_message_builder(service, action_index, payload, ttl);
     }
     if let Some((index, delta)) = move_action {
         editor.after_move_action(index, delta);
@@ -2505,7 +2499,6 @@ fn default_action(kind: ActionEditKind, id: String) -> TaskAction {
                     },
                     payload: Base64Bytes::default(),
                     ttl: None,
-                    options: Default::default(),
                 },
             }),
             ActionEditKind::Delay => ActionKind::Delay(DelayAction {
@@ -3575,6 +3568,7 @@ fn payload_filter_dialog(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
                     ui,
                     &mut dialog.draft,
                     &mut dialog.condition_editor,
+                    false,
                 );
             });
             widgets::dialog_footer(ui, theme, dialog.error.as_deref(), |ui| {
@@ -3629,7 +3623,7 @@ fn payload_filter_dialog(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor) {
     }
 }
 
-fn payload_conditions_from_expr(expression: &PayloadExpr) -> Option<Vec<PayloadConditionDraft>> {
+fn payload_conditions_from_expr(expression: &PayloadExpr) -> Option<Vec<PayloadCondition>> {
     let conditions: &[PayloadExpr] = match expression {
         PayloadExpr::Group(group) if group.op == PayloadOp::Or && !group.neg => &group.args,
         _ => std::slice::from_ref(expression),
@@ -3637,13 +3631,13 @@ fn payload_conditions_from_expr(expression: &PayloadExpr) -> Option<Vec<PayloadC
     conditions.iter().map(payload_condition_from_expr).collect()
 }
 
-fn payload_condition_from_expr(expression: &PayloadExpr) -> Option<PayloadConditionDraft> {
+fn payload_condition_from_expr(expression: &PayloadExpr) -> Option<PayloadCondition> {
     match expression {
-        PayloadExpr::Leaf(leaf) if !leaf.neg => {
-            Some(PayloadConditionDraft::Raw(RawConditionDraft {
+        PayloadExpr::Leaf(leaf) if !leaf.neg => Some(PayloadCondition::new(
+            PayloadConditionDraft::Raw(RawConditionDraft {
                 leaves: vec![raw_leaf_draft(leaf)],
-            }))
-        }
+            }),
+        )),
         PayloadExpr::Group(group) if group.op == PayloadOp::And && !group.neg => {
             let leaves = group
                 .args
@@ -3653,7 +3647,9 @@ fn payload_condition_from_expr(expression: &PayloadExpr) -> Option<PayloadCondit
                     _ => None,
                 })
                 .collect::<Option<Vec<_>>>()?;
-            Some(PayloadConditionDraft::Raw(RawConditionDraft { leaves }))
+            Some(PayloadCondition::new(PayloadConditionDraft::Raw(
+                RawConditionDraft { leaves },
+            )))
         }
         _ => None,
     }
@@ -4308,7 +4304,6 @@ mod tests {
                         service: key,
                         payload: Base64Bytes::default(),
                         ttl: None,
-                        options: Default::default(),
                     },
                 }),
             }],
@@ -4590,7 +4585,7 @@ mod tests {
             assert!(
                 matches!(
                     dialog.draft.payload_conditions.as_slice(),
-                    [PayloadConditionDraft::Raw(_)]
+                    [condition] if matches!(condition.draft, PayloadConditionDraft::Raw(_))
                 ),
                 "opening the filter must not convert conditions automatically"
             );

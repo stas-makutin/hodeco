@@ -39,7 +39,7 @@ A successful response looks like:
   "i": "1",
   "q": "server.info",
   "p": {
-    "version": "0.7.7",
+    "version": "0.7.8",
     "apiVersion": "1.0",
     "startedAt": "2026-01-01T12:00:00Z"
   }
@@ -217,35 +217,18 @@ refresh.
 }
 ```
 
-`payload` is Base64-encoded bytes. `ttl` is optional and in milliseconds: omit
-it to inherit the service's `outgoingMaxTTL` (30 s by default); set it to `0` to
-disable expiry. The UI builder exposes the same choice as **Override TTL**.
+`payload` is Base64-encoded bytes and is sent exactly as supplied, including any
+Z-Wave SendData callback ID and checksum. `ttl` is optional and in milliseconds:
+omit it to inherit the service's `outgoingMaxTTL` (30 s by default); set it to
+`0` to disable expiry. The UI builder exposes the same choice as **Override
+TTL**.
 
-`options` is an optional object of protocol-neutral send modifiers. It currently
-accepts `autoCallbackId` (optional boolean, default `false`):
-
-```json
-{
-  "i": "1",
-  "q": "services.send",
-  "p": {
-    "service": {"alias": "ZW"},
-    "payload": "AQID",
-    "options": {"autoCallbackId": true}
-  }
-}
-```
-
-For a Z-Wave SendData-style payload (`ZW_SEND_DATA`, `ZW_SEND_DATA_MULTI`,
-broadcast, Ex, Meta, Bridge, and Multi_Bridge variants), `autoCallbackId: true`
-lets the service replace the callback ID byte with a nonzero rotating ID in
-`0x01..=0xDF` (outside the state-poll range `0xE0..=0xEF`) and recalculate the
-checksum before queueing. Unsupported frames and other services ignore the
-option and send the payload unchanged. Without `autoCallbackId`, payloads are
-sent with their existing callback ID; callback ID `0` is valid and disables
-completion reporting, so the service does not wait for a callback. The message
-builder and task message actions use `autoCallbackId` by default when **Auto
-generate** is checked.
+For Z-Wave SendData-style payloads (`ZW_SEND_DATA`, `ZW_SEND_DATA_MULTI`,
+broadcast, Ex, Meta, Bridge, and Multi_Bridge variants), callback ID `0` is
+valid and disables completion reporting, so the service does not wait for a
+callback. The message builder and task message actions generate a concrete
+callback ID in the stored payload; the service does not rewrite it or
+recalculate the checksum.
 
 ZigBee payloads are canonical EZSP frames:
 
@@ -259,10 +242,8 @@ payloads for diagnostics. `services.send` preserves the caller's EZSP frame
 exactly; it does not rewrite the sequence.
 
 Task message actions use the shape
-`{"message": {"service": ..., "payload": ..., "ttl": ..., "options": {"autoCallbackId": ...}}}`.
-`options` and `autoCallbackId` are optional (default `false`); when enabled on a
-supported Z-Wave SendData frame, the service assigns a fresh callback ID at run
-time just like `services.send`. Unsupported frames and other services ignore it.
+`{"message": {"service": ..., "payload": ..., "ttl": ...}}`. The payload is sent
+exactly as stored, including its concrete callback ID and checksum.
 
 ### Create a labeled task
 
