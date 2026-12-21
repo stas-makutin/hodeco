@@ -34,8 +34,9 @@ the gateway over one WebSocket and covers:
 - Things with a compact searchable/grouped list (including Collapse all/Expand
   all location groups) and status view, formatted latest values, keyboard
   property table with Tab/Shift+Tab handoff between the list and the typed
-  Write value control, schema-typed writes and action inputs with unit/range
-  hints and separate unit labels, property log, navigation-tree form editor
+  Write value control, schema-typed writes (including labeled enum dropdowns)
+  and action inputs with unit/range hints and separate unit labels, property
+  log, navigation-tree form editor
   with typed codec parameters and labeled enum codes,
   editable shared-location dropdown, scope picker, capability ordering,
   protocol-aware binding fields, Edit JSON toggle, invalid raw fallback, and a
@@ -215,7 +216,8 @@ not introduce a UI web server.
 
 The UI owns colours and rendering; the protocol crates own protocol decoding,
 frame construction, and display metadata. The UI links them with the `ui`
-feature and never interprets Z-Wave or ZigBee bytes itself.
+feature and uses their decoded frames and builders; views keep only lightweight
+frame-shape checks for editor validation.
 
 ## Implementation notes
 

@@ -18,6 +18,7 @@ pub enum ParamType {
     Size,
     Duration,
     FileMode,
+    Json,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -224,6 +225,7 @@ fn normalize(kind: ParamType, value: &Value) -> Option<Value> {
                     .map(|mode| Value::String(mode.to_string()))
             }
         }
+        ParamType::Json => (!value.is_null()).then(|| value.clone()),
     }
 }
 

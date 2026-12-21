@@ -1,19 +1,20 @@
 # Protocol Metadata
 
 Protocol definitions and UI metadata are compiled into the Rust protocol crates
-`hodeco-zwave` and `hodeco-zigbee`; Hodeco no longer loads `zwave.json`,
+`hodeco-zwave` and `hodeco-zigbee`; hodeco no longer loads `zwave.json`,
 `zigbee.json`, or `entities.json` at runtime.
 
 - `hodeco-codec` keeps UI-side primitives only: hex helpers, semantic decode
   result types, and descriptor schema types. It is linked by the frontend and
   the protocol `ui` features, never by the gateway.
 - `hodeco-zwave` and `hodeco-zigbee` keep their backend-usable structural code
-  (framing and wire builders; for Z-Wave also Thing codecs, the codec catalog,
-  and controller profiles) in default-feature modules. Full descriptor tables,
-  display strings, UI message-builder presets (raw-frame completion, broadcast,
-  response, and command presets), filters, recognition helpers, and Z-Wave
-  node-info helpers live behind the `ui` feature; the gateway builds without
-  that feature, and `hodeco-ui` enables it.
+  (framing and wire builders; for Z-Wave also Thing codecs, the codec catalog
+  and its backend-required titles/descriptions/param metadata, and controller
+  profiles) in default-feature modules. UI display strings, descriptor tables,
+  UI message-builder presets (raw-frame completion, broadcast, response, and
+  command presets), filters, recognition helpers, and Z-Wave node-info helpers
+  live behind the `ui` feature; the gateway builds without that feature, and
+  `hodeco-ui` enables it.
 - Device and thing labels are no longer stored in an entity catalog. Labels
   resolve from gateway Things bound to the network/node/address, or fall back to
   raw device addresses.

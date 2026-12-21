@@ -103,27 +103,25 @@ impl ThingRuntime {
         if compiled.things.is_empty() {
             return Vec::new();
         }
+        let decoded: Vec<_> = records
+            .iter()
+            .filter_map(|record| {
+                let thing_id = record.state_id.strip_prefix("things/")?;
+                let thing = compiled.things.get(thing_id)?;
+                let property = thing.properties.get(&record.target_id)?;
+                let value = decode_property(property, record)?;
+                Some((thing_id, property.name.clone(), value, record))
+            })
+            .collect();
         let mut changes = Vec::new();
         let mut values = self.values.lock();
-        for record in records {
-            let Some(thing_id) = record.state_id.strip_prefix("things/") else {
-                continue;
-            };
-            let Some(thing) = compiled.things.get(thing_id) else {
-                continue;
-            };
-            let Some(property) = thing.properties.get(&record.target_id) else {
-                continue;
-            };
-            let Some(value) = decode_property(property, record) else {
-                continue;
-            };
+        for (thing_id, property_name, value, record) in decoded {
             let thing_values = values.entry(thing_id.to_string()).or_default();
             let previous = thing_values
-                .get(&property.name)
+                .get(&property_name)
                 .map(|entry| entry.value.clone());
             thing_values.insert(
-                property.name.clone(),
+                property_name.clone(),
                 ThingLatestValue {
                     value: value.clone(),
                     time: record.time,
@@ -133,7 +131,7 @@ impl ThingRuntime {
             if previous.as_ref() != Some(&value) {
                 changes.push(ThingPropertyChange {
                     thing: thing_id.to_string(),
-                    property: property.name.clone(),
+                    property: property_name,
                     value,
                     previous,
                     source: record.source,
@@ -233,13 +231,17 @@ impl ThingRuntime {
         emit: bool,
     ) -> Vec<ThingStatusChangedNotification> {
         let compiled = state.state_runtime.compiled();
+        let snapshots: Vec<_> = compiled
+            .things
+            .iter()
+            .map(|(thing_id, thing)| (thing_id.clone(), status_snapshot(state, thing)))
+            .collect();
         let mut notifications = Vec::new();
         let mut statuses = self.statuses.lock();
         let mut seen = std::collections::BTreeSet::new();
-        for (thing_id, thing) in &compiled.things {
+        for (thing_id, snapshot) in snapshots {
             seen.insert(thing_id.clone());
-            let snapshot = status_snapshot(state, thing);
-            let previous = statuses.get(thing_id).cloned();
+            let previous = statuses.get(&thing_id).cloned();
             if emit
                 && let Some(previous) = &previous
                 && previous != &snapshot
@@ -257,7 +259,7 @@ impl ThingRuntime {
                         .collect(),
                 });
             }
-            statuses.insert(thing_id.clone(), snapshot);
+            statuses.insert(thing_id, snapshot);
         }
         statuses.retain(|thing_id, _| seen.contains(thing_id));
         notifications

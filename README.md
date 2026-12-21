@@ -258,8 +258,8 @@ including timeouts, flow control, the open-attempt interval, `outgoingMaxTTL`,
 | `hodeco-schedule` | Pure calendar, solar, repeat, and jitter computation shared by the gateway scheduler and the UI preview/demo paths. |
 | `hodeco-ui` | egui admin and diagnostics frontend. Native and browser/WASM builds from the same code. |
 | `hodeco-codec` | UI-side codec primitives: hex helpers, semantic decode result types, and descriptor schema types. Linked only by the frontend and protocol `ui` features, never by the gateway. |
-| `hodeco-zwave` | Pure Z-Wave framing, Thing codecs, codec catalog, and controller profiles; display metadata, descriptor tables, node-info helpers, and UI message-builder/filter/recognition helpers behind the `ui` feature. |
-| `hodeco-zigbee` | Pure ZigBee/EZSP framing and static protocol definitions; display metadata, descriptor tables, and UI builder/filter helpers behind the `ui` feature (Thing codecs are planned). |
+| `hodeco-zwave` | Pure Z-Wave framing, Thing codecs, backend-required codec catalog metadata, and controller profiles; UI display metadata, descriptor tables, node-info helpers, and UI message-builder/filter/recognition helpers live behind the `ui` feature. |
+| `hodeco-zigbee` | Pure ZigBee/EZSP framing; static protocol definitions, UI display metadata, descriptor tables, and UI builder/filter helpers live behind the `ui` feature (Thing codecs are planned). |
 
 ## Use the API
 
@@ -384,7 +384,9 @@ Device and thing labels resolve from gateway Things (or raw device addresses).
   bytes, so the builder never blocks you on a missing definition.
 
 Protocol metadata lives in the protocol crates (`hodeco-zwave`, `hodeco-zigbee`);
-UI-only display strings and helpers are compiled only with the `ui` feature.
+UI-only display strings, descriptor tables, and helpers are compiled only with
+the `ui` feature, while backend-required Thing codec catalog metadata stays in
+the core modules.
 
 ## Collect device state in the background
 

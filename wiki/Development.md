@@ -71,8 +71,8 @@ cargo run --bin hodeco-ui -- --gateway-url ws://127.0.0.1:8180/api/ws
 | `tests/` | Backend integration tests. |
 | `hodeco-contract/` | Shared wire types, DTOs, method names, errors, config schema, and parameter metadata. |
 | `hodeco-codec/` | UI-side hex helpers, parse/decode result types, and descriptor schema types. |
-| `hodeco-zwave/` | Pure Z-Wave framing, Thing codecs, codec catalog, and controller profiles; static definitions, node-info helpers, and UI metadata behind the `ui` feature. |
-| `hodeco-zigbee/` | Pure ZigBee framing and static definitions behind the `ui` feature; Thing codecs follow in 0.8.x/0.9. |
+| `hodeco-zwave/` | Pure Z-Wave framing, Thing codecs, codec catalog, and controller profiles; static descriptor definitions, node-info helpers, and UI metadata behind the `ui` feature. |
+| `hodeco-zigbee/` | Pure ZigBee framing; static definitions and UI metadata behind the `ui` feature; Thing codecs follow in 0.8.x/0.9. |
 | `hodeco-schedule/` | Calendar, solar, repeat, and jitter computation shared with the UI. |
 | `hodeco-ui/` | Separate workspace for the egui admin/diagnostics frontend. |
 | `wiki/` | Source for the GitHub wiki. |
@@ -82,12 +82,12 @@ Protocol definitions are compiled into `hodeco-zwave` and `hodeco-zigbee` as
 static Rust descriptor tables (`&'static str` / `&'static [T]`). There are no
 runtime protocol JSON files or override loaders. The gateway links only the
 default-feature core modules (framing and structural wire builders, Z-Wave
-Thing codecs and catalog, and controller profiles); descriptor tables, display
-strings, node-info helpers, UI message-builder presets, filters, and
-frame-recognition support live behind each crate's optional `ui` feature, which
-only `hodeco-ui` enables. `hodeco-codec` likewise holds UI-side primitives and
-is not linked into the gateway. See [Protocol Metadata](Data-Files) for the
-crate boundaries.
+Thing codecs and their backend-required catalog metadata, and controller
+profiles); UI descriptor tables, display strings, node-info helpers, UI
+message-builder presets, filters, and frame-recognition support live behind
+each crate's optional `ui` feature, which only `hodeco-ui` enables.
+`hodeco-codec` likewise holds UI-side primitives and is not linked into the
+gateway. See [Protocol Metadata](Data-Files) for the crate boundaries.
 
 ## Build and test
 

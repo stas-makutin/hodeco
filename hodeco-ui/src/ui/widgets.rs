@@ -1851,6 +1851,7 @@ pub fn param_value_text(
             .as_str()
             .map(str::to_string)
             .unwrap_or_else(|| value.to_string()),
+        ParamType::Json => value.to_string(),
     }
 }
 

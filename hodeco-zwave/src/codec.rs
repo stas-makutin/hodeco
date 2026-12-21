@@ -81,7 +81,7 @@ pub fn resolve_codec(
     }
     let parsed = hodeco_contract::domain::parse_param_values(&def.params, params)
         .map_err(|error| format!("codec '{codec_id}' params: {error}"))?;
-    let schema = if expected_kind != CodecKind::Property {
+    let mut schema = if expected_kind != CodecKind::Property {
         match expected_kind {
             CodecKind::Action => def.input.clone(),
             CodecKind::Event => def.data.clone(),
@@ -107,11 +107,64 @@ pub fn resolve_codec(
         }
         Some(matched[0].schema.clone())
     };
+    if expected_kind == CodecKind::Property
+        && codec_id == "configuration"
+        && let Some(options) = parsed.get("options")
+    {
+        let schema = schema
+            .as_mut()
+            .ok_or_else(|| "codec 'configuration' has no value schema".to_string())?;
+        apply_configuration_options(options, schema)?;
+    }
     Ok(ResolvedCodec {
         def,
         params: parsed,
         schema,
     })
+}
+
+fn apply_configuration_options(
+    options: &Value,
+    schema: &mut hodeco_contract::domain::ValueSchema,
+) -> Result<(), String> {
+    let map = options.as_object().ok_or_else(|| {
+        "configuration param 'options' must be an object mapping integer values to labels"
+            .to_string()
+    })?;
+    if map.is_empty() {
+        return Err("configuration param 'options' must not be empty".to_string());
+    }
+    let min = schema.minimum.unwrap_or(f64::NEG_INFINITY);
+    let max = schema.maximum.unwrap_or(f64::INFINITY);
+    let mut entries = Vec::with_capacity(map.len());
+    for (key, label) in map {
+        let value = key
+            .parse::<i64>()
+            .map_err(|_| format!("configuration option value '{key}' is not an integer"))?;
+        let label = label
+            .as_str()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .ok_or_else(|| {
+                format!("configuration option label for value '{key}' must be a non-empty string")
+            })?;
+        let number = value as f64;
+        if number < min || number > max {
+            return Err(format!(
+                "configuration option value {value} is outside the range {min}..{max}"
+            ));
+        }
+        entries.push((value, label.to_string()));
+    }
+    entries.sort_by_key(|(value, _)| *value);
+    schema.minimum = entries.first().map(|(value, _)| *value as f64);
+    schema.maximum = entries.last().map(|(value, _)| *value as f64);
+    schema.enum_values = entries.iter().map(|(value, _)| json!(*value)).collect();
+    schema.enum_labels = entries
+        .into_iter()
+        .map(|(value, label)| (value.to_string(), label))
+        .collect();
+    Ok(())
 }
 
 pub fn validate_value(schema: &ValueSchema, value: &Value) -> Result<(), String> {
@@ -1465,6 +1518,58 @@ mod tests {
             decode_property("thermostatSetpoint", &fahrenheit, &cmd).unwrap(),
             json!(70.7)
         );
+    }
+
+    #[test]
+    fn configuration_options_define_enum_schema_and_validate_writes() {
+        use hodeco_contract::domain::CodecKind;
+        let params = BTreeMap::from([
+            ("parameter".to_string(), json!(14)),
+            ("signed".to_string(), json!(true)),
+            (
+                "options".to_string(),
+                json!({"10": "Ten", "2": "Two", "0": "Zero"}),
+            ),
+        ]);
+        let resolved = resolve_codec("configuration", &params, CodecKind::Property).unwrap();
+        let schema = resolved.schema.unwrap();
+        assert_eq!(schema.enum_values, vec![json!(0), json!(2), json!(10)]);
+        assert_eq!(
+            schema.enum_labels.get("0").map(String::as_str),
+            Some("Zero")
+        );
+        assert_eq!(
+            schema.enum_labels.get("10").map(String::as_str),
+            Some("Ten")
+        );
+        assert_eq!(schema.minimum, Some(0.0));
+        assert_eq!(schema.maximum, Some(10.0));
+        assert!(validate_property_value("configuration", &params, &json!(2)).is_ok());
+        assert!(validate_property_value("configuration", &params, &json!(1)).is_err());
+        let cmd = encode_property_write("configuration", &params, &json!(2)).unwrap();
+        assert_eq!(cmd.params, vec![14, 1, 2]);
+        assert_eq!(
+            decode_property("configuration", &params, &cmd).unwrap(),
+            json!(2)
+        );
+
+        for options in [
+            json!([]),
+            json!({}),
+            json!({"not-a-number": "Bad"}),
+            json!({"1": ""}),
+            json!({"200": "Out of signed byte range"}),
+        ] {
+            let invalid = BTreeMap::from([
+                ("parameter".to_string(), json!(14)),
+                ("signed".to_string(), json!(true)),
+                ("options".to_string(), options),
+            ]);
+            assert!(
+                resolve_codec("configuration", &invalid, CodecKind::Property).is_err(),
+                "accepted invalid options"
+            );
+        }
     }
 
     #[test]

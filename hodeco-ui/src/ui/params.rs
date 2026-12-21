@@ -53,16 +53,23 @@ impl DurationDraft {
 
 /// Formats an enum option for pickers. Numeric options align their values in a
 /// fixed left column and keep the label in a second column.
-pub fn enum_label(definition: &ParamDef, value: &Value) -> String {
+pub fn enum_value_label(
+    labels: &std::collections::BTreeMap<String, String>,
+    value: &Value,
+) -> String {
     let key = match value {
         Value::String(text) => text.clone(),
         other => other.to_string(),
     };
-    match definition.enum_labels.get(&key) {
+    match labels.get(&key) {
         Some(label) if value.is_number() => format!("{key:>3}  {label}"),
         Some(label) => label.clone(),
         None => key,
     }
+}
+
+pub fn enum_label(definition: &ParamDef, value: &Value) -> String {
+    enum_value_label(&definition.enum_labels, value)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +114,7 @@ enum Draft {
     Duration(DurationDraft),
     Size(SizeDraft),
     Text(String),
+    Json(String),
 }
 
 #[derive(Debug, Clone)]
@@ -147,6 +155,13 @@ impl ParamEdit {
             Draft::Duration(duration) => duration.to_value(),
             Draft::Size(size) => size.to_value(),
             Draft::Text(text) => Value::String(text.clone()),
+            Draft::Json(text) => {
+                if text.trim().is_empty() {
+                    Value::Null
+                } else {
+                    serde_json::from_str(text).unwrap_or(Value::Null)
+                }
+            }
         }
     }
 
@@ -329,6 +344,16 @@ impl ParamEdit {
                     });
                 changed
             }
+            (Draft::Json(text), ParamType::Json) => {
+                let width = (ui.available_width() - 18.0).max(180.0);
+                let response = ui.add(
+                    TextEdit::singleline(text)
+                        .hint_text("JSON")
+                        .desired_width(width),
+                );
+                crate::ui::widgets::scroll_on_focus(&response);
+                response.changed()
+            }
             (Draft::Text(text), kind) => {
                 let hint = match kind {
                     ParamType::Bytes => "base64",
@@ -425,6 +450,11 @@ fn draft_from_source(def: &ParamDef, source: Option<&Value>) -> Draft {
         ParamType::String | ParamType::Bytes | ParamType::FileMode => Draft::Text(match source {
             Some(Value::String(text)) => text.clone(),
             Some(other) => other.to_string(),
+            None => String::new(),
+        }),
+        ParamType::Json => Draft::Json(match source {
+            Some(Value::String(text)) => text.clone(),
+            Some(other) => serde_json::to_string(other).unwrap_or_default(),
             None => String::new(),
         }),
     }
@@ -654,6 +684,26 @@ mod tests {
         assert_ne!(edit.value(), edit.previous);
         edit.reset_to_previous();
         assert_eq!(edit.value(), json!(8));
+    }
+
+    #[test]
+    fn json_parameters_round_trip_through_json_text() {
+        let def =
+            ParamDef::with_default("options", ParamType::Json, json!({"0": "Off"}), "options");
+        let values = ParamValues::from([("options".to_string(), json!({"0": "Off", "1": "On"}))]);
+        let mut editor = ParamEditor::new_overrides(&[def], &values);
+        assert_eq!(editor.edits[0].value(), json!({"0": "Off", "1": "On"}));
+        assert!(!editor.is_dirty());
+        editor.edits[0].draft = Draft::Json("{\"0\":\"White\",\"1\":\"Red\"}".to_string());
+        assert!(editor.is_dirty());
+        let values = editor.collect().unwrap();
+        assert_eq!(
+            values.get("options"),
+            Some(&json!({"0": "White", "1": "Red"}))
+        );
+
+        editor.edits[0].draft = Draft::Json("not json".to_string());
+        assert!(editor.collect().is_err());
     }
 
     #[test]

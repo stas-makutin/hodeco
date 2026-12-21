@@ -4,6 +4,32 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The API version is listed separately
 because it can stay compatible across releases.
 
+## 0.8.1 - 2026-12-20
+
+The API stays at `1.0`.
+
+### Added
+
+- **Configuration parameter enums.** Z-Wave `configuration` Thing properties
+  accept an optional `options` map from integer values to labels. The resolved
+  schema carries `enum` and `enumLabels`, the UI renders a labeled dropdown,
+  and writes are validated against the listed values.
+
+### Changed
+
+- **Background work cleanup.** Catalog reconfiguration and seeding, status
+  refreshes, and solar previews now run on the blocking pool; service status
+  forwarding stops with the service.
+
+### Fixed
+
+- **Numeric write defaults.** Thing write inputs for signed schemas (such as
+  signed Z-Wave configuration bytes with documented non-negative ranges) now
+  start at `0` when it is in range, or at the nearest bound otherwise, instead
+  of the negative schema minimum.
+- **Pending Thing timers.** Debounce and enter timers now stop when their task
+  is edited, disabled, or removed.
+
 ## 0.8.0 - 2026-12-20
 
 ### Added
@@ -40,10 +66,11 @@ because it can stay compatible across releases.
   the reserved gas scale 2.
 - **Protocol crates.** `hodeco-zwave` and `hodeco-zigbee` own framing and static
   protocol definitions; Z-Wave also owns Thing codecs and controller profiles.
-  Display metadata, descriptor tables, node-info helpers, and UI
+  UI-only display metadata, descriptor tables, node-info helpers, and UI
   message-builder presets/filter/recognition helpers are gated behind the `ui`
-  feature. The gateway links only the core structural modules; UI-side
-  `hodeco-codec` primitives are not linked into the gateway.
+  feature. The gateway links only the core structural modules and
+  backend-required Thing codec catalog metadata; UI-side `hodeco-codec`
+  primitives are not linked into the gateway.
 
 ### API
 

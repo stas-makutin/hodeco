@@ -1,4 +1,4 @@
-//! Segment file format primitives shared by message, task, and state history.
+//! Segment file format primitives shared by message, task, state, and Thing history.
 
 use crate::history::HistoryError;
 

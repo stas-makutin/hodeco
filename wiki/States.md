@@ -180,7 +180,7 @@ collector also has its own full-page **History log** view:
   switch overrides probe flags and no `.hseg` records are written in that
   state (latest values, events, and `latest.bin` still update).
   Probes can add **Optimistic updates**: choose the command to observe, then
-  tick individual fields from the Z-Wave JSON layout.
+  tick individual fields from the compiled Z-Wave field layout.
   No ticks means any value; selected packed fields and combined fields such as
   Meter scale are matched at bit level. Commands without a field layout fall
   back to an exact byte prefix. Saving an existing collector keeps the editor

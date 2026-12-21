@@ -219,6 +219,12 @@ pub struct ValueSchema {
     pub precision: Option<u8>,
     #[serde(rename = "enum", default, skip_serializing_if = "Vec::is_empty")]
     pub enum_values: Vec<Value>,
+    #[serde(
+        rename = "enumLabels",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub enum_labels: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minimum: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -242,6 +248,7 @@ impl ValueSchema {
             unit: None,
             precision: None,
             enum_values: Vec::new(),
+            enum_labels: BTreeMap::new(),
             minimum: None,
             maximum: None,
             properties: BTreeMap::new(),
@@ -462,6 +469,22 @@ impl TryFrom<u8> for BindingState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schema_round_trips_enum_labels() {
+        let mut schema = ValueSchema::integer()
+            .with_enum([serde_json::json!(0), serde_json::json!(1)])
+            .with_min(0.0)
+            .with_max(1.0);
+        schema
+            .enum_labels
+            .insert("0".to_string(), "Off".to_string());
+        schema.enum_labels.insert("1".to_string(), "On".to_string());
+        let text = serde_json::to_string(&schema).unwrap();
+        assert!(text.contains("\"enumLabels\""), "{text}");
+        let parsed: ValueSchema = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed, schema);
+    }
 
     #[test]
     fn schema_round_trips_scalar_array_and_object() {

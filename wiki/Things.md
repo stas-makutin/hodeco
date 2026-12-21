@@ -2,7 +2,7 @@
 
 Things are protocol-agnostic device models. A Thing has a title, optional
 location/scopes, named protocol bindings, and typed capabilities (properties,
-actions, and events). Hodeco compiles Things onto the existing state collector
+actions, and events). hodeco compiles Things onto the existing state collector
 and task engines instead of running a second runtime, and exposes them through
 the `things.*` and `networks.*` RPC methods, WebSocket events, and the **Things**
 tab in the UI.
@@ -116,14 +116,16 @@ event `data`.
 Schema forms:
 
 - Scalar: `type` (`number`/`integer`/`string`/`boolean`), optional `unit`,
-  `precision` (`0..7`, `number` only), `enum`, `minimum`, `maximum`.
+  `precision` (`0..7`, `number` only), `enum`, `enumLabels`, `minimum`,
+  `maximum`.
 - Array: `type: "array"`, `items` scalar schema, optional `minItems`/`maxItems`.
 - Flat object: `type: "object"`, `properties` of scalar/array schemas, optional
   `required`; unknown fields are rejected. No nested objects or descriptions.
 
 Parameterized codecs expose base `schema` plus `variants` keyed by effective
 params; exactly one variant must match. `things.get` returns the resolved
-concrete schema without `variants`.
+concrete schema without `variants`. Optional `enumLabels` maps serialized enum
+values to human-readable picker labels.
 
 Initial units: `percent` (%), `celsius` (°C), `fahrenheit` (°F), `kelvin` (K),
 `watt` (W), `kilowatt` (kW), `wattHour` (Wh), `kilowattHour` (kWh),
@@ -150,6 +152,29 @@ definition time; unsupported/partial classes surface through poll errors in
 `thermostatSetpoint` takes required `setpointType` and optional `unit`
 (`celsius` by default, or `fahrenheit`). The effective schema carries the
 resolved unit annotation; omitting `unit` keeps the default Celsius schema.
+
+`configuration` takes required `parameter` (1..255), optional `size`
+(`1`/`2`/`4`, default `1`), optional `signed` (default `false`), and optional
+`options` for parameters whose value is a fixed enumeration. `options` is an
+object mapping integer values to labels; quote numeric keys. Keys must fit the
+selected size and signedness, labels must be non-empty strings, and the map must
+not be empty:
+
+```yaml
+- codec: configuration
+  params:
+    parameter: 14
+    options:
+      "0": White
+      "1": Red
+      "2": Green
+```
+
+The resolved property schema has integer `enum` values, matching `enumLabels`,
+and the range of the option values; the UI renders it as a labeled dropdown and
+writes are validated against the options. Use `options` only when the list is
+the complete set of allowed values—numeric parameters with a range plus a few
+special values should keep the range schema instead.
 
 `protection` exposes the Z-Wave Protection command class local protection
 state as `unprotected`, `protectedBySequence`, or `noOperationPossible`

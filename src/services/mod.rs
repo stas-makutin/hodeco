@@ -109,7 +109,7 @@ impl ServiceCore {
         let join = tokio::spawn(run(receiver, status_tx, cancel.clone()));
 
         if let Some(status_events) = status_events {
-            forward_status(key.clone(), status.clone(), status_events);
+            forward_status(key.clone(), status.clone(), status_events, cancel.clone());
         }
 
         Self {
@@ -366,11 +366,20 @@ pub(crate) fn forward_status(
     key: ServiceKey,
     mut status: watch::Receiver<ServiceStatus>,
     events: broadcast::Sender<StatusEvent>,
+    cancel: CancellationToken,
 ) {
     tokio::spawn(async move {
         let _ = events.send((key.clone(), status.borrow().clone()));
-        while status.changed().await.is_ok() {
-            let _ = events.send((key.clone(), status.borrow().clone()));
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                changed = status.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    let _ = events.send((key.clone(), status.borrow().clone()));
+                }
+            }
         }
     });
 }

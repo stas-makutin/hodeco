@@ -234,7 +234,7 @@ impl<'de> Deserialize<'de> for MessageDirection {
 /// Compact message row shared by every API representation.
 ///
 /// The service key is inline for single-message responses. List responses use
-/// [`crate::api::models::MessageRow`] instead, where the service is replaced by
+/// [`crate::api::rows::MessageRow`] instead, where the service is replaced by
 /// an index into a response-local service table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

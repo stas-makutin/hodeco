@@ -1949,20 +1949,44 @@ impl SchemaInput {
     }
 }
 
+fn default_integer(schema: &ValueSchema) -> i64 {
+    let min = schema
+        .minimum
+        .map(|minimum| minimum.ceil() as i64)
+        .unwrap_or(i64::MIN);
+    let max = schema
+        .maximum
+        .map(|maximum| maximum.floor() as i64)
+        .unwrap_or(i64::MAX);
+    if min > 0 {
+        min
+    } else if max < 0 {
+        max
+    } else {
+        0
+    }
+}
+
+fn default_number(schema: &ValueSchema) -> f64 {
+    let min = schema.minimum.unwrap_or(f64::NEG_INFINITY);
+    let max = schema.maximum.unwrap_or(f64::INFINITY);
+    if min > 0.0 {
+        min
+    } else if max < 0.0 {
+        max
+    } else {
+        0.0
+    }
+}
+
 fn default_field_text(schema: &ValueSchema) -> String {
     if let Some(first) = schema.enum_values.first() {
         return enum_option_text(first);
     }
     match schema.kind {
         SchemaType::Boolean => "false".to_string(),
-        SchemaType::Integer => schema
-            .minimum
-            .map(|minimum| format_schema_bound(minimum.ceil()))
-            .unwrap_or_else(|| "0".to_string()),
-        SchemaType::Number => schema
-            .minimum
-            .map(format_schema_bound)
-            .unwrap_or_else(|| "0".to_string()),
+        SchemaType::Integer => default_integer(schema).to_string(),
+        SchemaType::Number => format_schema_bound(default_number(schema)),
         _ => String::new(),
     }
 }
@@ -1990,6 +2014,19 @@ fn enum_option_text(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         other => format_value(other, None),
+    }
+}
+
+fn enum_option_label(schema: &ValueSchema, value: &Value) -> String {
+    crate::ui::params::enum_value_label(&schema.enum_labels, value)
+}
+
+fn enum_option_summary(schema: &ValueSchema, value: &Value) -> String {
+    let raw = enum_option_text(value);
+    match schema.enum_labels.get(&raw) {
+        Some(label) if value.is_number() => format!("{raw} = {label}"),
+        Some(label) => label.clone(),
+        None => raw,
     }
 }
 
@@ -2185,7 +2222,7 @@ pub(crate) fn schema_description(
             .enum_values
             .iter()
             .take(8)
-            .map(enum_option_text)
+            .map(|value| enum_option_summary(schema, value))
             .collect::<Vec<_>>()
             .join(", ");
         parts.push(format!(
@@ -2244,7 +2281,7 @@ fn schema_field_hint(schema: &ValueSchema, units: &BTreeMap<String, UnitDef>) ->
             let values = schema
                 .enum_values
                 .iter()
-                .map(enum_option_text)
+                .map(|value| enum_option_summary(schema, value))
                 .collect::<Vec<_>>()
                 .join(", ");
             parts.push(format!("one of: {values}"));
@@ -2292,7 +2329,12 @@ fn schema_control_ui(
         let selected_text = if current.is_empty() {
             "Select…".to_string()
         } else {
-            current.clone()
+            schema
+                .enum_values
+                .iter()
+                .find(|option| enum_option_text(option) == current)
+                .map(|option| enum_option_label(schema, option))
+                .unwrap_or_else(|| current.clone())
         };
         let mut selected_option = false;
         let response = egui::ComboBox::from_id_salt(("schema-enum", id_salt))
@@ -2300,9 +2342,10 @@ fn schema_control_ui(
             .width(180.0)
             .show_ui(ui, |ui| {
                 for option in &schema.enum_values {
-                    let text = enum_option_text(option);
-                    if ui.selectable_label(current == text, &text).clicked() {
-                        *value = text;
+                    let raw = enum_option_text(option);
+                    let text = enum_option_label(schema, option);
+                    if ui.selectable_label(current == raw, text).clicked() {
+                        *value = raw;
                         selected_option = true;
                         ui.close();
                     }
@@ -2354,10 +2397,7 @@ fn schema_control_ui(
                 .maximum
                 .map(|maximum| maximum.floor() as i64)
                 .unwrap_or(i64::MAX);
-            let fallback = schema
-                .minimum
-                .map(|minimum| minimum.ceil() as i64)
-                .unwrap_or_else(|| if max < 0 { max } else { 0 });
+            let fallback = default_integer(schema);
             let parsed = value.trim().parse::<i64>().ok();
             let mut current = parsed.unwrap_or(fallback).clamp(min, max);
             let response = ui.add(
@@ -2377,7 +2417,7 @@ fn schema_control_ui(
         SchemaType::Number => {
             let min = schema.minimum.unwrap_or(f64::NEG_INFINITY);
             let max = schema.maximum.unwrap_or(f64::INFINITY);
-            let fallback = schema.minimum.unwrap_or(if max < 0.0 { max } else { 0.0 });
+            let fallback = default_number(schema);
             let parsed = value
                 .trim()
                 .parse::<f64>()
@@ -9605,6 +9645,43 @@ mod tests {
         *input.field_mut("") = "5.5".to_string();
         assert!(input.to_value(&level).is_err());
 
+        // Signed configuration parameters cover negative values in their
+        // schema, but the write control should start at 0 rather than the
+        // schema minimum (for example -128 for a signed one-byte integer).
+        let signed_byte = ValueSchema::integer().with_min(-128.0).with_max(127.0);
+        let signed_input = SchemaInput::from_schema(&signed_byte);
+        assert_eq!(signed_input.field_baseline(""), "0");
+        assert_eq!(signed_input.to_value(&signed_byte).unwrap(), json!(0));
+
+        let negative_only = ValueSchema::integer().with_min(-10.0).with_max(-1.0);
+        assert_eq!(
+            SchemaInput::from_schema(&negative_only)
+                .to_value(&negative_only)
+                .unwrap(),
+            json!(-1)
+        );
+        let positive_only = ValueSchema::integer().with_min(5.0).with_max(10.0);
+        assert_eq!(
+            SchemaInput::from_schema(&positive_only)
+                .to_value(&positive_only)
+                .unwrap(),
+            json!(5)
+        );
+        let signed_number = ValueSchema::number().with_min(-1.5).with_max(2.5);
+        assert_eq!(
+            SchemaInput::from_schema(&signed_number)
+                .to_value(&signed_number)
+                .unwrap(),
+            json!(0)
+        );
+        let positive_number = ValueSchema::number().with_min(0.25).with_max(1.5);
+        assert_eq!(
+            SchemaInput::from_schema(&positive_number)
+                .to_value(&positive_number)
+                .unwrap(),
+            json!(0.25)
+        );
+
         let flagged = ValueSchema::boolean();
         let mut flag = SchemaInput::from_schema(&flagged);
         assert_eq!(flag.to_value(&flagged).unwrap(), json!(false));
@@ -9796,6 +9873,39 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn configuration_enum_options_show_labels_and_limit_values() {
+        let params = BTreeMap::from([
+            ("parameter".to_string(), json!(14)),
+            ("signed".to_string(), json!(true)),
+            (
+                "options".to_string(),
+                json!({"0": "White", "1": "Red", "2": "Green"}),
+            ),
+        ]);
+        let resolved =
+            hodeco_zwave::resolve_codec("configuration", &params, CodecKind::Property).unwrap();
+        let schema = resolved.schema.unwrap();
+        let units = unit_defs();
+        assert_eq!(
+            enum_option_label(&schema, &json!(1)),
+            "  1  Red",
+            "picker labels keep numeric alignment"
+        );
+        let description = schema_description(&schema, &units);
+        assert!(description.contains("0 = White"), "{description}");
+        assert!(description.contains("2 = Green"), "{description}");
+        assert!(!description.contains("-128"), "{description}");
+        let input = SchemaInput::from_schema(&schema);
+        assert_eq!(input.field_baseline(""), "0");
+        assert_eq!(input.to_value(&schema).unwrap(), json!(0));
+        let mut input = input;
+        *input.field_mut("") = "2".to_string();
+        assert_eq!(input.to_value(&schema).unwrap(), json!(2));
+        *input.field_mut("") = "3".to_string();
+        assert!(input.to_value(&schema).is_err());
     }
 
     #[test]

@@ -239,7 +239,8 @@ sudo hodeco start
 
 The installer uses the current executable path in the unit, so install from the
 location where the binary should remain. The service account must be able to
-traverse and write the configured working, log, and message-history paths.
+traverse and write the configured working, log, message, task, state, and Thing
+history paths.
 
 ## Verifying downloads
 

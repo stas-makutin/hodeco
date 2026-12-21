@@ -1,4 +1,4 @@
-//! Unified message, task, and state history storage.
+//! Unified message, task, state, and Thing history storage.
 //!
 //! Every history kind uses the same segmented `.hseg` frame format. Message
 //! payloads and full run bodies are never loaded at startup; state records are

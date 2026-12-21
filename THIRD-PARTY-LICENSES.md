@@ -2758,7 +2758,7 @@ SOFTWARE.
 
 Used by:
 
-- hodeco 0.8.0
+- hodeco 0.8.1
 
 ```
 MIT License
@@ -2789,11 +2789,11 @@ SOFTWARE.
 
 Used by:
 
-- hodeco-codec 0.8.0
-- hodeco-contract 0.8.0
-- hodeco-schedule 0.8.0
-- hodeco-zigbee 0.8.0
-- hodeco-zwave 0.8.0
+- hodeco-codec 0.8.1
+- hodeco-contract 0.8.1
+- hodeco-schedule 0.8.1
+- hodeco-zigbee 0.8.1
+- hodeco-zwave 0.8.1
 - chrono-tz 0.10.4 ([source](https://github.com/chronotope/chrono-tz))
 - chrono 0.4.45 ([source](https://github.com/chronotope/chrono))
 - windows-core 0.58.0 ([source](https://github.com/microsoft/windows-rs))

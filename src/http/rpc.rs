@@ -1692,6 +1692,7 @@ async fn dispatch(
                 return Err(catalog_write_error(error));
             }
             drop(_guard);
+            state.thing_timers.cancel_task(&task.id);
             if !was_enabled && task.enabled {
                 state.runtime.reset_suppressed(&task.id);
                 state.runtime.reset_rate(&task.id);
@@ -1733,6 +1734,7 @@ async fn dispatch(
             state.runtime.forget_task(&params.id);
             state.history.retire_task(&params.id);
             drop(guard);
+            state.thing_timers.cancel_task(&params.id);
             if !state.automation.snapshot().tasks.contains_key(&params.id)
                 && let Err(error) = state.history.purge(&params.id).await
             {
@@ -2101,25 +2103,32 @@ async fn dispatch(
                         )
                     })?,
             };
-            let mut events = Vec::with_capacity(hodeco_contract::domain::SolarEvent::ALL.len());
-            for event in hodeco_contract::domain::SolarEvent::ALL {
-                let at = schedule::solar_event(params.date, event, params.location, timezone, 0)
-                    .map_err(validation_error)?;
-                events.push(match at {
-                    Some(at) => SolarPreviewEvent {
-                        event,
-                        at: Some(at),
-                        local: Some(at.with_timezone(&timezone).format("%H:%M:%S").to_string()),
-                    },
-                    None => SolarPreviewEvent {
-                        event,
-                        at: None,
-                        local: None,
-                    },
-                });
-            }
+            let date = params.date;
+            let location = params.location;
+            let events = tokio::task::spawn_blocking(move || {
+                let mut events = Vec::with_capacity(hodeco_contract::domain::SolarEvent::ALL.len());
+                for event in hodeco_contract::domain::SolarEvent::ALL {
+                    let at = schedule::solar_event(date, event, location, timezone, 0)
+                        .map_err(validation_error)?;
+                    events.push(match at {
+                        Some(at) => SolarPreviewEvent {
+                            event,
+                            at: Some(at),
+                            local: Some(at.with_timezone(&timezone).format("%H:%M:%S").to_string()),
+                        },
+                        None => SolarPreviewEvent {
+                            event,
+                            at: None,
+                            local: None,
+                        },
+                    });
+                }
+                Ok::<_, ApiError>(events)
+            })
+            .await
+            .map_err(|error| background_error("solar preview", error))??;
             ok(SchedulesSolarPreviewResult {
-                date: params.date,
+                date,
                 timezone: timezone.name().to_string(),
                 events,
             })
@@ -2542,28 +2551,30 @@ async fn reconfigure_states(state: &AppState) {
     let snapshot = state.automation.snapshot();
     let limits = snapshot.state_history_limits();
     let registry = state.registry.clone();
-    let compiled = match tokio::task::spawn_blocking(move || {
-        crate::states::CompiledStates::compile(&snapshot, &registry)
+    let runtime = state.state_runtime.clone();
+    let history = state.state_history.clone();
+    let thing_timers = state.thing_timers.clone();
+    let thing_runtime = state.thing_runtime.clone();
+    let background_state = state.clone();
+    // Compiling, installing, and seeding a catalog walk every point and Thing
+    // property, so keep the whole pass off the Tokio workers.
+    let notifications = match tokio::task::spawn_blocking(move || {
+        let compiled = Arc::new(crate::states::CompiledStates::compile(&snapshot, &registry));
+        runtime.reconfigure(compiled);
+        history.set_limits(limits);
+        thing_timers.clear();
+        thing_runtime.seed_values(&background_state);
+        thing_runtime.refresh_statuses(&background_state, true)
     })
     .await
     {
-        Ok(compiled) => Arc::new(compiled),
+        Ok(notifications) => notifications,
         Err(error) => {
-            warn!(error = %error, "state compilation task failed");
+            warn!(error = %error, "state reconfigure task failed");
             return;
         }
     };
-    // Installing a new compiled catalog walks every point and target, so keep
-    // that work off the Tokio workers just like the compile itself.
-    let runtime = state.state_runtime.clone();
-    if let Err(error) = tokio::task::spawn_blocking(move || runtime.reconfigure(compiled)).await {
-        warn!(error = %error, "state reconfigure task failed");
-        return;
-    }
-    state.state_history.set_limits(limits);
-    state.thing_timers.clear();
-    state.thing_runtime.seed_values(state);
-    for notification in state.thing_runtime.refresh_statuses(state, true) {
+    for notification in notifications {
         let _ = state
             .events
             .send(crate::events::Event::ThingStatusChanged(notification));

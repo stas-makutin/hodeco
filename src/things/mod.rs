@@ -609,6 +609,53 @@ things:
     }
 
     #[test]
+    fn configuration_enum_options_load_and_resolve_from_yaml() {
+        let services = vec![ServiceConfig {
+            alias: Some("ZW".into()),
+            protocol: 1,
+            transport: 1,
+            entry: "COM4".into(),
+            params: Default::default(),
+        }];
+        let yaml = r#"
+things:
+  - id: enum-param
+    title: Enum parameter
+    bindings:
+      main: { network: ZW, node: 3 }
+    properties:
+      config_14:
+        binding: main
+        codec: configuration
+        params:
+          parameter: 14
+          signed: true
+          options:
+            "0": White
+            "1": Red
+            "2": Green
+"#;
+        let catalog = parse_things_text(yaml, &services).unwrap();
+        assert_eq!(catalog.valid.len(), 1, "{:?}", catalog.invalid);
+        let info = hodeco_zwave::thing_info("enum-param", &catalog.valid[0]);
+        let schema = &info.properties["config_14"].schema;
+        assert_eq!(schema.enum_values.len(), 3);
+        assert_eq!(schema.enum_labels.get("1").map(String::as_str), Some("Red"));
+        assert_eq!(schema.minimum, Some(0.0));
+        assert_eq!(schema.maximum, Some(2.0));
+
+        let text = serde_yaml_ng::to_string(&things_file_value(catalog.valid, &[])).unwrap();
+        let reparsed = parse_things_text(&text, &services).unwrap();
+        assert_eq!(reparsed.valid.len(), 1, "{:?}", reparsed.invalid);
+        assert_eq!(
+            reparsed.valid[0].properties["config_14"]
+                .params
+                .get("options"),
+            Some(&serde_json::json!({"0": "White", "1": "Red", "2": "Green"}))
+        );
+    }
+
+    #[test]
     fn saved_things_omit_optional_defaults_but_keep_history_limits() {
         let services = vec![ServiceConfig {
             alias: Some("ZW".into()),

@@ -628,6 +628,12 @@ fn build_catalog() -> Vec<CodecDef> {
             p.description = Some("Interpret the value as signed.".into());
             p
         },
+        {
+            let mut p = param("options", ParamType::Json, false);
+            p.description =
+                Some("Optional enum options as an object mapping integer values to labels.".into());
+            p
+        },
     ];
     let mut cfg_variants = Vec::new();
     for size in [1u32, 2, 4] {

@@ -1,8 +1,9 @@
 //! Sparse row checkpoints for message history segments.
 //!
 //! Message segments get a small sidecar index that records the byte offset of
-//! every `CHECKPOINT_ROWS`-th record. Task and state history scan records in
-//! order and do not need row checkpoints, so they never create sidecars. The
+//! every `CHECKPOINT_ROWS`-th record. Task, state, and Thing history scan
+//! records in order and do not need row checkpoints, so they never create
+//! sidecars. The
 //! index is never required for correctness: a missing or stale sidecar is
 //! rebuilt from the segment data.
 

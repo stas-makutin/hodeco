@@ -1,9 +1,10 @@
 //! Z-Wave protocol core: TS-API framing, Thing codecs/catalog, and controller
 //! profiles.
 //!
-//! The crate is pure and WASM-safe. Static descriptor tables, display
-//! metadata, node-info helpers, and UI builders/filters live behind the
-//! optional `ui` feature so the gateway never links them.
+//! The crate is pure and WASM-safe. UI-only static descriptor tables, display
+//! metadata, node-info helpers, and builders/filters live behind the optional
+//! `ui` feature so the gateway never links them; backend-required Thing codec
+//! catalog metadata stays in the core modules.
 
 pub mod catalog;
 pub mod codec;

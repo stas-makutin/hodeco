@@ -75,6 +75,22 @@ impl ThingTriggerTimers {
             token.cancel();
         }
     }
+
+    /// Cancels pending timers for one task after it is edited or removed.
+    pub fn cancel_task(&self, task_id: &str) {
+        let mut cancelled = Vec::new();
+        self.timers.lock().retain(|(id, _), (_, token)| {
+            if id == task_id {
+                cancelled.push(token.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for token in cancelled {
+            token.cancel();
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1008,6 +1024,7 @@ async fn set_task_enabled_for_action(
         state.automation.replace_snapshot(snapshot);
         return Err(format!("failed to save the task catalog: {error}"));
     }
+    state.thing_timers.cancel_task(task_id);
     if enabled && !was_enabled {
         state.runtime.reset_suppressed(task_id);
         state.runtime.reset_rate(task_id);
@@ -1692,6 +1709,22 @@ mod tests {
             effective_delay("delayed", "wait", &no_jitter, run_id),
             std::time::Duration::from_secs(10)
         );
+    }
+
+    #[test]
+    fn cancels_pending_thing_timers_for_one_task() {
+        let timers = ThingTriggerTimers::default();
+        let key_a = ("task-a".to_string(), "trigger".to_string());
+        let key_b = ("task-b".to_string(), "trigger".to_string());
+        let (generation_a, token_a) = timers.replace(&key_a);
+        let (generation_b, token_b) = timers.replace(&key_b);
+
+        timers.cancel_task("task-a");
+
+        assert!(token_a.is_cancelled());
+        assert!(!token_b.is_cancelled());
+        assert!(!timers.is_current(&key_a, generation_a));
+        assert!(timers.is_current(&key_b, generation_b));
     }
 
     #[test]

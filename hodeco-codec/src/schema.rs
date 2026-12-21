@@ -1,9 +1,9 @@
-//! Protocol-neutral static descriptor schema.
+//! Static descriptor schema shared by the protocol crates.
 //!
 //! Protocol crates build their definition tables from these types using
 //! `&'static str` and `&'static [T]` slices so the tables live entirely in
-//! read-only data. This module contains structural metadata and byte-order
-//! helpers only; display strings and UI helpers live in the protocol crates.
+//! read-only data. This module owns the shared schema shapes, display labels
+//! carried by descriptors, and byte-order helpers used by the UI support layer.
 
 /// A field layout entry: either a normal field or a packed group of fields
 /// sharing one big-endian integer value.
