@@ -268,12 +268,24 @@ impl Gateway {
                                 service,
                                 status,
                             });
-                            for notification in
-                                state.thing_runtime.refresh_statuses(&state, true)
-                            {
-                                let _ = state
-                                    .events
-                                    .send(Event::ThingStatusChanged(notification));
+                            let background_state = state.clone();
+                            let notifications = tokio::task::spawn_blocking(move || {
+                                background_state
+                                    .thing_runtime
+                                    .refresh_statuses(&background_state, true)
+                            })
+                            .await;
+                            match notifications {
+                                Ok(notifications) => {
+                                    for notification in notifications {
+                                        let _ = state
+                                            .events
+                                            .send(Event::ThingStatusChanged(notification));
+                                    }
+                                }
+                                Err(error) => {
+                                    warn!(error = %error, "thing status refresh task failed");
+                                }
                             }
                         }
                         Err(broadcast::error::RecvError::Lagged(skipped)) => {
@@ -618,8 +630,15 @@ pub async fn run(
         started_at: Utc::now(),
         system_timezone,
     };
-    state.thing_runtime.seed_values(&state);
-    state.thing_runtime.seed_statuses(&state);
+    let seed_state = state.clone();
+    if let Err(error) = tokio::task::spawn_blocking(move || {
+        seed_state.thing_runtime.seed_values(&seed_state);
+        seed_state.thing_runtime.seed_statuses(&seed_state);
+    })
+    .await
+    {
+        warn!(error = %error, "thing seeding task failed");
+    }
 
     let gateway_cancel = cancel_token.child_token();
     let mut gateway = tokio::spawn(

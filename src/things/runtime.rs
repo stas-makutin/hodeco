@@ -374,24 +374,22 @@ fn thing_status_row(
         .properties
         .iter()
         .map(|(name, definition)| {
-            let meta = thing.properties.get(name);
-            let key = meta.map(|meta| crate::things::property_point_key(thing_id, meta));
-            let last_observed = key
-                .as_ref()
-                .and_then(|key| state.state_runtime.last_observed(key));
-            let next_poll = key
-                .as_ref()
-                .and_then(|key| state.state_runtime.next_poll(key));
-            let last_error = key
-                .as_ref()
-                .and_then(|key| state.state_runtime.last_error(key));
+            let status = thing
+                .properties
+                .get(name)
+                .map(|meta| {
+                    state
+                        .state_runtime
+                        .point_status(&crate::things::property_point_key(thing_id, meta))
+                })
+                .unwrap_or_default();
             ThingPropertyStatusRow {
                 name: name.clone(),
                 binding: definition.binding.clone(),
                 poll: definition.poll.map(|p| p.as_millis()),
-                last_observed,
-                next_poll,
-                last_error,
+                last_observed: status.last_observed,
+                next_poll: status.next_poll,
+                last_error: status.last_error,
             }
         })
         .collect();

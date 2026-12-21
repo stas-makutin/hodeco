@@ -326,6 +326,32 @@ impl Partition {
         }
     }
 
+    /// Closes the active writer and removes the partition's log segments and
+    /// index files while leaving other files in the collector directory (such
+    /// as `latest.bin`) intact.
+    pub fn delete_segment_files(&self) -> Result<(), HistoryError> {
+        let _gate = self.io_gate.write();
+        let close_result = {
+            let mut inner = self.inner.lock();
+            if inner.closed {
+                None
+            } else {
+                inner.closed = true;
+                let close_result = inner.active.close();
+                inner.segments.clear();
+                inner.indexes.clear();
+                inner.rows = 0;
+                inner.bytes = 0;
+                Some(close_result)
+            }
+        };
+        let remove_result = remove_segment_files(&self.dir);
+        if let Some(close_result) = close_result {
+            close_result?;
+        }
+        remove_result
+    }
+
     pub fn flush(&self) -> Result<(), HistoryError> {
         let file = {
             let inner = self.inner.lock();
@@ -932,6 +958,37 @@ fn rewrite_segment_suffix(
         last_record_offset,
         sealed: true,
     }))
+}
+
+/// Removes history segment and index files from a collector directory without
+/// touching unrelated files such as `latest.bin`.
+pub(crate) fn remove_segment_files(dir: &Path) -> Result<(), HistoryError> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        let file = entry?.path();
+        if !matches!(
+            file.extension().and_then(|ext| ext.to_str()),
+            Some("hseg") | Some("hidx")
+        ) {
+            continue;
+        }
+        match fs::remove_file(&file) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    if fs::read_dir(dir)
+        .ok()
+        .is_some_and(|mut entries| entries.next().is_none())
+    {
+        let _ = fs::remove_dir(dir);
+    }
+    Ok(())
 }
 
 pub fn segment_path(dir: &Path, number: u64) -> PathBuf {

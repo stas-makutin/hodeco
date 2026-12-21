@@ -38,6 +38,8 @@ use web_time::Instant;
 pub(crate) const THING_EVENT_CAP: usize = 500;
 pub(crate) const THING_LOG_WINDOW_ROWS: u32 = 500;
 pub(crate) const THING_LATEST_PAGE_SIZE: usize = 20;
+const THING_LATEST_HEADER_HEIGHT: f32 = 26.0;
+const THING_LATEST_ROW_HEIGHT: f32 = 40.0;
 const THING_LOG_MIN_WIDTH: f32 = 1120.0;
 const LEFT_LIST_WIDTH: f32 = 430.0;
 const THING_GROUP_ROW_HEIGHT: f32 = 26.0;
@@ -3734,8 +3736,8 @@ fn detail_valid_ui(
                 } else {
                     widgets::allow_text_selection(ui);
                     let row_spacing = ui.spacing().item_spacing.y;
-                    let table_height =
-                        26.0 + names.len() as f32 * (40.0 + row_spacing) + row_spacing;
+                    let table_height = THING_LATEST_HEADER_HEIGHT
+                        + names.len() as f32 * (THING_LATEST_ROW_HEIGHT + row_spacing);
                     let table_rect = egui::Rect::from_min_size(
                         ui.cursor().min,
                         egui::vec2(ui.available_width(), table_height),
@@ -3803,6 +3805,10 @@ fn detail_valid_ui(
                                 .id_salt(("thing-latest-table", &info.id))
                                 .striped(true)
                                 .resizable(true)
+                                // The detail scroll area owns vertical scrolling; a
+                                // nested table scroll area would clamp the table height
+                                // inside the viewport and detach it from the focus border.
+                                .vscroll(false)
                                 .sense(egui::Sense::hover())
                                 .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
                                 .column(Column::initial(170.0).at_least(120.0).clip(true))
@@ -3811,7 +3817,7 @@ fn detail_valid_ui(
                                 .column(Column::initial(160.0).at_least(130.0))
                                 .column(Column::initial(90.0).at_least(70.0))
                                 .column(Column::remainder().at_least(90.0).clip(true))
-                                .header(26.0, |mut header| {
+                                .header(THING_LATEST_HEADER_HEIGHT, |mut header| {
                                     for title in
                                         ["Property", "Value", "Source", "Time", "Poll", "Ops"]
                                     {
@@ -3821,7 +3827,7 @@ fn detail_valid_ui(
                                     }
                                 })
                                 .body(|body| {
-                                    body.rows(40.0, names.len(), |mut row| {
+                                    body.rows(THING_LATEST_ROW_HEIGHT, names.len(), |mut row| {
                                         let index = row.index();
                                         let name = &names[index];
                                         let Some(property) = info.properties.get(name) else {

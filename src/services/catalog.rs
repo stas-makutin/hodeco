@@ -70,7 +70,6 @@ pub fn protocol_info(id: ProtocolId) -> Option<ProtocolInfo> {
     }
 }
 
-#[cfg(test)]
 pub fn protocol_infos() -> Vec<ProtocolInfo> {
     vec![
         protocol_info(PROTOCOL_ZWAVE).expect("zwave protocol is defined"),

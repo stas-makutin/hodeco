@@ -1632,7 +1632,7 @@ next:
     }
 
     #[test]
-    fn parses_legacy_task_service_refs() {
+    fn parses_alias_and_key_service_refs() {
         let yaml = r#"
 id: legacy-refs
 name: Legacy refs

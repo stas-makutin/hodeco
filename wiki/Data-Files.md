@@ -32,5 +32,5 @@ removed in 0.8.0. Local device labels belong in `things.yaml` (managed through
   `lib.rs` re-exports; `definitions/`, `node_info.rs`, and `ui/` are behind the
   `ui` feature.
 - ZigBee: `hodeco-zigbee/src/framing.rs`; `definitions/` and `ui/` are behind
-  the `ui` feature, and ZigBee Thing codecs follow in 0.8.x/0.9.
+  the `ui` feature, and ZigBee Thing codecs are planned for a future release.
 - Shared UI-side primitives: `hodeco-codec/src/{hex,parsed,schema}.rs`.

@@ -250,7 +250,7 @@ info where available: controller detail from the existing service status
 Things bindings. The Things tab lists the Things using that
 network with their binding names; clicking a Thing opens it in the Things tab.
 Selection follows the underlying service key across alias renames. No network
-action controls are offered in 0.8.0; the pane notes that network actions are
+action controls are offered currently; the pane notes that network actions are
 deferred. **Services** keeps the service list and actions, and **Discovery**
 keeps the port-scan flow.
 

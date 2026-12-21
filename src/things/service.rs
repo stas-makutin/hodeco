@@ -62,7 +62,7 @@ fn thing_error(code: ErrorCode, message: impl Into<String>, details: Value) -> A
     ApiError::new(code, message).with_details(details)
 }
 
-fn thing_not_found(id: &str) -> ApiError {
+pub(crate) fn thing_not_found(id: &str) -> ApiError {
     thing_error(
         ErrorCode::ThingNotFound,
         format!("thing '{id}' was not found"),
@@ -85,7 +85,7 @@ fn capability_not_found(id: &str, property: Option<&str>, action: Option<&str>) 
     )
 }
 
-fn thing_unavailable(id: &str, message: impl Into<String>) -> ApiError {
+pub(crate) fn thing_unavailable(id: &str, message: impl Into<String>) -> ApiError {
     thing_error(ErrorCode::ThingUnavailable, message, json!({ "id": id }))
 }
 

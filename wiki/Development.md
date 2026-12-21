@@ -72,7 +72,7 @@ cargo run --bin hodeco-ui -- --gateway-url ws://127.0.0.1:8180/api/ws
 | `hodeco-contract/` | Shared wire types, DTOs, method names, errors, config schema, and parameter metadata. |
 | `hodeco-codec/` | UI-side hex helpers, parse/decode result types, and descriptor schema types. |
 | `hodeco-zwave/` | Pure Z-Wave framing, Thing codecs, codec catalog, and controller profiles; static descriptor definitions, node-info helpers, and UI metadata behind the `ui` feature. |
-| `hodeco-zigbee/` | Pure ZigBee framing; static definitions and UI metadata behind the `ui` feature; Thing codecs follow in 0.8.x/0.9. |
+| `hodeco-zigbee/` | Pure ZigBee framing; static definitions and UI metadata behind the `ui` feature; Thing codecs are planned. |
 | `hodeco-schedule/` | Calendar, solar, repeat, and jitter computation shared with the UI. |
 | `hodeco-ui/` | Separate workspace for the egui admin/diagnostics frontend. |
 | `wiki/` | Source for the GitHub wiki. |

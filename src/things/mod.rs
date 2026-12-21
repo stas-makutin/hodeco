@@ -471,7 +471,7 @@ fn validate_capability_common(
         && protocol != hodeco_contract::catalog::PROTOCOL_ZWAVE
     {
         errors.push(format!(
-            "{kind_label} '{name}': protocol {protocol} has no thing codecs in 0.8.0"
+            "{kind_label} '{name}': protocol {protocol} has no thing codecs"
         ));
         return;
     }

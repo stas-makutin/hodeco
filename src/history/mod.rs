@@ -19,7 +19,7 @@ mod wire;
 
 pub use latest::LatestStore;
 pub use messages::MessageHistory;
-pub use states::{StateHistory, StateRecordFilter, StateRecordKey};
+pub use states::{StateHistory, StateRecordFilter};
 pub use tasks::TaskHistory;
 
 use std::collections::BTreeMap;

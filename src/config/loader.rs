@@ -330,15 +330,9 @@ fn apply_config_permissions(_temporary: &Path, _target: &Path) -> Result<(), std
     Ok(())
 }
 
-/// Returns the directory containing the current executable. Windows defaults
-/// are anchored here instead of the process working directory.
-pub fn executable_directory() -> PathBuf {
-    hodeco_contract::defaults::executable_directory()
-}
-
 pub fn default_path() -> PathBuf {
     #[cfg(windows)]
-    let path = executable_directory().join("config.yaml");
+    let path = hodeco_contract::defaults::executable_directory().join("config.yaml");
 
     #[cfg(not(windows))]
     let path = PathBuf::from("/etc/hodeco/config.yaml");
@@ -579,7 +573,7 @@ history:
     }
 
     #[test]
-    fn loads_legacy_catalog_service_references() {
+    fn loads_alias_and_key_service_references() {
         let dir =
             std::env::temp_dir().join(format!("hodeco-legacy-catalogs-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -743,7 +737,10 @@ history:
         );
 
         #[cfg(windows)]
-        assert_eq!(path.parent(), Some(executable_directory().as_path()));
+        assert_eq!(
+            path.parent(),
+            Some(hodeco_contract::defaults::executable_directory().as_path())
+        );
 
         #[cfg(not(windows))]
         assert_eq!(path, PathBuf::from("/etc/hodeco/config.yaml"));

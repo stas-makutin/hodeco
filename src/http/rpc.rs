@@ -10,6 +10,7 @@ use crate::messages::MessageFilter;
 use crate::paging::page_limit;
 use crate::services::{ServiceError, catalog};
 use crate::states::PointKey;
+use crate::things::service::{thing_not_found, thing_unavailable as thing_unavailable_api};
 use hodeco_contract::api::envelope::empty_object;
 use hodeco_contract::api::models::{
     CommandDefinition as ApiCommandDefinition, MessageActionListRow, MessageTriggerListRow,
@@ -50,7 +51,7 @@ use hodeco_contract::api::things::{
     ThingsStatusParams, ThingsWriteManyParams, ThingsWriteManyResult, ThingsWriteParams,
 };
 use hodeco_contract::api::{ApiError, ErrorCode, Method};
-use hodeco_contract::catalog::{PROTOCOL_ZIGBEE, PROTOCOL_ZWAVE, TRANSPORT_SERIAL};
+use hodeco_contract::catalog::{PROTOCOL_ZIGBEE, PROTOCOL_ZWAVE};
 use hodeco_contract::config::{SchedulesFile, ServiceConfig};
 use hodeco_contract::domain::{
     CommandDefinition, Message, MessageOrder, ParamDef, ParamValues, ServiceKey, ServiceRef,
@@ -518,7 +519,10 @@ async fn dispatch(
             let all_tasks: Vec<&hodeco_contract::domain::TaskDefinition> =
                 snapshot.tasks.values().collect();
             let mut task_errors = Vec::new();
-            let used_tasks = snapshot.tasks_using_thing(&definition.id);
+            let used_tasks: BTreeSet<String> = snapshot
+                .tasks_using_thing(&definition.id)
+                .into_iter()
+                .collect();
             for task in snapshot.tasks.values() {
                 if used_tasks.contains(&task.id)
                     && let Err(error) = validate_task(
@@ -829,14 +833,7 @@ async fn dispatch(
                 offset: params.offset.unwrap_or(0),
                 payload: None,
             };
-            let filter = crate::history::StateRecordFilter {
-                state_ids: vec![log_params.state_id.clone()],
-                target_ids: Vec::new(),
-                probe_ids: params.properties.clone(),
-                devices: Vec::new(),
-                sources: params.sources.clone(),
-                payload: None,
-            };
+            let filter = state_record_filter(&log_params);
             let history = state.state_history.clone();
             let page = tokio::task::spawn_blocking(move || history.list(&log_params, &filter))
                 .await
@@ -2489,18 +2486,6 @@ fn invalid_params(errors: Vec<String>) -> ApiError {
         .with_details(json!({ "errors": errors }))
 }
 
-fn thing_not_found(id: &str) -> ApiError {
-    ApiError::new(
-        ErrorCode::ThingNotFound,
-        format!("thing '{id}' was not found"),
-    )
-    .with_details(json!({ "id": id }))
-}
-
-fn thing_unavailable_api(id: &str, message: impl Into<String>) -> ApiError {
-    ApiError::new(ErrorCode::ThingUnavailable, message).with_details(json!({ "id": id }))
-}
-
 fn thing_get_result(state: &AppState, id: &str) -> Result<ThingGetResult, ApiError> {
     let snapshot = state.automation.snapshot();
     if let Some(invalid) = snapshot
@@ -2933,45 +2918,38 @@ fn service_ref_error(error: ServiceError, service: &ServiceRef) -> ApiError {
 // ---------------------------------------------------------------------------
 
 fn protocols_catalog(params: ProtocolsCatalogParams) -> ProtocolsCatalogResult {
-    let transports = if params.transports.is_empty() {
+    let transport_ids = if params.transports.is_empty() {
         catalog::transport_infos()
             .into_iter()
-            .map(|info| CatalogTransport {
-                id: info.id,
+            .map(|info| info.id)
+            .collect()
+    } else {
+        params.transports.clone()
+    };
+    let transports = transport_ids
+        .iter()
+        .map(|id| match catalog::transport_info(*id) {
+            Some(info) => CatalogTransport {
+                id: *id,
                 valid: None,
                 name: Some(info.name),
                 description: info.description,
-            })
-            .collect()
-    } else {
-        params
-            .transports
-            .iter()
-            .map(|id| match catalog::transport_info(*id) {
-                Some(info) => CatalogTransport {
-                    id: *id,
-                    valid: None,
-                    name: Some(info.name),
-                    description: info.description,
-                },
-                None => CatalogTransport {
-                    id: *id,
-                    valid: Some(false),
-                    name: None,
-                    description: None,
-                },
-            })
-            .collect()
-    };
+            },
+            None => CatalogTransport {
+                id: *id,
+                valid: Some(false),
+                name: None,
+                description: None,
+            },
+        })
+        .collect();
     let protocol_ids = if params.protocols.is_empty() {
-        vec![PROTOCOL_ZWAVE, PROTOCOL_ZIGBEE]
+        catalog::protocol_infos()
+            .into_iter()
+            .map(|info| info.id)
+            .collect()
     } else {
         params.protocols.clone()
-    };
-    let transport_ids = if params.transports.is_empty() {
-        vec![TRANSPORT_SERIAL]
-    } else {
-        params.transports.clone()
     };
     let protocols = protocol_ids
         .into_iter()

@@ -11,7 +11,7 @@ use crate::codec::incoming_command;
 use crate::framing::{
     FRAME_MAX_LENGTH, FRAME_MIN_LENGTH, FRAME_REQUEST, FRAME_SOF, build_request, checksum,
 };
-use hodeco_contract::domain::{CodecDef, CodecKind, ParamDef};
+use hodeco_contract::domain::CodecKind;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -39,7 +39,6 @@ pub const CC_ASSOCIATION: u8 = 0x85;
 pub const CC_INDICATOR: u8 = 0x87;
 
 pub const APPLICATION_UPDATE_NODE_INFO_FAILED: u8 = 0x81;
-pub const APPLICATION_UPDATE_NODE_INFO_DONE: u8 = 0x82;
 pub const APPLICATION_UPDATE_NODE_INFO_RECEIVED: u8 = 0x84;
 
 pub const ASSOCIATION_GROUPINGS_GET: u8 = 0x05;
@@ -394,11 +393,6 @@ pub fn suggested_capabilities(supported_classes: &[u8]) -> Vec<NodeInfoCapabilit
         push("centralScene", CodecKind::Event, "scene", &[]);
     }
     capabilities
-}
-
-/// Looks up a codec parameter by name for UI/editor fallbacks.
-pub fn codec_param<'a>(codec: &'a CodecDef, name: &str) -> Option<&'a ParamDef> {
-    codec.params.iter().find(|param| param.name == name)
 }
 
 fn clean_text(bytes: &[u8]) -> String {

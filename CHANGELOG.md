@@ -4,6 +4,37 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The API version is listed separately
 because it can stay compatible across releases.
 
+## 0.8.2 - 2026-12-20
+
+The API stays at `1.0`.
+
+### Changed
+
+- **Async background work.** Thing runtime seeding at startup and Thing status
+  refreshes after service events now run on the blocking pool. The protocol
+  catalog derives its default protocol and transport lists from the service
+  catalog metadata instead of repeating them.
+- **Documentation and licensing scripts.** Wiki wording now describes current
+  behavior instead of release-specific versions, and both license-generation
+  scripts pass the shared `about.toml` explicitly.
+
+### Fixed
+
+- **Removed-collector snapshots.** State reconfiguration now drops in-memory
+  latest values and schedules snapshot removal for collectors removed from the
+  catalog, while still preserving values for configured collectors whose
+  service is unresolved.
+- **Thing log purge concurrency.** `things.purgeLog` now closes and
+  synchronizes the open state partition before removing its segments, so it can
+  race safely with in-flight writes and keeps `latest.bin` intact.
+- **Z-Wave tracked-send shutdown race.** A frame enqueued just before the
+  service stops can no longer register a callback waiter after shutdown and
+  hang forever.
+
+### Removed
+
+- Unused Z-Wave node-info helpers and the unused `StateRecordKey` type alias.
+
 ## 0.8.1 - 2026-12-20
 
 The API stays at `1.0`.

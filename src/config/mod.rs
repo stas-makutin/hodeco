@@ -19,9 +19,9 @@ pub struct ConfigBundle {
 }
 
 pub use loader::{
-    CatalogPaths, ConfigError, absolute_path, catalog_path, default_path, executable_directory,
-    load, load_bundle, load_default_bundle, parse_str, prepare_runtime_directories,
-    prepare_working_directory, read_yaml, save, save_yaml,
+    CatalogPaths, ConfigError, absolute_path, catalog_path, default_path, load, load_bundle,
+    load_default_bundle, parse_str, prepare_runtime_directories, prepare_working_directory,
+    read_yaml, save, save_yaml,
 };
 pub use store::{ConfigStore, ServicesStore};
 pub use validate::{

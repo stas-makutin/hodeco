@@ -165,7 +165,7 @@ was written.
 
 ## Project status
 
-The project is pre-1.0 (`0.8.1`). The API version is independent of the
+The project is pre-1.0 (`0.8.2`). The API version is independent of the
 crate version and is currently `1.0`. Z-Wave and ZigBee EZSP over serial are
 supported today. New protocols are added behind the same shared contract, so the
 API shape stays consistent as support grows.

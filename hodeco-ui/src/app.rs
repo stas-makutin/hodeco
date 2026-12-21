@@ -10001,6 +10001,25 @@ mod tests {
         });
         let _ = demo.run(Vec::new());
         assert_eq!(demo.ctx.memory(|memory| memory.focused()), Some(list_id));
+        let list_rect = demo
+            .ctx
+            .read_response(list_id)
+            .expect("property list focus rect")
+            .rect;
+        let prev_id = demo
+            .app
+            .things
+            .latest_prev_button_id
+            .expect("prev page button id");
+        let prev_rect = demo
+            .ctx
+            .read_response(prev_id)
+            .expect("prev page button rect")
+            .rect;
+        assert!(
+            list_rect.bottom() <= prev_rect.top() + 0.5,
+            "the property list focus border must stay within the table: list={list_rect:?} prev={prev_rect:?}"
+        );
 
         let _ = demo.run(vec![key_event(egui::Key::Tab)]);
         let next_id = demo
@@ -10014,10 +10033,19 @@ mod tests {
             Some(next_id),
             "Tab from the property list must stop on the enabled page button first"
         );
-        assert!(
-            text_rects(&demo.run(Vec::new()), "Next")
+        let mut next_visible = false;
+        for _ in 0..60 {
+            let output = demo.run(Vec::new());
+            if text_rects(&output, "Next")
                 .into_iter()
-                .any(|rect| rect.top() < 800.0),
+                .any(|rect| rect.top() >= 0.0 && rect.bottom() <= 800.0)
+            {
+                next_visible = true;
+                break;
+            }
+        }
+        assert!(
+            next_visible,
             "the focused page button must be scrolled into view"
         );
 

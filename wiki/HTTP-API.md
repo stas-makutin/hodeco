@@ -39,7 +39,7 @@ A successful response looks like:
   "i": "1",
   "q": "server.info",
   "p": {
-    "version": "0.8.1",
+    "version": "0.8.2",
     "apiVersion": "1.0",
     "startedAt": "2026-01-01T12:00:00Z"
   }
@@ -225,7 +225,7 @@ or `41` `networkNotFound`. Network state is the live numeric service state.
 inventory.
 
 `things.catalog` returns `{ units, protocols: [{ protocol, codecs }] }` with the
-static codec catalog (Z-Wave codecs in 0.8.0), effective schemas/params, and
+static codec catalog (currently Z-Wave codecs), effective schemas/params, and
 canonical units. Device labels are no longer stored in an entity catalog; use
 Thing titles/locations or raw addresses.
 
@@ -276,7 +276,7 @@ milliseconds to wait for the send transaction state. Expiry returns the normal
 result with the current numeric `state` (`MessageState`, e.g. `2` pending, `1`
 outgoing, `3` failed, `5` timed out). `things.invoke` takes
 `{ id, action, input?, wait? }` and returns `{ id, action, messageId, time, state }`
-(no output-bearing actions in 0.8.0). `things.poll` takes single `id` plus
+(actions have no output currently). `things.poll` takes single `id` plus
 optional `properties` and returns per-property rows with `queued:true`,
 `valid:false`, or `e`. `things.log` takes single `id` plus filters (`properties`,
 `sources`, `from`, `until`, `order`, `offset`, `limit`) and returns

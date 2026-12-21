@@ -1,6 +1,6 @@
 //! Minimal Z-Wave controller capability profiles used by the gateway bulk
 //! planner. These profiles are internal: they are never exposed through the
-//! HTTP/WebSocket API and carry no user overrides in 0.8.0.
+//! HTTP/WebSocket API and carry no user overrides.
 
 /// Cached controller capability used to size `SendDataMulti` node chunks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,8 +25,8 @@ impl Default for ControllerProfile {
 
 impl ControllerProfile {
     /// Conservative built-in profiles keyed by controller family markers in
-    /// the Serial API version string. Unknown strings use the 32-node legacy
-    /// fallback.
+    /// the Serial API version string. Unknown strings use the conservative
+    /// 32-node fallback.
     pub fn from_version(version: &str) -> Self {
         let lower = version.to_ascii_lowercase();
         if lower.contains("700") || lower.contains("800") || lower.contains("900") {

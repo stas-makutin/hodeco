@@ -164,8 +164,8 @@ impl<'de> Deserialize<'de> for StateResponse {
     }
 }
 
-/// Accepts the 0.6 `type: zwave` tag while 0.7 continues to serialize the
-/// untagged shape.
+/// Accepts the legacy 0.6 `type: zwave` tag while current releases serialize
+/// the untagged shape.
 fn strip_legacy_state_tag<E>(
     value: &mut serde_json::Value,
     expected: &str,

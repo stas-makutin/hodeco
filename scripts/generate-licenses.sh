@@ -11,7 +11,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
 echo "Generating THIRD-PARTY-LICENSES.md (backend)..."
-cargo about generate about.hbs -o THIRD-PARTY-LICENSES.md --workspace --locked --fail \
+cargo about generate about.hbs -c about.toml -o THIRD-PARTY-LICENSES.md --workspace --locked --fail \
   --target x86_64-pc-windows-msvc --target aarch64-pc-windows-msvc \
   --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu \
   --target armv7-unknown-linux-gnueabihf \

@@ -333,10 +333,21 @@ const RECENT_CALLBACKS: usize = 64;
 struct CallbackState {
     waiters: std::collections::HashMap<Uuid, oneshot::Sender<TxOutcome>>,
     recent: VecDeque<(Uuid, TxOutcome)>,
+    closed: bool,
 }
 
 struct CallbackTracker {
     state: Mutex<CallbackState>,
+}
+
+/// Ensures tracked waits are resolved even if the service task panics or is
+/// aborted instead of taking a normal shutdown path.
+struct CallbackTrackerGuard(Arc<CallbackTracker>);
+
+impl Drop for CallbackTrackerGuard {
+    fn drop(&mut self) {
+        self.0.close();
+    }
 }
 
 impl CallbackTracker {
@@ -352,7 +363,9 @@ impl CallbackTracker {
     fn track(self: &Arc<Self>, message_id: Uuid) -> CallbackWait {
         let (sender, receiver) = oneshot::channel();
         let mut state = self.state.lock();
-        if let Some(index) = state
+        if state.closed {
+            let _ = sender.send(TxOutcome::Cancelled);
+        } else if let Some(index) = state
             .recent
             .iter()
             .position(|(completed, _)| *completed == message_id)
@@ -372,6 +385,9 @@ impl CallbackTracker {
 
     fn complete(&self, message_id: Uuid, outcome: TxOutcome) {
         let mut state = self.state.lock();
+        if state.closed {
+            return;
+        }
         if let Some(sender) = state.waiters.remove(&message_id) {
             let _ = sender.send(outcome);
         } else {
@@ -396,8 +412,19 @@ impl CallbackTracker {
         }
     }
 
-    fn cancel_all(&self) {
-        self.cancel_all_with(TxOutcome::Cancelled);
+    /// Permanently closes the tracker after the service task exits, so a
+    /// caller that enqueued a frame just before shutdown cannot register a
+    /// waiter that will never be completed.
+    fn close(&self) {
+        let waiters: Vec<_> = {
+            let mut state = self.state.lock();
+            state.closed = true;
+            state.recent.clear();
+            state.waiters.drain().map(|(_, sender)| sender).collect()
+        };
+        for sender in waiters {
+            let _ = sender.send(TxOutcome::Cancelled);
+        }
     }
 
     fn fail_all(&self) {
@@ -589,13 +616,13 @@ impl ZWaveHandle {
 
     pub async fn stop(&self) {
         self.core.stop().await;
-        self.callbacks.cancel_all();
+        self.callbacks.close();
     }
 }
 
 impl Drop for ZWaveHandle {
     fn drop(&mut self) {
-        self.callbacks.cancel_all();
+        self.callbacks.close();
         self.core.cancel();
     }
 }
@@ -613,6 +640,7 @@ async fn run(
     callbacks: Arc<CallbackTracker>,
     profile: Arc<Mutex<Option<ControllerProfile>>>,
 ) {
+    let _callback_guard = CallbackTrackerGuard(callbacks.clone());
     let mut buffer = Vec::new();
 
     loop {
@@ -629,7 +657,7 @@ async fn run(
         .await
         else {
             purge(&mut receiver, recorder.as_ref()).await;
-            callbacks.cancel_all();
+            callbacks.close();
             update_status(&status, ServiceState::Stopped, None);
             return;
         };
@@ -643,7 +671,7 @@ async fn run(
             };
             if cancel.is_cancelled() {
                 purge(&mut receiver, recorder.as_ref()).await;
-                callbacks.cancel_all();
+                callbacks.close();
                 update_status(&status, ServiceState::Stopped, None);
                 return;
             }
@@ -707,7 +735,7 @@ async fn run(
                             .await;
                         callbacks.complete(active.message_id, TxOutcome::Cancelled);
                     }
-                    callbacks.cancel_all();
+                    callbacks.close();
                     update_status(&status, ServiceState::Stopped, None);
                     return;
                 }
@@ -889,7 +917,7 @@ async fn run(
                 outgoing = receiver.recv(), if pending_write.is_none() && active_send.is_none() => {
                     let Some(outgoing) = outgoing else {
                         purge(&mut receiver, recorder.as_ref()).await;
-                        callbacks.cancel_all();
+                        callbacks.close();
                         update_status(&status, ServiceState::Stopped, None);
                         return;
                     };
@@ -929,7 +957,7 @@ async fn run(
                                     callbacks.complete(outgoing.id, TxOutcome::Cancelled);
                                 }
                                 purge(&mut receiver, recorder.as_ref()).await;
-                                callbacks.cancel_all();
+                                callbacks.close();
                                 update_status(&status, ServiceState::Stopped, None);
                                 return;
                             }
@@ -1010,7 +1038,7 @@ async fn run(
                                     .await;
                                 callbacks.complete(active.message_id, TxOutcome::Cancelled);
                             }
-                            callbacks.cancel_all();
+                            callbacks.close();
                             update_status(&status, ServiceState::Stopped, None);
                             return;
                         }
@@ -2209,6 +2237,22 @@ mod tests {
         tracker.complete(expected, TxOutcome::Complete);
         let wait = tracker.track(expected);
         assert_eq!(wait.wait(Duration::from_secs(1)).await, TxOutcome::Complete);
+    }
+
+    #[tokio::test]
+    async fn callback_tracker_cancels_waiters_registered_after_close() {
+        let tracker = Arc::new(CallbackTracker::new());
+        let waiting = tracker.track(Uuid::new_v4());
+        tracker.close();
+        assert_eq!(
+            waiting.wait(Duration::from_secs(1)).await,
+            TxOutcome::Cancelled
+        );
+        let late = tracker.track(Uuid::new_v4());
+        assert_eq!(
+            late.wait(Duration::from_secs(1)).await,
+            TxOutcome::Cancelled
+        );
     }
 
     #[tokio::test]

@@ -1,7 +1,7 @@
 //! Persistent per-state response records.
 
 use crate::history::format::SegmentKind;
-use crate::history::partition::Partition;
+use crate::history::partition::{Partition, remove_segment_files};
 use crate::history::wire::{
     read_i64, read_service_key, read_string, read_u8, read_u32, timestamp, write_service_key,
     write_string,
@@ -21,9 +21,6 @@ use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::Arc;
 use uuid::Uuid;
-
-/// Identifies one state runtime point: `(state, target, probe, device)`.
-pub type StateRecordKey = (String, String, String, String);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateTrim {
@@ -383,35 +380,10 @@ impl StateHistory {
             self.purging.write().insert(state_id.to_string());
             partitions.remove(state_id)
         };
-        drop(partition);
-        let path = self.partition_path(state_id);
-        let result = (|| -> Result<(), HistoryError> {
-            let entries = match std::fs::read_dir(&path) {
-                Ok(entries) => entries,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-                Err(error) => return Err(HistoryError::Io(error)),
-            };
-            for entry in entries.filter_map(Result::ok) {
-                let file = entry.path();
-                if matches!(
-                    file.extension().and_then(|ext| ext.to_str()),
-                    Some("hseg") | Some("hidx")
-                ) {
-                    match std::fs::remove_file(&file) {
-                        Ok(()) => {}
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(error) => return Err(HistoryError::Io(error)),
-                    }
-                }
-            }
-            if std::fs::read_dir(&path)
-                .ok()
-                .is_some_and(|mut entries| entries.next().is_none())
-            {
-                let _ = std::fs::remove_dir(&path);
-            }
-            Ok(())
-        })();
+        let result = match partition {
+            Some(partition) => partition.delete_segment_files(),
+            None => remove_segment_files(&self.partition_path(state_id)),
+        };
         self.purging.write().remove(state_id);
         result
     }
@@ -923,6 +895,53 @@ mod tests {
             .unwrap();
         assert_eq!(page.records.len(), 1);
         assert_eq!(page.records[0].device, "5");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn purge_log_only_keeps_latest_and_reopens_log() {
+        let root = std::env::temp_dir().join(format!("hodeco-states-purge-{}", Uuid::new_v4()));
+        let limits = config(100);
+        let (history, report) = StateHistory::open(
+            root.clone(),
+            64 * 1024,
+            None,
+            hodeco_contract::config::CorruptPolicy::Ignore,
+            &BTreeMap::from([("thing".to_string(), limits.clone())]),
+        );
+        assert!(report.corrupt.is_empty());
+        history.append(&record("thing", Utc::now(), "5")).unwrap();
+        let dir = root.join("thing");
+        std::fs::write(dir.join("latest.bin"), b"latest").unwrap();
+        let params = StatesLogParams {
+            state_id: "thing".to_string(),
+            ..StatesLogParams::default()
+        };
+        assert_eq!(
+            history
+                .list(&params, &StateRecordFilter::default())
+                .unwrap()
+                .records
+                .len(),
+            1
+        );
+
+        history.purge_log_only("thing").unwrap();
+        assert_eq!(std::fs::read(dir.join("latest.bin")).unwrap(), b"latest");
+        assert!(
+            history
+                .list(&params, &StateRecordFilter::default())
+                .unwrap()
+                .records
+                .is_empty()
+        );
+
+        history.append(&record("thing", Utc::now(), "6")).unwrap();
+        let page = history
+            .list(&params, &StateRecordFilter::default())
+            .unwrap();
+        assert_eq!(page.records.len(), 1);
+        assert_eq!(page.records[0].device, "6");
         let _ = std::fs::remove_dir_all(root);
     }
 

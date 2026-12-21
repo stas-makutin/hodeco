@@ -36,8 +36,8 @@ use uuid::Uuid;
 // The ASH byte layer is shared with the UI through the core `hodeco-zigbee`
 // framing module; this service owns the EZSP/ASH state machine.
 pub use hodeco_zigbee::framing::{
-    ASH_CANCEL, ASH_CONTROL_RESPONSE, ASH_ESCAPE, ASH_FLAG, ASH_SUBSTITUTE, ASH_XOFF, ASH_XON,
-    EZSP_FRAME_FORMAT_1, EZSP_HEADER_LEN, crc16, encode_control_frame, stuff, unstuff,
+    ASH_CANCEL, ASH_CONTROL_RESPONSE, ASH_FLAG, ASH_SUBSTITUTE, ASH_XOFF, ASH_XON,
+    EZSP_FRAME_FORMAT_1, EZSP_HEADER_LEN, crc16, encode_control_frame, unstuff,
 };
 use hodeco_zigbee::framing::{encode_data_frame, randomize_data};
 

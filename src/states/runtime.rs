@@ -165,6 +165,9 @@ pub struct CompiledStates {
     /// Target keys grouped by service so the scheduler only scans one
     /// controller's poll queues.
     pub targets_by_service: BTreeMap<ServiceKey, Vec<TargetKey>>,
+    /// State collector IDs configured in the catalog snapshot, including
+    /// collectors whose targets are currently unresolved.
+    pub configured_collectors: BTreeSet<String>,
     /// Pollable point keys grouped by target and node. Selection and next-poll
     /// estimates need one node's probes, not every point on the service.
     poll_points: BTreeMap<TargetKey, BTreeMap<String, Vec<PointKey>>>,
@@ -176,6 +179,22 @@ pub struct CompiledStates {
 impl CompiledStates {
     pub fn compile(snapshot: &AutomationSnapshot, registry: &ServiceRegistry) -> Self {
         let mut compiled = Self::default();
+        compiled
+            .configured_collectors
+            .extend(snapshot.states.keys().cloned());
+        compiled.configured_collectors.extend(
+            snapshot
+                .things
+                .keys()
+                .map(|thing_id| crate::things::collector_id(thing_id)),
+        );
+        compiled.configured_collectors.extend(
+            snapshot
+                .invalid_things
+                .iter()
+                .filter_map(|invalid| invalid.id.as_deref())
+                .map(crate::things::collector_id),
+        );
         for state in snapshot.states.values() {
             for target in &state.targets {
                 compile_target(&mut compiled, state, target, registry);
@@ -603,6 +622,14 @@ pub struct StateSelection {
     pub attempt_id: u64,
 }
 
+/// Runtime health for one compiled point, read under one lock.
+#[derive(Debug, Clone, Default)]
+pub struct PointStatus {
+    pub last_observed: Option<DateTime<Utc>>,
+    pub next_poll: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+}
+
 pub struct StateRuntime {
     engine: StateEngineConfig,
     compiled: RwLock<Arc<CompiledStates>>,
@@ -707,18 +734,23 @@ impl StateRuntime {
                 point.last_observed = last_observed;
             }
         }
+        // Keep snapshots for configured collectors whose service is currently
+        // unresolved, but drop runtime state for collectors removed from the
+        // catalog so a stale value cannot be persisted again.
+        let keep_runtime = |key: &PointKey| {
+            compiled.points.contains_key(key)
+                || (compiled.configured_collectors.contains(&key.state_id)
+                    && !affected_states.contains(&key.state_id))
+        };
         let mut removed_latest_states = BTreeSet::new();
         inner.latest.retain(|key, _| {
-            let keep =
-                compiled.points.contains_key(key) || !affected_states.contains(&key.state_id);
+            let keep = keep_runtime(key);
             if !keep {
                 removed_latest_states.insert(key.state_id.clone());
             }
             keep
         });
-        inner.manual_optimistic.retain(|key, _| {
-            compiled.points.contains_key(key) || !affected_states.contains(&key.state_id)
-        });
+        inner.manual_optimistic.retain(|key, _| keep_runtime(key));
         inner.dirty_states.extend(removed_latest_states);
         inner.manual.retain(|key| {
             compiled.points.contains_key(key)
@@ -1504,6 +1536,23 @@ impl StateRuntime {
             .and_then(|(target, runtime)| next_poll_for(target, runtime, key, &inner, Utc::now()))
     }
 
+    pub fn point_status(&self, key: &PointKey) -> PointStatus {
+        let compiled = self.compiled.read().clone();
+        let inner = self.inner.lock();
+        let target_key = target_key_for_point(key);
+        let next_poll = compiled
+            .targets
+            .get(&target_key)
+            .zip(inner.targets.get(&target_key))
+            .and_then(|(target, runtime)| next_poll_for(target, runtime, key, &inner, Utc::now()));
+        let point = inner.points.get(key);
+        PointStatus {
+            last_observed: point.and_then(|point| point.last_observed),
+            next_poll,
+            last_error: point.and_then(|point| point.last_error.clone()),
+        }
+    }
+
     pub fn purge(&self, state_id: &str) {
         let mut inner = self.inner.lock();
         inner.latest.retain(|key, _| key.state_id != state_id);
@@ -2065,6 +2114,7 @@ mod tests {
             )]),
             points_by_service: BTreeMap::from([(service.clone(), keys)]),
             targets_by_service: BTreeMap::from([(service, vec![target_key])]),
+            configured_collectors: BTreeSet::from(["dashboard".to_string()]),
             poll_points,
             state_errors: BTreeMap::new(),
             things: BTreeMap::new(),
@@ -2153,7 +2203,11 @@ mod tests {
 
         // Service removal drops all compiled points for the collector. The
         // in-memory latest value is kept so restoring the service revives it.
-        runtime.reconfigure(Arc::new(CompiledStates::default()));
+        let unresolved = CompiledStates {
+            configured_collectors: BTreeSet::from(["dashboard".to_string()]),
+            ..CompiledStates::default()
+        };
+        runtime.reconfigure(Arc::new(unresolved));
         assert!(runtime.latest_record(&point).is_some());
         assert!(runtime.drain_dirty_latest().is_empty());
 
@@ -2165,6 +2219,23 @@ mod tests {
         assert!(!runtime.record_is_logged(&record));
         // The snapshot did not change, so no rewrite is scheduled.
         assert!(runtime.drain_dirty_latest().is_empty());
+    }
+
+    #[test]
+    fn reconfigure_drops_latest_for_removed_collectors() {
+        let runtime = runtime_for(&["5"], false);
+        let records = runtime.observe_incoming(&service(), &incoming(switch_report(5, 0xff)));
+        assert_eq!(records.len(), 1);
+        let key = PointKey::new("dashboard", "switches", "switch", "5");
+        assert!(runtime.latest_record(&key).is_some());
+        runtime.drain_dirty_latest();
+
+        runtime.reconfigure(Arc::new(CompiledStates::default()));
+        assert!(runtime.latest_record(&key).is_none());
+        let dirty = runtime.drain_dirty_latest();
+        assert_eq!(dirty.len(), 1);
+        assert_eq!(dirty[0].0, "dashboard");
+        assert!(dirty[0].1.is_empty());
     }
 
     #[test]

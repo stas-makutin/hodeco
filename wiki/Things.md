@@ -67,7 +67,7 @@ things:
 | `title` | yes | Display title. |
 | `description` | no | Free text. |
 | `location` | no | Room/area label. |
-| `scopes` | no | Lowercase unique metadata tokens (up to 32, 32 chars each); filterable in `things.list`, no auth enforcement in 0.8.0. |
+| `scopes` | no | Lowercase unique metadata tokens (up to 32, 32 chars each); filterable in `things.list`, no auth enforcement currently. |
 | `bindings` | if capabilities exist | Named targets, unique per Thing. |
 | `properties` / `actions` / `events` | no | Capability maps keyed by `[a-z][a-zA-Z0-9_]{0,63}`; names must be unique across all three sections. |
 | `history` | no | Optional log limits (`maxSize`, `maxRows`, defaults 10 MiB / 10,000 rows); allowed only when a property has `history: true`. An unused block or zero limit with a history property is rejected. |
@@ -88,7 +88,7 @@ protocol and address schema:
   0..127 default 0; endpoint 0 is the root device; `eui64` rejected).
 - **ZigBee** (`network` required, `eui64` 16 hex digits required, optional
   `endpoint` 1..240 default 1; `node` rejected). ZigBee Thing codecs are planned
-  for 0.8.x/0.9; the initial 0.8.0 catalog is Z-Wave.
+  for a future release; the current catalog is Z-Wave only.
 
 A network ID is the configured service alias, or the canonical
 `protocol/transport/entry` key when the service has no alias. Effective network
@@ -134,7 +134,7 @@ Initial units: `percent` (%), `celsius` (°C), `fahrenheit` (°F), `kelvin` (K),
 `cubicMeter` (m³), `cubicFoot` (ft³), and `usGallon` (US gal). No implicit unit
 conversion is done.
 
-Z-Wave 0.8.0 property codecs include `onOff`, `multilevelSwitch`,
+Z-Wave property codecs include `onOff`, `multilevelSwitch`,
 `binarySensor`, `multilevelSensor` (type/scale variants), `meter`, `battery`,
 `clock`, `indicator`, `protection`, `thermostatMode`, `thermostatOperatingState`,
 `thermostatFanMode`, `thermostatFanState`, `thermostatSetpoint`, `configuration`,
@@ -243,7 +243,7 @@ entries and unique `(id, property)` pairs. Targets are grouped by network,
 protocol, endpoint, and identical encoded command payload. Same-network Z-Wave
 groups of at least two nodes become `SendDataMulti` (`mode: 1`), chunked by the
 cached controller profile; singletons and non-eligible targets stay unicast
-(`mode: 0`). ZigBee bulk writes are per-target unicast in 0.8.0.
+(`mode: 0`). ZigBee bulk writes are per-target unicast.
 
 The Z-Wave multicast safe limit is
 `floor(min(232, frame_budget - 9 - payload_len) * 0.8)`, capped by the cached
@@ -376,13 +376,13 @@ unresolved and remain editable.
   HLAT v1 CRC32 snapshot format; startup restores from snapshots, not `.hseg`.
 - No separate Thing-level collector hosting (Things generate state collectors),
   no named groups, no bulk invoke.
-- ZigBee Thing codecs/polling are deferred to 0.8.x/0.9.
+- ZigBee Thing codecs/polling are deferred to a future release.
 - No S2 security, inclusion/exclusion, persistent node inventory, or network
   CRUD. Editor node-info probing is transient and does not add a node-inventory
   API.
-- Event history is not persisted in 0.8.0; only live `things` notifications are
+- Event history is not persisted; only live `things` notifications are
   available.
-- Scopes are metadata only in 0.8.0; no authentication/token enforcement.
+- Scopes are metadata only; no authentication/token enforcement.
 
 ## Related pages
 
