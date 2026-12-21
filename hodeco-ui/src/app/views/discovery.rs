@@ -2,9 +2,11 @@
 //! discovered entry as a service.
 
 use super::super::App;
+use crate::ui::list::{EnterAction, ListControls, ListControlsRequest, RowClick, TableList};
 use crate::ui::widgets::{self, Tone};
+
 use egui::{ComboBox, RichText, Ui};
-use egui_extras::{Column, TableBuilder};
+use egui_extras::Column;
 use hodeco_contract::domain::{DiscoveryState, TransportInfo};
 
 pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
@@ -55,7 +57,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             protocols
                 .iter()
                 .find(|protocol| protocol.id == app.discovery.protocol)
-                .map(|protocol| protocol.name.clone())
+                .map(|protocol| protocol.name.to_string())
                 .unwrap_or_else(|| {
                     crate::model::protocol_id_label(app.discovery.protocol).to_string()
                 })
@@ -67,7 +69,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                     ui.selectable_value(
                         &mut app.discovery.protocol,
                         protocol.id,
-                        protocol.name.clone(),
+                        protocol.name.to_string(),
                     );
                 }
             });
@@ -90,7 +92,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             supported
                 .iter()
                 .find(|transport| transport.id == app.discovery.transport)
-                .map(|transport| transport.name.clone())
+                .map(|transport| transport.name.to_string())
                 .unwrap_or_else(|| {
                     crate::model::transport_id_label(app.discovery.transport).to_string()
                 })
@@ -102,7 +104,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                     ui.selectable_value(
                         &mut app.discovery.transport,
                         transport.id,
-                        transport.name.clone(),
+                        transport.name.to_string(),
                     );
                 }
             });
@@ -264,145 +266,127 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                     "Discovery results appear here as the scan progresses.",
                 );
             } else {
-                let nav = if app.dialog.is_none() {
-                    widgets::list_nav_global(ui)
-                } else {
-                    None
-                };
-                let list_focus =
-                    widgets::list_focus(ui, theme, "discovery-list", nav.is_some(), false);
-                let focus_row_actions = widgets::list_tab_pressed(ui, list_focus.id);
                 let selection_id = ui.scope_id().with("discovery-selected");
-                let mut selected = ui.data(|data| data.get_temp::<usize>(selection_id));
-                if nav.is_some() && !list_focus.focused {
-                    ui.ctx()
-                        .memory_mut(|memory| memory.request_focus(list_focus.id));
-                }
+                let selected = ui.data(|data| data.get_temp::<usize>(selection_id));
+                let page = widgets::visible_page_rows(ui, 32.0, 28.0);
+                let mut controls = ListControls::begin(
+                    ui,
+                    theme,
+                    ListControlsRequest {
+                        salt: "discovery-list",
+                        selected,
+                        len: discovery.entries.len(),
+                        fallback: 0,
+                        page_step: page,
+                        keyboard_enabled: app.dialog.is_none(),
+                        row_action_tab: true,
+                        enter: EnterAction::None,
+                    },
+                );
                 let mut activate = None;
-                if let Some(nav) = nav {
-                    let page = widgets::visible_page_rows(ui, 32.0, 28.0);
-                    let next = nav.apply(selected, discovery.entries.len(), page);
-                    selected = Some(next);
-                    if nav == widgets::ListNav::Activate {
-                        activate = discovery.entries.get(next).cloned();
-                    }
+                if controls.activate
+                    && let Some(entry) = controls
+                        .selected
+                        .and_then(|index| discovery.entries.get(index))
+                {
+                    activate = Some(entry.clone());
                 }
                 if let Some(entry) = activate
                     && entry.available
                 {
                     app.open_add_service(discovery.protocol, discovery.transport, entry.entry);
                 }
-                ui.data_mut(|data| {
-                    if let Some(selected) = selected {
-                        data.insert_temp(selection_id, selected);
-                    }
-                });
-                let action_row = selected.unwrap_or(0);
-                if focus_row_actions {
-                    selected = Some(action_row);
-                }
-                let scroll_to = nav
-                    .map(|_| selected.unwrap_or(0))
-                    .or_else(|| focus_row_actions.then_some(action_row));
+                let action_row = controls.action_row;
                 let mut action_focus_id = None;
-                let mut clicked_selection = None;
-                let ctx = ui.ctx().clone();
-                egui::ScrollArea::horizontal()
-                    .id_salt("discovery-horizontal")
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        ui.set_min_width(600.0);
-                        let mut table = TableBuilder::new(ui)
-                            .id_salt("discovery-table-v2")
-                            .striped(true)
-                            .resizable(true)
-                            .sense(egui::Sense::CLICK)
-                            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                let clicked = TableList::new(
+                    "discovery-table-v2",
+                    "discovery-horizontal",
+                    600.0,
+                    discovery.entries.len(),
+                    32.0,
+                    28.0,
+                    controls.selected,
+                )
+                .scroll_to(controls.scroll_to)
+                .row_click(RowClick::ResponseOrRaw)
+                .show(
+                    ui,
+                    |table| {
+                        table
                             .column(Column::initial(120.0).at_least(90.0))
                             .column(Column::initial(100.0).at_least(84.0))
                             .column(Column::exact(126.0))
-                            .column(Column::remainder().at_least(140.0).clip(true));
-                        if let Some(index) = scroll_to {
-                            table = table.scroll_to_row(index, Some(egui::Align::Center));
-                        }
-                        table
-                            .header(28.0, |mut header| {
-                                for title in ["Entry", "Status", "Actions", "Description"] {
-                                    header.col(|ui| {
-                                        ui.label(RichText::new(title).strong());
-                                    });
-                                }
-                            })
-                            .body(|body| {
-                                body.rows(32.0, discovery.entries.len(), |mut row| {
-                                    let index = row.index();
-                                    let entry = &discovery.entries[index];
-                                    row.set_selected(selected == Some(index));
-                                    row.col(|ui| {
-                                        ui.label(RichText::new(&entry.entry).monospace());
-                                    });
-                                    row.col(|ui| {
-                                        if entry.available {
-                                            ui.label(
-                                                RichText::new("Available").color(palette.green),
-                                            );
-                                        } else {
-                                            let response = ui.label(
-                                                RichText::new("Unavailable").color(palette.muted),
-                                            );
-                                            if let Some(error) = &entry.error {
-                                                response.on_hover_text(error);
-                                            }
-                                        }
-                                    });
-                                    row.col(|ui| {
-                                        let enabled = ready && entry.available;
-                                        let response = ui.add_enabled(
-                                            enabled,
-                                            egui::Button::new("Add service").small(),
-                                        );
-                                        let response = if enabled {
-                                            response
-                                        } else {
-                                            response.on_disabled_hover_text(if ready {
-                                                entry.error.as_deref().unwrap_or(
-                                                    "Only available entries can be added.",
-                                                )
-                                            } else {
-                                                "Wait for the gateway to finish loading."
-                                            })
-                                        };
-                                        if index == action_row {
-                                            action_focus_id = Some(response.id);
-                                        }
-                                        if response.clicked() {
-                                            app.open_add_service(
-                                                discovery.protocol,
-                                                discovery.transport,
-                                                entry.entry.clone(),
-                                            );
-                                        }
-                                    });
-                                    row.col(|ui| {
-                                        ui.label(entry.description.as_deref().unwrap_or("—"));
-                                    });
-                                    if row.response().clicked() {
-                                        clicked_selection = Some(index);
-                                        ctx.memory_mut(|memory| {
-                                            memory.request_focus(list_focus.id)
-                                        });
-                                    }
-                                });
+                            .column(Column::remainder().at_least(140.0).clip(true))
+                    },
+                    |header| {
+                        for title in ["Entry", "Status", "Actions", "Description"] {
+                            header.col(|ui| {
+                                ui.label(RichText::new(title).strong());
                             });
-                    });
-                if let Some(index) = clicked_selection {
-                    ui.data_mut(|data| data.insert_temp(selection_id, index));
-                }
-                if focus_row_actions {
-                    ui.data_mut(|data| data.insert_temp(selection_id, action_row));
-                    if let Some(id) = action_focus_id {
-                        ui.memory_mut(|memory| memory.request_focus(id));
+                        }
+                    },
+                    |row| {
+                        let index = row.index();
+                        let entry = &discovery.entries[index];
+                        row.col(|ui| {
+                            ui.label(RichText::new(&entry.entry).monospace());
+                        });
+                        row.col(|ui| {
+                            if entry.available {
+                                ui.label(RichText::new("Available").color(palette.green));
+                            } else {
+                                let response =
+                                    ui.label(RichText::new("Unavailable").color(palette.muted));
+                                if let Some(error) = &entry.error {
+                                    response.on_hover_text(error);
+                                }
+                            }
+                        });
+                        row.col(|ui| {
+                            let enabled = ready && entry.available;
+                            let response =
+                                ui.add_enabled(enabled, egui::Button::new("Add service").small());
+                            let response = if enabled {
+                                response
+                            } else {
+                                response.on_disabled_hover_text(if ready {
+                                    entry
+                                        .error
+                                        .as_deref()
+                                        .unwrap_or("Only available entries can be added.")
+                                } else {
+                                    "Wait for the gateway to finish loading."
+                                })
+                            };
+                            if index == action_row {
+                                action_focus_id = Some(response.id);
+                            }
+                            if response.clicked() {
+                                app.open_add_service(
+                                    discovery.protocol,
+                                    discovery.transport,
+                                    entry.entry.clone(),
+                                );
+                            }
+                        });
+                        row.col(|ui| {
+                            ui.label(entry.description.as_deref().unwrap_or("—"));
+                        });
+                    },
+                );
+                if let Some(index) = clicked {
+                    controls.selected = Some(index);
+                    if app.dialog.is_none() {
+                        controls.select_clicked(ui, index);
                     }
+                }
+                if let Some(selected) = controls.selected {
+                    ui.data_mut(|data| data.insert_temp(selection_id, selected));
+                }
+                if let Some(id) = action_focus_id
+                    && controls.focus_row_actions
+                {
+                    ui.memory_mut(|memory| memory.request_focus(id));
                 }
             }
         }

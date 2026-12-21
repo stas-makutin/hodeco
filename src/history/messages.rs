@@ -11,7 +11,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use hodeco_contract::config::MessageHistoryConfig;
 use hodeco_contract::domain::{Message, MessageOrder, MessageState, ServiceKey};
 use hodeco_contract::utils::FileMode;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -43,6 +43,7 @@ pub struct MessageHistory {
     history_size: u64,
     pending_timeout: std::time::Duration,
     trim: Mutex<Option<MessageTrim>>,
+    closed: RwLock<bool>,
 }
 
 struct FilterCache {
@@ -93,10 +94,15 @@ impl MessageHistory {
             history_size: config.history_size.as_bytes(),
             pending_timeout: config.pending_timeout.as_std(),
             trim: Mutex::new(None),
+            closed: RwLock::new(false),
         })
     }
 
     pub fn append(&self, event: &StoreEvent) -> Result<(), HistoryError> {
+        let closed = self.closed.read();
+        if *closed {
+            return Ok(());
+        }
         match event {
             StoreEvent::New { key, message } => {
                 if message.state == MessageState::OutgoingPending {
@@ -183,25 +189,21 @@ impl MessageHistory {
         let rows = self.partition.rows();
         let generation = self.generation.load(Ordering::Acquire);
         let mut cache = self.filter_cache.lock();
-        let entries = std::mem::take(&mut cache.entries);
-        let mut kept = Vec::with_capacity(entries.len());
-        for mut entry in entries {
+        cache.entries.retain_mut(|entry| {
             if entry.generation != generation {
-                continue;
+                return false;
             }
             if entry.rows == rows {
-                kept.push(entry);
-                continue;
+                return true;
             }
             if entry.rows.saturating_add(1) != rows {
-                continue;
+                return false;
             }
             let matches = entry.filter.matches_metadata(key, message);
             Arc::make_mut(&mut entry.bits).push(matches);
             entry.rows = rows;
-            kept.push(entry);
-        }
-        cache.entries = kept;
+            true
+        });
     }
 
     fn filter_bitset(&self, filter: &MessageFilter) -> Result<Arc<RowBitset>, HistoryError> {
@@ -389,6 +391,7 @@ impl MessageHistory {
     }
 
     pub fn shutdown(&self) -> Result<(), HistoryError> {
+        *self.closed.write() = true;
         let pending: Vec<StoredPending> = self
             .pending
             .lock()
@@ -737,14 +740,17 @@ impl MessageHistory {
                 messages.push(message);
             }
         }
-        for id in &filter.ids {
-            if seen.contains(id) {
-                continue;
-            }
-            if let Some(message) = self.get(*id)?
-                && let Some(key) = service_key(&message)
+        let missing: HashSet<Uuid> = filter
+            .ids
+            .iter()
+            .copied()
+            .filter(|id| !seen.contains(id))
+            .collect();
+        let found = self.get_many(&missing)?;
+        for (_, message) in found {
+            if let Some(key) = service_key(&message)
                 && filter.matches_metadata(&key, &message)
-                && seen.insert(*id)
+                && seen.insert(message.id)
             {
                 messages.push(message);
             }
@@ -776,16 +782,17 @@ impl MessageHistory {
         filter: &MessageFilter,
         hot: &[(ServiceKey, Message)],
     ) -> (Vec<Message>, u64) {
-        let pending = self.pending.lock().clone();
+        let (mut rows, mut seen) = {
+            let pending = self.pending.lock();
+            let seen: HashSet<Uuid> = pending.keys().copied().collect();
+            let rows: Vec<Message> = pending
+                .values()
+                .filter(|entry| filter.matches_metadata(&entry.key, &entry.message))
+                .map(|entry| entry.message.clone())
+                .collect();
+            (rows, seen)
+        };
         let history_latest = self.partition.latest_time();
-        let mut seen = HashSet::with_capacity(pending.len() + hot.len());
-        let mut rows = Vec::new();
-        for entry in pending.values() {
-            if seen.insert(entry.message.id) && filter.matches_metadata(&entry.key, &entry.message)
-            {
-                rows.push(entry.message.clone());
-            }
-        }
         let mut hot_extra = 0_u64;
         for (key, message) in hot {
             if !seen.insert(message.id) {
@@ -1054,47 +1061,58 @@ impl MessageHistory {
             until
         };
         let scan_until_nanos = scan_until.and_then(|time| time.timestamp_nanos_opt());
-        let pending = self.pending.lock().clone();
         let history_latest = self.partition.latest_time();
-        let mut seen = HashSet::with_capacity(pending.len() + hot.len());
+        let mut seen = HashSet::with_capacity(hot.len());
         let mut messages = Vec::new();
         let mut total = 0_u64;
         let mut before = 0_u64;
-
-        let mut consider = |key: &ServiceKey, message: Message| {
-            let time = message.time;
-            let in_bounds =
-                from.is_none_or(|from| time >= from) && until.is_none_or(|until| time < until);
-            let is_before = from.is_some_and(|from| time < from);
-            if (!in_bounds && !is_before) || !filter.matches_metadata(key, &message) {
-                return;
-            }
-            if is_before {
-                before += 1;
-                return;
-            }
-            total += 1;
-            if filter.ids.is_empty() || filter.ids.contains(&message.id) {
-                messages.push(message);
-            }
-        };
 
         for meta in self.partition.segment_metas() {
             self.partition
                 .for_each_record_in(&meta, None, scan_until_nanos, |_, body| {
                     let (key, message) = decode_message(body)?;
                     if seen.insert(message.id) {
-                        consider(&key, message);
+                        consider_message(
+                            from,
+                            until,
+                            filter,
+                            &key,
+                            message,
+                            &mut messages,
+                            &mut total,
+                            &mut before,
+                        );
                     }
                     Ok(true)
                 })?;
         }
 
-        for entry in pending.values() {
-            if seen.insert(entry.message.id) {
-                consider(&entry.key, entry.message.clone());
+        let pending_len = {
+            let pending = self.pending.lock();
+            for entry in pending.values() {
+                if !seen.insert(entry.message.id) {
+                    continue;
+                }
+                let time = entry.message.time;
+                let in_bounds =
+                    from.is_none_or(|from| time >= from) && until.is_none_or(|until| time < until);
+                let is_before = from.is_some_and(|from| time < from);
+                if (!in_bounds && !is_before)
+                    || !filter.matches_metadata(&entry.key, &entry.message)
+                {
+                    continue;
+                }
+                if is_before {
+                    before += 1;
+                    continue;
+                }
+                total += 1;
+                if filter.ids.is_empty() || filter.ids.contains(&entry.message.id) {
+                    messages.push(entry.message.clone());
+                }
             }
-        }
+            pending.len()
+        };
 
         let mut hot_extra = 0_u64;
         for (key, message) in hot {
@@ -1109,10 +1127,19 @@ impl MessageHistory {
                 continue;
             }
             hot_extra += 1;
-            consider(key, message.clone());
+            consider_message(
+                from,
+                until,
+                filter,
+                key,
+                message.clone(),
+                &mut messages,
+                &mut total,
+                &mut before,
+            );
         }
 
-        let store_total = self.partition.rows() + pending.len() as u64 + hot_extra;
+        let store_total = self.partition.rows() + pending_len as u64 + hot_extra;
         Ok(ScannedMessages {
             messages,
             total,
@@ -1144,6 +1171,48 @@ impl MessageHistory {
             }
         }
         Ok(None)
+    }
+
+    /// Looks up a batch of IDs with one scan per segment instead of one full
+    /// scan per ID.
+    fn get_many(&self, ids: &HashSet<Uuid>) -> Result<HashMap<Uuid, Message>, HistoryError> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut found = HashMap::new();
+        {
+            let pending = self.pending.lock();
+            for id in ids {
+                if let Some(entry) = pending.get(id) {
+                    found.insert(*id, entry.message.clone());
+                }
+            }
+        }
+        let mut remaining: HashSet<Uuid> = ids
+            .iter()
+            .copied()
+            .filter(|id| !found.contains_key(id))
+            .collect();
+        if remaining.is_empty() {
+            return Ok(found);
+        }
+        for meta in self.partition.segment_metas().iter().rev() {
+            self.partition
+                .for_each_record_in(meta, None, None, |_, body| {
+                    let record = decode_message_meta(body)?;
+                    if remaining.remove(&record.id) {
+                        found.insert(record.id, message_from_meta(&record)?);
+                        if remaining.is_empty() {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
+                })?;
+            if remaining.is_empty() {
+                break;
+            }
+        }
+        Ok(found)
     }
 }
 
@@ -1242,6 +1311,33 @@ fn read_borrowed_string<'a>(body: &'a [u8], offset: &mut usize) -> Result<&'a [u
         .ok_or_else(|| HistoryError::Corrupt("a history string is truncated".to_string()))?;
     *offset += length;
     Ok(value)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn consider_message(
+    from: Option<DateTime<Utc>>,
+    until: Option<DateTime<Utc>>,
+    filter: &MessageFilter,
+    key: &ServiceKey,
+    message: Message,
+    messages: &mut Vec<Message>,
+    total: &mut u64,
+    before: &mut u64,
+) {
+    let time = message.time;
+    let in_bounds = from.is_none_or(|from| time >= from) && until.is_none_or(|until| time < until);
+    let is_before = from.is_some_and(|from| time < from);
+    if (!in_bounds && !is_before) || !filter.matches_metadata(key, &message) {
+        return;
+    }
+    if is_before {
+        *before += 1;
+        return;
+    }
+    *total += 1;
+    if filter.ids.is_empty() || filter.ids.contains(&message.id) {
+        messages.push(message);
+    }
 }
 
 fn merge_messages(

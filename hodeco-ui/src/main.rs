@@ -13,7 +13,6 @@ mod native {
 
     pub fn run() -> eframe::Result<()> {
         env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-        hodeco_ui::runtime::install_adjacent_native();
 
         let action = match startup::from_native_args(std::env::args().skip(1)) {
             Ok(action) => action,

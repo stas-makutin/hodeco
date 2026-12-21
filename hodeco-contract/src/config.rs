@@ -52,7 +52,7 @@ impl Config {
     }
 }
 
-/// Paths to the five sibling catalogs. Relative paths are resolved against the
+/// Paths to the sibling catalogs. Relative paths are resolved against the
 /// directory containing `config.yaml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
@@ -62,6 +62,7 @@ pub struct FileSetConfig {
     pub schedules: PathBuf,
     pub commands: PathBuf,
     pub states: PathBuf,
+    pub things: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -73,6 +74,7 @@ pub struct HistoryConfig {
     pub messages: MessageHistoryConfig,
     pub tasks: HistoryTasksConfig,
     pub states: HistoryStatesConfig,
+    pub things: HistoryThingsConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -95,6 +97,13 @@ pub struct HistoryTasksConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct HistoryStatesConfig {
+    pub dir: PathBuf,
+    pub segment_size: Size,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct HistoryThingsConfig {
     pub dir: PathBuf,
     pub segment_size: Size,
 }

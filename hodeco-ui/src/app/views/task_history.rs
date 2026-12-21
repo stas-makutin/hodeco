@@ -5,6 +5,8 @@ use super::runs;
 use crate::client::{RequestTag, TaskHistoryPageKind};
 use crate::model;
 use crate::ui::widgets;
+use crate::ui::widgets::ScrollAreaFocusExt as _;
+
 use chrono::{Duration, Utc};
 use egui::{RichText, Ui};
 use egui_extras::{Column, TableBuilder};
@@ -255,7 +257,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             back = true;
         }
         ui.add_space(8.0);
-        ui.label(RichText::new("Run history").size(18.0).strong());
+        ui.label(RichText::new("Run history log").size(18.0).strong());
         ui.label(RichText::new(&history.task_name).color(palette.muted));
         ui.label(RichText::new(&history.task_id).small().color(palette.muted));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -454,11 +456,11 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         |ui| {
             if total == 0 {
                 if history.loading {
-                    ui.label(RichText::new("Loading persistent history…").color(palette.muted));
+                    ui.label(RichText::new("Loading run history log...").color(palette.muted));
                 } else {
                     ui.label(
                         RichText::new(
-                            "No run history. Recent completed runs appear here until the gateway restarts; enable history for this task to keep runs.",
+                            "No run history log. Recent completed runs appear here until the gateway restarts; enable the history log for this task to keep runs.",
                         )
                         .color(palette.muted),
                     );
@@ -467,9 +469,9 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 let mut first_visible = None;
                 let mut last_visible = None;
                 let scroll_to = if history.scroll_to_selected {
-                    selected_row.map(|index| (index, egui::Align::Center))
+                    selected_row.map(|index| (index, None))
                 } else if history.scroll_to_bottom {
-                    Some((total - 1, egui::Align::BOTTOM))
+                    Some((total - 1, Some(egui::Align::BOTTOM)))
                 } else {
                     None
                 };
@@ -488,7 +490,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 egui::ScrollArea::horizontal()
                     .id_salt("task-history-horizontal")
                     .auto_shrink([false, true])
-                    .show(ui, |ui| {
+                    .show_focus_scroll(ui, |ui| {
                         ui.set_min_width(TASK_HISTORY_MIN_WIDTH);
                         let mut table = TableBuilder::new(ui)
                             .id_salt("task-history-table")
@@ -504,7 +506,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                             .column(Column::initial(80.0).at_least(60.0))
                             .column(Column::remainder().at_least(140.0));
                         if let Some((index, align)) = scroll_to {
-                            table = table.scroll_to_row(index, Some(align));
+                            table = table.scroll_to_row(index, align);
                         }
                         table
                             .max_scroll_height(table_body_height)
@@ -717,7 +719,7 @@ fn detail_frame(app: &App, ui: &mut Ui, history: &mut TaskHistoryUi) -> runs::Ru
                     .id_salt("task-history-detail")
                     .max_height(320.0)
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                    .show_focus_scroll(ui, |ui| {
                         detail_actions = runs::detail_ui(ui, &run, app);
                     });
             }

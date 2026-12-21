@@ -15,6 +15,7 @@ pub struct ConfigBundle {
     pub schedules: SchedulesFile,
     pub commands: CommandsFile,
     pub states: StatesFile,
+    pub things: crate::things::ThingCatalog,
 }
 
 pub use loader::{

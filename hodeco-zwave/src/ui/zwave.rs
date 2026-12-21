@@ -13,63 +13,30 @@ use crate::definitions::{
     self, FieldDef, FieldFormat, FieldRole, FieldType, FrameDirection, LayoutField, PackedGroupDef,
     SerialCommandDef, ZWaveDefinitions,
 };
-use crate::hex::spaced_hex;
-use crate::parsed::{
+pub use crate::framing::{
+    FRAME_ACK, FRAME_CAN, FRAME_MAX_LENGTH, FRAME_MIN_LENGTH, FRAME_NAK, FRAME_REQUEST,
+    FRAME_RESPONSE, FRAME_SOF, MAX_FRAME_BYTES, SERIAL_APPLICATION_COMMAND_HANDLER,
+    SERIAL_GET_VERSION, SERIAL_SEND_DATA, SERIAL_SEND_DATA_MULTI, build_frame, checksum, request,
+    response,
+};
+use hodeco_codec::hex::spaced_hex;
+use hodeco_codec::parsed::{
     DecodeResult, DecodedField, DecodedFrame, FieldKind, FrameAddress, FrameKind, FrameOrigin,
 };
 use std::collections::BTreeMap;
 
-pub const FRAME_SOF: u8 = 0x01;
-pub const FRAME_ACK: u8 = 0x06;
-pub const FRAME_NAK: u8 = 0x15;
-pub const FRAME_CAN: u8 = 0x18;
-
-pub const FRAME_REQUEST: u8 = 0x00;
-pub const FRAME_RESPONSE: u8 = 0x01;
-
-pub const FRAME_MIN_LENGTH: usize = 3;
-pub const FRAME_MAX_LENGTH: usize = 253;
-pub const MAX_FRAME_BYTES: usize = FRAME_MAX_LENGTH + 2;
-
-pub const SERIAL_APPLICATION_COMMAND_HANDLER: u8 = 0x04;
-pub const SERIAL_SEND_DATA: u8 = 0x13;
-pub const SERIAL_SEND_DATA_MULTI: u8 = 0x14;
-pub const SERIAL_GET_VERSION: u8 = 0x15;
-
-/// Z-Wave checksum: XOR of the supplied bytes, starting from `0xff`.
-pub fn checksum(source: &[u8]) -> u8 {
-    source.iter().fold(0xff, |result, byte| result ^ byte)
-}
-
-/// Builds a complete Serial API frame. `body` is the serial command followed by
-/// its data bytes. The frame type and body are validated by the shared builder.
-pub fn build_frame(frame_type: u8, body: &[u8]) -> Vec<u8> {
-    crate::builder::build_data_frame(frame_type, body)
-        .expect("z-wave frame body must fit into a single length byte")
-}
-
-pub fn request(body: &[u8]) -> Vec<u8> {
-    build_frame(FRAME_REQUEST, body)
-}
-
-pub fn response(body: &[u8]) -> Vec<u8> {
-    build_frame(FRAME_RESPONSE, body)
-}
-
-#[cfg(test)]
 pub fn serial_command_name(command: u8) -> Option<String> {
-    let definitions = definitions::current();
+    let definitions = definitions::bundled();
     definitions
         .serial_command(command)
-        .map(|definition| definition.name.clone())
+        .map(|definition| definition.name.to_string())
 }
 
-#[cfg(test)]
 pub fn command_class_name(class: u8) -> Option<String> {
-    let definitions = definitions::current();
+    let definitions = definitions::bundled();
     definitions
         .command_class(class)
-        .map(|definition| definition.name.clone())
+        .map(|definition| definition.name.to_string())
 }
 
 /// Decodes a Z-Wave payload. The result is intended for display and never
@@ -86,7 +53,7 @@ pub fn decode_with_origin(payload: &[u8], origin: FrameOrigin) -> DecodeResult {
 }
 
 fn decode_internal(payload: &[u8], origin: Option<FrameOrigin>) -> DecodeResult {
-    let definitions = definitions::current();
+    let definitions = definitions::bundled();
     let mut result = DecodeResult::default();
     let mut offset = 0;
 
@@ -135,7 +102,7 @@ fn decode_internal(payload: &[u8], origin: Option<FrameOrigin>) -> DecodeResult 
                 ));
             }
             result.frames.push(decode_data_frame(
-                &definitions,
+                definitions,
                 offset,
                 frame_bytes,
                 checksum_ok,
@@ -149,13 +116,13 @@ fn decode_internal(payload: &[u8], origin: Option<FrameOrigin>) -> DecodeResult 
         if let Some(control) = definitions.control_frame(payload[offset]) {
             result
                 .frames
-                .push(control_frame(offset, control.name.as_str(), control.kind));
+                .push(control_frame(offset, control.name, control.kind));
             offset += 1;
             continue;
         }
 
         let start = offset;
-        while offset < payload.len() && !is_frame_marker(&definitions, payload[offset]) {
+        while offset < payload.len() && !is_frame_marker(definitions, payload[offset]) {
             offset += 1;
         }
         let skipped = offset - start;
@@ -241,7 +208,7 @@ fn decode_data_frame(
     let data = body.get(1..).unwrap_or_default();
     let command_definition = definitions.serial_command(command);
     let command_name = command_definition
-        .map(|definition| definition.name.clone())
+        .map(|definition| definition.name.to_string())
         .unwrap_or_else(|| format!("0x{command:02x}"));
     let type_name = frame_type_name(definitions, frame_type);
     let mut meta = DecodeMeta::default();
@@ -339,7 +306,7 @@ fn decode_serial_command(
     issues: &mut Vec<String>,
 ) -> String {
     let command_name = command_definition
-        .map(|definition| definition.name.as_str())
+        .map(|definition| definition.name)
         .unwrap_or("unknown command");
     let direction = definitions
         .frame_type(frame_type)
@@ -356,22 +323,18 @@ fn decode_serial_command(
                 && let Some(callback) = &command_definition.callback
                 && callback.matches_length(data.len())
             {
-                (
-                    callback.fields.as_slice(),
-                    callback.summary.as_deref(),
-                    LayoutKind::Callback,
-                )
+                (callback.fields, callback.summary, LayoutKind::Callback)
             } else {
                 (
-                    command_definition.fields.as_slice(),
-                    command_definition.request_summary.as_deref(),
+                    command_definition.fields,
+                    command_definition.request_summary,
                     LayoutKind::Request,
                 )
             }
         }
         Some(FrameDirection::Response) => (
-            command_definition.response_fields.as_slice(),
-            command_definition.response_summary.as_deref(),
+            command_definition.response_fields,
+            command_definition.response_summary,
             LayoutKind::Response,
         ),
         None => {
@@ -402,7 +365,7 @@ fn decode_serial_command(
             return rendered;
         }
     }
-    serial_fallback_summary(command_definition.name.as_str(), Some(kind))
+    serial_fallback_summary(command_definition.name, Some(kind))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -443,7 +406,7 @@ fn serial_fallback_summary(command_name: &str, kind: Option<LayoutKind>) -> Stri
 fn frame_type_name(definitions: &ZWaveDefinitions, frame_type: u8) -> String {
     definitions
         .frame_type(frame_type)
-        .map(|definition| definition.name.clone())
+        .map(|definition| definition.name.to_string())
         .unwrap_or_else(|| "Unknown".to_string())
 }
 
@@ -469,11 +432,11 @@ fn collect_layout_fields<'a>(layout: &'a [LayoutField], map: &mut BTreeMap<&'a s
     for item in layout {
         match item {
             LayoutField::Field(field) => {
-                map.insert(field.name.as_str(), field);
+                map.insert(field.name, field);
             }
             LayoutField::Group(group) => {
-                for field in &group.fields {
-                    map.insert(field.name.as_str(), field);
+                for field in group.fields {
+                    map.insert(field.name, field);
                 }
             }
         }
@@ -518,9 +481,9 @@ fn decode_group_value(
             let names = field
                 .values
                 .iter()
-                .filter(|candidate| conditions_match(&candidate.when, values))
+                .filter(|candidate| conditions_match(candidate.when, values))
                 .filter(|candidate| raw & u64::from(candidate.value) != 0)
-                .map(|candidate| candidate.name.as_str())
+                .map(|candidate| candidate.name)
                 .collect::<Vec<_>>();
             let text = if names.is_empty() {
                 format!("0x{raw:0width$x}", width = length * 2)
@@ -571,7 +534,7 @@ fn enum_value(
         (Some(name), false) => name.to_string(),
         (None, _) => format!(
             "{} (0x{raw:0width$x})",
-            field.unknown.as_deref().unwrap_or("Unknown"),
+            field.unknown.unwrap_or("Unknown"),
             width = length * 2
         ),
     };
@@ -587,25 +550,22 @@ fn select_enum_name<'a>(
     values: &BTreeMap<String, FieldValue>,
 ) -> Option<&'a str> {
     let mut selected: Option<(&str, usize)> = None;
-    for candidate in &field.values {
-        if u64::from(candidate.value) != raw || !conditions_match(&candidate.when, values) {
+    for candidate in field.values {
+        if u64::from(candidate.value) != raw || !conditions_match(candidate.when, values) {
             continue;
         }
         let specificity = candidate.when.len();
         if selected.is_none_or(|(_, current)| specificity > current) {
-            selected = Some((candidate.name.as_str(), specificity));
+            selected = Some((candidate.name, specificity));
         }
     }
     selected.map(|(name, _)| name)
 }
 
-fn conditions_match(
-    conditions: &BTreeMap<String, Vec<u64>>,
-    values: &BTreeMap<String, FieldValue>,
-) -> bool {
+fn conditions_match(conditions: &[(&str, &[u64])], values: &BTreeMap<String, FieldValue>) -> bool {
     conditions.iter().all(|(name, expected)| {
         values
-            .get(name)
+            .get(*name)
             .and_then(|value| value.number)
             .is_some_and(|value| expected.contains(&value))
     })
@@ -642,7 +602,7 @@ fn decode_group(
     for byte in &data[..length] {
         raw = (raw << 8) | u64::from(*byte);
     }
-    for field in &group.fields {
+    for field in group.fields {
         let Some(mask) = field.mask else {
             issues.push(format!(
                 "{context}: packed field '{}' has no mask",
@@ -660,13 +620,13 @@ fn decode_group(
         let value = (raw & mask) >> field.shift;
         let decoded = decode_group_value(field, value, length, &parsed.values);
         fields.push(DecodedField {
-            label: field.label.clone(),
+            label: field.label.to_string(),
             value: decoded.text.clone(),
             kind: field_kind(field),
             range: data_offset..data_offset + length,
         });
         if !field.name.is_empty() {
-            parsed.values.insert(field.name.clone(), decoded);
+            parsed.values.insert(field.name.to_string(), decoded);
         }
     }
     length
@@ -716,13 +676,13 @@ fn decode_field_layout(
             };
             let decoded = decode_group_value(field, value, 1, &parsed.values);
             fields.push(DecodedField {
-                label: field.label.clone(),
+                label: field.label.to_string(),
                 value: decoded.text.clone(),
                 kind: field_kind(field),
                 range: data_offset + cursor..data_offset + cursor,
             });
             if !field.name.is_empty() {
-                parsed.values.insert(field.name.clone(), decoded);
+                parsed.values.insert(field.name.to_string(), decoded);
             }
             continue;
         }
@@ -758,11 +718,9 @@ fn decode_field_layout(
         let mut length = match field.kind.fixed_width() {
             Some(width) => width,
             None => {
-                if let Some(source) = &field.length_from {
+                if let Some(source) = field.length_from {
                     match parsed.values.get(source).and_then(|value| value.number) {
-                        Some(length) => {
-                            resolve_length(field_lookup.get(source.as_str()).copied(), length)
-                        }
+                        Some(length) => resolve_length(field_lookup.get(source).copied(), length),
                         None => {
                             issues.push(format!(
                                 "{context}: {} has unknown length source '{source}'",
@@ -771,7 +729,7 @@ fn decode_field_layout(
                             break;
                         }
                     }
-                } else if let Some(source) = &field.count_from {
+                } else if let Some(source) = field.count_from {
                     match parsed.values.get(source).and_then(|value| value.number) {
                         Some(count) => count as usize,
                         None => {
@@ -904,14 +862,14 @@ fn push_field(
 ) {
     let value = decode_field_value(field, bytes, &parsed.values);
     fields.push(DecodedField {
-        label: field.label.clone(),
+        label: field.label.to_string(),
         value: value.text.clone(),
         kind: field_kind(field),
         range: offset..offset + bytes.len(),
     });
 
     if !field.name.is_empty() {
-        parsed.values.insert(field.name.clone(), value);
+        parsed.values.insert(field.name.to_string(), value);
     }
 
     match field.role {
@@ -1034,7 +992,7 @@ fn decode_node_info(
 
     if !field.name.is_empty() {
         parsed.values.insert(
-            field.name.clone(),
+            field.name.to_string(),
             FieldValue {
                 text: spaced_hex(bytes),
                 number: None,
@@ -1051,14 +1009,14 @@ fn push_raw_node_info(
     parsed: &mut LayoutResult,
 ) {
     fields.push(DecodedField {
-        label: field.label.clone(),
+        label: field.label.to_string(),
         value: spaced_hex(bytes),
         kind: FieldKind::Value,
         range: data_offset..data_offset + bytes.len(),
     });
     if !field.name.is_empty() {
         parsed.values.insert(
-            field.name.clone(),
+            field.name.to_string(),
             FieldValue {
                 text: spaced_hex(bytes),
                 number: None,
@@ -1148,7 +1106,7 @@ fn decode_command_class_list(
     }
     if !field.name.is_empty() {
         parsed.values.insert(
-            field.name.clone(),
+            field.name.to_string(),
             FieldValue {
                 text: spaced_hex(bytes),
                 number: None,
@@ -1167,7 +1125,6 @@ fn decode_node_bitmask(
     let base = field.node_base.unwrap_or(1).saturating_add(
         field
             .node_base_from
-            .as_ref()
             .and_then(|name| parsed.values.get(name))
             .and_then(|value| value.number)
             .unwrap_or(0)
@@ -1194,7 +1151,7 @@ fn decode_node_bitmask(
             .join(", ")
     };
     fields.push(DecodedField {
-        label: field.label.clone(),
+        label: field.label.to_string(),
         value: text.clone(),
         kind: FieldKind::Node,
         range: offset..offset + bytes.len(),
@@ -1202,7 +1159,7 @@ fn decode_node_bitmask(
     if !field.name.is_empty() {
         parsed
             .values
-            .insert(field.name.clone(), FieldValue { text, number: None });
+            .insert(field.name.to_string(), FieldValue { text, number: None });
     }
 }
 
@@ -1227,7 +1184,7 @@ fn decode_function_bitmask(
             u8::try_from(function)
                 .ok()
                 .and_then(|id| definitions.serial_command(id))
-                .map(|definition| definition.name.clone())
+                .map(|definition| definition.name.to_string())
                 .unwrap_or_else(|| format!("0x{function:02x}"))
         })
         .collect::<Vec<_>>();
@@ -1237,7 +1194,7 @@ fn decode_function_bitmask(
         functions.join(", ")
     };
     fields.push(DecodedField {
-        label: field.label.clone(),
+        label: field.label.to_string(),
         value: text.clone(),
         kind: FieldKind::Value,
         range: offset..offset + bytes.len(),
@@ -1245,7 +1202,7 @@ fn decode_function_bitmask(
     if !field.name.is_empty() {
         parsed
             .values
-            .insert(field.name.clone(), FieldValue { text, number: None });
+            .insert(field.name.to_string(), FieldValue { text, number: None });
     }
 }
 
@@ -1255,7 +1212,7 @@ fn command_class_list(definitions: &ZWaveDefinitions, classes: &[u8]) -> String 
         .map(|class| {
             definitions
                 .command_class(*class)
-                .map(|definition| definition.name.clone())
+                .map(|definition| definition.name.to_string())
                 .unwrap_or_else(|| format!("0x{class:02x}"))
         })
         .collect::<Vec<_>>()
@@ -1336,9 +1293,9 @@ fn decode_field_value(
             let names = field
                 .values
                 .iter()
-                .filter(|candidate| conditions_match(&candidate.when, values))
+                .filter(|candidate| conditions_match(candidate.when, values))
                 .filter(|candidate| value & candidate.value != 0)
-                .map(|candidate| candidate.name.as_str())
+                .map(|candidate| candidate.name)
                 .collect::<Vec<_>>();
             let text = if names.is_empty() {
                 format!("0x{value:02x}")
@@ -1416,9 +1373,9 @@ fn format_numeric(
             let names = field
                 .values
                 .iter()
-                .filter(|candidate| conditions_match(&candidate.when, values))
+                .filter(|candidate| conditions_match(candidate.when, values))
                 .filter(|candidate| value & u64::from(candidate.value) != 0)
-                .map(|candidate| candidate.name.as_str())
+                .map(|candidate| candidate.name)
                 .collect::<Vec<_>>();
             let raw = format!("0x{value:0width$x}", width = width * 2);
             if names.is_empty() {
@@ -1450,7 +1407,7 @@ fn signed_field_text(
 }
 
 fn decimal_precision(field: &FieldDef, values: &BTreeMap<String, FieldValue>) -> Option<u32> {
-    let source = field.precision_from.as_deref()?;
+    let source = field.precision_from?;
     let precision = values.get(source)?.number?;
     u32::try_from(precision)
         .ok()
@@ -1476,8 +1433,8 @@ fn format_scaled(value: i128, precision: u32) -> String {
 
 fn combine_value(field: &FieldDef, values: &BTreeMap<String, FieldValue>) -> Option<u64> {
     let mut result = 0u64;
-    for source in &field.combine {
-        let value = values.get(&source.field)?.number?;
+    for source in field.combine {
+        let value = values.get(source.field)?.number?;
         result |= value.checked_shl(u32::from(source.shift))?;
     }
     Some(result)
@@ -1526,7 +1483,7 @@ fn decode_command_class(
     };
     let class_definition = definitions.command_class(class);
     let class_name = class_definition
-        .map(|definition| definition.name.clone())
+        .map(|definition| definition.name.to_string())
         .unwrap_or_else(|| format!("Unknown 0x{class:02x}"));
     meta.command_class = Some(class);
     fields.push(DecodedField {
@@ -1548,7 +1505,7 @@ fn decode_command_class(
             .find(|candidate| candidate.id == command)
     });
     let command_name = command_definition
-        .map(|definition| definition.name.clone())
+        .map(|definition| definition.name.to_string())
         .unwrap_or_else(|| format!("0x{command:02x}"));
     meta.command = Some(command);
     fields.push(DecodedField {
@@ -1570,7 +1527,7 @@ fn decode_command_class(
     let parsed = decode_field_layout(
         definitions,
         fields,
-        &command_definition.fields,
+        command_definition.fields,
         values,
         data_offset + 2,
         meta,
@@ -1589,7 +1546,6 @@ fn decode_command_class(
 
     let detail = command_definition
         .summary
-        .as_deref()
         .map(|template| render_template(template, &parsed.values, None))
         .unwrap_or_default();
     let summary = if detail.is_empty() {
@@ -1700,10 +1656,7 @@ fn format_z_wave_plus_icon(field: &FieldDef, value: u64) -> String {
     match z_wave_plus_icon_name(icon) {
         Some(name) if field.raw_suffix => format!("{name} (0x{icon:04x})"),
         Some(name) => name.to_string(),
-        None => format!(
-            "{} (0x{icon:04x})",
-            field.unknown.as_deref().unwrap_or("Unknown icon")
-        ),
+        None => format!("{} (0x{icon:04x})", field.unknown.unwrap_or("Unknown icon")),
     }
 }
 
@@ -1883,8 +1836,8 @@ mod tests {
     use super::*;
     use crate::builder::{CC_BASIC, CC_METER, CC_SWITCH_BINARY, CC_SWITCH_MULTILEVEL};
     use crate::definitions::Endian;
-    use crate::hex::compact_hex;
-    use crate::parsed::FrameKind;
+    use hodeco_codec::hex::compact_hex;
+    use hodeco_codec::parsed::FrameKind;
 
     #[test]
     fn version_frame_round_trips() {
@@ -2009,19 +1962,19 @@ mod tests {
 
     fn icon_field() -> FieldDef {
         FieldDef {
-            name: "icon".to_string(),
-            label: "Icon".to_string(),
+            name: "icon",
+            label: "Icon",
             kind: FieldType::Uint16,
             description: None,
             default_value: None,
             required: true,
             min: None,
             max: None,
-            values: Vec::new(),
+            values: &[],
             mask: None,
             shift: 0,
             raw_suffix: false,
-            unknown: Some("Unknown icon".to_string()),
+            unknown: Some("Unknown icon"),
             role: FieldRole::Value,
             node_base: None,
             node_base_from: None,
@@ -2032,12 +1985,74 @@ mod tests {
             length_from: None,
             count_from: None,
             precision_from: None,
-            combine: Vec::new(),
+            combine: &[],
             allow_custom: false,
             remaining: false,
             derived: false,
             endian: Endian::Big,
         }
+    }
+
+    #[test]
+    fn decodes_notification_report_type_event_and_status() {
+        let frame = [
+            0x01, 0x0f, 0x00, 0x04, 0x00, 0x7a, 0x09, 0x71, 0x05, 0x00, 0x00, 0x00, 0xff, 0x05,
+            0x02, 0x00, 0x0b,
+        ];
+        let decoded = decode(&frame);
+        assert!(decoded.issues.is_empty(), "{:?}", decoded.issues);
+        assert_eq!(
+            decoded.summary,
+            "NOTIFICATION Report · On · Water alarm · Water leak detected"
+        );
+        let fields = &decoded.frames[0].fields;
+        for (label, value) in [
+            ("Source node", "122"),
+            ("Command class", "NOTIFICATION (0x71)"),
+            ("CC command", "Report (0x05)"),
+            ("Notification status", "On"),
+            ("Notification type", "Water alarm"),
+            ("Notification event", "Water leak detected"),
+            ("Event parameter length", "0"),
+        ] {
+            assert!(
+                fields
+                    .iter()
+                    .any(|field| field.label == label && field.value == value),
+                "missing {label}: {value}; fields={fields:?}"
+            );
+        }
+        assert!(!fields.iter().any(|field| field.label == "CC data"));
+    }
+
+    #[test]
+    fn decodes_notification_events_per_type() {
+        let frame = request(&[
+            SERIAL_APPLICATION_COMMAND_HANDLER,
+            0,
+            7,
+            9,
+            0x71,
+            0x05,
+            0x00,
+            0x00,
+            0x00,
+            0xff,
+            0x01,
+            0x02,
+            0x00,
+        ]);
+        let decoded = decode(&frame);
+        assert!(decoded.issues.is_empty(), "{:?}", decoded.issues);
+        let fields = &decoded.frames[0].fields;
+        assert!(
+            fields.iter().any(|field| {
+                field.label == "Notification type" && field.value == "Smoke alarm"
+            })
+        );
+        assert!(fields.iter().any(|field| {
+            field.label == "Notification event" && field.value == "Smoke detected"
+        }));
     }
 
     #[test]

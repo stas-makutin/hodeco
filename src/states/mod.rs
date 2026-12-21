@@ -6,4 +6,7 @@ pub mod runtime;
 pub mod scheduler;
 pub mod zwave;
 
-pub use runtime::{CompiledStates, PointKey, StateRuntime};
+pub use runtime::{
+    CompiledPoint, CompiledStates, CompiledThing, CompiledThingBinding, CompiledThingEvent,
+    CompiledThingProperty, PointKey, StateRuntime, ThingEventKey,
+};

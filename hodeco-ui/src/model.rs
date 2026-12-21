@@ -4,12 +4,8 @@
 //! window. The UI layer owns colours and layout.
 
 use chrono::{DateTime, Local, Utc};
-use hodeco_codec::definitions;
-use hodeco_codec::entities;
 use hodeco_codec::hex::spaced_hex;
 use hodeco_codec::parsed::FrameOrigin;
-use hodeco_codec::zigbee;
-use hodeco_codec::zwave;
 use hodeco_contract::api::models::{
     CommandDefinition as ApiCommandDefinition, StateListRow, TaskActionListRow, TaskListRow,
     TaskTriggerListRow,
@@ -18,6 +14,7 @@ use hodeco_contract::api::rows::{
     CommandStatusRow, RunRow, ScheduleStatusRow, StateLogRow, StateStatusRow, TaskRow,
     TaskStatusRow, TriggerRow,
 };
+use hodeco_contract::api::things::ThingInfo;
 use hodeco_contract::catalog::{self, ProtocolId, TransportId};
 use hodeco_contract::domain::{
     ActionKind, CommandAction, CommandDefinition, CommandInfo, DelayAction, Message, MessageAction,
@@ -28,6 +25,9 @@ use hodeco_contract::domain::{
     TriggerRef,
 };
 use hodeco_contract::utils::{HumanDuration, Size};
+use hodeco_zigbee::zigbee;
+use hodeco_zwave::definitions;
+use hodeco_zwave::zwave;
 use std::collections::HashMap;
 /// API version this UI was built against; the gateway reports the same value
 /// through `server.info`.
@@ -835,6 +835,10 @@ fn task_action_from_row(
                 ttl: message.ttl.map(HumanDuration::from_millis),
             },
         })
+    } else if let Some(thing_write) = row.thing_write {
+        ActionKind::ThingWrite(thing_write)
+    } else if let Some(thing_invoke) = row.thing_invoke {
+        ActionKind::ThingInvoke(thing_invoke)
     } else if let Some(delay) = row.delay {
         ActionKind::Delay(DelayAction {
             delay: HumanDuration::from_millis(delay),
@@ -862,6 +866,7 @@ pub fn task_info_from_row(
             }
             TaskTriggerListRow::Schedule(trigger) => TaskTrigger::Schedule(trigger),
             TaskTriggerListRow::Http(trigger) => TaskTrigger::Http(trigger),
+            TaskTriggerListRow::Thing(trigger) => TaskTrigger::Thing(trigger.into()),
         })
         .collect();
     TaskInfo {
@@ -993,6 +998,8 @@ pub fn api_task_run_to_domain(
                 jitter: delay.jitter.map(HumanDuration::from_millis),
             }),
             task_enabled: action.task_enabled,
+            thing_write: action.thing_write,
+            thing_invoke: action.thing_invoke,
             error: action.error,
         })
         .collect();
@@ -1039,44 +1046,158 @@ pub fn message_has_parser(services: &[ServiceInfo], message: &Message) -> bool {
     message_parser(services, message).is_some()
 }
 
-/// Ordered catalog keys for a service: composite first, alias second. The
-/// composite key is stable across alias renames; the alias is a readable
-/// fallback.
-pub fn entity_service_keys(services: &[ServiceInfo], reference: &ServiceRef) -> Vec<String> {
-    let service = find_service(services, reference);
-    let mut keys = Vec::new();
+/// Effective network IDs a service can be referenced by: alias and canonical
+/// protocol/transport/entry key.
+pub fn service_network_ids(service: &ServiceInfo) -> Vec<String> {
+    let mut ids = Vec::new();
+    if let Some(alias) = service.alias.as_deref()
+        && !alias.is_empty()
+    {
+        ids.push(alias.to_string());
+    }
+    ids.push(format!(
+        "{}/{}/{}",
+        protocol_id_label(service.protocol),
+        transport_id_label(service.transport),
+        service.entry
+    ));
+    ids
+}
 
-    let composite = match reference {
+/// Human label for a thing: title with optional location.
+pub fn thing_label(info: &ThingInfo) -> String {
+    match info
+        .location
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        Some(location) => format!("{} ({location})", info.title),
+        None => info.title.clone(),
+    }
+}
+
+/// Finds a thing bound to a Z-Wave node on the referenced service.
+pub fn thing_for_zwave_node<'a>(
+    things: &'a std::collections::BTreeMap<String, ThingInfo>,
+    services: &[ServiceInfo],
+    reference: &ServiceRef,
+    node: u8,
+) -> Option<&'a ThingInfo> {
+    let service = find_service(services, reference);
+    let mut network_ids = Vec::new();
+    match reference {
+        ServiceRef::Alias { alias } => network_ids.push(alias.clone()),
         ServiceRef::Key {
             protocol,
             transport,
             entry,
-        } => Some(entities::composite_service_key(
+        } => network_ids.push(format!(
+            "{}/{}/{}",
             protocol_id_label(*protocol),
             transport_id_label(*transport),
-            entry,
+            entry
         )),
-        ServiceRef::Alias { .. } => service.map(|service| {
-            entities::composite_service_key(
-                protocol_id_label(service.protocol),
-                transport_id_label(service.transport),
-                &service.entry,
-            )
-        }),
-    };
-    if let Some(key) = composite {
-        keys.push(key);
     }
-
-    let alias = match reference {
-        ServiceRef::Alias { alias } => Some(alias.clone()),
-        ServiceRef::Key { .. } => service.and_then(|service| service.alias.clone()),
-    };
-    if let Some(alias) = alias {
-        keys.push(entities::alias_service_key(&alias));
+    if let Some(service) = service {
+        network_ids.extend(service_network_ids(service));
     }
+    things
+        .values()
+        .find(|&info| {
+            info.bindings.values().any(|binding| {
+                binding.node == Some(node)
+                    && network_ids
+                        .iter()
+                        .any(|network| network == &binding.network)
+            })
+        })
+        .map(|v| v as _)
+}
 
-    keys
+/// Known Z-Wave nodes derived from gateway things for the selected services.
+pub fn known_zwave_nodes(
+    things: &std::collections::BTreeMap<String, ThingInfo>,
+    services: &[ServiceInfo],
+    selected: &[ServiceRef],
+) -> Vec<(u8, String)> {
+    let chosen: Vec<&ServiceInfo> = if selected.is_empty() {
+        services
+            .iter()
+            .filter(|service| service.protocol == catalog::PROTOCOL_ZWAVE)
+            .collect()
+    } else {
+        let mut chosen = Vec::new();
+        for reference in selected {
+            if let Some(service) = find_service(services, reference) {
+                if service.protocol == catalog::PROTOCOL_ZWAVE {
+                    chosen.push(service);
+                }
+            } else if matches!(
+                reference,
+                ServiceRef::Key { protocol, .. } if *protocol == catalog::PROTOCOL_ZWAVE
+            ) {
+                // Unresolved key references still have a canonical network id.
+                return known_zwave_nodes_unresolved(things, selected);
+            }
+        }
+        chosen
+    };
+    let mut nodes: Vec<(u8, String)> = Vec::new();
+    for service in chosen {
+        let ids = service_network_ids(service);
+        for info in things.values() {
+            for binding in info.bindings.values() {
+                let Some(node) = binding.node else {
+                    continue;
+                };
+                if ids.iter().any(|id| id == &binding.network)
+                    && !nodes.iter().any(|(known, _)| *known == node)
+                {
+                    nodes.push((node, thing_label(info)));
+                }
+            }
+        }
+    }
+    nodes.sort_by_key(|(node, _)| *node);
+    nodes
+}
+
+fn known_zwave_nodes_unresolved(
+    things: &std::collections::BTreeMap<String, ThingInfo>,
+    selected: &[ServiceRef],
+) -> Vec<(u8, String)> {
+    let mut network_ids = Vec::new();
+    for reference in selected {
+        match reference {
+            ServiceRef::Alias { alias } => network_ids.push(alias.clone()),
+            ServiceRef::Key {
+                protocol,
+                transport,
+                entry,
+            } => network_ids.push(format!(
+                "{}/{}/{}",
+                protocol_id_label(*protocol),
+                transport_id_label(*transport),
+                entry
+            )),
+        }
+    }
+    let mut nodes: Vec<(u8, String)> = Vec::new();
+    for info in things.values() {
+        for binding in info.bindings.values() {
+            let Some(node) = binding.node else {
+                continue;
+            };
+            if network_ids.iter().any(|id| id == &binding.network)
+                && !nodes.iter().any(|(known, _)| *known == node)
+            {
+                nodes.push((node, thing_label(info)));
+            }
+        }
+    }
+    nodes.sort_by_key(|(node, _)| *node);
+    nodes
 }
 
 /// Human label for a Z-Wave command class.
@@ -1091,7 +1212,7 @@ pub fn command_class_label(class: &definitions::CommandClassDef) -> String {
 /// Command-class choices for a picker, optionally followed by the raw-bytes
 /// escape hatch.
 pub fn command_class_items(include_raw: bool) -> Vec<(Option<u8>, String)> {
-    let mut items: Vec<(Option<u8>, String)> = definitions::current()
+    let mut items: Vec<(Option<u8>, String)> = definitions::bundled()
         .command_classes
         .iter()
         .map(|class| (Some(class.id), command_class_label(class)))
@@ -1104,7 +1225,7 @@ pub fn command_class_items(include_raw: bool) -> Vec<(Option<u8>, String)> {
 
 /// Command-class choices that always name a class (no raw-bytes entry).
 pub fn command_class_choices() -> Vec<(u8, String)> {
-    definitions::current()
+    definitions::bundled()
         .command_classes
         .iter()
         .map(|class| (class.id, command_class_label(class)))
@@ -1113,7 +1234,7 @@ pub fn command_class_choices() -> Vec<(u8, String)> {
 
 /// Commands in one command class, formatted for a picker.
 pub fn command_items_for(class_id: u8) -> Vec<(u8, String)> {
-    definitions::current()
+    definitions::bundled()
         .command_class(class_id)
         .map(|class| {
             class
@@ -1128,53 +1249,6 @@ pub fn command_items_for(class_id: u8) -> Vec<(u8, String)> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// Known Z-Wave nodes for the given entity service keys, labelled for pickers.
-pub fn known_zwave_nodes(keys: &[String]) -> Vec<(u8, String)> {
-    let mut nodes: Vec<(u8, String)> = entities::current()
-        .service_devices(keys)
-        .into_iter()
-        .filter_map(|(service_device, device)| {
-            service_device
-                .service_id
-                .as_node_id()
-                .map(|node| (node, format!("{node:>3}  {}", device.display())))
-        })
-        .collect();
-    nodes.sort_by_key(|(node, _)| *node);
-    nodes.dedup_by_key(|(node, _)| *node);
-    nodes
-}
-
-/// Known ZigBee devices for the given entity service keys. `profile` limits the
-/// result to one ZDO profile when the builder knows the target profile.
-pub fn known_zigbee_devices(
-    keys: &[String],
-    profile: Option<u16>,
-) -> Vec<(u16, Option<u8>, String)> {
-    let mut devices: Vec<(u16, Option<u8>, String)> = entities::current()
-        .service_devices(keys)
-        .into_iter()
-        .filter_map(|(service_device, device)| {
-            if let Some(profile) = profile
-                && service_device
-                    .profile
-                    .is_some_and(|device_profile| device_profile != profile)
-            {
-                return None;
-            }
-            let nwk = service_device.network_address()?;
-            Some((
-                nwk,
-                service_device.endpoint,
-                format!("0x{nwk:04x}  {}", device.display()),
-            ))
-        })
-        .collect();
-    devices.sort_by_key(|(nwk, endpoint, _)| (*nwk, *endpoint));
-    devices.dedup_by_key(|(nwk, endpoint, _)| (*nwk, *endpoint));
-    devices
 }
 
 pub fn message_summary(services: &[ServiceInfo], message: &Message) -> String {
@@ -1228,8 +1302,8 @@ pub fn pretty_json<T: serde::Serialize>(value: &T) -> String {
 /// Converts the UI-side Z-Wave filter spec into protocol-neutral payload
 /// expression leaves for the gateway.
 pub fn to_payload_expr(
-    spec: &hodeco_codec::filter::FilterSpec,
-) -> Result<PayloadExpr, hodeco_codec::filter::FilterError> {
+    spec: &hodeco_zwave::filter::FilterSpec,
+) -> Result<PayloadExpr, hodeco_zwave::filter::FilterError> {
     let conditions = spec.conditions()?;
     Ok(PayloadExpr::or(
         conditions
@@ -1535,9 +1609,71 @@ mod tests {
         assert!(refs_match(&services, &key, &alias));
         assert!(refs_match(&services, &alias, &alias));
         assert!(!refs_match(&services, &alias, &other));
+        let nodes = known_zwave_nodes(
+            &std::collections::BTreeMap::from([(
+                "lamp".to_string(),
+                ThingInfo {
+                    id: "lamp".to_string(),
+                    title: "Lamp".to_string(),
+                    description: String::new(),
+                    location: Some("Office".to_string()),
+                    scopes: Vec::new(),
+                    history: None,
+                    bindings: std::collections::BTreeMap::from([(
+                        "main".to_string(),
+                        hodeco_contract::api::things::ThingBindingDefinition {
+                            network: "ZW".to_string(),
+                            node: Some(5),
+                            eui64: None,
+                            endpoint: None,
+                        },
+                    )]),
+                    properties: Default::default(),
+                    actions: Default::default(),
+                    events: Default::default(),
+                    property_order: Vec::new(),
+                    action_order: Vec::new(),
+                    event_order: Vec::new(),
+                },
+            )]),
+            &services,
+            std::slice::from_ref(&alias),
+        );
+        assert_eq!(nodes, vec![(5, "Lamp (Office)".to_string())]);
         assert_eq!(
-            entity_service_keys(&services, &key),
-            vec!["key:zwave/serial/COM4".to_string(), "alias:ZW".to_string()]
+            thing_for_zwave_node(
+                &std::collections::BTreeMap::from([(
+                    "lamp".to_string(),
+                    ThingInfo {
+                        id: "lamp".to_string(),
+                        title: "Lamp".to_string(),
+                        description: String::new(),
+                        location: None,
+                        scopes: Vec::new(),
+                        history: None,
+                        bindings: std::collections::BTreeMap::from([(
+                            "main".to_string(),
+                            hodeco_contract::api::things::ThingBindingDefinition {
+                                network: "zwave/serial/COM4".to_string(),
+                                node: Some(5),
+                                eui64: None,
+                                endpoint: None,
+                            },
+                        )]),
+                        properties: Default::default(),
+                        actions: Default::default(),
+                        events: Default::default(),
+                        property_order: Vec::new(),
+                        action_order: Vec::new(),
+                        event_order: Vec::new(),
+                    },
+                )]),
+                &services,
+                &key,
+                5,
+            )
+            .map(|thing| thing.id.as_str()),
+            Some("lamp")
         );
     }
 
@@ -1608,29 +1744,67 @@ mod tests {
     }
 
     #[test]
-    fn entity_keys_prefer_the_composite_key() {
-        let services = vec![service(Some("ZW"), "COM4")];
-        let expected = vec!["key:zwave/serial/COM4".to_string(), "alias:ZW".to_string()];
-        assert_eq!(
-            entity_service_keys(
-                &services,
-                &ServiceRef::Alias {
-                    alias: "ZW".to_string(),
+    fn task_list_rows_keep_thing_actions() {
+        use hodeco_contract::domain::{ThingInvokeAction, ThingWriteEntry};
+        let row = TaskListRow {
+            id: "climate".to_string(),
+            name: "Climate".to_string(),
+            description: String::new(),
+            labels: Vec::new(),
+            enabled: true,
+            fail_fast: false,
+            run_timeout: 30_000,
+            max_runs_per_minute: 10,
+            history: hodeco_contract::api::models::TaskHistoryDefinition {
+                max_bytes: 0,
+                max_rows: 0,
+            },
+            triggers: Vec::new(),
+            actions: vec![
+                TaskActionListRow {
+                    id: "write".to_string(),
+                    command: None,
+                    args: Vec::new(),
+                    output: hodeco_contract::domain::OutputMode::Ignore,
+                    message: None,
+                    delay: None,
+                    jitter: None,
+                    task_enabled: None,
+                    thing_write: Some(vec![ThingWriteEntry {
+                        thing: "thermostat".to_string(),
+                        property: "setpoint".to_string(),
+                        value: serde_json::json!(22),
+                    }]),
+                    thing_invoke: None,
                 },
-            ),
-            expected
-        );
-        assert_eq!(
-            entity_service_keys(
-                &services,
-                &ServiceRef::Key {
-                    protocol: catalog::PROTOCOL_ZWAVE,
-                    transport: catalog::TRANSPORT_SERIAL,
-                    entry: "COM4".to_string(),
+                TaskActionListRow {
+                    id: "toggle".to_string(),
+                    command: None,
+                    args: Vec::new(),
+                    output: hodeco_contract::domain::OutputMode::Ignore,
+                    message: None,
+                    delay: None,
+                    jitter: None,
+                    task_enabled: None,
+                    thing_write: None,
+                    thing_invoke: Some(ThingInvokeAction {
+                        thing: "lamp".to_string(),
+                        action: "toggle".to_string(),
+                        input: None,
+                    }),
                 },
-            ),
-            expected
-        );
+            ],
+            next: Vec::new(),
+        };
+        let info = task_info_from_row(row, &[]);
+        assert!(matches!(
+            info.task.actions[0].kind,
+            hodeco_contract::domain::ActionKind::ThingWrite(_)
+        ));
+        assert!(matches!(
+            info.task.actions[1].kind,
+            hodeco_contract::domain::ActionKind::ThingInvoke(_)
+        ));
     }
 
     #[test]

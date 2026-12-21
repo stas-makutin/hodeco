@@ -5,10 +5,11 @@
 //! before replacing a catalog.
 
 use crate::config::{CatalogPaths, ConfigError, save_yaml};
+use crate::things::InvalidThingEntry;
 use hodeco_contract::config::{CommandsFile, SchedulesFile, StatesFile, TasksFile};
 use hodeco_contract::domain::{
     ActionKind, CommandDefinition, Location, ScheduleDefinition, ServiceRef, StateDefinition,
-    TaskDefinition, TaskTrigger,
+    StateHistoryConfig, TaskDefinition, TaskTrigger, ThingDefinition,
 };
 use hodeco_schedule::ScheduleContext;
 use parking_lot::RwLock;
@@ -16,12 +17,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tokio::sync::Mutex as AsyncMutex;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct AutomationSnapshot {
     pub tasks: BTreeMap<String, TaskDefinition>,
     pub schedules: BTreeMap<String, ScheduleDefinition>,
     pub commands: BTreeMap<String, CommandDefinition>,
     pub states: BTreeMap<String, StateDefinition>,
+    pub things: BTreeMap<String, ThingDefinition>,
+    pub invalid_things: Vec<InvalidThingEntry>,
     pub location: Option<Location>,
     pub timezone: Option<String>,
 }
@@ -52,6 +55,31 @@ impl AutomationSnapshot {
             .filter(|task| task.uses_command(command_id))
             .map(|task| task.id.clone())
             .collect()
+    }
+
+    /// History retention limits for user state collectors and thing-owned
+    /// collectors (`things/<thing-id>`). Collectors without logging enabled get
+    /// zero limits so no records are written.
+    pub fn state_history_limits(&self) -> BTreeMap<String, StateHistoryConfig> {
+        let mut limits: BTreeMap<String, StateHistoryConfig> = self
+            .states
+            .values()
+            .map(|definition| (definition.id.clone(), definition.history.clone()))
+            .collect();
+        for thing in self.things.values() {
+            let history = thing
+                .effective_history()
+                .map(|history| StateHistoryConfig {
+                    max_size: history.max_size,
+                    max_rows: history.max_rows,
+                })
+                .unwrap_or_else(|| StateHistoryConfig {
+                    max_size: hodeco_contract::utils::Size::from_bytes(0),
+                    max_rows: 0,
+                });
+            limits.insert(crate::things::collector_id(&thing.id), history);
+        }
+        limits
     }
 
     /// Resolves the shared schedule location and timezone. The configured
@@ -94,14 +122,90 @@ impl AutomationSnapshot {
                     _ => false,
                 }) || task.actions.iter().any(|action| match &action.kind {
                     ActionKind::Message(action) => matches(&action.message.service),
-                    ActionKind::Command(_) | ActionKind::Delay(_) | ActionKind::TaskEnabled(_) => {
-                        false
-                    }
+                    ActionKind::Command(_)
+                    | ActionKind::Delay(_)
+                    | ActionKind::TaskEnabled(_)
+                    | ActionKind::ThingWrite(_)
+                    | ActionKind::ThingInvoke(_) => false,
                 })
             })
             .map(|task| task.id.clone())
             .collect()
     }
+
+    /// Tasks that reference a thing ID (thing triggers or thing actions).
+    pub fn tasks_using_thing(&self, thing_id: &str) -> Vec<String> {
+        self.tasks
+            .values()
+            .filter(|task| task_references_thing(task, thing_id))
+            .map(|task| task.id.clone())
+            .collect()
+    }
+
+    /// Tasks referencing a specific thing capability/property/action/event.
+    pub fn tasks_using_thing_capability(
+        &self,
+        thing_id: &str,
+        kind: CapabilityKind,
+        key: &str,
+    ) -> Vec<String> {
+        self.tasks
+            .values()
+            .filter(|task| task_references_capability(task, thing_id, kind, key))
+            .map(|task| task.id.clone())
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapabilityKind {
+    Property,
+    Action,
+    Event,
+}
+
+fn task_references_thing(task: &TaskDefinition, thing_id: &str) -> bool {
+    task.triggers.iter().any(|trigger| match trigger {
+        TaskTrigger::Thing(trigger) => trigger.thing == thing_id,
+        _ => false,
+    }) || task.actions.iter().any(|action| match &action.kind {
+        ActionKind::ThingWrite(writes) => writes.iter().any(|write| write.thing == thing_id),
+        ActionKind::ThingInvoke(action) => action.thing == thing_id,
+        _ => false,
+    })
+}
+
+pub fn task_references_capability(
+    task: &TaskDefinition,
+    thing_id: &str,
+    kind: CapabilityKind,
+    key: &str,
+) -> bool {
+    if task.triggers.iter().any(|trigger| match trigger {
+        TaskTrigger::Thing(trigger) => {
+            trigger.thing == thing_id
+                && match kind {
+                    CapabilityKind::Property => trigger.property.as_deref() == Some(key),
+                    CapabilityKind::Event => trigger.event.as_deref() == Some(key),
+                    CapabilityKind::Action => false,
+                }
+        }
+        _ => false,
+    }) {
+        return true;
+    }
+    task.actions.iter().any(|action| match &action.kind {
+        ActionKind::ThingWrite(writes) => {
+            kind == CapabilityKind::Property
+                && writes
+                    .iter()
+                    .any(|write| write.thing == thing_id && write.property == key)
+        }
+        ActionKind::ThingInvoke(action) => {
+            kind == CapabilityKind::Action && action.thing == thing_id && action.action == key
+        }
+        _ => false,
+    })
 }
 
 pub struct AutomationStore {
@@ -198,6 +302,15 @@ impl AutomationStore {
         };
         save_catalog(self.paths.states.clone(), file).await
     }
+
+    pub async fn save_things(&self) -> Result<(), ConfigError> {
+        let snapshot = self.snapshot();
+        let value = crate::things::things_file_value(
+            snapshot.things.values().cloned(),
+            &snapshot.invalid_things,
+        );
+        save_catalog(self.paths.things.clone(), value).await
+    }
 }
 
 async fn save_catalog<T>(path: std::path::PathBuf, value: T) -> Result<(), ConfigError>
@@ -225,6 +338,7 @@ mod tests {
             schedules: PathBuf::from("schedules.yaml"),
             commands: PathBuf::from("commands.yaml"),
             states: PathBuf::from("states.yaml"),
+            things: PathBuf::from("things.yaml"),
         }
     }
 
@@ -245,6 +359,8 @@ mod tests {
             schedules: BTreeMap::new(),
             commands: BTreeMap::new(),
             states: BTreeMap::new(),
+            things: BTreeMap::new(),
+            invalid_things: Vec::new(),
             location: None,
             timezone: None,
         };
@@ -294,6 +410,8 @@ mod tests {
                 schedules: BTreeMap::new(),
                 commands: BTreeMap::new(),
                 states: BTreeMap::from([(state.id.clone(), state)]),
+                things: BTreeMap::new(),
+                invalid_things: Vec::new(),
                 location: None,
                 timezone: None,
             },
@@ -312,6 +430,8 @@ mod tests {
             schedules: BTreeMap::new(),
             commands: BTreeMap::new(),
             states: BTreeMap::new(),
+            things: BTreeMap::new(),
+            invalid_things: Vec::new(),
             location: None,
             timezone: Some("Europe/Berlin".to_string()),
         };
@@ -327,6 +447,8 @@ mod tests {
                 schedules: BTreeMap::new(),
                 commands: BTreeMap::new(),
                 states: BTreeMap::new(),
+                things: BTreeMap::new(),
+                invalid_things: Vec::new(),
                 location: None,
                 timezone: None,
             },

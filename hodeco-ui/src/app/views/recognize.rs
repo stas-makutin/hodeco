@@ -2,10 +2,10 @@
 //! protocol-neutral payload expressions stored in task and message filters.
 
 use crate::model;
-use hodeco_codec::definitions::{self, FieldType};
-use hodeco_codec::filter::{CommandFieldMatch, FilterSpec, Includes, ZwaveFrameKind};
 use hodeco_codec::hex;
 use hodeco_contract::domain::{PayloadExpr, PayloadGroup, PayloadLeaf, PayloadOffset, PayloadOp};
+use hodeco_zwave::definitions::{self, FieldType};
+use hodeco_zwave::filter::{CommandFieldMatch, FilterSpec, Includes, ZwaveFrameKind};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone)]
@@ -33,7 +33,7 @@ pub(crate) fn recognize(expression: &PayloadExpr) -> Vec<RecognizedFrame> {
             if seen.insert(summary.clone()) {
                 let preview = spec
                     .conditions()
-                    .map(|conditions| hodeco_codec::filter::format_conditions(&conditions))
+                    .map(|conditions| hodeco_zwave::filter::format_conditions(&conditions))
                     .unwrap_or_default();
                 candidates.push(RecognizedFrame {
                     spec,
@@ -429,7 +429,7 @@ fn build_spec(
             }
             let bytes: Vec<u8> = covered.into_iter().collect::<Option<Vec<u8>>>()?;
             spec.command_fields.insert(
-                span.field.name.clone(),
+                span.field.name.to_string(),
                 CommandFieldMatch {
                     enabled: true,
                     value: field_value(&span.field, &bytes)?,
@@ -521,7 +521,7 @@ fn field_value(field: &definitions::FieldDef, bytes: &[u8]) -> Option<String> {
                     .values
                     .iter()
                     .find(|entry| u64::from(entry.value) == value)
-                    .map(|entry| entry.name.clone())
+                    .map(|entry| entry.name.to_string())
                     .unwrap_or_else(|| value.to_string()),
             )
         }
@@ -558,7 +558,7 @@ fn expression_branches(expression: &PayloadExpr) -> Vec<BTreeMap<u32, u8>> {
 }
 
 fn summary(spec: &FilterSpec) -> String {
-    let definitions = definitions::current();
+    let definitions = definitions::bundled();
     let mut parts = vec![spec.frame.short_label()];
     if !spec.nodes.is_empty() {
         let nodes = spec
@@ -576,12 +576,12 @@ fn summary(spec: &FilterSpec) -> String {
     if let Some(class) = spec.command_class {
         let label = definitions
             .command_class(class)
-            .map(|class| class.name.clone())
+            .map(|class| class.name.to_string())
             .unwrap_or_else(|| format!("class 0x{class:02x}"));
         if let Some(command) = spec.command {
             let label = definitions
                 .command(class, command)
-                .map(|command| command.name.clone())
+                .map(|command| command.name.to_string())
                 .unwrap_or_else(|| format!("{label} command 0x{command:02x}"));
             parts.push(label);
         } else {
@@ -707,7 +707,7 @@ mod tests {
     #[test]
     fn recognizes_complete_application_frame_with_length_and_checksum() {
         let frame =
-            hodeco_codec::builder::build_request(0x04, &[0x00, 0x02, 0x03, 0x25, 0x03, 0xff])
+            hodeco_zwave::builder::build_request(0x04, &[0x00, 0x02, 0x03, 0x25, 0x03, 0xff])
                 .expect("frame");
         let expression = PayloadExpr::leaf(PayloadOffset::At(0), frame);
         let candidates = recognize(&expression);
@@ -722,7 +722,7 @@ mod tests {
     #[test]
     fn recognizes_complete_send_data_frame_with_length_and_checksum() {
         let frame =
-            hodeco_codec::builder::build_send_data(5, &[0x25, 0x01, 0xff], 1, 1).expect("frame");
+            hodeco_zwave::builder::build_send_data(5, &[0x25, 0x01, 0xff], 1, 1).expect("frame");
         let expression = PayloadExpr::leaf(PayloadOffset::At(0), frame);
         let candidates = recognize(&expression);
         assert!(candidates.iter().any(|candidate| {

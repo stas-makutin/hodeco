@@ -20,15 +20,15 @@ HTTP RPC endpoint: a string `i`, a `q` method name, and an optional object of
 ```
 
 `events.unsubscribe` takes the same `topics` array. Valid topics are `messages`,
-`discovery`, `services`, `tasks`, and `states`. Unknown topics are returned in
-`p.invalid`; valid topics are still applied. Notifications have only `q` and
+`discovery`, `services`, `tasks`, `states`, and `things`. Unknown topics are
+returned in `p.invalid`; valid topics are still applied. Notifications have only `q` and
 `p`.
 
 A typical client does four things after connecting:
 
 1. Send `events.subscribe` with the topics you need.
 2. Load the current state with the list methods (`services.list`,
-   `messages.list`, `states.latest`, `tasks.list`).
+   `messages.list`, `states.latest`, `things.list`, `tasks.list`).
 3. Consume notifications as they arrive.
 4. On reconnect, repeat from step 1.
 
@@ -44,6 +44,7 @@ gap.
 | `services` | `events.serviceStateChanged` |
 | `states` | `events.stateRecordNew`, `events.stateTrimmed` |
 | `tasks` | `events.taskRunStarted`, `events.taskRunFinished`, `events.taskRunDropped` |
+| `things` | `events.thingPropertyChanged`, `events.thingEvent`, `events.thingStatusChanged` |
 
 The `messages` topic includes both application frames and raw ZigBee ASH link
 frames (ACK/NAK/RST/RSTACK/ERROR). Task message triggers ignore ASH link frames;
@@ -60,10 +61,27 @@ rows older than it and replace the local total with `storeTotal`.
 
 `events.stateRecordNew` carries a full state record with raw payload, numeric
 source, a service reference with numeric protocol/transport, target, probe,
-device, and message ID.
+device, and message ID. Records for Thing collectors use state ID
+`things/<thing-id>`.
 `events.stateTrimmed` carries `{ stateId, before, storeTotal }` after state-log
 retention removes old rows. Use `states.latest` for the current value and
-`states.log` for history.
+`states.log` for history (single `stateId` per call).
+
+`events.thingPropertyChanged` carries
+`{ thing, property, value, previous?, source, time }` for decoded value changes.
+`previous` is omitted on the first observation without a restored value; a
+restored latest value that is unchanged does not emit; optimistic source `2` is
+emitted synchronously and a later same-value report is deduped. There is no
+`messageId`. `events.thingEvent` carries
+`{ thing, event, data, time, messageId }` for decoded incoming device events
+matching a Thing event capability (no outgoing/optimistic events). Decode
+failures are ignored and `data` is always required, possibly `{}`.
+`events.thingStatusChanged` carries compact availability
+`{ thing, state, bindings:[{name,state}] }` with overall Thing state `0` ready /
+`1` partial / `2` unavailable and binding state `0` ready / `1` unavailable /
+`2` unresolved. It emits only on overall/binding transitions, with no initial
+startup burst or CRUD notifications; `things.status` remains authoritative for
+property timestamps and `lastError`. Scopes do not filter delivery.
 
 `events.taskRunStarted` carries `{ id, taskId, trigger:{id,type}, startedAt }`
 plus `delayedUntil` when the run starts with a Delay action.
@@ -99,8 +117,9 @@ Treat `1013` as a resubscribe signal, not a fatal error.
 1. Reconnect to `/api/ws`.
 2. Send `events.subscribe` with the topics you need.
 3. Refresh state with the list methods (`services.list`, `services.status`,
-   `messages.list`, `states.latest`, `states.status`, `tasks.status`), and
-   discovery results if relevant.
+   `messages.list`, `states.latest`, `states.status`, `things.list`,
+   `things.latest`, `things.status`, `tasks.status`), and discovery results if
+   relevant.
 4. Continue consuming notifications.
 
 This is exactly what the bundled UI does; keeping the same sequence in your own
@@ -122,4 +141,5 @@ suspended tab can miss a close and any notifications sent while it was hidden.
 
 - [HTTP API](HTTP-API) — the request/response side and the RPC methods.
 - [Tasks](Tasks) — what task runs and outcomes mean.
+- [Things](Things) — the `things` topic and Thing property/event/status events.
 - [Persistence](Persistence) — why the run feed is volatile and history is not.

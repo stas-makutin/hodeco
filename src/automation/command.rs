@@ -85,19 +85,19 @@ pub async fn run(
         }
     };
 
-    let stdin_writer = child.stdin.take().map(|mut stdin| {
+    let mut stdin_writer = child.stdin.take().map(|mut stdin| {
         let input = input.to_vec();
-        tokio::spawn(async move {
+        AbortTask(tokio::spawn(async move {
             // A command is free to exit without reading stdin.
             let _ = stdin.write_all(&input).await;
             let _ = stdin.shutdown().await;
-        })
+        }))
     });
 
     let remaining = Arc::new(AtomicUsize::new(budget.remaining()));
-    let stdout_reader = child.stdout.take().map(|pipe| {
+    let mut stdout_reader = child.stdout.take().map(|pipe| {
         let remaining = remaining.clone();
-        tokio::spawn(read_limited(pipe, remaining))
+        AbortTask(tokio::spawn(read_limited(pipe, remaining)))
     });
 
     let timeout = command.timeout.as_std().max(Duration::from_millis(1));
@@ -114,14 +114,12 @@ pub async fn run(
         let _ = child.kill().await;
         let _ = child.wait().await;
         // Drain readers so their tasks do not linger. A descendant may inherit
-        // the pipes and keep them open, so bound the drain.
-        if let Some(mut handle) = stdout_reader {
-            let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, &mut handle).await;
-            handle.abort();
+        // the pipes and keep them open, so bound the drain; dropping the
+        // guards aborts any remaining helper tasks.
+        if let Some(handle) = stdout_reader.as_mut() {
+            let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, &mut handle.0).await;
         }
-        if let Some(handle) = stdin_writer {
-            handle.abort();
-        }
+        drop(stdin_writer.take());
         budget.remaining = remaining.load(Ordering::Relaxed);
         return CommandOutcome {
             exit_code: None,
@@ -131,9 +129,8 @@ pub async fn run(
         };
     }
 
-    if let Some(mut handle) = stdin_writer {
-        let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, &mut handle).await;
-        handle.abort();
+    if let Some(handle) = stdin_writer.as_mut() {
+        let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, &mut handle.0).await;
     }
     let (stdout, stdout_truncated) = drain_output(stdout_reader).await;
 
@@ -149,14 +146,19 @@ pub async fn run(
 
 type LimitedOutput = Result<(Vec<u8>, bool), std::io::Error>;
 
-async fn drain_output(handle: Option<tokio::task::JoinHandle<LimitedOutput>>) -> (Vec<u8>, bool) {
-    match handle {
-        Some(mut handle) => match tokio::time::timeout(PIPE_DRAIN_TIMEOUT, &mut handle).await {
+struct AbortTask<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortTask<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+async fn drain_output(mut handle: Option<AbortTask<LimitedOutput>>) -> (Vec<u8>, bool) {
+    match handle.as_mut() {
+        Some(handle) => match tokio::time::timeout(PIPE_DRAIN_TIMEOUT, &mut handle.0).await {
             Ok(Ok(Ok(output))) => output,
-            _ => {
-                handle.abort();
-                (Vec::new(), true)
-            }
+            _ => (Vec::new(), true),
         },
         None => (Vec::new(), false),
     }

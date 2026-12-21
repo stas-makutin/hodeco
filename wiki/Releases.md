@@ -99,8 +99,8 @@ The backend's default static directory is `./site` (resolved under
 `workingDir`) on Windows and `/usr/share/hodeco/site` on Linux. The Windows
 archive therefore works with the default working directory (the executable
 directory). Linux archives include a `config.yaml` that sets the working
-directory, logs, message/task/state history, and static directory relative to
-the extracted folder. Run from that folder with `--config config.yaml`.
+directory, logs, message/task/state/thing history, and static directory relative
+to the extracted folder. Run from that folder with `--config config.yaml`.
 
 ## Packages
 
@@ -119,10 +119,10 @@ They install:
 The documentation directory contains the app licenses and both backend and
 frontend third-party notices (`THIRD-PARTY-LICENSES.md` and
 `THIRD-PARTY-LICENSES-UI.md`). The configuration file is installed as a package
-configuration file, so local edits survive upgrades. `site/entities.json` is
-installed as a configuration file too, so local device-label edits survive
-package upgrades; the package's new default is left beside the user copy as
-`entities.json.dpkg-dist` or `entities.json.rpmnew` when it conflicts.
+configuration file, so local edits survive upgrades. Runtime data lives under
+`/var/lib/hodeco/{messages,tasks,states,things}`. The runtime `entities.json`
+catalog and protocol JSON overrides were removed; device labels live in
+`things.yaml`, and protocol definitions are compiled into the protocol crates.
 
 Install with the normal package manager:
 
@@ -138,8 +138,9 @@ archive instead of the RPM.
 
 The package creates or repairs the `hodeco` system user and group, adds the
 account to `dialout`, `uucp`, and `plugdev` when those groups exist, and
-prepares `/etc/hodeco`, `/var/lib/hodeco`, and `/var/log/hodeco` with the
-correct ownership. It enables `hodeco.service` and starts it on a fresh
+prepares `/etc/hodeco`, `/var/log/hodeco`, and the four runtime data
+directories under `/var/lib/hodeco` (`messages`, `tasks`, `states`, `things`)
+with the correct ownership. It enables `hodeco.service` and starts it on a fresh
 install. On an upgrade it stops the running service before replacing files and
 starts it again only if it had been running. While the package owns the unit,
 `hodeco install` and `hodeco uninstall` leave it alone; use the package manager
@@ -167,14 +168,24 @@ running. `/etc/hodeco/config.yaml` is preserved, so local edits survive.
 **With a portable archive:** stop the old process or service, extract the new
 archive to a new directory, and copy over the files you want to keep:
 
-- `config.yaml` and the five catalogs;
+- `config.yaml` and the six catalogs (`services.yaml`, `tasks.yaml`,
+  `schedules.yaml`, `commands.yaml`, `states.yaml`, `things.yaml`);
 - the message history directory (`messages/` by default);
 - the task history directory (`tasks/` by default);
-- the state history directory (`states/` by default).
+- the state history directory (`states/` by default);
+- the thing history directory (`things/` by default).
 
 Then start the new binary with the same `--config` path. If the config uses
 relative paths, keep the same directory layout, or switch to absolute paths
 before moving.
+
+**Upgrading to 0.8.0:** `states.log` and `states.findRecord` now require one
+`stateId` instead of `stateIds`; `things.yaml` is the sixth sibling catalog and
+`history.things.dir` is the fourth data root; runtime `zwave.json`,
+`zigbee.json`, and `entities.json` files are no longer read or packaged. Thing
+labels replace the entity catalog. Existing state `.hseg` logs remain readable under
+`history.states.dir`, while latest values now restore only from `latest.bin`
+snapshots (old logs are not scanned to backfill latest on startup).
 
 **From 0.6.x:** the JSON/WebSocket API is intentionally breaking. Requests and
 responses now use `{i,q,p}` / `{i,q,e}`; numeric error codes replace string
@@ -263,4 +274,5 @@ changelog section as its GitHub release notes.
 - [Getting Started](Getting-Started) — first run and service installation.
 - [Configuration](Configuration) — the files to keep across upgrades.
 - [Persistence](Persistence) — what survives a restart and what to back up.
+- [Things](Things) — the `things.yaml` catalog introduced in 0.8.0.
 - [Development](Development) — building from source.

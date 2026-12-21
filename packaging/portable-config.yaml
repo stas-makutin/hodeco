@@ -16,6 +16,8 @@ history:
     dir: tasks
   states:
     dir: states
+  things:
+    dir: things
 httpServer:
   static:
     dir: site

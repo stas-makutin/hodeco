@@ -16,6 +16,7 @@ pub(crate) enum TimeUnit {
 }
 
 impl TimeUnit {
+    #[cfg(test)]
     pub(crate) const ALL: [Self; 8] = [
         Self::Nanoseconds,
         Self::Microseconds,

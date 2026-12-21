@@ -6,8 +6,6 @@
 //! Nothing here touches the network, so it also works in the browser.
 
 use chrono::{DateTime, TimeDelta, Utc};
-use hodeco_codec::zigbee;
-use hodeco_codec::zwave::{request as frame_request, response as frame_response};
 use hodeco_contract::api::models::{
     CommandDefinition as ApiCommandDefinition, MessageActionListRow,
     StateDefinition as ApiStateDefinition, StateListRow, StateTargetListRow, TaskActionListRow,
@@ -15,6 +13,8 @@ use hodeco_contract::api::models::{
 };
 use hodeco_contract::api::notifications::{
     MessageStateChangedNotification, MessageTrimmedNotification, Notification,
+    ThingEventNotification, ThingPropertyChangedNotification, ThingStatusBindingNotification,
+    ThingStatusChangedNotification,
 };
 use hodeco_contract::api::payloads::{
     CatalogProtocol, CatalogProtocolTransport, CatalogTransport, CommandsListResult,
@@ -39,22 +39,36 @@ use hodeco_contract::api::rows::{
     CommandStatusRow, MessageRow, ProbeRow, RunRow, ScheduleDefaults, ScheduleStatusRow,
     StateLatestPointRow, StateLogRow, StateRow, StateStatusRow, TaskRow, TaskStatusRow, TriggerRow,
 };
+use hodeco_contract::api::things::{
+    InvalidThingInfo, InvalidThingRow, ProtocolCodecs, ThingActionDefinition,
+    ThingBindingDefinition, ThingBindingStatusRow, ThingDefinition, ThingEventDefinition,
+    ThingGetResult, ThingHistoryDefinition, ThingInfo, ThingLatestRow, ThingLatestValue,
+    ThingListRow, ThingLogRecord, ThingPollRow, ThingPropertyDefinition, ThingPropertyStatusRow,
+    ThingStatusRow, ThingWriteBatch, ThingWriteResultRow, ThingsCatalogResult, ThingsGetParams,
+    ThingsInvokeParams, ThingsInvokeResult, ThingsLatestParams, ThingsLatestResult,
+    ThingsListParams, ThingsListResult, ThingsLogParams, ThingsLogResult, ThingsPollParams,
+    ThingsPollResult, ThingsPurgeLogParams, ThingsRemoveParams, ThingsStatusParams,
+    ThingsStatusResult, ThingsWriteManyParams, ThingsWriteManyResult, ThingsWriteParams,
+    ThingsWriteResult,
+};
 use hodeco_contract::api::{ApiError, ErrorCode, Method, Request, Response};
 use hodeco_contract::catalog;
 use hodeco_contract::config::Config;
 use hodeco_contract::domain::{
-    ActionKind, ActionOutcome, AtSpec, CommandAction, CommandDefinition, CommandInfo,
-    DiscoveryEntry, DiscoveryInfo, DiscoveryState, Location, ManualRunTrigger, Message,
-    MessageAction, MessageActionPayload, MessageOrder, MessageState, MessageTrigger, OneOrMany,
-    OutputMode, ParamDef, ParamType, PayloadExpr, PayloadOffset, RunAction, RunChain,
-    RunCommandAction, RunMessageAction, RunOutcome, RunSummary, RunTrigger, ScheduleDefinition,
-    ScheduleInfo, ScheduleTrigger, ServiceInfo, ServiceRef, ServiceState, ServiceStatus,
-    SolarEvent, StateDefinition, StateInfo, StateProbe, StateRecord, StateSource, StateTarget,
-    StateZWaveCommand, StateZWaveResponse, TaskAction, TaskDefinition, TaskInfo, TaskRun,
-    TaskTrigger, TriggerRef, TriggerType,
+    ActionKind, ActionOutcome, AtSpec, BindingState, CodecKind, CodecOp, CommandAction,
+    CommandDefinition, CommandInfo, DiscoveryEntry, DiscoveryInfo, DiscoveryState, Location,
+    ManualRunTrigger, Message, MessageAction, MessageActionPayload, MessageOrder, MessageState,
+    MessageTrigger, OneOrMany, OutputMode, ParamDef, ParamType, PayloadExpr, PayloadOffset,
+    RunAction, RunChain, RunCommandAction, RunMessageAction, RunOutcome, RunSummary, RunTrigger,
+    ScheduleDefinition, ScheduleInfo, ScheduleTrigger, ServiceInfo, ServiceRef, ServiceState,
+    ServiceStatus, SolarEvent, StateDefinition, StateInfo, StateProbe, StateRecord, StateSource,
+    StateTarget, StateZWaveCommand, StateZWaveResponse, TaskAction, TaskDefinition, TaskInfo,
+    TaskRun, TaskTrigger, ThingState, TriggerRef, TriggerType,
 };
 use hodeco_contract::utils::{Base64Bytes, HumanDuration, id_from_name};
 use hodeco_schedule::ScheduleContext;
+use hodeco_zigbee::zigbee;
+use hodeco_zwave::zwave::{request as frame_request, response as frame_response};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
@@ -77,6 +91,7 @@ pub struct DemoServer {
     started_at: DateTime<Utc>,
     ticks: u64,
     next_traffic: usize,
+    next_thing_event: usize,
     tasks: Vec<TaskInfo>,
     schedules: Vec<ScheduleInfo>,
     schedule_location: Option<Location>,
@@ -85,6 +100,11 @@ pub struct DemoServer {
     runs: Vec<TaskRun>,
     states: Vec<StateInfo>,
     state_records: Vec<StateRecord>,
+    things: BTreeMap<String, ThingDefinition>,
+    invalid_things: Vec<InvalidThingInfo>,
+    thing_values: BTreeMap<(String, String), ThingLatestValue>,
+    thing_logs: Vec<ThingLogRecord>,
+    thing_statuses: BTreeMap<String, DemoThingStatus>,
 }
 
 impl Default for DemoServer {
@@ -105,7 +125,7 @@ impl DemoServer {
                 status: ServiceStatus {
                     state: ServiceState::Running,
                     error: None,
-                    detail: None,
+                    detail: Some("Z-Wave 800".to_string()),
                 },
                 params: BTreeMap::from([
                     ("baudRate".to_string(), json!(115_200)),
@@ -585,6 +605,46 @@ impl DemoServer {
             }],
             ..TaskDefinition::default()
         };
+        let climate = TaskDefinition {
+            id: "hallway-climate".to_string(),
+            name: "Hallway climate".to_string(),
+            description:
+                "Raise the thermostat setpoint and toggle the hallway light when it gets cold"
+                    .to_string(),
+            labels: vec!["automated".to_string()],
+            triggers: vec![TaskTrigger::Thing(hodeco_contract::domain::ThingTrigger {
+                id: "cold-hallway".to_string(),
+                thing: "hallway-thermostat".to_string(),
+                property: Some("temperature".to_string()),
+                event: None,
+                conditions: vec![hodeco_contract::domain::ThingCondition {
+                    field: None,
+                    op: hodeco_contract::domain::ThingConditionOp::Lt,
+                    value: json!(18),
+                }],
+                mode: Some(hodeco_contract::domain::ThingTriggerMode::Enter),
+                for_duration: Some(HumanDuration::from_std(std::time::Duration::from_secs(30))),
+            })],
+            actions: vec![
+                TaskAction {
+                    id: "warm-up".to_string(),
+                    kind: ActionKind::ThingWrite(vec![hodeco_contract::domain::ThingWriteEntry {
+                        thing: "hallway-thermostat".to_string(),
+                        property: "setpoint".to_string(),
+                        value: json!(22.0),
+                    }]),
+                },
+                TaskAction {
+                    id: "toggle-light".to_string(),
+                    kind: ActionKind::ThingInvoke(hodeco_contract::domain::ThingInvokeAction {
+                        thing: "hallway-dimmer".to_string(),
+                        action: "toggle".to_string(),
+                        input: None,
+                    }),
+                },
+            ],
+            ..TaskDefinition::default()
+        };
         let winter = TaskDefinition {
             id: "winter-lights".to_string(),
             name: "Winter lights".to_string(),
@@ -663,6 +723,8 @@ impl DemoServer {
                     message: None,
                     delay: None,
                     task_enabled: None,
+                    thing_write: None,
+                    thing_invoke: None,
                     error: None,
                 }],
                 selector: None,
@@ -703,6 +765,8 @@ impl DemoServer {
                     }),
                     delay: None,
                     task_enabled: None,
+                    thing_write: None,
+                    thing_invoke: None,
                     error: Some("service is not ready".to_string()),
                 }],
                 selector: None,
@@ -754,6 +818,15 @@ impl DemoServer {
                 last_suppressed_reason: None,
             },
             TaskInfo {
+                task: climate,
+                running: false,
+                running_run_id: None,
+                last_run: None,
+                next: None,
+                suppressed_runs: 0,
+                last_suppressed_reason: None,
+            },
+            TaskInfo {
                 task: winter,
                 running: false,
                 running_run_id: None,
@@ -789,6 +862,7 @@ impl DemoServer {
                 probes: vec![StateProbe {
                     id: "switch".to_string(),
                     name: "Switch".to_string(),
+                    history: true,
                     request: Some(hodeco_contract::domain::StateRequest::ZWave(
                         StateZWaveCommand {
                             endpoint: None,
@@ -828,7 +902,7 @@ impl DemoServer {
             };
         let report = |node: u8, value: u8| {
             let mut frame = vec![0x01, 0x09, 0x00, 0x04, 0x00, node, 0x03, 0x25, 0x03, value];
-            frame.push(hodeco_codec::zwave::checksum(&frame[1..]));
+            frame.push(hodeco_zwave::zwave::checksum(&frame[1..]));
             frame
         };
         let report_5 = report(5, 0xff);
@@ -870,6 +944,18 @@ impl DemoServer {
             last_observed: Some(now - TimeDelta::seconds(3)),
             next_poll: Some(now + TimeDelta::seconds(12)),
         }];
+        let DemoThings {
+            things,
+            invalid_things,
+            values: thing_values,
+            logs: mut thing_logs,
+            statuses: thing_statuses,
+        } = demo_things(now);
+        if !messages.is_empty() {
+            for (index, record) in thing_logs.iter_mut().enumerate() {
+                record.message_id = Some(messages[index % messages.len()].id);
+            }
+        }
 
         Self {
             runtime_config: config.clone(),
@@ -884,6 +970,7 @@ impl DemoServer {
             started_at: now - TimeDelta::hours(2),
             ticks: 0,
             next_traffic: 0,
+            next_thing_event: 0,
             tasks,
             schedules,
             schedule_location,
@@ -892,6 +979,11 @@ impl DemoServer {
             runs,
             states,
             state_records,
+            things,
+            invalid_things,
+            thing_values,
+            thing_logs,
+            thing_statuses,
         }
     }
 
@@ -1152,6 +1244,7 @@ impl DemoServer {
                     ));
                 }
                 let time = self.next_time(Utc::now());
+                let response = demo_node_response(params.payload.as_slice(), &self.things);
                 let message = new_message(
                     time,
                     &params.service,
@@ -1161,6 +1254,17 @@ impl DemoServer {
                 self.pending_outgoing.push(message.id);
                 self.messages.push(message.clone());
                 notifications.push(notification(Notification::MessageNew(message.clone())));
+                if let Some(response) = response {
+                    let response_time = self.next_time(Utc::now());
+                    let incoming = new_message(
+                        response_time,
+                        &params.service,
+                        MessageState::Incoming,
+                        response,
+                    );
+                    self.messages.push(incoming.clone());
+                    notifications.push(notification(Notification::MessageNew(incoming)));
+                }
                 to_value(ServicesSendResult {
                     id: message.id,
                     time: message.time,
@@ -1422,7 +1526,7 @@ impl DemoServer {
                     .state_records
                     .iter()
                     .filter(|record| {
-                        (params.state_ids.is_empty() || params.state_ids.contains(&record.state_id))
+                        (params.state_id.is_empty() || params.state_id == record.state_id)
                             && (params.target_ids.is_empty()
                                 || params.target_ids.contains(&record.target_id))
                             && (params.probe_ids.is_empty()
@@ -1465,8 +1569,8 @@ impl DemoServer {
                     .state_records
                     .iter()
                     .filter(|record| {
-                        (params.filters.state_ids.is_empty()
-                            || params.filters.state_ids.contains(&record.state_id))
+                        (params.filters.state_id.is_empty()
+                            || params.filters.state_id == record.state_id)
                             && (params.filters.target_ids.is_empty()
                                 || params.filters.target_ids.contains(&record.target_id))
                             && (params.filters.probe_ids.is_empty()
@@ -1993,9 +2097,20 @@ impl DemoServer {
             }
             Method::EventsSubscribe => {
                 let params: EventsSubscribeParams = parse(&request.params)?;
+                let mut subscribed_things = false;
                 for topic in params.topics {
                     if !self.subscribed.contains(&topic) {
+                        if topic == "things" {
+                            subscribed_things = true;
+                        }
                         self.subscribed.push(topic);
+                    }
+                }
+                if subscribed_things {
+                    for _ in 0..3 {
+                        let seq = self.next_thing_event;
+                        self.next_thing_event += 1;
+                        notifications.push(self.thing_event_notification(seq));
                     }
                 }
                 Ok(json!({}))
@@ -2008,6 +2123,499 @@ impl DemoServer {
                         self.subscribed.remove(position);
                     }
                 }
+                Ok(json!({}))
+            }
+            Method::NetworksList => {
+                use hodeco_contract::api::things::{NetworkRow, NetworksListResult};
+                let mut table = Vec::new();
+                let mut networks = Vec::new();
+                for info in &self.services {
+                    let key = hodeco_contract::domain::ServiceKey {
+                        protocol: info.protocol,
+                        transport: info.transport,
+                        entry: info.entry.clone(),
+                    };
+                    let index = if let Some(index) = table
+                        .iter()
+                        .position(|item: &hodeco_contract::domain::ServiceKey| item == &key)
+                    {
+                        index
+                    } else {
+                        table.push(key);
+                        table.len() - 1
+                    };
+                    let id = info.alias.clone().unwrap_or_else(|| {
+                        format!(
+                            "{}/{}/{}",
+                            hodeco_contract::catalog::protocol_name(info.protocol)
+                                .unwrap_or("unknown"),
+                            hodeco_contract::catalog::transport_name(info.transport)
+                                .unwrap_or("unknown"),
+                            info.entry
+                        )
+                    });
+                    networks.push(NetworkRow {
+                        id,
+                        service: index,
+                        state: info.status.state,
+                    });
+                }
+                to_value(NetworksListResult {
+                    services: table,
+                    networks,
+                })
+            }
+            Method::NetworksGet => {
+                use hodeco_contract::api::things::{NetworksGetParams, NetworksGetResult};
+                let params: NetworksGetParams = parse(&request.params)?;
+                let found = self.services.iter().find(|info| {
+                    let id = info.alias.clone().unwrap_or_else(|| {
+                        format!(
+                            "{}/{}/{}",
+                            hodeco_contract::catalog::protocol_name(info.protocol)
+                                .unwrap_or("unknown"),
+                            hodeco_contract::catalog::transport_name(info.transport)
+                                .unwrap_or("unknown"),
+                            info.entry
+                        )
+                    });
+                    id == params.id
+                });
+                let Some(info) = found else {
+                    return Err(ApiError::new(
+                        ErrorCode::NetworkNotFound,
+                        format!("network '{}' was not found", params.id),
+                    ));
+                };
+                to_value(NetworksGetResult {
+                    id: params.id,
+                    service: hodeco_contract::domain::ServiceKey {
+                        protocol: info.protocol,
+                        transport: info.transport,
+                        entry: info.entry.clone(),
+                    },
+                    state: info.status.state,
+                })
+            }
+            Method::ThingsCatalog => {
+                let mut protocols = Vec::new();
+                let zwave = hodeco_zwave::codec_defs();
+                if !zwave.is_empty() {
+                    protocols.push(ProtocolCodecs {
+                        protocol: catalog::PROTOCOL_ZWAVE,
+                        codecs: zwave.to_vec(),
+                    });
+                }
+                to_value(ThingsCatalogResult {
+                    units: hodeco_contract::domain::unit_defs(),
+                    protocols,
+                })
+            }
+            Method::ThingsList => {
+                let params: ThingsListParams = parse(&request.params)?;
+                let filtered = !params.scopes.is_empty() || params.network.is_some();
+                let mut things = Vec::new();
+                for (id, definition) in &self.things {
+                    if !params.scopes.is_empty()
+                        && !definition
+                            .scopes
+                            .iter()
+                            .any(|scope| params.scopes.contains(scope))
+                    {
+                        continue;
+                    }
+                    if let Some(network) = &params.network
+                        && !definition
+                            .bindings
+                            .values()
+                            .any(|binding| &binding.network == network)
+                    {
+                        continue;
+                    }
+                    things.push(ThingListRow::Valid(hodeco_zwave::thing_summary(
+                        id,
+                        &definition.clone().into_domain(),
+                    )));
+                }
+                if !filtered {
+                    for invalid in &self.invalid_things {
+                        let title = invalid
+                            .definition
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                        things.push(ThingListRow::Invalid(InvalidThingRow {
+                            id: Some(invalid.id.clone()),
+                            title,
+                            valid: false,
+                            errors: invalid.errors.clone(),
+                            index: None,
+                        }));
+                    }
+                }
+                to_value(ThingsListResult { things })
+            }
+            Method::ThingsGet => {
+                let params: ThingsGetParams = parse(&request.params)?;
+                if let Some(definition) = self.things.get(&params.id) {
+                    let info = thing_info(&params.id, definition);
+                    return to_value(ThingGetResult::Valid(info));
+                }
+                if let Some(invalid) = self
+                    .invalid_things
+                    .iter()
+                    .find(|invalid| invalid.id == params.id)
+                {
+                    return to_value(ThingGetResult::Invalid(invalid.clone()));
+                }
+                Err(ApiError::new(
+                    ErrorCode::ThingNotFound,
+                    format!("thing '{}' was not found", params.id),
+                ))
+            }
+            Method::ThingsAdd => {
+                let mut definition: ThingDefinition = parse(&request.params)?;
+                if definition.id.trim().is_empty() {
+                    let base = id_from_name("thing", &definition.title);
+                    let mut candidate = base.clone();
+                    let mut suffix = 2u32;
+                    while self.things.contains_key(&candidate)
+                        || self
+                            .invalid_things
+                            .iter()
+                            .any(|invalid| invalid.id == candidate)
+                    {
+                        candidate = format!("{base}-{suffix}");
+                        suffix += 1;
+                    }
+                    definition.id = candidate;
+                }
+                if definition.id.trim().is_empty() {
+                    return Err(ApiError::new(
+                        ErrorCode::InvalidParams,
+                        "a thing ID or title is required",
+                    ));
+                }
+                if definition.title.trim().is_empty() {
+                    return Err(ApiError::new(
+                        ErrorCode::InvalidParams,
+                        "thing title must not be empty",
+                    ));
+                }
+                if self.things.contains_key(&definition.id)
+                    || self
+                        .invalid_things
+                        .iter()
+                        .any(|invalid| invalid.id == definition.id)
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::AlreadyExists,
+                        format!("thing '{}' already exists", definition.id),
+                    )
+                    .with_details(json!({"resource": "thing", "id": definition.id})));
+                }
+                let id = definition.id.clone();
+                self.things.insert(id.clone(), definition);
+                self.thing_statuses.remove(&id);
+                Ok(json!({}))
+            }
+            Method::ThingsUpdate => {
+                let params: ThingDefinition = parse(&request.params)?;
+                if params.id.trim().is_empty() {
+                    return Err(ApiError::new(
+                        ErrorCode::InvalidParams,
+                        "a thing ID is required",
+                    ));
+                }
+                if params.title.trim().is_empty() {
+                    return Err(ApiError::new(
+                        ErrorCode::InvalidParams,
+                        "thing title must not be empty",
+                    ));
+                }
+                let exists_invalid = self
+                    .invalid_things
+                    .iter()
+                    .any(|invalid| invalid.id == params.id);
+                if !self.things.contains_key(&params.id) && !exists_invalid {
+                    return Err(ApiError::new(
+                        ErrorCode::ThingNotFound,
+                        format!("thing '{}' was not found", params.id),
+                    ));
+                }
+                let id = params.id.clone();
+                self.invalid_things.retain(|invalid| invalid.id != id);
+                let kept_properties: HashSet<String> = params.properties.keys().cloned().collect();
+                self.things.insert(id.clone(), params);
+                self.thing_statuses.remove(&id);
+                self.thing_values.retain(|(thing, property), _| {
+                    thing != &id || kept_properties.contains(property)
+                });
+                Ok(json!({}))
+            }
+            Method::ThingsRemove => {
+                let params: ThingsRemoveParams = parse(&request.params)?;
+                let removed_valid = self.things.remove(&params.id).is_some();
+                let before_invalid = self.invalid_things.len();
+                self.invalid_things
+                    .retain(|invalid| invalid.id != params.id);
+                let removed_invalid = self.invalid_things.len() != before_invalid;
+                if !removed_valid && !removed_invalid {
+                    return Err(ApiError::new(
+                        ErrorCode::ThingNotFound,
+                        format!("thing '{}' was not found", params.id),
+                    ));
+                }
+                self.thing_values
+                    .retain(|(thing, _), _| thing != &params.id);
+                self.thing_logs.retain(|record| record.thing != params.id);
+                self.thing_statuses.remove(&params.id);
+                Ok(json!({}))
+            }
+            Method::ThingsStatus => {
+                let params: ThingsStatusParams = parse(&request.params)?;
+                to_value(self.thing_status_result(&params.thing_ids))
+            }
+            Method::ThingsLatest => {
+                let params: ThingsLatestParams = parse(&request.params)?;
+                to_value(self.thing_latest_result(&params))
+            }
+            Method::ThingsPoll => {
+                let params: ThingsPollParams = parse(&request.params)?;
+                if self
+                    .invalid_things
+                    .iter()
+                    .any(|invalid| invalid.id == params.id)
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::ThingUnavailable,
+                        "thing definition is invalid",
+                    )
+                    .with_details(json!({"id": params.id})));
+                }
+                let Some(definition) = self.things.get(&params.id) else {
+                    return Err(ApiError::new(
+                        ErrorCode::ThingNotFound,
+                        format!("thing '{}' was not found", params.id),
+                    ));
+                };
+                let properties: Vec<String> = if params.properties.is_empty() {
+                    definition.properties.keys().cloned().collect()
+                } else {
+                    params.properties.clone()
+                };
+                let rows = properties
+                    .into_iter()
+                    .map(|property| {
+                        if definition.properties.contains_key(&property) {
+                            ThingPollRow {
+                                property,
+                                queued: Some(true),
+                                valid: None,
+                                e: None,
+                            }
+                        } else {
+                            ThingPollRow {
+                                property,
+                                queued: None,
+                                valid: Some(false),
+                                e: None,
+                            }
+                        }
+                    })
+                    .collect();
+                to_value(ThingsPollResult { rows })
+            }
+            Method::ThingsWrite => {
+                let params: ThingsWriteParams = parse(&request.params)?;
+                self.validate_thing_write(&params.id, &params.property, &params.value)?;
+                let time = self.next_time(Utc::now());
+                let previous = self.set_thing_value(
+                    &params.id,
+                    &params.property,
+                    params.value.clone(),
+                    StateSource::Optimistic,
+                    time,
+                );
+                notifications.push(notification(Notification::ThingPropertyChanged(
+                    ThingPropertyChangedNotification {
+                        thing: params.id.clone(),
+                        property: params.property.clone(),
+                        value: params.value.clone(),
+                        previous,
+                        source: StateSource::Optimistic,
+                        time,
+                    },
+                )));
+                to_value(ThingsWriteResult {
+                    id: params.id,
+                    property: params.property,
+                    value: params.value,
+                    message_id: Uuid::new_v4(),
+                    time,
+                    state: MessageState::Outgoing,
+                })
+            }
+            Method::ThingsWriteMany => {
+                let params: ThingsWriteManyParams = parse(&request.params)?;
+                if params.writes.is_empty() || params.writes.len() > 256 {
+                    return Err(ApiError::new(
+                        ErrorCode::InvalidParams,
+                        "writes must contain 1..256 entries",
+                    ));
+                }
+                let time = self.next_time(Utc::now());
+                let message_id = Uuid::new_v4();
+                let mut accepted = 0u32;
+                let mut results = Vec::new();
+                for entry in params.writes {
+                    let validation =
+                        self.validate_thing_write(&entry.id, &entry.property, &entry.value);
+                    match validation {
+                        Ok(()) => {
+                            let previous = self.set_thing_value(
+                                &entry.id,
+                                &entry.property,
+                                entry.value.clone(),
+                                StateSource::Optimistic,
+                                time,
+                            );
+                            notifications.push(notification(Notification::ThingPropertyChanged(
+                                ThingPropertyChangedNotification {
+                                    thing: entry.id.clone(),
+                                    property: entry.property.clone(),
+                                    value: entry.value.clone(),
+                                    previous,
+                                    source: StateSource::Optimistic,
+                                    time,
+                                },
+                            )));
+                            accepted += 1;
+                            results.push(ThingWriteResultRow {
+                                id: entry.id,
+                                property: entry.property,
+                                value: Some(entry.value),
+                                batch: Some(0),
+                                valid: None,
+                                e: None,
+                            });
+                        }
+                        Err(error) => {
+                            let unknown = matches!(
+                                error.code,
+                                ErrorCode::ThingNotFound | ErrorCode::ThingCapabilityNotFound
+                            );
+                            results.push(ThingWriteResultRow {
+                                id: entry.id,
+                                property: entry.property,
+                                value: Some(entry.value),
+                                batch: None,
+                                valid: unknown.then_some(false),
+                                e: (!unknown).then_some(error),
+                            });
+                        }
+                    }
+                }
+                let batches = if accepted > 0 {
+                    vec![ThingWriteBatch {
+                        network: "ZW".to_string(),
+                        protocol: catalog::PROTOCOL_ZWAVE,
+                        mode: 0,
+                        count: accepted,
+                        message_id,
+                        time,
+                        state: MessageState::Outgoing,
+                    }]
+                } else {
+                    Vec::new()
+                };
+                to_value(ThingsWriteManyResult { batches, results })
+            }
+            Method::ThingsInvoke => {
+                let params: ThingsInvokeParams = parse(&request.params)?;
+                if self
+                    .invalid_things
+                    .iter()
+                    .any(|invalid| invalid.id == params.id)
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::ThingUnavailable,
+                        "thing definition is invalid",
+                    )
+                    .with_details(json!({"id": params.id})));
+                }
+                let Some(definition) = self.things.get(&params.id) else {
+                    return Err(ApiError::new(
+                        ErrorCode::ThingNotFound,
+                        format!("thing '{}' was not found", params.id),
+                    ));
+                };
+                let Some(action) = definition.actions.get(&params.action).cloned() else {
+                    return Err(ApiError::new(
+                        ErrorCode::ThingCapabilityNotFound,
+                        format!("thing '{}' has no action '{}'", params.id, params.action),
+                    ));
+                };
+                if let Err(message) = hodeco_zwave::validate_action_input(
+                    &action.codec,
+                    &action.params,
+                    params.input.as_ref(),
+                ) {
+                    return Err(ApiError::new(
+                        ErrorCode::InvalidParams,
+                        format!("invalid action input: {message}"),
+                    ));
+                }
+                let time = self.next_time(Utc::now());
+                to_value(ThingsInvokeResult {
+                    id: params.id,
+                    action: params.action,
+                    message_id: Uuid::new_v4(),
+                    time,
+                    state: MessageState::Outgoing,
+                })
+            }
+            Method::ThingsLog => {
+                let params: ThingsLogParams = parse(&request.params)?;
+                if self
+                    .invalid_things
+                    .iter()
+                    .any(|invalid| invalid.id == params.id)
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::ThingUnavailable,
+                        "thing definition is invalid",
+                    )
+                    .with_details(json!({"id": params.id})));
+                }
+                if !self.things.contains_key(&params.id) {
+                    return Err(ApiError::new(
+                        ErrorCode::ThingNotFound,
+                        format!("thing '{}' was not found", params.id),
+                    ));
+                }
+                to_value(self.thing_log_result(&params))
+            }
+            Method::ThingsPurgeLog => {
+                let params: ThingsPurgeLogParams = parse(&request.params)?;
+                if self
+                    .invalid_things
+                    .iter()
+                    .any(|invalid| invalid.id == params.id)
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::ThingUnavailable,
+                        "thing definition is invalid",
+                    )
+                    .with_details(json!({"id": params.id})));
+                }
+                if !self.things.contains_key(&params.id) {
+                    return Err(ApiError::new(
+                        ErrorCode::ThingNotFound,
+                        format!("thing '{}' was not found", params.id),
+                    ));
+                }
+                self.thing_logs.retain(|record| record.thing != params.id);
                 Ok(json!({}))
             }
         }
@@ -2074,7 +2682,71 @@ impl DemoServer {
             }
         }
 
+        if self.subscribed.iter().any(|topic| topic == "things") {
+            let seq = self.next_thing_event;
+            self.next_thing_event += 1;
+            output.push(self.thing_event_notification(seq));
+        }
+
         output
+    }
+
+    fn thing_event_notification(&mut self, seq: usize) -> String {
+        let time = self.next_time(Utc::now());
+        let event = match seq % 3 {
+            0 => {
+                let step = seq / 3;
+                let keys = ["pressed", "released", "held", "pressed2", "pressed3"];
+                Notification::ThingEvent(ThingEventNotification {
+                    thing: "hallway-dimmer".to_string(),
+                    event: "scene".to_string(),
+                    data: json!({
+                        "scene": (step % 8) + 1,
+                        "key": keys[step % keys.len()],
+                    }),
+                    time,
+                    message_id: Uuid::new_v4(),
+                })
+            }
+            1 => {
+                let step = seq / 3;
+                let tenths = 216 + (step % 8) as i64;
+                let value = json!(tenths as f64 / 10.0);
+                let key = ("office-sensor".to_string(), "temperature".to_string());
+                let previous = self.thing_values.get(&key).map(|value| value.value.clone());
+                self.thing_values.insert(
+                    key,
+                    ThingLatestValue {
+                        value: value.clone(),
+                        time,
+                        source: StateSource::Unsolicited,
+                    },
+                );
+                Notification::ThingPropertyChanged(ThingPropertyChangedNotification {
+                    thing: "office-sensor".to_string(),
+                    property: "temperature".to_string(),
+                    value,
+                    previous,
+                    source: StateSource::Unsolicited,
+                    time,
+                })
+            }
+            _ => Notification::ThingStatusChanged(ThingStatusChangedNotification {
+                thing: "hallway-dimmer".to_string(),
+                state: ThingState::Ready,
+                bindings: vec![
+                    ThingStatusBindingNotification {
+                        name: "main".to_string(),
+                        state: BindingState::Ready,
+                    },
+                    ThingStatusBindingNotification {
+                        name: "meter".to_string(),
+                        state: BindingState::Ready,
+                    },
+                ],
+            }),
+        };
+        notification(event)
     }
 
     fn state_list_rows(&self) -> (Vec<hodeco_contract::domain::ServiceKey>, Vec<StateListRow>) {
@@ -2084,7 +2756,7 @@ impl DemoServer {
             .iter()
             .map(|info| StateListRow {
                 id: info.state.id.clone(),
-                name: info.state.name.clone(),
+                name: info.state.name.to_string(),
                 description: info.state.description.clone(),
                 enabled: info.state.enabled,
                 history: hodeco_contract::api::models::StateHistoryDefinition {
@@ -2097,7 +2769,7 @@ impl DemoServer {
                     .iter()
                     .map(|target| StateTargetListRow {
                         id: target.id.clone(),
-                        name: target.name.clone(),
+                        name: target.name.to_string(),
                         service: resolve_service_key(&target.service, &self.services)
                             .and_then(|key| services.iter().position(|candidate| *candidate == key))
                             .unwrap_or(0),
@@ -2200,6 +2872,7 @@ impl DemoServer {
                     ),
                     TaskTrigger::Schedule(trigger) => TaskTriggerListRow::Schedule(trigger.clone()),
                     TaskTrigger::Http(trigger) => TaskTriggerListRow::Http(trigger.clone()),
+                    TaskTrigger::Thing(trigger) => TaskTriggerListRow::Thing(trigger.into()),
                 })
                 .collect();
             let actions = task
@@ -2215,6 +2888,8 @@ impl DemoServer {
                         delay: None,
                         jitter: None,
                         task_enabled: None,
+                        thing_write: None,
+                        thing_invoke: None,
                     };
                     match &action.kind {
                         ActionKind::Command(command) => {
@@ -2241,13 +2916,19 @@ impl DemoServer {
                         ActionKind::TaskEnabled(action) => {
                             row.task_enabled = Some(action.clone());
                         }
+                        ActionKind::ThingWrite(writes) => {
+                            row.thing_write = Some(writes.clone());
+                        }
+                        ActionKind::ThingInvoke(action) => {
+                            row.thing_invoke = Some(action.clone());
+                        }
                     }
                     row
                 })
                 .collect();
             rows.push(TaskListRow {
                 id: task.id.clone(),
-                name: task.name.clone(),
+                name: task.name.to_string(),
                 description: task.description.clone(),
                 labels: task.labels.clone(),
                 enabled: task.enabled,
@@ -2354,8 +3035,1891 @@ impl DemoServer {
             })
     }
 
+    fn validate_thing_write(
+        &self,
+        id: &str,
+        property: &str,
+        value: &Value,
+    ) -> Result<(), ApiError> {
+        if self.invalid_things.iter().any(|invalid| invalid.id == id) {
+            return Err(
+                ApiError::new(ErrorCode::ThingUnavailable, "thing definition is invalid")
+                    .with_details(json!({"id": id})),
+            );
+        }
+        let Some(definition) = self.things.get(id) else {
+            return Err(ApiError::new(
+                ErrorCode::ThingNotFound,
+                format!("thing '{id}' was not found"),
+            ));
+        };
+        let Some(property_def) = definition.properties.get(property) else {
+            return Err(ApiError::new(
+                ErrorCode::ThingCapabilityNotFound,
+                format!("thing '{id}' has no property '{property}'"),
+            ));
+        };
+        let resolved = hodeco_zwave::resolve_codec(
+            &property_def.codec,
+            &property_def.params,
+            CodecKind::Property,
+        )
+        .map_err(|message| ApiError::new(ErrorCode::InvalidParams, message))?;
+        if !resolved.def.ops.contains(&CodecOp::Write) {
+            return Err(ApiError::new(
+                ErrorCode::ThingOperationUnsupported,
+                format!("property '{property}' is not writable"),
+            ));
+        }
+        hodeco_zwave::validate_property_value(&property_def.codec, &property_def.params, value)
+            .map_err(|message| {
+                ApiError::new(
+                    ErrorCode::InvalidParams,
+                    format!("invalid value for property '{property}': {message}"),
+                )
+            })?;
+        Ok(())
+    }
+
+    fn set_thing_value(
+        &mut self,
+        thing: &str,
+        property: &str,
+        value: Value,
+        source: StateSource,
+        time: DateTime<Utc>,
+    ) -> Option<Value> {
+        let key = (thing.to_string(), property.to_string());
+        let previous = self
+            .thing_values
+            .get(&key)
+            .map(|latest| latest.value.clone());
+        self.thing_values.insert(
+            key,
+            ThingLatestValue {
+                value: value.clone(),
+                time,
+                source,
+            },
+        );
+        self.thing_logs.push(ThingLogRecord {
+            id: Uuid::new_v4(),
+            time,
+            thing: thing.to_string(),
+            property: property.to_string(),
+            value,
+            source,
+            message_id: None,
+        });
+        if self.thing_logs.len() > 10_000 {
+            let excess = self.thing_logs.len() - 10_000;
+            self.thing_logs.drain(0..excess);
+        }
+        previous
+    }
+
+    fn thing_status_result(&self, thing_ids: &[String]) -> ThingsStatusResult {
+        let mut services: Vec<hodeco_contract::domain::ServiceKey> = Vec::new();
+        let now = Utc::now();
+        let mut rows = Vec::new();
+        for (id, definition) in &self.things {
+            if !thing_ids.is_empty() && !thing_ids.contains(id) {
+                continue;
+            }
+            let fixture_status = self.thing_statuses.get(id);
+            let overall_state = fixture_status
+                .map(|status| status.state)
+                .unwrap_or_else(|| {
+                    if definition.bindings.is_empty() {
+                        ThingState::Unavailable
+                    } else {
+                        ThingState::Ready
+                    }
+                });
+            let mut bindings = Vec::new();
+            for (name, binding) in &definition.bindings {
+                let key = resolve_service_key(
+                    &ServiceRef::Alias {
+                        alias: binding.network.clone(),
+                    },
+                    &self.services,
+                );
+                let service = key.map(|key| {
+                    services
+                        .iter()
+                        .position(|existing| *existing == key)
+                        .unwrap_or_else(|| {
+                            services.push(key);
+                            services.len() - 1
+                        })
+                });
+                let state = fixture_status
+                    .and_then(|status| status.binding_states.get(name).copied())
+                    .unwrap_or_else(|| {
+                        if service.is_none() {
+                            BindingState::Unresolved
+                        } else if overall_state == ThingState::Unavailable {
+                            BindingState::Unavailable
+                        } else {
+                            BindingState::Ready
+                        }
+                    });
+                bindings.push(ThingBindingStatusRow {
+                    name: name.clone(),
+                    network: binding.network.clone(),
+                    protocol: catalog::PROTOCOL_ZWAVE,
+                    service,
+                    state,
+                });
+            }
+            let properties = definition
+                .properties
+                .iter()
+                .map(|(name, property)| {
+                    let latest = self.thing_values.get(&(id.clone(), name.clone()));
+                    let last_observed = latest.map(|latest| latest.time);
+                    let next_poll = property.poll.map(|millis| {
+                        let base = last_observed.unwrap_or(now);
+                        base + TimeDelta::milliseconds(millis.min(i64::MAX as u64) as i64)
+                    });
+                    let last_error = fixture_status
+                        .and_then(|status| status.property_errors.get(name))
+                        .cloned();
+                    ThingPropertyStatusRow {
+                        name: name.clone(),
+                        binding: property.binding.clone(),
+                        poll: property.poll,
+                        last_observed,
+                        next_poll,
+                        last_error,
+                    }
+                })
+                .collect();
+            rows.push(ThingStatusRow {
+                id: id.clone(),
+                valid: None,
+                state: Some(overall_state),
+                bindings,
+                properties,
+            });
+        }
+        if thing_ids.is_empty() {
+            for invalid in &self.invalid_things {
+                rows.push(ThingStatusRow {
+                    id: invalid.id.clone(),
+                    valid: Some(false),
+                    state: None,
+                    bindings: Vec::new(),
+                    properties: Vec::new(),
+                });
+            }
+        } else {
+            for id in thing_ids {
+                if !self.things.contains_key(id) && !rows.iter().any(|row| row.id == *id) {
+                    rows.push(ThingStatusRow {
+                        id: id.clone(),
+                        valid: Some(false),
+                        state: None,
+                        bindings: Vec::new(),
+                        properties: Vec::new(),
+                    });
+                }
+            }
+        }
+        ThingsStatusResult {
+            services,
+            things: rows,
+        }
+    }
+
+    fn thing_latest_result(&self, params: &ThingsLatestParams) -> ThingsLatestResult {
+        let ids: Vec<String> = if params.thing_ids.is_empty() {
+            self.things.keys().cloned().collect()
+        } else {
+            params.thing_ids.clone()
+        };
+        let mut things = Vec::new();
+        for id in ids {
+            let Some(definition) = self.things.get(&id) else {
+                things.push(ThingLatestRow {
+                    id,
+                    valid: Some(false),
+                    properties: BTreeMap::new(),
+                });
+                continue;
+            };
+            let mut properties = BTreeMap::new();
+            for property in definition.properties.keys() {
+                if !params.properties.is_empty() && !params.properties.contains(property) {
+                    continue;
+                }
+                if let Some(value) = self.thing_values.get(&(id.clone(), property.clone())) {
+                    if !params.sources.is_empty() && !params.sources.contains(&value.source) {
+                        continue;
+                    }
+                    properties.insert(property.clone(), value.clone());
+                }
+            }
+            things.push(ThingLatestRow {
+                id,
+                valid: None,
+                properties,
+            });
+        }
+        ThingsLatestResult { things }
+    }
+
+    fn thing_log_result(&self, params: &ThingsLogParams) -> ThingsLogResult {
+        let limit = params.limit.unwrap_or(100).clamp(1, 10_000) as usize;
+        let order = params.order.unwrap_or_default();
+        let offset = params.offset.unwrap_or(0);
+        let records: Vec<ThingLogRecord> = self
+            .thing_logs
+            .iter()
+            .filter(|record| {
+                record.thing == params.id
+                    && (params.properties.is_empty()
+                        || params.properties.contains(&record.property))
+                    && (params.sources.is_empty() || params.sources.contains(&record.source))
+                    && params.from.is_none_or(|from| record.time >= from)
+                    && params.until.is_none_or(|until| record.time < until)
+            })
+            .cloned()
+            .collect();
+        let window =
+            hodeco_contract::paging::window_by_time(records, order, offset, limit, |record| {
+                record.time
+            });
+        ThingsLogResult {
+            total: window.total,
+            records: window.items,
+        }
+    }
+
     pub fn config(&self) -> Config {
         self.config.clone()
+    }
+}
+
+fn thing_info(id: &str, definition: &ThingDefinition) -> ThingInfo {
+    hodeco_zwave::thing_info(id, &definition.clone().into_domain())
+}
+
+#[derive(Debug, Clone)]
+struct DemoThingStatus {
+    state: ThingState,
+    binding_states: BTreeMap<String, BindingState>,
+    property_errors: BTreeMap<String, String>,
+}
+
+impl DemoThingStatus {
+    fn overrides(state: ThingState) -> Self {
+        Self {
+            state,
+            binding_states: BTreeMap::new(),
+            property_errors: BTreeMap::new(),
+        }
+    }
+}
+
+struct DemoThings {
+    things: BTreeMap<String, ThingDefinition>,
+    invalid_things: Vec<InvalidThingInfo>,
+    values: BTreeMap<(String, String), ThingLatestValue>,
+    logs: Vec<ThingLogRecord>,
+    statuses: BTreeMap<String, DemoThingStatus>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum DemoKind {
+    Dimmer,
+    Sensor,
+    Plug,
+    Thermostat,
+    Motion,
+    Meter,
+    Remote,
+}
+
+impl DemoKind {
+    const ALL: [Self; 7] = [
+        Self::Dimmer,
+        Self::Sensor,
+        Self::Plug,
+        Self::Thermostat,
+        Self::Motion,
+        Self::Meter,
+        Self::Remote,
+    ];
+
+    const fn slug(self) -> &'static str {
+        match self {
+            Self::Dimmer => "dimmer",
+            Self::Sensor => "sensor",
+            Self::Plug => "plug",
+            Self::Thermostat => "thermostat",
+            Self::Motion => "motion",
+            Self::Meter => "meter",
+            Self::Remote => "remote",
+        }
+    }
+
+    const fn noun(self) -> &'static str {
+        match self {
+            Self::Dimmer => "dimmer",
+            Self::Sensor => "sensor",
+            Self::Plug => "smart plug",
+            Self::Thermostat => "thermostat",
+            Self::Motion => "motion sensor",
+            Self::Meter => "meter",
+            Self::Remote => "scene remote",
+        }
+    }
+
+    const fn description(self) -> &'static str {
+        match self {
+            Self::Dimmer => "Dimmable light fixture",
+            Self::Sensor => "Temperature, humidity, luminance, and battery sensor",
+            Self::Plug => "Switched smart plug with power metering",
+            Self::Thermostat => "Thermostat with mode, setpoint, and fan reporting",
+            Self::Motion => "Motion and illuminance sensor",
+            Self::Meter => "Energy and electrical meter",
+            Self::Remote => "Wall scene controller with battery reporting",
+        }
+    }
+
+    const fn scopes(self) -> &'static [&'static str] {
+        match self {
+            Self::Dimmer => &["home", "lighting"],
+            Self::Sensor => &["home", "climate"],
+            Self::Plug => &["home", "energy"],
+            Self::Thermostat => &["home", "climate"],
+            Self::Motion => &["home", "security"],
+            Self::Meter => &["home", "energy"],
+            Self::Remote => &["home", "control"],
+        }
+    }
+}
+
+fn demo_history() -> ThingHistoryDefinition {
+    ThingHistoryDefinition {
+        max_bytes: Some(10 * 1024 * 1024),
+        max_rows: Some(10_000),
+    }
+}
+
+fn demo_binding(network: &str, node: u8, endpoint: Option<u8>) -> ThingBindingDefinition {
+    ThingBindingDefinition {
+        network: network.to_string(),
+        node: Some(node),
+        eui64: None,
+        endpoint,
+    }
+}
+
+fn demo_property(
+    title: &str,
+    description: &str,
+    poll: Option<u64>,
+    history: bool,
+    binding: &str,
+    codec: &str,
+    params: &[(&str, Value)],
+) -> ThingPropertyDefinition {
+    ThingPropertyDefinition {
+        title: Some(title.to_string()),
+        description: (!description.is_empty()).then(|| description.to_string()),
+        poll,
+        history,
+        binding: binding.to_string(),
+        codec: codec.to_string(),
+        params: params
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), value.clone()))
+            .collect(),
+    }
+}
+
+fn demo_action(
+    title: &str,
+    description: &str,
+    binding: &str,
+    codec: &str,
+) -> ThingActionDefinition {
+    ThingActionDefinition {
+        title: Some(title.to_string()),
+        description: (!description.is_empty()).then(|| description.to_string()),
+        binding: binding.to_string(),
+        codec: codec.to_string(),
+        params: BTreeMap::new(),
+    }
+}
+
+fn demo_event(title: &str, binding: &str, codec: &str) -> ThingEventDefinition {
+    ThingEventDefinition {
+        title: Some(title.to_string()),
+        description: None,
+        binding: binding.to_string(),
+        codec: codec.to_string(),
+        params: BTreeMap::new(),
+    }
+}
+
+fn demo_codec_writable(codec: &str) -> bool {
+    hodeco_zwave::find_codec(codec)
+        .is_some_and(|definition| definition.ops.contains(&CodecOp::Write))
+}
+
+fn demo_property_value(property: &ThingPropertyDefinition, seed: usize) -> Value {
+    match property.codec.as_str() {
+        "multilevelSwitch" => json!((seed * 7 + 35) % 100),
+        "onOff" => json!(seed.is_multiple_of(2)),
+        "binarySensor" => json!(seed.is_multiple_of(3)),
+        "battery" => json!(20 + (seed * 13) % 80),
+        "multilevelSensor" => {
+            let sensor_type = property
+                .params
+                .get("sensorType")
+                .and_then(Value::as_u64)
+                .unwrap_or(1);
+            let scale = property
+                .params
+                .get("scale")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            match (sensor_type, scale) {
+                (1, 0) => json!(18.0 + (seed % 70) as f64 / 10.0),
+                (1, 1) => json!(64.0 + (seed % 300) as f64 / 10.0),
+                (3, _) => json!(120 + (seed * 37) % 500),
+                (5, _) => json!(35.0 + (seed % 450) as f64 / 10.0),
+                (15, _) => json!(228.0 + (seed % 50) as f64 / 10.0),
+                (16, _) => json!(0.5 + (seed % 90) as f64 / 10.0),
+                _ => json!(seed % 100),
+            }
+        }
+        "meter" => {
+            let scale = property
+                .params
+                .get("scale")
+                .and_then(Value::as_u64)
+                .unwrap_or(2);
+            match scale {
+                0 => {
+                    json!((100 + (seed % 900)) as f64 + (seed % 10) as f64 / 10.0)
+                }
+                1 => json!(50.0 + (seed % 400) as f64 / 10.0),
+                2 => json!(40 + (seed * 31) % 600),
+                4 => json!(226.0 + (seed % 60) as f64 / 10.0),
+                5 => json!(0.4 + (seed % 80) as f64 / 10.0),
+                _ => json!(seed % 100),
+            }
+        }
+        "thermostatMode" => json!(["heat", "cool", "auto", "off"][seed % 4]),
+        "thermostatOperatingState" => json!(["idle", "heating", "cooling"][seed % 3]),
+        "thermostatFanMode" => json!(["autoLow", "onLow", "autoHigh"][seed % 3]),
+        "thermostatFanState" => json!(["idle", "running"][seed % 2]),
+        "thermostatSetpoint" => json!((190 + (seed % 60) as i64) as f64 / 10.0),
+        "indicator" => json!(seed % 256),
+        "configuration" => json!(seed % 200),
+        "association" => json!([1 + seed % 12, 20 + seed % 12]),
+        "associationGroupName" => json!(format!("Group {}", seed % 8 + 1)),
+        "associationGroupCommands" => json!([37, 1, 2]),
+        "clock" => {
+            let weekday = [
+                "monday",
+                "tuesday",
+                "wednesday",
+                "thursday",
+                "friday",
+                "saturday",
+                "sunday",
+            ][seed % 7];
+            json!({
+                "weekday": weekday,
+                "hour": seed % 24,
+                "minute": (seed * 7) % 60,
+            })
+        }
+        _ => Value::Null,
+    }
+}
+
+fn build_demo_thing(
+    id: String,
+    title: String,
+    location: Option<String>,
+    kind: DemoKind,
+    node: u8,
+    state: ThingState,
+    seed: usize,
+) -> ThingDefinition {
+    let network = if state == ThingState::Unavailable && seed.is_multiple_of(2) {
+        "ZW-Lab"
+    } else {
+        "ZW"
+    };
+    let mut bindings = BTreeMap::from([("main".to_string(), demo_binding(network, node, None))]);
+    if state == ThingState::Partial {
+        bindings.insert(
+            "backup".to_string(),
+            demo_binding("MissingNetwork", node, None),
+        );
+    }
+    let mut properties = BTreeMap::new();
+    let mut actions = BTreeMap::new();
+    let mut events = BTreeMap::new();
+    match kind {
+        DemoKind::Dimmer => {
+            properties.insert(
+                "level".to_string(),
+                demo_property(
+                    "Level",
+                    "Dimmer level in percent",
+                    Some(30_000),
+                    true,
+                    "main",
+                    "multilevelSwitch",
+                    &[],
+                ),
+            );
+            properties.insert(
+                "switch".to_string(),
+                demo_property(
+                    "Switch",
+                    "On/off state",
+                    Some(30_000),
+                    false,
+                    "main",
+                    "onOff",
+                    &[],
+                ),
+            );
+            properties.insert(
+                "power".to_string(),
+                demo_property(
+                    "Power",
+                    "Instantaneous power draw",
+                    Some(60_000),
+                    true,
+                    "main",
+                    "meter",
+                    &[
+                        ("type", json!(1)),
+                        ("rateType", json!(0)),
+                        ("scale", json!(2)),
+                    ],
+                ),
+            );
+            properties.insert(
+                "energy".to_string(),
+                demo_property(
+                    "Energy",
+                    "Accumulated energy",
+                    Some(300_000),
+                    true,
+                    "main",
+                    "meter",
+                    &[
+                        ("type", json!(1)),
+                        ("rateType", json!(0)),
+                        ("scale", json!(0)),
+                    ],
+                ),
+            );
+            actions.insert(
+                "setLevel".to_string(),
+                demo_action(
+                    "Set level",
+                    "Set the dimmer level from 0 to 99 percent",
+                    "main",
+                    "multilevelSwitchSet",
+                ),
+            );
+            actions.insert(
+                "toggle".to_string(),
+                demo_action(
+                    "Toggle",
+                    "Toggle the dimmer between its last levels",
+                    "main",
+                    "multilevelSwitchToggle",
+                ),
+            );
+            events.insert(
+                "scene".to_string(),
+                demo_event("Scene activation", "main", "centralScene"),
+            );
+        }
+        DemoKind::Sensor => {
+            properties.insert(
+                "temperature".to_string(),
+                demo_property(
+                    "Temperature",
+                    "Ambient air temperature",
+                    Some(60_000),
+                    true,
+                    "main",
+                    "multilevelSensor",
+                    &[("sensorType", json!(1)), ("scale", json!(0))],
+                ),
+            );
+            properties.insert(
+                "humidity".to_string(),
+                demo_property(
+                    "Humidity",
+                    "Relative humidity",
+                    Some(60_000),
+                    false,
+                    "main",
+                    "multilevelSensor",
+                    &[("sensorType", json!(5)), ("scale", json!(0))],
+                ),
+            );
+            properties.insert(
+                "luminance".to_string(),
+                demo_property(
+                    "Luminance",
+                    "Illuminance level",
+                    Some(120_000),
+                    false,
+                    "main",
+                    "multilevelSensor",
+                    &[("sensorType", json!(3)), ("scale", json!(0))],
+                ),
+            );
+            properties.insert(
+                "battery".to_string(),
+                demo_property(
+                    "Battery",
+                    "Battery level",
+                    Some(3_600_000),
+                    false,
+                    "main",
+                    "battery",
+                    &[],
+                ),
+            );
+            events.insert(
+                "buttonPress".to_string(),
+                demo_event("Button press", "main", "centralScene"),
+            );
+        }
+        DemoKind::Plug => {
+            properties.insert(
+                "switch".to_string(),
+                demo_property(
+                    "Switch",
+                    "Plug output state",
+                    Some(15_000),
+                    false,
+                    "main",
+                    "onOff",
+                    &[],
+                ),
+            );
+            properties.insert(
+                "power".to_string(),
+                demo_property(
+                    "Power",
+                    "Instantaneous power draw",
+                    Some(15_000),
+                    true,
+                    "main",
+                    "meter",
+                    &[
+                        ("type", json!(1)),
+                        ("rateType", json!(0)),
+                        ("scale", json!(2)),
+                    ],
+                ),
+            );
+            properties.insert(
+                "energy".to_string(),
+                demo_property(
+                    "Energy",
+                    "Accumulated energy",
+                    Some(120_000),
+                    true,
+                    "main",
+                    "meter",
+                    &[
+                        ("type", json!(1)),
+                        ("rateType", json!(0)),
+                        ("scale", json!(0)),
+                    ],
+                ),
+            );
+            properties.insert(
+                "voltage".to_string(),
+                demo_property(
+                    "Voltage",
+                    "Supply voltage",
+                    Some(120_000),
+                    false,
+                    "main",
+                    "meter",
+                    &[
+                        ("type", json!(1)),
+                        ("rateType", json!(0)),
+                        ("scale", json!(4)),
+                    ],
+                ),
+            );
+        }
+        DemoKind::Thermostat => {
+            properties.insert(
+                "mode".to_string(),
+                demo_property(
+                    "Mode",
+                    "Thermostat operating mode",
+                    Some(60_000),
+                    false,
+                    "main",
+                    "thermostatMode",
+                    &[],
+                ),
+            );
+            properties.insert(
+                "setpoint".to_string(),
+                demo_property(
+                    "Setpoint",
+                    "Heating setpoint temperature",
+                    Some(60_000),
+                    true,
+                    "main",
+                    "thermostatSetpoint",
+                    &[("setpointType", json!("heating"))],
+                ),
+            );
+            properties.insert(
+                "temperature".to_string(),
+                demo_property(
+                    "Temperature",
+                    "Measured air temperature",
+                    Some(60_000),
+                    true,
+                    "main",
+                    "multilevelSensor",
+                    &[("sensorType", json!(1)), ("scale", json!(0))],
+                ),
+            );
+            properties.insert(
+                "operatingState".to_string(),
+                demo_property(
+                    "Operating state",
+                    "Current thermostat operating state",
+                    Some(60_000),
+                    false,
+                    "main",
+                    "thermostatOperatingState",
+                    &[],
+                ),
+            );
+            properties.insert(
+                "fanMode".to_string(),
+                demo_property(
+                    "Fan mode",
+                    "Thermostat fan mode",
+                    Some(60_000),
+                    false,
+                    "main",
+                    "thermostatFanMode",
+                    &[],
+                ),
+            );
+            properties.insert(
+                "fanState".to_string(),
+                demo_property(
+                    "Fan state",
+                    "Thermostat fan state",
+                    Some(60_000),
+                    false,
+                    "main",
+                    "thermostatFanState",
+                    &[],
+                ),
+            );
+        }
+        DemoKind::Motion => {
+            properties.insert(
+                "motion".to_string(),
+                demo_property(
+                    "Motion",
+                    "Motion sensor state",
+                    None,
+                    false,
+                    "main",
+                    "binarySensor",
+                    &[],
+                ),
+            );
+            properties.insert(
+                "battery".to_string(),
+                demo_property(
+                    "Battery",
+                    "Battery level",
+                    Some(3_600_000),
+                    false,
+                    "main",
+                    "battery",
+                    &[],
+                ),
+            );
+            properties.insert(
+                "temperature".to_string(),
+                demo_property(
+                    "Temperature",
+                    "Ambient air temperature",
+                    Some(120_000),
+                    true,
+                    "main",
+                    "multilevelSensor",
+                    &[("sensorType", json!(1)), ("scale", json!(0))],
+                ),
+            );
+            properties.insert(
+                "luminance".to_string(),
+                demo_property(
+                    "Luminance",
+                    "Illuminance level",
+                    Some(120_000),
+                    false,
+                    "main",
+                    "multilevelSensor",
+                    &[("sensorType", json!(3)), ("scale", json!(0))],
+                ),
+            );
+            events.insert(
+                "motionEvent".to_string(),
+                demo_event("Motion event", "main", "centralScene"),
+            );
+        }
+        DemoKind::Meter => {
+            properties.insert(
+                "power".to_string(),
+                demo_property(
+                    "Power",
+                    "Instantaneous power draw",
+                    Some(30_000),
+                    true,
+                    "main",
+                    "meter",
+                    &[
+                        ("type", json!(1)),
+                        ("rateType", json!(0)),
+                        ("scale", json!(2)),
+                    ],
+                ),
+            );
+            properties.insert(
+                "energy".to_string(),
+                demo_property(
+                    "Energy",
+                    "Accumulated energy",
+                    Some(60_000),
+                    true,
+                    "main",
+                    "meter",
+                    &[
+                        ("type", json!(1)),
+                        ("rateType", json!(0)),
+                        ("scale", json!(0)),
+                    ],
+                ),
+            );
+            properties.insert(
+                "voltage".to_string(),
+                demo_property(
+                    "Voltage",
+                    "Supply voltage",
+                    Some(300_000),
+                    false,
+                    "main",
+                    "meter",
+                    &[
+                        ("type", json!(1)),
+                        ("rateType", json!(0)),
+                        ("scale", json!(4)),
+                    ],
+                ),
+            );
+            properties.insert(
+                "current".to_string(),
+                demo_property(
+                    "Current",
+                    "Load current",
+                    Some(300_000),
+                    false,
+                    "main",
+                    "meter",
+                    &[
+                        ("type", json!(1)),
+                        ("rateType", json!(0)),
+                        ("scale", json!(5)),
+                    ],
+                ),
+            );
+        }
+        DemoKind::Remote => {
+            properties.insert(
+                "battery".to_string(),
+                demo_property(
+                    "Battery",
+                    "Remote battery level",
+                    Some(3_600_000),
+                    false,
+                    "main",
+                    "battery",
+                    &[],
+                ),
+            );
+            for index in 1..=3 {
+                events.insert(
+                    format!("scene{index}"),
+                    demo_event(&format!("Scene {index}"), "main", "centralScene"),
+                );
+            }
+        }
+    }
+    let history = properties
+        .values()
+        .any(|property| property.history)
+        .then(demo_history);
+    ThingDefinition {
+        id,
+        title,
+        description: kind.description().to_string(),
+        location,
+        scopes: kind
+            .scopes()
+            .iter()
+            .map(|scope| (*scope).to_string())
+            .collect(),
+        history,
+        bindings,
+        properties,
+        actions,
+        events,
+        property_order: Vec::new(),
+        action_order: Vec::new(),
+        event_order: Vec::new(),
+    }
+}
+
+fn push_latest(
+    values: &mut BTreeMap<(String, String), ThingLatestValue>,
+    thing: &str,
+    property: &str,
+    value: Value,
+    time: DateTime<Utc>,
+    source: StateSource,
+) {
+    values.insert(
+        (thing.to_string(), property.to_string()),
+        ThingLatestValue {
+            value,
+            time,
+            source,
+        },
+    );
+}
+
+fn push_log(
+    logs: &mut Vec<ThingLogRecord>,
+    thing: &str,
+    property: &str,
+    value: Value,
+    time: DateTime<Utc>,
+    source: StateSource,
+) {
+    logs.push(ThingLogRecord {
+        id: Uuid::new_v4(),
+        time,
+        thing: thing.to_string(),
+        property: property.to_string(),
+        value,
+        source,
+        message_id: Some(Uuid::new_v4()),
+    });
+}
+
+fn seed_demo_thing(
+    definition: &ThingDefinition,
+    state: ThingState,
+    seed: usize,
+    now: DateTime<Utc>,
+    values: &mut BTreeMap<(String, String), ThingLatestValue>,
+    logs: &mut Vec<ThingLogRecord>,
+    statuses: &mut BTreeMap<String, DemoThingStatus>,
+) {
+    let id = &definition.id;
+    if state != ThingState::Ready {
+        let mut status = DemoThingStatus::overrides(state);
+        if state == ThingState::Partial {
+            status
+                .binding_states
+                .insert("backup".to_string(), BindingState::Unresolved);
+            if let Some(first) = definition.properties.keys().next() {
+                status
+                    .property_errors
+                    .insert(first.clone(), "timeout waiting for report".to_string());
+            }
+        } else if state == ThingState::Unavailable
+            && let Some(first) = definition.properties.keys().next()
+        {
+            status
+                .property_errors
+                .insert(first.clone(), "device did not respond".to_string());
+        }
+        statuses.insert(id.clone(), status);
+    }
+    let property_names: Vec<String> = definition.properties.keys().cloned().collect();
+    for (index, property_name) in property_names.iter().enumerate() {
+        let property = &definition.properties[property_name];
+        let include = match state {
+            ThingState::Unavailable => index == 0 && seed.is_multiple_of(3),
+            ThingState::Partial => (seed + index) % 4 != 3,
+            ThingState::Ready => (seed + index) % 7 != 6,
+        };
+        if include {
+            let value = demo_property_value(property, seed + index * 3);
+            let time = now - TimeDelta::seconds(((seed * 13 + index * 7) % 3600) as i64 + 5);
+            let source = match (seed + index) % 5 {
+                0 => StateSource::Unsolicited,
+                1 if demo_codec_writable(&property.codec) => StateSource::Optimistic,
+                _ => StateSource::Polled,
+            };
+            push_latest(values, id, property_name, value, time, source);
+        }
+    }
+    if !property_names.is_empty() && seed.is_multiple_of(9) {
+        let log_property = property_names
+            .iter()
+            .find(|name| definition.properties[*name].history)
+            .cloned()
+            .unwrap_or_else(|| property_names[0].clone());
+        let property = &definition.properties[&log_property];
+        for index in 0..4 {
+            let time = now - TimeDelta::minutes(index as i64 * 7 + 2);
+            push_log(
+                logs,
+                id,
+                &log_property,
+                demo_property_value(property, seed + index),
+                time,
+                if index % 2 == 0 {
+                    StateSource::Polled
+                } else {
+                    StateSource::Unsolicited
+                },
+            );
+        }
+    }
+}
+
+fn demo_things(now: DateTime<Utc>) -> DemoThings {
+    let mut things = BTreeMap::new();
+    let mut values: BTreeMap<(String, String), ThingLatestValue> = BTreeMap::new();
+    let mut logs: Vec<ThingLogRecord> = Vec::new();
+    let mut statuses: BTreeMap<String, DemoThingStatus> = BTreeMap::new();
+
+    let hallway = ThingDefinition {
+        id: "hallway-dimmer".to_string(),
+        title: "Hallway dimmer".to_string(),
+        description: "Wall dimmer in the hallway".to_string(),
+        location: Some("Hallway".to_string()),
+        scopes: vec!["home".to_string(), "lighting".to_string()],
+        history: Some(demo_history()),
+        bindings: BTreeMap::from([
+            ("main".to_string(), demo_binding("ZW", 3, None)),
+            ("meter".to_string(), demo_binding("ZW", 3, Some(2))),
+        ]),
+        properties: BTreeMap::from([
+            (
+                "level".to_string(),
+                demo_property(
+                    "Level",
+                    "Dimmer level in percent",
+                    Some(30_000),
+                    true,
+                    "main",
+                    "multilevelSwitch",
+                    &[],
+                ),
+            ),
+            (
+                "switch".to_string(),
+                demo_property(
+                    "Switch",
+                    "On/off state",
+                    Some(30_000),
+                    false,
+                    "main",
+                    "onOff",
+                    &[],
+                ),
+            ),
+            (
+                "power".to_string(),
+                demo_property(
+                    "Power",
+                    "Instantaneous power draw",
+                    Some(60_000),
+                    true,
+                    "meter",
+                    "meter",
+                    &[
+                        ("type", json!(1)),
+                        ("rateType", json!(0)),
+                        ("scale", json!(2)),
+                    ],
+                ),
+            ),
+            (
+                "energy".to_string(),
+                demo_property(
+                    "Energy",
+                    "Accumulated energy",
+                    Some(300_000),
+                    true,
+                    "meter",
+                    "meter",
+                    &[
+                        ("type", json!(1)),
+                        ("rateType", json!(0)),
+                        ("scale", json!(0)),
+                    ],
+                ),
+            ),
+        ]),
+        actions: BTreeMap::from([
+            (
+                "setLevel".to_string(),
+                demo_action(
+                    "Set level",
+                    "Set the dimmer level from 0 to 99 percent",
+                    "main",
+                    "multilevelSwitchSet",
+                ),
+            ),
+            (
+                "toggle".to_string(),
+                demo_action(
+                    "Toggle",
+                    "Toggle the dimmer between its last levels",
+                    "main",
+                    "multilevelSwitchToggle",
+                ),
+            ),
+        ]),
+        events: BTreeMap::from([(
+            "scene".to_string(),
+            demo_event("Scene activation", "main", "centralScene"),
+        )]),
+        property_order: Vec::new(),
+        action_order: Vec::new(),
+        event_order: Vec::new(),
+    };
+    let office = ThingDefinition {
+        id: "office-sensor".to_string(),
+        title: "Office sensor".to_string(),
+        description: "Temperature and battery sensor in the office".to_string(),
+        location: Some("Office".to_string()),
+        scopes: vec!["climate".to_string()],
+        history: Some(demo_history()),
+        bindings: BTreeMap::from([("main".to_string(), demo_binding("ZW", 5, None))]),
+        properties: BTreeMap::from([
+            (
+                "temperature".to_string(),
+                demo_property(
+                    "Temperature",
+                    "Ambient air temperature",
+                    Some(60_000),
+                    true,
+                    "main",
+                    "multilevelSensor",
+                    &[("sensorType", json!(1)), ("scale", json!(0))],
+                ),
+            ),
+            (
+                "battery".to_string(),
+                demo_property(
+                    "Battery",
+                    "Battery level",
+                    Some(3_600_000),
+                    false,
+                    "main",
+                    "battery",
+                    &[],
+                ),
+            ),
+        ]),
+        actions: BTreeMap::new(),
+        events: BTreeMap::new(),
+        property_order: Vec::new(),
+        action_order: Vec::new(),
+        event_order: Vec::new(),
+    };
+    let thermostat = ThingDefinition {
+        id: "hallway-thermostat".to_string(),
+        title: "Hallway thermostat".to_string(),
+        description: "Z-Wave thermostat controlling hallway heating".to_string(),
+        location: Some("Hallway".to_string()),
+        scopes: vec!["climate".to_string()],
+        history: Some(demo_history()),
+        bindings: BTreeMap::from([("main".to_string(), demo_binding("ZW", 7, None))]),
+        properties: BTreeMap::from([
+            (
+                "mode".to_string(),
+                demo_property(
+                    "Mode",
+                    "Thermostat operating mode",
+                    Some(60_000),
+                    false,
+                    "main",
+                    "thermostatMode",
+                    &[],
+                ),
+            ),
+            (
+                "setpoint".to_string(),
+                demo_property(
+                    "Setpoint",
+                    "Heating setpoint temperature",
+                    Some(60_000),
+                    true,
+                    "main",
+                    "thermostatSetpoint",
+                    &[("setpointType", json!("heating"))],
+                ),
+            ),
+            (
+                "temperature".to_string(),
+                demo_property(
+                    "Temperature",
+                    "Measured hallway temperature",
+                    Some(60_000),
+                    true,
+                    "main",
+                    "multilevelSensor",
+                    &[("sensorType", json!(1)), ("scale", json!(0))],
+                ),
+            ),
+        ]),
+        actions: BTreeMap::new(),
+        events: BTreeMap::new(),
+        property_order: Vec::new(),
+        action_order: Vec::new(),
+        event_order: Vec::new(),
+    };
+    let meter = ThingDefinition {
+        id: "kitchen-meter".to_string(),
+        title: "Kitchen meter".to_string(),
+        description: "Z-Wave energy meter for the kitchen circuit".to_string(),
+        location: Some("Kitchen".to_string()),
+        scopes: vec!["energy".to_string()],
+        history: Some(demo_history()),
+        bindings: BTreeMap::from([("main".to_string(), demo_binding("ZW", 9, None))]),
+        properties: BTreeMap::from([
+            (
+                "power".to_string(),
+                demo_property(
+                    "Power",
+                    "Instantaneous power consumption",
+                    Some(30_000),
+                    true,
+                    "main",
+                    "meter",
+                    &[
+                        ("type", json!(1)),
+                        ("rateType", json!(0)),
+                        ("scale", json!(2)),
+                    ],
+                ),
+            ),
+            (
+                "energy".to_string(),
+                demo_property(
+                    "Energy",
+                    "Accumulated energy",
+                    Some(60_000),
+                    true,
+                    "main",
+                    "meter",
+                    &[
+                        ("type", json!(1)),
+                        ("rateType", json!(0)),
+                        ("scale", json!(0)),
+                    ],
+                ),
+            ),
+        ]),
+        actions: BTreeMap::new(),
+        events: BTreeMap::new(),
+        property_order: Vec::new(),
+        action_order: Vec::new(),
+        event_order: Vec::new(),
+    };
+    for definition in [hallway, office, thermostat, meter] {
+        things.insert(definition.id.clone(), definition);
+    }
+
+    push_latest(
+        &mut values,
+        "hallway-dimmer",
+        "level",
+        json!(64),
+        now - TimeDelta::seconds(18),
+        StateSource::Unsolicited,
+    );
+    push_latest(
+        &mut values,
+        "hallway-dimmer",
+        "switch",
+        json!(true),
+        now - TimeDelta::seconds(24),
+        StateSource::Polled,
+    );
+    push_latest(
+        &mut values,
+        "hallway-dimmer",
+        "power",
+        json!(18.4),
+        now - TimeDelta::seconds(30),
+        StateSource::Polled,
+    );
+    push_latest(
+        &mut values,
+        "hallway-dimmer",
+        "energy",
+        json!(12.5),
+        now - TimeDelta::minutes(3),
+        StateSource::Polled,
+    );
+    push_latest(
+        &mut values,
+        "office-sensor",
+        "temperature",
+        json!(21.5),
+        now - TimeDelta::seconds(42),
+        StateSource::Polled,
+    );
+    push_latest(
+        &mut values,
+        "office-sensor",
+        "battery",
+        json!(87),
+        now - TimeDelta::minutes(5),
+        StateSource::Polled,
+    );
+    push_latest(
+        &mut values,
+        "hallway-thermostat",
+        "mode",
+        json!("heat"),
+        now - TimeDelta::minutes(2),
+        StateSource::Polled,
+    );
+    push_latest(
+        &mut values,
+        "hallway-thermostat",
+        "setpoint",
+        json!(21.5),
+        now - TimeDelta::minutes(2),
+        StateSource::Polled,
+    );
+    push_latest(
+        &mut values,
+        "hallway-thermostat",
+        "temperature",
+        json!(20.4),
+        now - TimeDelta::seconds(35),
+        StateSource::Polled,
+    );
+    push_latest(
+        &mut values,
+        "kitchen-meter",
+        "power",
+        json!(412),
+        now - TimeDelta::seconds(12),
+        StateSource::Polled,
+    );
+    push_latest(
+        &mut values,
+        "kitchen-meter",
+        "energy",
+        json!(1234.5),
+        now - TimeDelta::minutes(1),
+        StateSource::Polled,
+    );
+
+    push_log(
+        &mut logs,
+        "hallway-dimmer",
+        "level",
+        json!(40),
+        now - TimeDelta::minutes(18),
+        StateSource::Polled,
+    );
+    push_log(
+        &mut logs,
+        "hallway-dimmer",
+        "level",
+        json!(64),
+        now - TimeDelta::seconds(18),
+        StateSource::Unsolicited,
+    );
+    push_log(
+        &mut logs,
+        "office-sensor",
+        "temperature",
+        json!(21.0),
+        now - TimeDelta::minutes(10),
+        StateSource::Polled,
+    );
+    push_log(
+        &mut logs,
+        "office-sensor",
+        "temperature",
+        json!(21.5),
+        now - TimeDelta::seconds(42),
+        StateSource::Polled,
+    );
+    push_log(
+        &mut logs,
+        "hallway-thermostat",
+        "setpoint",
+        json!(21.0),
+        now - TimeDelta::minutes(2),
+        StateSource::Polled,
+    );
+    push_log(
+        &mut logs,
+        "hallway-thermostat",
+        "setpoint",
+        json!(21.5),
+        now - TimeDelta::minutes(2),
+        StateSource::Polled,
+    );
+    push_log(
+        &mut logs,
+        "kitchen-meter",
+        "power",
+        json!(412),
+        now - TimeDelta::seconds(12),
+        StateSource::Polled,
+    );
+
+    let locations = [
+        ("living-room", "Living Room"),
+        ("bedroom", "Bedroom"),
+        ("bathroom", "Bathroom"),
+        ("garage", "Garage"),
+        ("garden", "Garden"),
+        ("basement", "Basement"),
+        ("studio", "Studio"),
+        ("attic", "Attic"),
+        ("laundry", "Laundry"),
+    ];
+    let mut generated_index = 0usize;
+    for (location_slug, location_name) in locations {
+        for kind in DemoKind::ALL {
+            let id = format!("{location_slug}-{}", kind.slug());
+            let title = format!("{location_name} {}", kind.noun());
+            let node = 20 + generated_index as u8;
+            let state = if generated_index % 17 == 5 {
+                ThingState::Unavailable
+            } else if generated_index % 11 == 3 {
+                ThingState::Partial
+            } else {
+                ThingState::Ready
+            };
+            let definition = build_demo_thing(
+                id,
+                title,
+                Some(location_name.to_string()),
+                kind,
+                node,
+                state,
+                generated_index,
+            );
+            seed_demo_thing(
+                &definition,
+                state,
+                generated_index,
+                now,
+                &mut values,
+                &mut logs,
+                &mut statuses,
+            );
+            things.insert(definition.id.clone(), definition);
+            generated_index += 1;
+        }
+    }
+
+    for (index, (id, title, kind, state)) in [
+        (
+            "portable-dimmer",
+            "Portable dimmer",
+            DemoKind::Dimmer,
+            ThingState::Ready,
+        ),
+        (
+            "portable-sensor",
+            "Portable sensor",
+            DemoKind::Sensor,
+            ThingState::Partial,
+        ),
+        (
+            "portable-plug",
+            "Portable plug",
+            DemoKind::Plug,
+            ThingState::Unavailable,
+        ),
+        (
+            "portable-motion",
+            "Portable motion",
+            DemoKind::Motion,
+            ThingState::Ready,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let seed = 70 + index;
+        let node = 100 + index as u8;
+        let definition = build_demo_thing(
+            id.to_string(),
+            title.to_string(),
+            None,
+            kind,
+            node,
+            state,
+            seed,
+        );
+        seed_demo_thing(
+            &definition,
+            state,
+            seed,
+            now,
+            &mut values,
+            &mut logs,
+            &mut statuses,
+        );
+        things.insert(definition.id.clone(), definition);
+    }
+
+    let mut controller = ThingDefinition {
+        id: "basement-controller".to_string(),
+        title: "Basement controller".to_string(),
+        description:
+            "Large demo thing with many properties, actions, and events for scrolling and paging checks"
+                .to_string(),
+        location: Some("Basement".to_string()),
+        scopes: vec![
+            "home".to_string(),
+            "lighting".to_string(),
+            "configuration".to_string(),
+        ],
+        history: Some(demo_history()),
+        bindings: BTreeMap::from([
+            ("main".to_string(), demo_binding("ZW", 231, None)),
+            ("aux".to_string(), demo_binding("ZW-Lab", 231, None)),
+        ]),
+        properties: BTreeMap::new(),
+        actions: BTreeMap::from([
+            (
+                "setLevel".to_string(),
+                demo_action(
+                    "Set level",
+                    "Set the controller dimmer level",
+                    "main",
+                    "multilevelSwitchSet",
+                ),
+            ),
+            (
+                "toggle".to_string(),
+                demo_action(
+                    "Toggle",
+                    "Toggle the controller output",
+                    "main",
+                    "multilevelSwitchToggle",
+                ),
+            ),
+        ]),
+        events: BTreeMap::new(),
+        property_order: Vec::new(),
+        action_order: Vec::new(),
+        event_order: Vec::new(),
+    };
+    for index in 0..16u32 {
+        controller.properties.insert(
+            format!("indicator_{index:02}"),
+            demo_property(
+                &format!("Indicator {index:02}"),
+                "Configurable indicator value",
+                Some(if index % 2 == 0 { 30_000 } else { 60_000 }),
+                index % 4 == 0,
+                "main",
+                "indicator",
+                &[("indicatorId", json!(index))],
+            ),
+        );
+    }
+    for index in 1..=12u32 {
+        controller.properties.insert(
+            format!("config_{index:02}"),
+            demo_property(
+                &format!("Config parameter {index:02}"),
+                "Z-Wave configuration parameter byte",
+                Some(60_000 + u64::from(index) * 1_000),
+                index % 5 == 0,
+                "main",
+                "configuration",
+                &[("parameter", json!(index))],
+            ),
+        );
+    }
+    for group in 1..=8u32 {
+        controller.properties.insert(
+            format!("nodes_g{group:02}"),
+            demo_property(
+                &format!("Association group {group:02} nodes"),
+                "Node IDs in the association group",
+                None,
+                false,
+                "main",
+                "association",
+                &[("group", json!(group))],
+            ),
+        );
+        controller.properties.insert(
+            format!("groupName_g{group:02}"),
+            demo_property(
+                &format!("Association group {group:02} name"),
+                "Human-readable association group name",
+                Some(3_600_000),
+                false,
+                "main",
+                "associationGroupName",
+                &[("group", json!(group))],
+            ),
+        );
+        controller.properties.insert(
+            format!("groupCommands_g{group:02}"),
+            demo_property(
+                &format!("Association group {group:02} commands"),
+                "Command classes sent to the group",
+                None,
+                false,
+                "main",
+                "associationGroupCommands",
+                &[("group", json!(group))],
+            ),
+        );
+    }
+    controller.properties.insert(
+        "clock".to_string(),
+        demo_property("Clock", "Device clock", None, false, "main", "clock", &[]),
+    );
+    controller.properties.insert(
+        "switch".to_string(),
+        demo_property(
+            "Switch",
+            "Controller output state",
+            Some(30_000),
+            false,
+            "main",
+            "onOff",
+            &[],
+        ),
+    );
+    controller.properties.insert(
+        "level".to_string(),
+        demo_property(
+            "Level",
+            "Controller dimmer level",
+            Some(30_000),
+            true,
+            "main",
+            "multilevelSwitch",
+            &[],
+        ),
+    );
+    controller.properties.insert(
+        "temperature".to_string(),
+        demo_property(
+            "Temperature",
+            "Controller temperature",
+            Some(60_000),
+            true,
+            "main",
+            "multilevelSensor",
+            &[("sensorType", json!(1)), ("scale", json!(0))],
+        ),
+    );
+    controller.properties.insert(
+        "power".to_string(),
+        demo_property(
+            "Power",
+            "Controller power draw",
+            Some(60_000),
+            true,
+            "main",
+            "meter",
+            &[
+                ("type", json!(1)),
+                ("rateType", json!(0)),
+                ("scale", json!(2)),
+            ],
+        ),
+    );
+    for index in 1..=8u32 {
+        controller.events.insert(
+            format!("scene{index}"),
+            demo_event(&format!("Scene {index}"), "main", "centralScene"),
+        );
+    }
+    let controller_property_names: Vec<String> = controller.properties.keys().cloned().collect();
+    for (index, property_name) in controller_property_names.iter().enumerate() {
+        if index % 6 == 5 && property_name != "level" {
+            continue;
+        }
+        let property = &controller.properties[property_name];
+        let value = demo_property_value(property, index * 3 + 11);
+        let time = now - TimeDelta::seconds(((index * 17) % 4000) as i64 + 3);
+        let source = match index % 5 {
+            0 => StateSource::Unsolicited,
+            1 if demo_codec_writable(&property.codec) => StateSource::Optimistic,
+            _ => StateSource::Polled,
+        };
+        push_latest(
+            &mut values,
+            "basement-controller",
+            property_name,
+            value,
+            time,
+            source,
+        );
+    }
+    let controller_log_properties = [
+        "level",
+        "power",
+        "temperature",
+        "indicator_00",
+        "indicator_04",
+        "config_01",
+        "nodes_g01",
+        "groupName_g01",
+    ];
+    for index in 0..90usize {
+        let property_name = controller_log_properties[index % controller_log_properties.len()];
+        let Some(property) = controller.properties.get(property_name) else {
+            continue;
+        };
+        let source = if index % 3 == 0 {
+            StateSource::Optimistic
+        } else if index % 4 == 0 {
+            StateSource::Unsolicited
+        } else {
+            StateSource::Polled
+        };
+        push_log(
+            &mut logs,
+            "basement-controller",
+            property_name,
+            demo_property_value(property, index + 5),
+            now - TimeDelta::seconds(index as i64 * 41 + 7),
+            source,
+        );
+    }
+    let mut controller_status = DemoThingStatus::overrides(ThingState::Partial);
+    controller_status
+        .binding_states
+        .insert("aux".to_string(), BindingState::Unavailable);
+    controller_status.property_errors.insert(
+        "indicator_03".to_string(),
+        "timeout waiting for report".to_string(),
+    );
+    controller_status.property_errors.insert(
+        "groupName_g05".to_string(),
+        "unsupported command class".to_string(),
+    );
+    statuses.insert("basement-controller".to_string(), controller_status);
+    things.insert(controller.id.clone(), controller);
+
+    let invalid_things = vec![
+        InvalidThingInfo {
+            id: "broken-sensor".to_string(),
+            valid: false,
+            errors: vec![
+                "things[72]: property 'reading': unknown Z-Wave codec 'mysterySensor'".to_string(),
+            ],
+            definition: json!({
+                "id": "broken-sensor",
+                "title": "Broken sensor",
+                "location": "Attic",
+                "bindings": {"main": {"network": "ZW", "node": 11}},
+                "properties": {
+                    "reading": {"binding": "main", "codec": "mysterySensor"}
+                }
+            }),
+        },
+        InvalidThingInfo {
+            id: "broken-binding".to_string(),
+            valid: false,
+            errors: vec![
+                "things[73]: property 'reading' references unknown binding 'missing'".to_string(),
+            ],
+            definition: json!({
+                "id": "broken-binding",
+                "title": "Broken binding",
+                "bindings": {"main": {"network": "ZW", "node": 12}},
+                "properties": {
+                    "reading": {"binding": "missing", "codec": "multilevelSwitch"}
+                }
+            }),
+        },
+        InvalidThingInfo {
+            id: "broken-params".to_string(),
+            valid: false,
+            errors: vec![
+                "things[74]: property 'power': codec 'meter' params: missing required parameter 'scale'"
+                    .to_string(),
+            ],
+            definition: json!({
+                "id": "broken-params",
+                "title": "Broken meter params",
+                "bindings": {"main": {"network": "ZW", "node": 13}},
+                "properties": {
+                    "power": {
+                        "binding": "main",
+                        "codec": "meter",
+                        "params": {"type": 1, "rateType": 0}
+                    }
+                }
+            }),
+        },
+        InvalidThingInfo {
+            id: "broken-title".to_string(),
+            valid: false,
+            errors: vec!["things[75]: title must not be empty".to_string()],
+            definition: json!({
+                "id": "broken-title",
+                "title": "",
+                "bindings": {"main": {"network": "ZW", "node": 14}},
+                "properties": {
+                    "state": {"binding": "main", "codec": "onOff"}
+                }
+            }),
+        },
+    ];
+
+    DemoThings {
+        things,
+        invalid_things,
+        values,
+        logs,
+        statuses,
     }
 }
 
@@ -2892,6 +5456,8 @@ fn demo_api_task_run(run: &TaskRun) -> ApiTaskRun {
                     }
                 }),
                 task_enabled: action.task_enabled.clone(),
+                thing_write: action.thing_write.clone(),
+                thing_invoke: action.thing_invoke.clone(),
                 error: action.error.clone(),
             })
             .collect(),
@@ -2991,6 +5557,229 @@ fn demo_labels(prefix: &str, first: usize, last: usize, extra: &[&str]) -> Vec<S
     let mut labels: Vec<String> = extra.iter().map(|label| (*label).to_string()).collect();
     labels.extend((first..=last).map(|index| format!("{prefix}-{index:02}")));
     labels
+}
+
+#[derive(Clone, Copy)]
+struct DemoConfigParam {
+    name: &'static str,
+    size: u8,
+    format: u8,
+    read_only: bool,
+    min: i64,
+    max: i64,
+    default: i64,
+}
+
+struct DemoNodeFixture {
+    basic: u8,
+    generic: u8,
+    specific: u8,
+    classes: Vec<u8>,
+    groups: BTreeMap<u8, &'static str>,
+    parameters: BTreeMap<u16, DemoConfigParam>,
+}
+
+fn demo_codec_class(codec: &str) -> Option<u8> {
+    Some(match codec {
+        "onOff" => 0x25,
+        "multilevelSwitch" | "multilevelSwitchSet" | "multilevelSwitchToggle" => 0x26,
+        "binarySensor" => 0x30,
+        "multilevelSensor" => 0x31,
+        "meter" => 0x32,
+        "thermostatMode" => 0x40,
+        "thermostatOperatingState" => 0x42,
+        "thermostatSetpoint" => 0x43,
+        "thermostatFanMode" => 0x44,
+        "thermostatFanState" => 0x45,
+        "associationGroupName" | "associationGroupCommands" => 0x59,
+        "centralScene" => 0x5B,
+        "configuration" => 0x70,
+        "battery" => 0x80,
+        "clock" => 0x81,
+        "association" => 0x85,
+        "indicator" => 0x87,
+        _ => return None,
+    })
+}
+
+fn demo_node_fixture(node: u8, things: &BTreeMap<String, ThingDefinition>) -> DemoNodeFixture {
+    let mut classes = vec![0x20u8];
+    for definition in things.values() {
+        if !definition
+            .bindings
+            .values()
+            .any(|binding| binding.node == Some(node))
+        {
+            continue;
+        }
+        for property in definition.properties.values() {
+            if let Some(class) = demo_codec_class(&property.codec)
+                && !classes.contains(&class)
+            {
+                classes.push(class);
+            }
+        }
+        for action in definition.actions.values() {
+            if let Some(class) = demo_codec_class(&action.codec)
+                && !classes.contains(&class)
+            {
+                classes.push(class);
+            }
+        }
+        for event in definition.events.values() {
+            if let Some(class) = demo_codec_class(&event.codec)
+                && !classes.contains(&class)
+            {
+                classes.push(class);
+            }
+        }
+    }
+    if node == 3 {
+        for class in [0x59, 0x70, 0x85] {
+            if !classes.contains(&class) {
+                classes.push(class);
+            }
+        }
+    }
+    if classes.len() == 1 {
+        for class in [0x25, 0x26, 0x5B] {
+            if !classes.contains(&class) {
+                classes.push(class);
+            }
+        }
+    }
+    let mut groups = BTreeMap::new();
+    let mut parameters = BTreeMap::new();
+    if node == 3 {
+        groups.insert(1, "Lifeline");
+        groups.insert(2, "Scene controls");
+        parameters.insert(
+            1,
+            DemoConfigParam {
+                name: "Dimming speed",
+                size: 1,
+                format: 1,
+                read_only: false,
+                min: 0,
+                max: 127,
+                default: 3,
+            },
+        );
+        parameters.insert(
+            2,
+            DemoConfigParam {
+                name: "Minimum level",
+                size: 1,
+                format: 1,
+                read_only: false,
+                min: 1,
+                max: 99,
+                default: 1,
+            },
+        );
+        parameters.insert(
+            3,
+            DemoConfigParam {
+                name: "LED indicator",
+                size: 1,
+                format: 2,
+                read_only: false,
+                min: 0,
+                max: 2,
+                default: 1,
+            },
+        );
+    }
+    DemoNodeFixture {
+        basic: 0x04,
+        generic: 0x11,
+        specific: 0x06,
+        classes,
+        groups,
+        parameters,
+    }
+}
+
+fn demo_command_handler_frame(source: u8, data: &[u8]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(4 + data.len());
+    body.extend_from_slice(&[0x04, 0x00, source, data.len() as u8]);
+    body.extend_from_slice(data);
+    frame_request(&body)
+}
+
+fn push_demo_int(data: &mut Vec<u8>, value: i64, size: u8) {
+    match size {
+        1 => data.push(value as u8),
+        2 => data.extend_from_slice(&(value as i16).to_be_bytes()),
+        _ => data.extend_from_slice(&(value as i32).to_be_bytes()),
+    }
+}
+
+fn demo_node_response(
+    payload: &[u8],
+    things: &BTreeMap<String, ThingDefinition>,
+) -> Option<Vec<u8>> {
+    if let Some(node) = hodeco_zwave::node_info::parse_request_node_info_node(payload) {
+        let fixture = demo_node_fixture(node, things);
+        let mut nif = vec![fixture.basic, fixture.generic, fixture.specific];
+        nif.extend_from_slice(&fixture.classes);
+        let mut body = vec![0x49, 0x84, node, nif.len() as u8];
+        body.extend_from_slice(&nif);
+        return Some(frame_request(&body));
+    }
+    let (nodes, command) = hodeco_zwave::outgoing_command(payload)?;
+    let node = *nodes.first()?;
+    let fixture = demo_node_fixture(node, things);
+    let data = match (command.command_class, command.command) {
+        (0x85, 0x05) => vec![0x85, 0x06, fixture.groups.len() as u8],
+        (0x59, 0x01) => {
+            let group = *command.params.first()?;
+            let name = fixture.groups.get(&group).copied().unwrap_or("");
+            let mut data = vec![0x59, 0x02, group, name.len() as u8];
+            data.extend_from_slice(name.as_bytes());
+            data
+        }
+        (0x70, 0x0E) => {
+            if command.params.len() < 2 {
+                return None;
+            }
+            let parameter = u16::from_be_bytes([command.params[0], command.params[1]]);
+            let meta = fixture.parameters.get(&parameter)?;
+            let next = fixture
+                .parameters
+                .range((parameter + 1)..)
+                .next()
+                .map(|(next, _)| *next)
+                .unwrap_or(0);
+            let mut data = vec![0x70, 0x0F];
+            data.extend_from_slice(&parameter.to_be_bytes());
+            data.push(
+                (meta.size & 0x07)
+                    | ((meta.format & 0x07) << 3)
+                    | if meta.read_only { 0x40 } else { 0 },
+            );
+            for value in [meta.min, meta.max, meta.default] {
+                push_demo_int(&mut data, value, meta.size);
+            }
+            data.extend_from_slice(&next.to_be_bytes());
+            data.push(0);
+            data
+        }
+        (0x70, 0x0A) => {
+            if command.params.len() < 2 {
+                return None;
+            }
+            let parameter = u16::from_be_bytes([command.params[0], command.params[1]]);
+            let meta = fixture.parameters.get(&parameter)?;
+            let mut data = vec![0x70, 0x0B];
+            data.extend_from_slice(&parameter.to_be_bytes());
+            data.push(0);
+            data.extend_from_slice(meta.name.as_bytes());
+            data
+        }
+        _ => return None,
+    };
+    Some(demo_command_handler_frame(node, &data))
 }
 
 #[cfg(test)]
@@ -3414,7 +6203,7 @@ mod tests {
             &server.handle(&request(
                 "2",
                 "states.findRecord",
-                json!({"id": record_id, "stateIds": ["dashboard"], "order": 0}),
+                json!({"id": record_id, "stateId": "dashboard", "order": 0}),
             ))[0],
         );
         assert_eq!(found["p"]["record"]["i"], record_id.to_string());
@@ -3580,5 +6369,363 @@ mod tests {
         assert!(response.get("e").is_none());
         assert_eq!(response["p"]["restartRequired"], json!(["log"]));
         assert_eq!(server.services.len(), 5);
+    }
+
+    #[test]
+    fn subscribing_things_emits_demo_thing_events() {
+        let mut server = DemoServer::new();
+        let responses = server.handle(&request(
+            "1",
+            "events.subscribe",
+            json!({"topics": ["things"]}),
+        ));
+        assert_eq!(responses.len(), 4, "{responses:?}");
+        assert!(
+            responses
+                .iter()
+                .any(|text| text.contains("events.thingEvent")),
+            "{responses:?}"
+        );
+        assert!(
+            responses
+                .iter()
+                .any(|text| text.contains("events.thingPropertyChanged")),
+            "{responses:?}"
+        );
+        assert!(
+            responses
+                .iter()
+                .any(|text| text.contains("events.thingStatusChanged")),
+            "{responses:?}"
+        );
+        let ticked = server.tick();
+        assert!(
+            ticked.iter().any(|text| text.contains("events.thingEvent")
+                || text.contains("events.thingPropertyChanged")
+                || text.contains("events.thingStatusChanged")),
+            "{ticked:?}"
+        );
+    }
+
+    #[test]
+    fn demo_things_work_end_to_end() {
+        let mut server = DemoServer::new();
+
+        let response =
+            parse_response(&server.handle(&request("1", "things.catalog", json!({})))[0]);
+        assert!(response.get("e").is_none(), "{response}");
+        let protocols = response["p"]["protocols"].as_array().unwrap();
+        assert!(protocols.iter().any(|protocol| protocol["protocol"] == 1));
+        assert!(
+            protocols
+                .iter()
+                .find(|protocol| protocol["protocol"] == 1)
+                .unwrap()["codecs"]
+                .as_array()
+                .is_some_and(|codecs| !codecs.is_empty())
+        );
+
+        let response = parse_response(&server.handle(&request("2", "things.list", json!({})))[0]);
+        let things = response["p"]["things"].as_array().unwrap();
+        assert_eq!(things.len(), 76, "{response}");
+        assert_eq!(
+            things
+                .iter()
+                .filter(|thing| thing["valid"] == false)
+                .count(),
+            4
+        );
+        assert!(things.iter().any(|thing| thing["id"] == "hallway-dimmer"
+            && thing["location"] == "Hallway"
+            && thing["properties"] == json!(["energy", "level", "power", "switch"])));
+        assert!(things.iter().any(|thing| thing["id"] == "office-sensor"
+            && thing["properties"] == json!(["battery", "temperature"])));
+        assert!(
+            things
+                .iter()
+                .any(|thing| thing["id"] == "hallway-thermostat"
+                    && thing["properties"] == json!(["mode", "setpoint", "temperature"]))
+        );
+        assert!(things.iter().any(|thing| thing["id"] == "kitchen-meter"
+            && thing["properties"] == json!(["energy", "power"])));
+        assert!(
+            things
+                .iter()
+                .any(|thing| thing["id"] == "basement-controller"
+                    && thing["title"] == "Basement controller")
+        );
+        assert!(
+            things
+                .iter()
+                .any(|thing| thing["id"] == "broken-sensor" && thing["valid"] == false)
+        );
+
+        let response = parse_response(
+            &server.handle(&request("3", "things.get", json!({"id": "hallway-dimmer"})))[0],
+        );
+        assert!(response.get("e").is_none(), "{response}");
+        assert_eq!(response["p"]["title"], "Hallway dimmer");
+        let level = &response["p"]["properties"]["level"];
+        assert_eq!(level["codec"], "multilevelSwitch");
+        assert_eq!(level["poll"], 30_000);
+        assert_eq!(level["schema"]["unit"], "percent");
+        assert_eq!(level["schema"]["maximum"], 99.0);
+        let set_level = &response["p"]["actions"]["setLevel"];
+        assert_eq!(set_level["input"]["type"], "integer");
+        assert_eq!(set_level["input"]["unit"], "percent");
+        assert_eq!(set_level["input"]["minimum"], 0.0);
+        assert_eq!(set_level["input"]["maximum"], 99.0);
+        assert!(response["p"]["actions"]["toggle"].get("input").is_none());
+
+        let response = parse_response(&server.handle(&request("4", "things.status", json!({})))[0]);
+        let status_things = response["p"]["things"].as_array().unwrap();
+        let hallway = status_things
+            .iter()
+            .find(|thing| thing["id"] == "hallway-dimmer")
+            .expect("hallway status");
+        assert_eq!(hallway["state"], 0);
+        assert_eq!(hallway["bindings"][0]["network"], "ZW");
+        assert_eq!(hallway["bindings"][0]["state"], 0);
+        let level_status = hallway["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|property| property["name"] == "level")
+            .expect("level property status");
+        assert_eq!(level_status["poll"], 30_000);
+        let basement = status_things
+            .iter()
+            .find(|thing| thing["id"] == "basement-controller")
+            .expect("basement controller status");
+        assert_eq!(basement["state"], 1);
+        assert_eq!(basement["properties"].as_array().unwrap().len(), 57);
+        assert!(
+            basement["properties"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|property| property["lastError"].is_string())
+        );
+        let unavailable = status_things
+            .iter()
+            .find(|thing| thing["id"] == "portable-plug")
+            .expect("unavailable status");
+        assert_eq!(unavailable["state"], 2);
+
+        let response = parse_response(
+            &server.handle(&request(
+                "5",
+                "things.latest",
+                json!({"thingIds": ["hallway-dimmer", "office-sensor"]}),
+            ))[0],
+        );
+        let latest = response["p"]["things"].as_array().unwrap();
+        let hallway = latest
+            .iter()
+            .find(|row| row["id"] == "hallway-dimmer")
+            .unwrap();
+        assert_eq!(hallway["properties"]["level"]["value"], 64);
+        let office = latest
+            .iter()
+            .find(|row| row["id"] == "office-sensor")
+            .unwrap();
+        assert_eq!(office["properties"]["temperature"]["value"], 21.5);
+
+        let response = parse_response(
+            &server.handle(&request(
+                "6",
+                "things.log",
+                json!({"id": "hallway-dimmer", "order": 0}),
+            ))[0],
+        );
+        assert!(response.get("e").is_none(), "{response}");
+        assert_eq!(response["p"]["total"], 2);
+        assert_eq!(response["p"]["records"][0]["property"], "level");
+
+        let responses = server.handle(&request(
+            "7",
+            "things.write",
+            json!({"id": "hallway-dimmer", "property": "level", "value": 25}),
+        ));
+        assert!(
+            responses
+                .iter()
+                .any(|text| text.contains("events.thingPropertyChanged")),
+            "{responses:?}"
+        );
+        let response = parse_response(&responses[0]);
+        assert!(response.get("e").is_none(), "{response}");
+        assert_eq!(response["p"]["value"], 25);
+        let latest = server
+            .thing_values
+            .get(&("hallway-dimmer".to_string(), "level".to_string()))
+            .unwrap();
+        assert_eq!(latest.value, json!(25));
+
+        let response = parse_response(
+            &server.handle(&request(
+                "8",
+                "things.poll",
+                json!({"id": "hallway-dimmer", "properties": ["level"]}),
+            ))[0],
+        );
+        assert_eq!(response["p"]["rows"][0]["queued"], true);
+        assert_eq!(response["p"]["rows"][0]["property"], "level");
+
+        let response = parse_response(
+            &server.handle(&request(
+                "9",
+                "things.invoke",
+                json!({"id": "hallway-dimmer", "action": "toggle"}),
+            ))[0],
+        );
+        assert!(response.get("e").is_none(), "{response}");
+        assert_eq!(response["p"]["action"], "toggle");
+
+        let response = parse_response(
+            &server.handle(&request(
+                "9a",
+                "things.invoke",
+                json!({"id": "hallway-dimmer", "action": "setLevel", "input": 42}),
+            ))[0],
+        );
+        assert!(response.get("e").is_none(), "{response}");
+        assert_eq!(response["p"]["action"], "setLevel");
+        let response = parse_response(
+            &server.handle(&request(
+                "9b",
+                "things.invoke",
+                json!({"id": "hallway-dimmer", "action": "setLevel"}),
+            ))[0],
+        );
+        assert_eq!(response["e"]["c"], 3, "{response}");
+        let response = parse_response(
+            &server.handle(&request(
+                "9c",
+                "things.invoke",
+                json!({"id": "hallway-dimmer", "action": "setLevel", "input": 100}),
+            ))[0],
+        );
+        assert_eq!(response["e"]["c"], 3, "{response}");
+
+        let response = parse_response(
+            &server.handle(&request(
+                "10",
+                "things.write",
+                json!({"id": "office-sensor", "property": "temperature", "value": 22}),
+            ))[0],
+        );
+        assert_eq!(response["e"]["c"], 38, "{response}");
+        assert!(
+            response["e"]["m"]
+                .as_str()
+                .unwrap()
+                .contains("not writable")
+        );
+
+        let response = parse_response(
+            &server.handle(&request("11", "things.get", json!({"id": "missing"})))[0],
+        );
+        assert_eq!(response["e"]["c"], 36, "{response}");
+
+        let definition = json!({
+            "id": "new-thing",
+            "title": "New thing",
+            "bindings": {"main": {"network": "ZW", "node": 9}},
+            "properties": {
+                "state": {"binding": "main", "codec": "onOff", "title": "State"}
+            }
+        });
+        let response =
+            parse_response(&server.handle(&request("12", "things.add", definition.clone()))[0]);
+        assert!(response.get("e").is_none(), "{response}");
+        let response = parse_response(
+            &server.handle(&request(
+                "13",
+                "things.write",
+                json!({"id": "new-thing", "property": "state", "value": true}),
+            ))[0],
+        );
+        assert!(response.get("e").is_none(), "{response}");
+
+        let mut updated = definition;
+        updated["title"] = json!("Renamed thing");
+        let response = parse_response(&server.handle(&request("14", "things.update", updated))[0]);
+        assert!(response.get("e").is_none(), "{response}");
+        let response = parse_response(
+            &server.handle(&request("15", "things.get", json!({"id": "new-thing"})))[0],
+        );
+        assert_eq!(response["p"]["title"], "Renamed thing");
+
+        let response = parse_response(
+            &server.handle(&request(
+                "16",
+                "things.purgeLog",
+                json!({"id": "new-thing"}),
+            ))[0],
+        );
+        assert!(response.get("e").is_none(), "{response}");
+        assert!(
+            server
+                .thing_logs
+                .iter()
+                .all(|record| record.thing != "new-thing")
+        );
+
+        let response = parse_response(
+            &server.handle(&request("17", "things.remove", json!({"id": "new-thing"})))[0],
+        );
+        assert!(response.get("e").is_none(), "{response}");
+        let response = parse_response(
+            &server.handle(&request("18", "things.get", json!({"id": "new-thing"})))[0],
+        );
+        assert_eq!(response["e"]["c"], 36, "{response}");
+    }
+
+    #[test]
+    fn demo_things_fixtures_cover_large_catalog_and_statuses() {
+        let server = DemoServer::new();
+        assert!(server.things.len() >= 70);
+        assert_eq!(server.invalid_things.len(), 4);
+        assert!(server.things.values().any(|thing| thing.location.is_none()));
+        let locations: std::collections::BTreeSet<&str> = server
+            .things
+            .values()
+            .filter_map(|thing| thing.location.as_deref())
+            .collect();
+        assert!(locations.len() >= 10, "{locations:?}");
+        let controller = &server.things["basement-controller"];
+        assert!(controller.properties.len() >= 50);
+        assert_eq!(controller.actions.len(), 2);
+        assert_eq!(controller.events.len(), 8);
+        assert!(
+            server
+                .thing_values
+                .keys()
+                .filter(|(thing, _)| thing == "basement-controller")
+                .count()
+                < controller.properties.len(),
+            "some controller properties intentionally have no latest value"
+        );
+        assert!(
+            server
+                .thing_logs
+                .iter()
+                .filter(|record| record.thing == "basement-controller")
+                .count()
+                >= 80
+        );
+        assert!(
+            server
+                .thing_statuses
+                .values()
+                .any(|status| status.state == ThingState::Partial)
+        );
+        assert!(
+            server
+                .thing_statuses
+                .values()
+                .any(|status| status.state == ThingState::Unavailable)
+        );
     }
 }

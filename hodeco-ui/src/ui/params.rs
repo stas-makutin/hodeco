@@ -7,9 +7,8 @@
 //! therefore starts at the effective value (the stored override or the
 //! definition default), and `collect` emits only values that differ from the
 //! definition default. There is no "Override" checkbox in the service editor.
-//! The builder's TTL editor uses [`duration_override_editor`] because an empty
-//! TTL means "inherit the service or protocol default".
 
+use super::size::{self, SizeParts, SizeUnit};
 use super::time::{self, TimeUnit};
 use crate::theme::{UiTheme, palette};
 use egui::{ComboBox, DragValue, RichText, TextEdit, Ui};
@@ -25,14 +24,6 @@ struct DurationDraft {
 }
 
 impl DurationDraft {
-    fn from_std(duration: Duration) -> Self {
-        let parts = time::parts_from_duration(duration, &TimeUnit::PARAMETERS);
-        Self {
-            amount: parts.amount,
-            unit: parts.unit,
-        }
-    }
-
     fn from_value(value: Option<&Value>) -> Self {
         let duration = match value {
             Some(Value::String(text)) => text
@@ -42,7 +33,12 @@ impl DurationDraft {
             Some(value) => value.as_u64().map(Duration::from_millis),
             None => None,
         };
-        Self::from_std(duration.unwrap_or_default())
+        let duration = duration.unwrap_or_default();
+        let parts = time::parts_from_duration(duration, &TimeUnit::PARAMETERS);
+        Self {
+            amount: parts.amount,
+            unit: parts.unit,
+        }
     }
 
     fn to_value(self) -> Value {
@@ -55,63 +51,52 @@ impl DurationDraft {
     }
 }
 
-/// Optional duration editor for values that can inherit a default.
-///
-/// The checkbox controls whether an explicit value is present. The editor uses
-/// the same integer-and-unit pair as service and configuration parameters.
-pub fn duration_override_editor(
-    ui: &mut Ui,
-    id_salt: &str,
-    label: &str,
-    value: &mut Option<HumanDuration>,
-    default: Option<HumanDuration>,
-) -> bool {
-    let mut changed = false;
-    let mut enabled = value.is_some();
-    ui.horizontal(|ui| {
-        if ui
-            .checkbox(&mut enabled, format!("Override {label}"))
-            .changed()
-        {
-            if enabled {
-                *value = Some(
-                    value
-                        .or(default)
-                        .unwrap_or_else(|| HumanDuration::from_std(Duration::ZERO)),
-                );
-            } else {
-                *value = None;
-            }
-            changed = true;
+/// Formats an enum option for pickers. Numeric options align their values in a
+/// fixed left column and keep the label in a second column.
+pub fn enum_label(definition: &ParamDef, value: &Value) -> String {
+    let key = match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    match definition.enum_labels.get(&key) {
+        Some(label) if value.is_number() => format!("{key:>3}  {label}"),
+        Some(label) => label.clone(),
+        None => key,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SizeDraft {
+    amount: u64,
+    unit: SizeUnit,
+}
+
+impl SizeDraft {
+    fn from_value(value: Option<&Value>) -> Self {
+        let text = match value {
+            Some(Value::String(text)) => text.clone(),
+            Some(value) => value
+                .as_u64()
+                .map(|bytes| Size::from_bytes(bytes).to_string())
+                .unwrap_or_default(),
+            None => String::new(),
+        };
+        let parts = size::parse_parts(&text).unwrap_or(SizeParts {
+            amount: 0,
+            unit: SizeUnit::Bytes,
+        });
+        Self {
+            amount: parts.amount,
+            unit: parts.unit,
         }
-        if let Some(current) = *value {
-            let mut draft = DurationDraft::from_std(current.as_std());
-            let response = ui.add(
-                DragValue::new(&mut draft.amount)
-                    .range(0..=u64::MAX)
-                    .speed(1.0),
-            );
-            let original_unit = draft.unit;
-            let mut unit = original_unit;
-            ComboBox::from_id_salt((id_salt, "unit"))
-                .selected_text(unit.suffix())
-                .width(60.0)
-                .show_ui(ui, |ui| {
-                    for candidate in TimeUnit::PARAMETERS {
-                        ui.selectable_value(&mut unit, candidate, candidate.suffix());
-                    }
-                });
-            draft.unit = unit;
-            if response.changed() || unit != original_unit {
-                let nanos = (draft.amount as u128).saturating_mul(draft.unit.nanos());
-                *value = Some(HumanDuration::from_std(Duration::from_nanos(
-                    nanos.min(u64::MAX as u128) as u64,
-                )));
-                changed = true;
-            }
-        }
-    });
-    changed
+    }
+
+    fn to_value(self) -> Value {
+        Value::String(size::format(SizeParts {
+            amount: self.amount,
+            unit: self.unit,
+        }))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -120,6 +105,7 @@ enum Draft {
     Int(i64),
     Uint(u64),
     Duration(DurationDraft),
+    Size(SizeDraft),
     Text(String),
 }
 
@@ -159,6 +145,7 @@ impl ParamEdit {
             Draft::Int(value) => json!(value),
             Draft::Uint(value) => json!(value),
             Draft::Duration(duration) => duration.to_value(),
+            Draft::Size(size) => size.to_value(),
             Draft::Text(text) => Value::String(text.clone()),
         }
     }
@@ -172,7 +159,12 @@ impl ParamEdit {
         if self.def.default.as_ref() == Some(&value) {
             return None;
         }
-        if self.initial.is_none() && self.def.default.is_none() && is_empty_value(&value) {
+        if self.initial.is_none()
+            && self.def.default.is_none()
+            && (is_empty_value(&value)
+                || (self.def.kind == ParamType::Size
+                    && matches!(&value, Value::String(text) if text.trim() == "0 B")))
+        {
             return None;
         }
         Some(value)
@@ -301,6 +293,25 @@ impl ParamEdit {
                 duration.unit = unit;
                 response.changed() || unit != original_unit
             }
+            (Draft::Size(size), ParamType::Size) => {
+                let response = ui.add(
+                    DragValue::new(&mut size.amount)
+                        .range(0..=u64::MAX)
+                        .speed(1.0),
+                );
+                let original_unit = size.unit;
+                let mut unit = original_unit;
+                ComboBox::from_id_salt(("param-size-unit", &self.def.name))
+                    .selected_text(unit.suffix())
+                    .width(64.0)
+                    .show_ui(ui, |ui| {
+                        for candidate in SizeUnit::ALL {
+                            ui.selectable_value(&mut unit, candidate, candidate.suffix());
+                        }
+                    });
+                size.unit = unit;
+                response.changed() || unit != original_unit
+            }
             (Draft::Text(text), ParamType::String) if !self.def.enum_values.is_empty() => {
                 let mut changed = false;
                 ComboBox::from_id_salt(("param-enum", &self.def.name))
@@ -410,13 +421,12 @@ fn draft_from_source(def: &ParamDef, source: Option<&Value>) -> Draft {
         ParamType::Int => Draft::Int(source.and_then(Value::as_i64).unwrap_or(0)),
         ParamType::Uint => Draft::Uint(source.and_then(Value::as_u64).unwrap_or(0)),
         ParamType::Duration => Draft::Duration(DurationDraft::from_value(source)),
-        ParamType::String | ParamType::Bytes | ParamType::Size | ParamType::FileMode => {
-            Draft::Text(match source {
-                Some(Value::String(text)) => text.clone(),
-                Some(other) => other.to_string(),
-                None => String::new(),
-            })
-        }
+        ParamType::Size => Draft::Size(SizeDraft::from_value(source)),
+        ParamType::String | ParamType::Bytes | ParamType::FileMode => Draft::Text(match source {
+            Some(Value::String(text)) => text.clone(),
+            Some(other) => other.to_string(),
+            None => String::new(),
+        }),
     }
 }
 
@@ -491,7 +501,7 @@ impl ParamEditor {
                 Some(value) => match edit.def.validate_value(&value) {
                     Ok(value) => {
                         edit.error = None;
-                        values.insert(edit.def.name.clone(), value);
+                        values.insert(edit.def.name.to_string(), value);
                     }
                     Err(error) => {
                         let message = error.to_string();
@@ -523,6 +533,24 @@ mod tests {
         def.min = Some(json!(1));
         edit.def = def;
         assert!(edit.validate().is_err());
+    }
+
+    #[test]
+    fn enum_labels_align_numeric_values_and_keep_text_labels() {
+        let mut definition = ParamDef::with_default("level", ParamType::Uint, json!(1), "A level");
+        definition
+            .enum_labels
+            .insert("1".to_string(), "Low".to_string());
+        definition
+            .enum_labels
+            .insert("12".to_string(), "High".to_string());
+        assert_eq!(enum_label(&definition, &json!(1)), "  1  Low");
+        assert_eq!(enum_label(&definition, &json!(12)), " 12  High");
+
+        let mut text = ParamDef::with_default("mode", ParamType::String, json!("a"), "A mode");
+        text.enum_labels
+            .insert("a".to_string(), "Alpha".to_string());
+        assert_eq!(enum_label(&text, &json!("a")), "Alpha");
     }
 
     #[test]

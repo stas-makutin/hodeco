@@ -7,22 +7,24 @@ use super::super::{
 };
 use crate::model;
 use crate::theme::UiTheme;
+use crate::ui::widgets::ScrollAreaFocusExt as _;
 use crate::ui::widgets::{self, Tone};
+
 use egui::text::LayoutJob;
 use egui::{Color32, ComboBox, DragValue, FontId, Id, RichText, TextEdit, Ui};
 use egui_extras::{Column, TableBuilder};
-use hodeco_codec::definitions;
-use hodeco_codec::entities;
-use hodeco_codec::filter::{self, Includes, SerialFrameType, ZwaveFrameKind};
 use hodeco_codec::hex;
 use hodeco_codec::parsed::{DecodeResult, FieldKind};
-use hodeco_codec::zigbee;
-use hodeco_codec::zwave::{
+use hodeco_contract::api::things::ThingInfo;
+use hodeco_contract::catalog::{PROTOCOL_ZIGBEE, PROTOCOL_ZWAVE, ProtocolId, TransportId};
+use hodeco_contract::domain::{Message, MessageDirection, MessageState, ServiceInfo, ServiceRef};
+use hodeco_zigbee::zigbee;
+use hodeco_zwave::definitions::{self, FieldDefExt};
+use hodeco_zwave::filter::{self, Includes, SerialFrameType, ZwaveFrameKind};
+use hodeco_zwave::zwave::{
     SERIAL_APPLICATION_COMMAND_HANDLER, SERIAL_GET_VERSION, SERIAL_SEND_DATA,
     SERIAL_SEND_DATA_MULTI,
 };
-use hodeco_contract::catalog::{PROTOCOL_ZIGBEE, PROTOCOL_ZWAVE, ProtocolId, TransportId};
-use hodeco_contract::domain::{Message, MessageDirection, MessageState, ServiceInfo, ServiceRef};
 
 const MESSAGE_TABLE_HEADER: f32 = 28.0;
 
@@ -154,6 +156,16 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             }
             if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
                 find_next = true;
+            }
+        }
+        if let Some(search_id) = search_id {
+            if widgets::search_tab_to_list_keyboard(ui, search_id) {
+                app.messages.list_keyboard = true;
+            } else if app.messages.list_keyboard
+                && ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab))
+            {
+                app.messages.list_keyboard = false;
+                ui.memory_mut(|memory| memory.request_focus(search_id));
             }
         }
         if !app.messages.search.is_empty() && ui.small_button("Clear").clicked() {
@@ -429,7 +441,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         egui::ScrollArea::horizontal()
             .id_salt("messages-horizontal")
             .auto_shrink([false, false])
-            .show(ui, |ui| {
+            .show_focus_scroll(ui, |ui| {
                 ui.set_min_width(if compact { 640.0 } else { 940.0 });
                 ui.set_min_height(table_height + MESSAGE_TABLE_HEADER);
                 let mut table = TableBuilder::new(ui)
@@ -450,7 +462,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                         .column(Column::remainder().at_least(180.0).clip(true));
                 }
                 if let Some(index) = scroll_to {
-                    table = table.scroll_to_row(index, Some(egui::Align::Center));
+                    table = table.scroll_to_row(index, None);
                 } else if force_bottom {
                     table = table.scroll_to_row(last_index, Some(egui::Align::BOTTOM));
                 }
@@ -628,7 +640,7 @@ fn filter_chips(app: &mut App, ui: &mut Ui, theme: UiTheme) {
             .protocols
             .iter()
             .find(|candidate| candidate.id == *protocol)
-            .map(|candidate| candidate.name.clone())
+            .map(|candidate| candidate.name.to_string())
             .unwrap_or_else(|| model::protocol_id_label(*protocol).to_string());
         chips.push((
             format!("Protocol: {label}"),
@@ -640,7 +652,7 @@ fn filter_chips(app: &mut App, ui: &mut Ui, theme: UiTheme) {
             .transports
             .iter()
             .find(|candidate| candidate.id == *transport)
-            .map(|candidate| candidate.name.clone())
+            .map(|candidate| candidate.name.to_string())
             .unwrap_or_else(|| model::transport_id_label(*transport).to_string());
         chips.push((
             format!("Transport: {label}"),
@@ -812,12 +824,13 @@ fn ui_context(app: &mut App, ui: &mut Ui) {
             egui::ScrollArea::both()
                 .id_salt("message-context-scroll")
                 .auto_shrink([false, false])
-                .show(ui, |ui| {
+                .show_focus_scroll(ui, |ui| {
                     ui.set_max_width(content_width);
                     if let Some(encoding) = render_message(
                         ui,
                         theme,
                         &services,
+                        &app.things.infos,
                         &message,
                         app.messages.view,
                         app.messages.text_encoding,
@@ -930,18 +943,18 @@ fn zwave_frame_condition_from_payload(payload: &[u8]) -> Option<filter::FilterSp
 
 fn serial_frame_condition_from_payload(payload: &[u8]) -> Option<filter::FilterSpec> {
     if payload.len() < 5
-        || payload[0] != hodeco_codec::zwave::FRAME_SOF
+        || payload[0] != hodeco_zwave::zwave::FRAME_SOF
         || usize::from(payload[1]) + 2 != payload.len()
     {
         return None;
     }
     let checksum_index = payload.len() - 1;
-    if payload[checksum_index] != hodeco_codec::zwave::checksum(&payload[1..checksum_index]) {
+    if payload[checksum_index] != hodeco_zwave::zwave::checksum(&payload[1..checksum_index]) {
         return None;
     }
     let frame_type = match payload[2] {
-        hodeco_codec::zwave::FRAME_REQUEST => SerialFrameType::Request,
-        hodeco_codec::zwave::FRAME_RESPONSE => SerialFrameType::Response,
+        hodeco_zwave::zwave::FRAME_REQUEST => SerialFrameType::Request,
+        hodeco_zwave::zwave::FRAME_RESPONSE => SerialFrameType::Response,
         _ => SerialFrameType::Any,
     };
     let params = &payload[4..checksum_index];
@@ -969,7 +982,7 @@ fn zigbee_condition_from_payload(payload: &[u8]) -> Option<ZigbeeConditionDraft>
         return None;
     }
     let command_id = u16::from_le_bytes([payload[3], payload[4]]);
-    zigbee::current().command(command_id)?;
+    zigbee::bundled().command(command_id)?;
     Some(ZigbeeConditionDraft {
         command: Some(command_id),
         params: hex::spaced_hex(&payload[zigbee::EZSP_HEADER_LEN..]),
@@ -999,12 +1012,12 @@ pub(crate) fn show_filters_dialog(
     let protocols: Vec<(ProtocolId, String)> = app
         .protocols
         .iter()
-        .map(|protocol| (protocol.id, protocol.name.clone()))
+        .map(|protocol| (protocol.id, protocol.name.to_string()))
         .collect();
     let transports: Vec<(TransportId, String)> = app
         .transports
         .iter()
-        .map(|transport| (transport.id, transport.name.clone()))
+        .map(|transport| (transport.id, transport.name.to_string()))
         .collect();
     let service_infos = app.services.clone();
     let services: Vec<(ServiceRef, String)> = app
@@ -1461,7 +1474,7 @@ fn metadata_editor(
         .id_salt("message-filter-protocols")
         .max_height(130.0)
         .auto_shrink([false, true])
-        .show(ui, |ui| {
+        .show_focus_scroll(ui, |ui| {
             for (id, label) in protocols {
                 let mut checked = draft.protocols.contains(id);
                 if ui
@@ -1491,7 +1504,7 @@ fn metadata_editor(
         .id_salt("message-filter-transports")
         .max_height(100.0)
         .auto_shrink([false, true])
-        .show(ui, |ui| {
+        .show_focus_scroll(ui, |ui| {
             for (id, label) in transports {
                 let mut checked = draft.transports.contains(id);
                 if ui
@@ -1532,7 +1545,7 @@ fn metadata_editor(
         .id_salt("message-filter-services")
         .max_height(150.0)
         .auto_shrink([false, true])
-        .show(ui, |ui| {
+        .show_focus_scroll(ui, |ui| {
             if services.is_empty() {
                 ui.label(
                     RichText::new("No services known")
@@ -1684,16 +1697,16 @@ fn frame_condition_editor(
     services: &[ServiceRef],
 ) {
     let palette = app.palette();
-    let definitions = definitions::current();
+    let definitions = definitions::bundled();
     let known_nodes = zwave_known_nodes(app, services);
-    let choices = frame_choices(&definitions);
+    let choices = frame_choices(definitions);
     let selected_choice = if spec.frame == ZwaveFrameKind::Serial {
         spec.serial_command.map(FrameChoice::Serial)
     } else {
         Some(FrameChoice::Kind(spec.frame))
     };
     let selected_text = selected_choice
-        .map(|choice| choice.label_with(&definitions))
+        .map(|choice| choice.label_with(definitions))
         .unwrap_or_else(|| "Select a frame or Serial API command".to_string());
     ui.label(RichText::new("Frame").strong());
     let mut choice = selected_choice;
@@ -1937,7 +1950,7 @@ fn frame_condition_editor(
                             for span in &command_field_spans {
                                 let entry = spec
                                     .command_fields
-                                    .entry(span.field.name.clone())
+                                    .entry(span.field.name.to_string())
                                     .or_insert_with(|| default_command_field_match(&span.field));
                                 ui.checkbox(&mut entry.enabled, "");
                                 ui.label(format!(
@@ -2039,20 +2052,20 @@ fn frame_condition_editor(
     if spec.frame.uses_tx_options() {
         ui.add_space(6.0);
         if spec.frame == ZwaveFrameKind::Broadcast {
-            spec.tx_options = hodeco_codec::builder::BROADCAST_TX_OPTIONS;
+            spec.tx_options = hodeco_zwave::builder::BROADCAST_TX_OPTIONS;
             ui.horizontal(|ui| {
                 ui.label(RichText::new("TX options").strong());
                 ui.label(
                     RichText::new(format!(
                         "0x{:02x} (fixed)",
-                        hodeco_codec::builder::BROADCAST_TX_OPTIONS
+                        hodeco_zwave::builder::BROADCAST_TX_OPTIONS
                     ))
                     .monospace(),
                 );
                 match_checkbox(ui, &mut spec.includes.tx_options, true);
             });
         } else {
-            let options = zwave_tx_option_values(&definitions, spec.frame);
+            let options = zwave_tx_option_values(definitions, spec.frame);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("TX options").strong());
                 let mut value = spec.tx_options;
@@ -2093,7 +2106,7 @@ fn frame_condition_editor(
         ui.horizontal(|ui| {
             ui.label(RichText::new("RX status").strong());
             if let Some(field) =
-                zwave_frame_field(&definitions, spec.frame, definitions::FieldRole::RxStatus)
+                zwave_frame_field(definitions, spec.frame, definitions::FieldRole::RxStatus)
                 && field.kind == definitions::FieldType::Flags
                 && !field.values.is_empty()
             {
@@ -2109,7 +2122,7 @@ fn frame_condition_editor(
         ui.horizontal(|ui| {
             ui.label(RichText::new("TX status").strong());
             if let Some(field) =
-                zwave_frame_field(&definitions, spec.frame, definitions::FieldRole::TxStatus)
+                zwave_frame_field(definitions, spec.frame, definitions::FieldRole::TxStatus)
                 && field.kind == definitions::FieldType::Enum
                 && !field.values.is_empty()
             {
@@ -2123,7 +2136,7 @@ fn frame_condition_editor(
                     .selected_text(selected)
                     .width(220.0)
                     .show_ui(ui, |ui| {
-                        for item in &field.values {
+                        for item in field.values {
                             ui.selectable_value(
                                 &mut spec.tx_status,
                                 item.value,
@@ -2162,7 +2175,7 @@ fn zwave_tx_option_values(
             field
                 .values
                 .iter()
-                .map(|value| (value.value, value.name.clone()))
+                .map(|value| (value.value, value.name.to_string()))
                 .collect()
         })
         .unwrap_or_default()
@@ -2175,9 +2188,9 @@ fn zwave_frame_field(
 ) -> Option<&definitions::FieldDef> {
     let command = definitions.serial_command(frame.serial_command()?)?;
     let fields = if frame == ZwaveFrameKind::SendDataCallback {
-        command.callback.as_ref()?.fields.as_slice()
+        command.callback.as_ref()?.fields
     } else {
-        command.fields.as_slice()
+        command.fields
     };
     fields
         .iter()
@@ -2187,9 +2200,9 @@ fn zwave_frame_field(
 
 fn zwave_flags_widget(ui: &mut Ui, field: &definitions::FieldDef, value: &mut u8) {
     ui.horizontal_wrapped(|ui| {
-        for item in &field.values {
+        for item in field.values {
             let mut enabled = *value & item.value != 0;
-            if ui.checkbox(&mut enabled, &item.name).changed() {
+            if ui.checkbox(&mut enabled, item.name).changed() {
                 if enabled {
                     *value |= item.value;
                 } else {
@@ -2372,10 +2385,10 @@ fn frame_preview(ui: &mut Ui, theme: UiTheme, spec: &filter::FilterSpec) {
 }
 
 fn zigbee_condition_editor(
-    app: &App,
+    _app: &App,
     ui: &mut Ui,
     spec: &mut ZigbeeConditionDraft,
-    services: &[ServiceRef],
+    _services: &[ServiceRef],
     theme: UiTheme,
 ) {
     let palette = crate::theme::palette(theme);
@@ -2388,13 +2401,7 @@ fn zigbee_condition_editor(
         .color(palette.muted),
     );
     ui.add_space(6.0);
-    let definitions = zigbee::current();
-    let zigbee_services = zigbee_filter_services(app, services);
-    let entity_keys: Vec<String> = zigbee_services
-        .iter()
-        .flat_map(|service| model::entity_service_keys(&app.services, service))
-        .collect();
-    let devices = zigbee_known_devices(&entity_keys);
+    let definitions = zigbee::bundled();
 
     let items: Vec<(u16, String)> = definitions
         .commands
@@ -2451,7 +2458,7 @@ fn zigbee_condition_editor(
         }
     });
     if let Some(command) = spec.command.and_then(|id| definitions.command(id))
-        && let Some(description) = &command.description
+        && let Some(description) = command.description
     {
         ui.label(RichText::new(description).size(13.0).color(palette.muted));
     }
@@ -2485,83 +2492,42 @@ fn zigbee_condition_editor(
         .and_then(|id| {
             definitions.field_layout_by_filter_slot(id, definitions::FilterSlot::Network)
         })
-        .map(|(_, field)| field.label.clone())
+        .map(|(_, field)| field.label.to_string())
         .unwrap_or_else(|| "Network address".to_string());
     let group_label = spec
         .command
         .and_then(|id| definitions.field_layout_by_filter_slot(id, definitions::FilterSlot::Group))
-        .map(|(_, field)| field.label.clone())
+        .map(|(_, field)| field.label.to_string())
         .unwrap_or_else(|| "Group ID".to_string());
     let group_description = spec
         .command
         .and_then(|id| definitions.field_layout_by_filter_slot(id, definitions::FilterSlot::Group))
-        .and_then(|(_, field)| field.description.clone());
+        .and_then(|(_, field)| field.description);
     let endpoint_label = spec
         .command
         .and_then(|id| {
             definitions.field_layout_by_filter_slot(id, definitions::FilterSlot::Endpoint)
         })
-        .map(|(_, field)| field.label.clone())
+        .map(|(_, field)| field.label.to_string())
         .unwrap_or_else(|| "Endpoint".to_string());
     let cluster_label = spec
         .command
         .and_then(|id| {
             definitions.field_layout_by_filter_slot(id, definitions::FilterSlot::Cluster)
         })
-        .map(|(_, field)| field.label.clone())
+        .map(|(_, field)| field.label.to_string())
         .unwrap_or_else(|| "Cluster ID".to_string());
     ui.horizontal(|ui| {
         ui.add_enabled_ui(has_network, |ui| {
             ui.label(network_label);
             widgets::hex_input(ui, &mut spec.network, "e.g. 1234", true, 2, 160.0);
-            let mut chosen = None;
-            ComboBox::from_id_salt("zigbee-condition-device")
-                .selected_text("Known device")
-                .width(200.0)
-                .show_ui(ui, |ui| {
-                    if devices.is_empty() {
-                        ui.label(
-                            RichText::new("No devices in the entity catalog")
-                                .size(13.5)
-                                .color(palette.muted),
-                        );
-                        return;
-                    }
-                    for (nwk, endpoint, label) in &devices {
-                        if ui
-                            .selectable_label(false, RichText::new(label).monospace())
-                            .clicked()
-                        {
-                            chosen = Some((*nwk, *endpoint));
-                        }
-                    }
-                });
-            if let Some((nwk, endpoint)) = chosen {
-                spec.network = format!("{nwk:04x}");
-                if has_endpoint && let Some(endpoint) = endpoint {
-                    spec.endpoint = format!("{endpoint:02x}");
-                }
-            }
         });
     });
-    if has_network {
-        let entity_catalog = entities::current();
-        if let Some(nwk) = parse_hex_u16(&spec.network)
-            && let Some(device) = entity_catalog.network_device(&entity_keys, nwk)
-        {
-            ui.label(
-                RichText::new(device.display())
-                    .monospace()
-                    .size(13.0)
-                    .color(palette.muted),
-            );
-        }
-    }
     ui.add_enabled_ui(has_group, |ui| {
         ui.horizontal(|ui| {
             ui.label(group_label);
             widgets::hex_input(ui, &mut spec.group, "e.g. 0001", true, 2, 160.0);
-            if let Some(description) = &group_description {
+            if let Some(description) = group_description {
                 ui.label(RichText::new(description).size(13.0).color(palette.muted));
             }
         });
@@ -2580,7 +2546,7 @@ fn zigbee_condition_editor(
                 .selected_text("Known cluster")
                 .width(160.0)
                 .show_ui(ui, |ui| {
-                    for cluster in &definitions.clusters {
+                    for cluster in definitions.clusters {
                         if ui
                             .selectable_label(
                                 parse_hex_u16(&spec.cluster) == Some(cluster.id),
@@ -2602,7 +2568,7 @@ fn zigbee_condition_editor(
             if let Some(cluster) = parse_hex_u16(&spec.cluster)
                 && let Some(cluster) = definitions.cluster(cluster)
             {
-                ui.label(RichText::new(&cluster.name).size(13.0).color(palette.muted));
+                ui.label(RichText::new(cluster.name).size(13.0).color(palette.muted));
             }
         });
     });
@@ -2653,7 +2619,7 @@ fn zigbee_condition_editor(
                 for field in extra_fields {
                     let entry = spec
                         .ezsp_fields
-                        .entry(field.name.clone())
+                        .entry(field.name.to_string())
                         .or_insert_with(|| default_zcl_match(&field));
                     ui.checkbox(&mut entry.enabled, "");
                     ui.label(format!("{}{}", field.label, zcl_match_suffix(&field)));
@@ -2738,7 +2704,7 @@ fn zigbee_condition_editor(
             if let Some(command) = spec
                 .zcl_command
                 .and_then(|id| definitions.general_command(id))
-                && let Some(description) = &command.description
+                && let Some(description) = command.description
             {
                 ui.label(RichText::new(description).size(13.0).color(palette.muted));
             }
@@ -2804,7 +2770,7 @@ fn zigbee_condition_editor(
                             .map(|(field, _, _)| field)
                         {
                             spec.zcl_fields
-                                .insert(field.name.clone(), default_zcl_match(&field));
+                                .insert(field.name.to_string(), default_zcl_match(&field));
                         }
                     }
                 }
@@ -2812,7 +2778,7 @@ fn zigbee_condition_editor(
             if let Some(command_id) = spec.zcl_command
                 && let Some(command) = cluster.commands.iter().find(|item| item.id == command_id)
             {
-                if let Some(description) = &command.description {
+                if let Some(description) = command.description {
                     ui.label(RichText::new(description).size(13.0).color(palette.muted));
                 }
                 let layout = if spec.zcl_direction_to_client {
@@ -2829,7 +2795,7 @@ fn zigbee_condition_editor(
                             for (field, _, _) in spans {
                                 let entry = spec
                                     .zcl_fields
-                                    .entry(field.name.clone())
+                                    .entry(field.name.to_string())
                                     .or_insert_with(|| default_zcl_match(&field));
                                 ui.checkbox(&mut entry.enabled, "");
                                 ui.label(format!("{}{}", field.label, zcl_match_suffix(&field)));
@@ -2912,11 +2878,10 @@ pub(crate) fn zwave_known_nodes(app: &App, selected: &[ServiceRef]) -> Vec<(u8, 
             .map(model::service_ref)
             .collect();
     }
-    let keys: Vec<String> = services
-        .iter()
-        .flat_map(|reference| model::entity_service_keys(&app.services, reference))
-        .collect();
-    model::known_zwave_nodes(&keys)
+    model::known_zwave_nodes(&app.things.infos, &app.services, &services)
+        .into_iter()
+        .map(|(node, label)| (node, format!("{node:>3}  {label}")))
+        .collect()
 }
 
 fn known_node_picker(
@@ -2953,37 +2918,9 @@ fn known_node_picker(
     choice
 }
 
-pub(crate) fn zigbee_filter_services(app: &App, selected: &[ServiceRef]) -> Vec<ServiceRef> {
-    let mut services: Vec<ServiceRef> = selected
-        .iter()
-        .filter(|reference| service_is_zigbee(app, reference))
-        .cloned()
-        .collect();
-    if services.is_empty() {
-        services = app
-            .services
-            .iter()
-            .filter(|service| service.protocol == hodeco_contract::catalog::PROTOCOL_ZIGBEE)
-            .map(model::service_ref)
-            .collect();
-    }
-    services
-}
-
-fn service_is_zigbee(app: &App, reference: &ServiceRef) -> bool {
-    if let Some(service) = model::find_service(&app.services, reference) {
-        return service.protocol == hodeco_contract::catalog::PROTOCOL_ZIGBEE;
-    }
-    matches!(reference, ServiceRef::Key { protocol, .. } if *protocol == hodeco_contract::catalog::PROTOCOL_ZIGBEE)
-}
-
-pub(crate) fn zigbee_known_devices(keys: &[String]) -> Vec<(u16, Option<u8>, String)> {
-    model::known_zigbee_devices(keys, None)
-}
-
 fn default_command_field_match(field: &definitions::FieldDef) -> filter::CommandFieldMatch {
-    let value = if let Some(default) = &field.default_value {
-        default.clone()
+    let value = if let Some(default) = field.default_value {
+        default.to_string()
     } else {
         match field.kind {
             definitions::FieldType::Enum => field
@@ -3036,11 +2973,11 @@ fn command_field_widget(
                     .find(|item| item.value == value)
                     .map(|item| format!("{} (0x{:02x})", item.name, item.value))
                     .unwrap_or_else(|| format!("0x{value:02x}"));
-                ComboBox::from_id_salt(("condition-command-enum", field.name.as_str()))
+                ComboBox::from_id_salt(("condition-command-enum", field.name))
                     .selected_text(selected)
                     .width(220.0)
                     .show_ui(ui, |ui| {
-                        for item in &field.values {
+                        for item in field.values {
                             ui.selectable_value(
                                 &mut value,
                                 item.value,
@@ -3057,9 +2994,9 @@ fn command_field_widget(
             } else {
                 let mut value = command_field_u8(field, text);
                 ui.horizontal_wrapped(|ui| {
-                    for item in &field.values {
+                    for item in field.values {
                         let mut enabled = value & item.value != 0;
-                        if ui.checkbox(&mut enabled, &item.name).changed() {
+                        if ui.checkbox(&mut enabled, item.name).changed() {
                             if enabled {
                                 value |= item.value;
                             } else {
@@ -3156,10 +3093,10 @@ fn command_field_hex_hint(width: usize) -> String {
 }
 
 fn default_zcl_match(field: &definitions::FieldDef) -> ZigbeeFieldMatch {
-    if let Some(default) = &field.default_value {
+    if let Some(default) = field.default_value {
         return ZigbeeFieldMatch {
             enabled: false,
-            value: default.clone(),
+            value: default.to_string(),
         };
     }
     let value = match field.kind {
@@ -3193,12 +3130,12 @@ fn zcl_match_hint(field: &definitions::FieldDef) -> String {
         return field
             .values
             .iter()
-            .map(|value| value.name.as_str())
+            .map(|value| value.name)
             .collect::<Vec<_>>()
             .join(", ");
     }
-    if let Some(description) = &field.description {
-        return description.clone();
+    if let Some(description) = field.description {
+        return description.to_string();
     }
     match field.kind {
         definitions::FieldType::Bool => "true or false".to_string(),
@@ -3319,6 +3256,7 @@ pub(crate) fn render_message(
     ui: &mut Ui,
     theme: UiTheme,
     services: &[ServiceInfo],
+    things: &std::collections::BTreeMap<String, ThingInfo>,
     message: &Message,
     view: MessageView,
     text_encoding: model::TextEncoding,
@@ -3390,8 +3328,6 @@ pub(crate) fn render_message(
                 return hex_view(ui, theme, message.payload.as_slice(), text_encoding);
             };
             let decoded = parser(message.payload.as_slice(), model::message_origin(message));
-            let entity_keys = model::entity_service_keys(services, &message.service);
-            let entities = entities::current();
             ui.add_space(4.0);
             let protocol_label = protocol.map(model::protocol_id_label).unwrap_or("protocol");
             if decoded.frames.is_empty() {
@@ -3439,7 +3375,7 @@ pub(crate) fn render_message(
                             let label = if field.label.trim().is_empty() {
                                 kind.to_string()
                             } else {
-                                field.label.clone()
+                                field.label.to_string()
                             };
                             ui.label(
                                 RichText::new(format!(
@@ -3458,24 +3394,17 @@ pub(crate) fn render_message(
                             )
                             .on_hover_text(format!("{kind} field"));
                             let mut value = field.value.clone();
-                            if protocol == Some(hodeco_contract::catalog::PROTOCOL_ZIGBEE)
+                            if protocol == Some(hodeco_contract::catalog::PROTOCOL_ZWAVE)
                                 && field.kind == FieldKind::Node
-                            {
-                                let nwk = field
-                                    .value
-                                    .strip_prefix("0x")
-                                    .and_then(|hex| u16::from_str_radix(hex, 16).ok())
-                                    .or_else(|| field.value.parse::<u16>().ok());
-                                if let Some(nwk) = nwk
-                                    && let Some(device) = entities.network_device(&entity_keys, nwk)
-                                {
-                                    value = format!("{} — {}", field.value, device.display());
-                                }
-                            } else if field.kind == FieldKind::Node
                                 && let Ok(node) = field.value.parse::<u8>()
-                                && let Some(device) = entities.node_label(&entity_keys, node)
+                                && let Some(thing) = model::thing_for_zwave_node(
+                                    things,
+                                    services,
+                                    &message.service,
+                                    node,
+                                )
                             {
-                                value = format!("{} — {}", field.value, device.display());
+                                value = format!("{} - {}", field.value, model::thing_label(thing));
                             }
                             ui.add(
                                 egui::Label::new(RichText::new(value).monospace().size(14.0))
@@ -3805,7 +3734,7 @@ mod tests {
             let mut rendered = 0;
             egui::ScrollArea::horizontal()
                 .auto_shrink([false, false])
-                .show(ui, |ui| {
+                .show_focus_scroll(ui, |ui| {
                     ui.set_min_width(940.0);
                     ui.set_min_height(table_height + MESSAGE_TABLE_HEADER);
                     TableBuilder::new(ui)
@@ -3869,7 +3798,7 @@ mod tests {
 
     #[test]
     fn frame_choices_list_each_command_once() {
-        let choices = frame_choices(&definitions::current());
+        let choices = frame_choices(definitions::bundled());
         let mut labels = std::collections::BTreeSet::new();
         for (_, label) in &choices {
             assert!(labels.insert(label.clone()), "duplicate choice {label}");
@@ -3905,8 +3834,8 @@ mod tests {
             }]
         );
         for frame in [
-            hodeco_codec::builder::build_get_version(),
-            hodeco_codec::builder::build_response(SERIAL_GET_VERSION, &[0x01, 0x02]).unwrap(),
+            hodeco_zwave::builder::build_get_version(),
+            hodeco_zwave::builder::build_response(SERIAL_GET_VERSION, &[0x01, 0x02]).unwrap(),
         ] {
             for leaf in &conditions[0].leaves {
                 let start = leaf.offset as usize;
@@ -4000,8 +3929,8 @@ mod tests {
         let mut spec = filter::FilterSpec {
             frame: ZwaveFrameKind::ApplicationCommandHandler,
             nodes: vec![5],
-            command_class: Some(hodeco_codec::builder::CC_SWITCH_BINARY),
-            command: Some(hodeco_codec::builder::SWITCH_BINARY_REPORT),
+            command_class: Some(hodeco_zwave::builder::CC_SWITCH_BINARY),
+            command: Some(hodeco_zwave::builder::SWITCH_BINARY_REPORT),
             includes: Includes {
                 node: true,
                 command_class: true,
@@ -4020,19 +3949,19 @@ mod tests {
         );
         let expression = model::to_payload_expr(&spec).unwrap();
         let mut frame = vec![0x01, 0x09, 0x00, 0x04, 0x00, 5, 0x03, 0x25, 0x03, 0x00];
-        frame.push(hodeco_codec::zwave::checksum(&frame[1..]));
+        frame.push(hodeco_zwave::zwave::checksum(&frame[1..]));
         assert!(expression.matches(&frame), "{expression:?} vs {frame:02x?}");
 
         let mut on = frame.clone();
         on[9] = 0xff;
         let last = on.len() - 1;
-        on[last] = hodeco_codec::zwave::checksum(&on[1..last]);
+        on[last] = hodeco_zwave::zwave::checksum(&on[1..last]);
         assert!(!expression.matches(&on), "{expression:?} vs {on:02x?}");
     }
 
     #[test]
     fn command_field_defaults_use_enum_values_not_labels() {
-        let definitions = definitions::current();
+        let definitions = definitions::bundled();
         let command = definitions.command(0x25, 0x01).expect("Switch Binary Set");
         let field = command
             .fields
@@ -4049,8 +3978,8 @@ mod tests {
 
     #[test]
     fn zwave_filter_tx_options_come_from_definitions() {
-        let definitions = definitions::current();
-        let options = zwave_tx_option_values(&definitions, ZwaveFrameKind::SendData);
+        let definitions = definitions::bundled();
+        let options = zwave_tx_option_values(definitions, ZwaveFrameKind::SendData);
         assert_eq!(options.len(), 5);
         assert!(
             options
@@ -4063,7 +3992,7 @@ mod tests {
     #[test]
     fn large_payload_views_are_virtualized() {
         let payload = vec![b'A'; 100_000];
-        let decoded = hodeco_codec::zwave::decode(&payload);
+        let decoded = hodeco_zwave::zwave::decode(&payload);
         egui::__run_test_ui(|ui| {
             hex_view(ui, UiTheme::Dark, &payload, model::TextEncoding::Ascii);
             colored_dump(

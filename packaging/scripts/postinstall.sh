@@ -88,8 +88,12 @@ for group in dialout uucp plugdev; do
 done
 
 # Runtime state and logs. Data is intentionally kept on uninstall.
+install -d -m 0750 -o "$SERVICE_USER" -g "$SERVICE_GROUP" /var/lib/hodeco || \
+    fail "failed to create the hodeco runtime directory"
 install -d -m 0750 -o "$SERVICE_USER" -g "$SERVICE_GROUP" \
-    /var/lib/hodeco /var/log/hodeco ||
+    /var/lib/hodeco/messages /var/lib/hodeco/tasks \
+    /var/lib/hodeco/states /var/lib/hodeco/things \
+    /var/log/hodeco ||
     fail "failed to create the hodeco runtime directories"
 
 # The UI writes configuration and catalogs back through the service, so the

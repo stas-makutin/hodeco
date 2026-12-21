@@ -33,9 +33,6 @@ echo "Running wasm-bindgen..."
 wasm-bindgen --target web --out-dir "$dist" --out-name hodeco-ui "$wasm"
 rm -f "$dist"/*.d.ts
 cp "$root/index.html" "$dist/index.html"
-cp "$root/../hodeco-codec/data/zwave.json" "$dist/zwave.json"
-cp "$root/../hodeco-codec/data/entities.json" "$dist/entities.json"
-cp "$root/../hodeco-codec/data/zigbee.json" "$dist/zigbee.json"
 
 if [[ "$no_optimize" != true ]]; then
   wasm_opt_bin="${WASM_OPT:-wasm-opt}"
@@ -75,8 +72,8 @@ with open(sys.argv[1], "rb") as source:
 with open(sys.argv[2], "wb") as target:
     target.write(brotli.compress(data, quality=11))
 '
-  # JSON definitions are runtime-editable and must be served from the raw
-  # file; precompressed sidecars would go stale after an edit.
+  # Protocol definitions are compiled into the UI crate; no runtime JSON
+  # assets are copied or needed beside the static bundle.
   for file in "$dist"/*; do
     [[ -f "$file" ]] || continue
     case "${file##*.}" in

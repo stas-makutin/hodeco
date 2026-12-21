@@ -7,8 +7,9 @@ use super::params::{format_duration_value, format_size_value};
 use super::time::{self, TimeUnit};
 use crate::theme::{UiTheme, palette};
 use egui::{
-    Align, Align2, Atom, Color32, ComboBox, Context, Frame, Id, Label, Layout, Margin, Popup,
-    PopupCloseBehavior, Response, RichText, ScrollArea, Stroke, TextEdit, TextStyle, Ui, Vec2,
+    Align, Align2, Atom, AtomExt as _, Color32, ComboBox, Context, Frame, Id, Label, Layout,
+    Margin, Popup, PopupCloseBehavior, Response, RichText, ScrollArea, Stroke, TextEdit, TextStyle,
+    Ui, Vec2,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,7 +198,7 @@ pub fn searchable_combo<T: Clone + PartialEq>(
             } else {
                 list
             };
-            list.show(ui, |ui| {
+            list.show_focus_scroll(ui, |ui| {
                 let mut shown = false;
                 if let Some(any_label) = any_label
                     && matches(any_label)
@@ -348,7 +349,7 @@ pub fn searchable_multi_combo<T: Clone + PartialEq + std::fmt::Display>(
             } else {
                 list
             };
-            list.show(ui, |ui| {
+            list.show_focus_scroll(ui, |ui| {
                 let mut shown = false;
                 for (value, label) in items {
                     if !matches(label) {
@@ -532,8 +533,40 @@ pub fn list_focus_with_tab(
     highlight: bool,
     lock_tab: bool,
 ) -> ListFocus {
+    let id = list_focus_id(ui, salt);
+    list_focus_with_id(ui, theme, id, claim_focus, highlight, lock_tab)
+}
+
+/// The focus id [`list_focus`] and [`list_focus_with_tab`] create for `salt`.
+pub fn list_focus_id(ui: &Ui, salt: impl std::hash::Hash + std::fmt::Debug) -> Id {
+    ui.scope_id().with(("list-focus", salt))
+}
+
+/// [`list_focus`] using an explicit focus id, for lists that hand focus off from
+/// an earlier-rendered search field.
+pub fn list_focus_with_id(
+    ui: &mut Ui,
+    theme: UiTheme,
+    id: Id,
+    claim_focus: bool,
+    highlight: bool,
+    lock_tab: bool,
+) -> ListFocus {
     let rect = ui.available_rect_before_wrap();
-    let id = ui.scope_id().with(("list-focus", salt));
+    list_focus_with_rect(ui, theme, id, rect, claim_focus, highlight, lock_tab)
+}
+
+/// [`list_focus_with_id`] for a table or list that only owns an explicit
+/// on-screen rectangle rather than the rest of the current UI.
+pub fn list_focus_with_rect(
+    ui: &mut Ui,
+    theme: UiTheme,
+    id: Id,
+    rect: egui::Rect,
+    claim_focus: bool,
+    highlight: bool,
+    lock_tab: bool,
+) -> ListFocus {
     if claim_focus {
         ui.memory_mut(|memory| memory.request_focus(id));
     }
@@ -587,6 +620,49 @@ pub fn list_nav(ui: &Ui, focused: bool, hovered: bool) -> Option<ListNav> {
 /// Arrow navigation for a list that owns the page context. This keeps working
 /// after Tab lands on a control above or below the list, while leaving text
 /// fields and open popups in control of their own keys.
+/// After rendering a search field, hand Tab from the search field directly to
+/// the list focus id instead of the next toolbar control. Call this before
+/// rendering other focusable toolbar controls.
+pub fn search_tab_to_list(ui: &mut Ui, search_id: Id, list_id: Id) -> bool {
+    let from_search = ui
+        .memory(|memory| memory.has_focus(search_id) || memory.had_focus_last_frame(search_id))
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
+    if from_search {
+        let layer = ui.layer_id();
+        ui.memory_mut(|memory| {
+            memory.interested_in_focus(list_id, layer);
+            memory.request_focus(list_id);
+        });
+    }
+    from_search
+}
+
+/// Like [`search_tab_to_list`], for lists that track keyboard navigation with a
+/// boolean instead of a focusable list region. Returns true when Tab was
+/// pressed in the focused search field.
+pub fn search_tab_to_list_keyboard(ui: &mut Ui, search_id: Id) -> bool {
+    let from_search = ui
+        .memory(|memory| memory.has_focus(search_id) || memory.had_focus_last_frame(search_id))
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
+    if from_search {
+        ui.memory_mut(|memory| memory.stop_text_input());
+    }
+    from_search
+}
+
+/// When the list focus is active, hand Shift+Tab back to the search field.
+pub fn list_shift_tab_to_search(ui: &mut Ui, list_id: Id, search_id: Id) -> bool {
+    let list_focused =
+        ui.memory(|memory| memory.has_focus(list_id) || memory.had_focus_last_frame(list_id));
+    if list_focused
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab))
+    {
+        ui.memory_mut(|memory| memory.request_focus(search_id));
+        return true;
+    }
+    false
+}
+
 pub fn list_nav_global(ui: &Ui) -> Option<ListNav> {
     if ui.ctx().text_edit_focused() || ui.ctx().any_popup_open() {
         return None;
@@ -658,6 +734,89 @@ pub fn scroll_on_focus(response: &egui::Response) {
     if response.gained_focus() {
         response.scroll_to_me(Some(Align::Center));
     }
+}
+
+/// Makes a [`ScrollArea`] bring a newly focused widget into view.
+///
+/// Egui focuses the next/previous widget itself during Tab/Shift+Tab
+/// navigation, but it does not scroll arbitrary widgets (buttons, checkboxes,
+/// combo boxes, ...) into view. Wrapping the scroll area lets us do that once
+/// the focused widget's current rect is known, without changing each widget.
+pub trait ScrollAreaFocusExt {
+    fn show_focus_scroll<R>(
+        self,
+        ui: &mut Ui,
+        add_contents: impl FnOnce(&mut Ui) -> R,
+    ) -> egui::scroll_area::ScrollAreaOutput<R>;
+}
+
+impl ScrollAreaFocusExt for ScrollArea {
+    fn show_focus_scroll<R>(
+        self,
+        ui: &mut Ui,
+        add_contents: impl FnOnce(&mut Ui) -> R,
+    ) -> egui::scroll_area::ScrollAreaOutput<R> {
+        self.show(ui, |ui| {
+            let result = add_contents(ui);
+            scroll_focused_into_view(ui);
+            result
+        })
+    }
+}
+
+/// Scroll the current scroll area so that a newly focused descendant is
+/// visible. This is called by [`ScrollAreaFocusExt`] after the content has
+/// been built, when the focused widget's rect is available for this pass.
+pub fn scroll_focused_into_view(ui: &Ui) {
+    scroll_focused_into_view_except(ui, None);
+}
+
+/// Like [`scroll_focused_into_view`], optionally skipping one focus id whose
+/// caller scrolls a more specific sub-region (such as the selected list row).
+pub fn scroll_focused_into_view_except(ui: &Ui, ignore: Option<Id>) {
+    // `read_response` re-evaluates widget interaction. A pointer click/press
+    // elsewhere would surrender focus from a widget that just received
+    // programmatic focus in this pass (for example a popup search field), so
+    // leave pointer-driven focus changes alone.
+    if ui
+        .ctx()
+        .input(|input| input.pointer.any_down() || input.pointer.any_click())
+    {
+        return;
+    }
+    let Some(focused) = ui.ctx().memory(|memory| memory.focused()) else {
+        return;
+    };
+    if Some(focused) == ignore {
+        return;
+    }
+    let Some(response) = ui.ctx().read_response(focused) else {
+        return;
+    };
+    if !response.gained_focus() {
+        return;
+    }
+    if response.layer_id != ui.layer_id()
+        || !response.rect.is_finite()
+        || !response.rect.is_positive()
+    {
+        return;
+    }
+    let clip = ui.clip_rect();
+    if clip.contains_rect(response.rect) {
+        return;
+    }
+    // Large list/table focus regions are scrolled to their selected row by the
+    // view itself; don't center the whole region here.
+    if response.rect.width() > clip.width() + 1.0 || response.rect.height() > clip.height() + 1.0 {
+        return;
+    }
+    // Only scroll for widgets that actually belong to this scroll area's
+    // content. The small tolerance covers strokes and rounded widget frames.
+    if !ui.min_rect().expand(2.0).contains_rect(response.rect) {
+        return;
+    }
+    ui.scroll_to_rect(response.rect, Some(Align::Center));
 }
 
 pub fn status_dot(ui: &mut Ui, color: Color32) {
@@ -986,7 +1145,9 @@ pub(crate) fn nav_item(
                 (
                     RichText::new(label),
                     Atom::grow(),
-                    RichText::new(hint).small().weak(),
+                    // Keep the primary label readable; long secondary hints
+                    // truncate into the remaining row space instead.
+                    RichText::new(hint).small().weak().atom_shrink(true),
                 ),
             ),
             None => egui::Button::selectable(selected, (RichText::new(label), Atom::grow())),
@@ -1510,7 +1671,7 @@ pub fn copy_field(ui: &mut Ui, theme: UiTheme, label: &str, value: &str, multili
             } else {
                 egui::ScrollArea::horizontal()
                     .id_salt(ui.next_auto_id())
-                    .show(ui, |ui| {
+                    .show_focus_scroll(ui, |ui| {
                         ui.add(
                             Label::new(text)
                                 .selectable(true)
@@ -1545,7 +1706,7 @@ pub fn dialog_body(ui: &mut Ui, max_height: f32, body: impl FnOnce(&mut Ui)) {
         .max_height(max_height)
         .auto_shrink([false, true])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-        .show(ui, |ui| {
+        .show_focus_scroll(ui, |ui| {
             keyboard_scroll(ui, ui.rect_contains_pointer(ui.max_rect()));
             body(ui);
         });
@@ -1840,6 +2001,107 @@ mod tests {
         assert_eq!(parts("150 ms", false), None);
         assert_eq!(parts("150 ms", true), Some((150, TimeUnit::Milliseconds)));
         assert_eq!(parts("0.25s", true), Some((250, TimeUnit::Milliseconds)));
+    }
+
+    #[test]
+    fn scroll_area_focus_scroll_keeps_tab_focus_visible() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 260.0));
+        let first_id = std::cell::Cell::new(None);
+        let last_id = std::cell::Cell::new(None);
+        let initial_last = std::cell::Cell::new(None);
+        let run = |events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ScrollArea::vertical()
+                            .id_salt("focus-scroll-test")
+                            .max_height(180.0)
+                            .auto_shrink([false, false])
+                            .show_focus_scroll(ui, |ui| {
+                                for index in 0..24usize {
+                                    let response = ui.button(format!("button {index}"));
+                                    if index == 0 {
+                                        first_id.set(Some(response.id));
+                                    }
+                                    if index == 23 {
+                                        last_id.set(Some(response.id));
+                                        if initial_last.get().is_none() {
+                                            initial_last.set(Some(response.rect));
+                                        }
+                                    }
+                                }
+                            });
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let _ = run(Vec::new());
+        let first_id = first_id.get().expect("first button id");
+        let last_id = last_id.get().expect("last button id");
+        let initial_last = initial_last.get().expect("last button rect");
+        assert!(initial_last.top() > screen.bottom());
+
+        ctx.memory_mut(|memory| memory.request_focus(first_id));
+        let _ = run(Vec::new());
+        for _ in 0..40 {
+            let _ = run(vec![egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: Some(egui::Key::Tab),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            if ctx.memory(|memory| memory.focused()) == Some(last_id) {
+                break;
+            }
+        }
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(last_id));
+        for _ in 0..30 {
+            let _ = run(Vec::new());
+        }
+        let last_rect = ctx
+            .read_response(last_id)
+            .expect("last button response")
+            .rect;
+        assert!(
+            last_rect.top() >= screen.top() && last_rect.bottom() <= screen.bottom(),
+            "Tab to the last button did not scroll it into view: {last_rect:?}"
+        );
+        assert!(last_rect.top() < initial_last.top() - 100.0);
+
+        for _ in 0..40 {
+            let _ = run(vec![egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: Some(egui::Key::Tab),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::SHIFT,
+            }]);
+            let _ = run(Vec::new());
+            if ctx.memory(|memory| memory.focused()) == Some(first_id) {
+                break;
+            }
+        }
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(first_id));
+        for _ in 0..30 {
+            let _ = run(Vec::new());
+        }
+        let first_rect = ctx
+            .read_response(first_id)
+            .expect("first button response")
+            .rect;
+        assert!(
+            first_rect.top() >= screen.top() && first_rect.bottom() <= screen.bottom(),
+            "Shift+Tab back to the first button did not scroll it into view: {first_rect:?}"
+        );
     }
 
     #[test]

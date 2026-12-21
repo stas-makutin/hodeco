@@ -157,12 +157,12 @@ fn show_add_service(
     let protocols: Vec<(hodeco_contract::catalog::ProtocolId, String)> = app
         .protocols
         .iter()
-        .map(|protocol| (protocol.id, protocol.name.clone()))
+        .map(|protocol| (protocol.id, protocol.name.to_string()))
         .collect();
     let transports: Vec<(hodeco_contract::catalog::TransportId, String)> = app
         .transports
         .iter()
-        .map(|transport| (transport.id, transport.name.clone()))
+        .map(|transport| (transport.id, transport.name.to_string()))
         .collect();
 
     let key = (dialog.protocol, dialog.transport);
@@ -942,8 +942,15 @@ fn show_message(app: &mut App, ctx: &Context, dialog: &mut MessageDialog, keep_o
                 let encoding = app.messages.text_encoding;
                 let mut next_encoding = None;
                 widgets::dialog_body(ui, 560.0, |ui| {
-                    next_encoding =
-                        messages::render_message(ui, theme, &services, message, view, encoding);
+                    next_encoding = messages::render_message(
+                        ui,
+                        theme,
+                        &services,
+                        &app.things.infos,
+                        message,
+                        view,
+                        encoding,
+                    );
                 });
                 if let Some(encoding) = next_encoding {
                     app.messages.text_encoding = encoding;

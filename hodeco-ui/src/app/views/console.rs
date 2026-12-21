@@ -4,10 +4,13 @@
 //! rejected locally and never sent.
 
 use super::super::{App, ConsoleOutcome};
+use crate::examples::example_params;
 use crate::theme::UiTheme;
+use crate::ui::widgets::ScrollAreaFocusExt as _;
 use crate::ui::widgets::{self, Tone};
+
 use egui::{ComboBox, RichText, TextEdit, Ui};
-use hodeco_contract::api::{ApiError, Method, example_params};
+use hodeco_contract::api::{ApiError, Method};
 use serde_json::{Value, json};
 
 pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
@@ -145,7 +148,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     let mut expand_rect = None;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
-        .show(ui, |ui| {
+        .show_focus_scroll(ui, |ui| {
             widgets::keyboard_scroll(ui, ui.rect_contains_pointer(ui.max_rect()));
             for entry in app.console.entries.iter().rev() {
                 let (tone, label) = outcome_label(&entry.outcome);

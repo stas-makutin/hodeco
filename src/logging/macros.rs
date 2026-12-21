@@ -39,8 +39,8 @@ macro_rules! debug {
 }
 
 /// Parses the `field = %value, "message"` call shape into a single
-/// [`crate::logging::emit`] call. Fields accumulate from left to right as
-/// [`crate::logging::field`] elements; the trailing literal is the message.
+/// [`crate::logging::emit_checked`] call. Fields accumulate from left to right
+/// as [`crate::logging::field`] elements; the trailing literal is the message.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __hodeco_log {
@@ -48,7 +48,7 @@ macro_rules! __hodeco_log {
     ($level:expr, $msg:literal $(, $arg:expr)* $(,)?) => {{
         let level = $level;
         if $crate::logging::enabled(level, module_path!()) {
-            $crate::logging::emit(
+            $crate::logging::emit_checked(
                 level,
                 module_path!(),
                 ::std::format_args!($msg $(, $arg)*),
@@ -183,7 +183,7 @@ macro_rules! __hodeco_log {
     // Terminal: message after the accumulated fields. The entry arm already
     // checked whether this level is enabled.
     ($level:expr, fields: [$($fields:expr),*], $msg:literal $(, $arg:expr)* $(,)?) => {{
-        $crate::logging::emit(
+        $crate::logging::emit_checked(
             $level,
             module_path!(),
             ::std::format_args!($msg $(, $arg)*),

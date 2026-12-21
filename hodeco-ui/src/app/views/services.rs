@@ -1,9 +1,11 @@
 //! Services tab: service list and per-service actions.
 
 use super::super::{App, Dialog};
+use crate::ui::list::{EnterAction, ListControls, ListControlsRequest, RowClick, TableList};
 use crate::ui::widgets;
+
 use egui::{RichText, Ui};
-use egui_extras::{Column, TableBuilder};
+use egui_extras::Column;
 
 pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     let theme = app.theme;
@@ -66,166 +68,149 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         return;
     }
 
-    let nav = if app.dialog.is_none() {
-        widgets::list_nav_global(ui)
-    } else {
-        None
-    };
-    let list_focus = widgets::list_focus(ui, theme, "services-list", nav.is_some(), false);
-    let focus_row_actions = widgets::list_tab_pressed(ui, list_focus.id);
     let selection_id = ui.scope_id().with("services-selected");
-    let mut selected = ui.data(|data| data.get_temp::<usize>(selection_id));
-    if nav.is_some() && !list_focus.focused {
-        ui.ctx()
-            .memory_mut(|memory| memory.request_focus(list_focus.id));
-    }
+    let selected = ui.data(|data| data.get_temp::<usize>(selection_id));
+    let page = widgets::visible_page_rows(ui, 32.0, 28.0);
+    let mut controls = ListControls::begin(
+        ui,
+        theme,
+        ListControlsRequest {
+            salt: "services-list",
+            selected,
+            len: services.len(),
+            fallback: 0,
+            page_step: page,
+            keyboard_enabled: app.dialog.is_none(),
+            row_action_tab: true,
+            enter: EnterAction::None,
+        },
+    );
     let mut activate = None;
-    if let Some(nav) = nav {
-        let page = widgets::visible_page_rows(ui, 32.0, 28.0);
-        let next = nav.apply(selected, services.len(), page);
-        selected = Some(next);
-        if nav == widgets::ListNav::Activate
-            && let Some(service) = services.get(next)
-        {
-            activate = Some(service.clone());
-        }
+    if controls.activate
+        && let Some(service) = controls.selected.and_then(|index| services.get(index))
+    {
+        activate = Some(service.clone());
     }
     if let Some(service) = activate {
         app.open_service_status(&service);
     }
-    let action_row = selected.unwrap_or(0);
-    if focus_row_actions {
-        selected = Some(action_row);
-    }
-    ui.data_mut(|data| {
-        if let Some(selected) = selected {
-            data.insert_temp(selection_id, selected);
-        }
-    });
-    let scroll_to = nav
-        .map(|_| selected.unwrap_or(0))
-        .or_else(|| focus_row_actions.then_some(action_row));
+    let action_row = controls.action_row;
     let mut action_focus_id = None;
-    let mut clicked_selection = None;
-    let ctx = ui.ctx().clone();
-
-    egui::ScrollArea::horizontal()
-        .id_salt("services-horizontal")
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            ui.set_min_width(950.0);
-            let mut table = TableBuilder::new(ui)
-                .id_salt("services-table")
-                .striped(true)
-                .resizable(true)
-                .sense(egui::Sense::CLICK)
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+    let clicked = TableList::new(
+        "services-table",
+        "services-horizontal",
+        950.0,
+        services.len(),
+        32.0,
+        28.0,
+        controls.selected,
+    )
+    .scroll_to(controls.scroll_to)
+    .row_click(RowClick::ResponseOrRaw)
+    .show(
+        ui,
+        |table| {
+            table
                 .column(Column::initial(120.0).at_least(80.0))
                 .column(Column::initial(95.0).at_least(70.0))
                 .column(Column::initial(90.0).at_least(70.0))
                 .column(Column::initial(110.0).at_least(80.0))
                 .column(Column::initial(150.0).at_least(110.0))
-                .column(Column::remainder().at_least(330.0));
-            if let Some(index) = scroll_to {
-                table = table.scroll_to_row(index, Some(egui::Align::Center));
-            }
-            table
-                .header(28.0, |mut header| {
-                    for title in [
-                        "Alias",
-                        "Protocol",
-                        "Transport",
-                        "Entry",
-                        "State",
-                        "Actions",
-                    ] {
-                        header.col(|ui| {
-                            ui.label(RichText::new(title).strong());
-                        });
-                    }
-                })
-                .body(|body| {
-                    body.rows(32.0, services.len(), |mut row| {
-                        let index = row.index();
-                        let service = &services[index];
-                        row.set_selected(selected == Some(index));
-                        row.col(|ui| match &service.alias {
-                            Some(alias) => {
-                                ui.label(RichText::new(alias).strong());
-                            }
-                            None => {
-                                ui.label(RichText::new("—").color(palette.muted));
-                            }
-                        });
-                        row.col(|ui| {
-                            ui.label(crate::model::protocol_id_label(service.protocol));
-                        });
-                        row.col(|ui| {
-                            ui.label(crate::model::transport_id_label(service.transport));
-                        });
-                        row.col(|ui| {
-                            ui.label(&service.entry);
-                        });
-                        row.col(|ui| {
-                            let color =
-                                crate::theme::service_state_color(theme, service.status.state);
-                            let response = ui.label(
-                                RichText::new(super::super::service_status_label(
-                                    service.status.state,
-                                ))
-                                .color(color),
-                            );
-                            if let Some(error) = &service.status.error {
-                                response.on_hover_text(error);
-                            }
-                        });
-                        row.col(|ui| {
-                            ui.horizontal(|ui| {
-                                let status =
-                                    ui.add_enabled(live, egui::Button::new("Status").small());
-                                if index == action_row {
-                                    action_focus_id = Some(status.id);
-                                }
-                                if status.clicked() {
-                                    app.open_service_status(service);
-                                }
-                                if ui
-                                    .add_enabled(live, egui::Button::new("Params").small())
-                                    .clicked()
-                                {
-                                    app.open_service_params(service);
-                                }
-                                if ui
-                                    .add_enabled(ready, egui::Button::new("Alias").small())
-                                    .clicked()
-                                {
-                                    app.open_edit_alias(service);
-                                }
-                                if ui
-                                    .add_enabled(ready, egui::Button::new("Send").small())
-                                    .clicked()
-                                {
-                                    app.open_builder(Some(crate::model::service_ref(service)));
-                                }
-                                if ui
-                                    .add_enabled(ready, egui::Button::new("Remove").small())
-                                    .clicked()
-                                {
-                                    app.dialog = Some(Dialog::ConfirmRemove(service.clone()));
-                                }
-                            });
-                        });
-                        if row.response().clicked() {
-                            clicked_selection = Some(index);
-                            ctx.memory_mut(|memory| memory.request_focus(list_focus.id));
-                        }
-                    });
+                .column(Column::remainder().at_least(330.0))
+        },
+        |header| {
+            for title in [
+                "Alias",
+                "Protocol",
+                "Transport",
+                "Entry",
+                "State",
+                "Actions",
+            ] {
+                header.col(|ui| {
+                    ui.label(RichText::new(title).strong());
                 });
-        });
-    if let Some(index) = clicked_selection {
-        ui.data_mut(|data| data.insert_temp(selection_id, index));
+            }
+        },
+        |row| {
+            let index = row.index();
+            let service = &services[index];
+            row.col(|ui| match &service.alias {
+                Some(alias) => {
+                    ui.label(RichText::new(alias).strong());
+                }
+                None => {
+                    ui.label(RichText::new("—").color(palette.muted));
+                }
+            });
+            row.col(|ui| {
+                ui.label(crate::model::protocol_id_label(service.protocol));
+            });
+            row.col(|ui| {
+                ui.label(crate::model::transport_id_label(service.transport));
+            });
+            row.col(|ui| {
+                ui.label(&service.entry);
+            });
+            row.col(|ui| {
+                let color = crate::theme::service_state_color(theme, service.status.state);
+                let response = ui.label(
+                    RichText::new(super::super::service_status_label(service.status.state))
+                        .color(color),
+                );
+                if let Some(error) = &service.status.error {
+                    response.on_hover_text(error);
+                }
+            });
+            row.col(|ui| {
+                ui.horizontal(|ui| {
+                    let status = ui.add_enabled(live, egui::Button::new("Status").small());
+                    if index == action_row {
+                        action_focus_id = Some(status.id);
+                    }
+                    if status.clicked() {
+                        app.open_service_status(service);
+                    }
+                    if ui
+                        .add_enabled(live, egui::Button::new("Params").small())
+                        .clicked()
+                    {
+                        app.open_service_params(service);
+                    }
+                    if ui
+                        .add_enabled(ready, egui::Button::new("Alias").small())
+                        .clicked()
+                    {
+                        app.open_edit_alias(service);
+                    }
+                    if ui
+                        .add_enabled(ready, egui::Button::new("Send").small())
+                        .clicked()
+                    {
+                        app.open_builder(Some(crate::model::service_ref(service)));
+                    }
+                    if ui
+                        .add_enabled(ready, egui::Button::new("Remove").small())
+                        .clicked()
+                    {
+                        app.dialog = Some(Dialog::ConfirmRemove(service.clone()));
+                    }
+                });
+            });
+        },
+    );
+    if let Some(index) = clicked {
+        controls.selected = Some(index);
+        if app.dialog.is_none() {
+            controls.select_clicked(ui, index);
+        }
     }
-    if focus_row_actions && let Some(id) = action_focus_id {
+    if let Some(selected) = controls.selected {
+        ui.data_mut(|data| data.insert_temp(selection_id, selected));
+    }
+    if controls.focus_row_actions
+        && let Some(id) = action_focus_id
+    {
         ui.memory_mut(|memory| memory.request_focus(id));
     }
 }

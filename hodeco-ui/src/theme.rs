@@ -3,7 +3,7 @@
 use crate::client::Phase;
 use egui::{Color32, Context, FontId, Stroke, TextStyle, ThemePreference, Visuals};
 use hodeco_codec::parsed::FieldKind;
-use hodeco_contract::domain::{MessageState, ServiceState};
+use hodeco_contract::domain::{MessageState, ServiceState, StateSource};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UiTheme {
@@ -70,6 +70,16 @@ impl UiTheme {
         .into();
         style.spacing.item_spacing = egui::vec2(8.0, 5.0);
         ctx.set_style_of(theme_key, style);
+    }
+}
+
+/// Semantic colour for a state record source, shared by state and thing views.
+pub fn source_color(source: Option<StateSource>, palette: &Palette) -> Color32 {
+    match source {
+        Some(StateSource::Polled) => palette.green,
+        Some(StateSource::Unsolicited) => palette.blue,
+        Some(StateSource::Optimistic) => palette.amber,
+        None => palette.muted,
     }
 }
 

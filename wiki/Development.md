@@ -1,7 +1,8 @@
 # Development
 
 Working on hodeco is mostly ordinary Rust: one Cargo workspace for the backend,
-contract, codec, and schedule engine; a second workspace for the egui UI. The
+contract, schedule engine, codec, and protocol crates; a second workspace for the
+egui UI. The
 interesting part is the split between them — protocol types, decoding, and
 scheduling are shared, while transport and rendering stay on their respective
 sides.
@@ -51,11 +52,13 @@ cargo run --bin hodeco-ui -- --gateway-url ws://127.0.0.1:8180/api/ws
 | If you are changing… | Start in |
 | --- | --- |
 | A wire type, method name, error, or config field | `hodeco-contract/` |
-| Z-Wave or ZigBee decoding, frame building, or definitions | `hodeco-codec/` |
+| Z-Wave or ZigBee decoding, frame building, or definitions | `hodeco-zwave/`, `hodeco-zigbee/` (`definitions/` and `ui/` behind the `ui` feature for display, builder-preset, filter, and recognition helpers) |
+| UI-side hex, decode result types, or schema primitives | `hodeco-codec/` |
 | HTTP routes, RPC handling, WebSocket behavior | `src/http/` |
 | Serial services, discovery, message storage, logging | `src/services/`, `src/messages/`, `src/logging/` |
-| Message, task, and state history storage | `src/history/` |
-| Background state collectors | `src/states/` |
+| Message, task, state, and thing history storage | `src/history/` |
+| Background state collectors and Thing compilation | `src/states/` |
+| Things catalog, runtime, writes, and bulk planning | `src/things/` |
 | Tasks, schedules, commands, run history, hooks | `src/automation/` |
 | Calendar, solar, repeat, or jitter math | `hodeco-schedule/` |
 | A UI screen or widget | `hodeco-ui/src/app/views/`, `hodeco-ui/src/ui/` |
@@ -67,27 +70,36 @@ cargo run --bin hodeco-ui -- --gateway-url ws://127.0.0.1:8180/api/ws
 | `src/` | Backend server, HTTP/WebSocket API, services, logging, and history storage. |
 | `tests/` | Backend integration tests. |
 | `hodeco-contract/` | Shared wire types, DTOs, method names, errors, config schema, and parameter metadata. |
-| `hodeco-codec/` | Pure Z-Wave and ZigBee EZSP/ZCL codec, hex helpers, builders, and static catalogs shared with the UI. |
+| `hodeco-codec/` | UI-side hex helpers, parse/decode result types, and descriptor schema types. |
+| `hodeco-zwave/` | Pure Z-Wave framing, Thing codecs, codec catalog, and controller profiles; static definitions, node-info helpers, and UI metadata behind the `ui` feature. |
+| `hodeco-zigbee/` | Pure ZigBee framing and static definitions behind the `ui` feature; Thing codecs follow in 0.8.x/0.9. |
 | `hodeco-schedule/` | Calendar, solar, repeat, and jitter computation shared with the UI. |
 | `hodeco-ui/` | Separate workspace for the egui admin/diagnostics frontend. |
 | `wiki/` | Source for the GitHub wiki. |
 | `packaging/` | nFPM package definition used by the release workflow. |
 
-`hodeco-codec/data/zwave.json` is the Z-Wave catalog. It covers the Serial API
-function IDs and the known command-class IDs. `hodeco-codec/data/zigbee.json`
-contains the EZSP command layouts and ZCL cluster metadata. Common commands have
-typed field-level layouts, including packed bit groups, enums, flags, and signed
-or unsigned integers whose width comes from `lengthFrom` or a fixed `length`;
-less common layouts fall back to named raw bytes until they are filled in. See
-[Codec Data Files](Data-Files) for the JSON formats.
+Protocol definitions are compiled into `hodeco-zwave` and `hodeco-zigbee` as
+static Rust descriptor tables (`&'static str` / `&'static [T]`). There are no
+runtime protocol JSON files or override loaders. The gateway links only the
+default-feature core modules (framing and structural wire builders, Z-Wave
+Thing codecs and catalog, and controller profiles); descriptor tables, display
+strings, node-info helpers, UI message-builder presets, filters, and
+frame-recognition support live behind each crate's optional `ui` feature, which
+only `hodeco-ui` enables. `hodeco-codec` likewise holds UI-side primitives and
+is not linked into the gateway. See [Protocol Metadata](Data-Files) for the
+crate boundaries.
 
 ## Build and test
 
 ```sh
 cargo build --workspace
 cargo test --workspace
+cargo test -p hodeco-zwave --features ui
+cargo test -p hodeco-zigbee --features ui
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy -p hodeco-zwave --features ui --all-targets -- -D warnings
+cargo clippy -p hodeco-zigbee --features ui --all-targets -- -D warnings
 ```
 
 The UI is a separate workspace, so run its checks separately:
@@ -202,5 +214,5 @@ it.
 ## Related pages
 
 - [How hodeco works](Concepts) — the architecture in plain language.
-- [Codec Data Files](Data-Files) — the JSON schemas for protocol definitions.
+- [Protocol Metadata](Data-Files) — compiled protocol crates and definitions.
 - [Releases](Releases) — what the release workflow produces.

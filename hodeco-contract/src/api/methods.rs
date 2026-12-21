@@ -15,6 +15,38 @@ pub enum Method {
     ConfigUpdate,
     #[serde(rename = "protocols.catalog")]
     ProtocolsCatalog,
+    #[serde(rename = "networks.list")]
+    NetworksList,
+    #[serde(rename = "networks.get")]
+    NetworksGet,
+    #[serde(rename = "things.catalog")]
+    ThingsCatalog,
+    #[serde(rename = "things.list")]
+    ThingsList,
+    #[serde(rename = "things.get")]
+    ThingsGet,
+    #[serde(rename = "things.add")]
+    ThingsAdd,
+    #[serde(rename = "things.update")]
+    ThingsUpdate,
+    #[serde(rename = "things.remove")]
+    ThingsRemove,
+    #[serde(rename = "things.status")]
+    ThingsStatus,
+    #[serde(rename = "things.latest")]
+    ThingsLatest,
+    #[serde(rename = "things.poll")]
+    ThingsPoll,
+    #[serde(rename = "things.write")]
+    ThingsWrite,
+    #[serde(rename = "things.writeMany")]
+    ThingsWriteMany,
+    #[serde(rename = "things.invoke")]
+    ThingsInvoke,
+    #[serde(rename = "things.log")]
+    ThingsLog,
+    #[serde(rename = "things.purgeLog")]
+    ThingsPurgeLog,
     #[serde(rename = "discovery.start")]
     DiscoveryStart,
     #[serde(rename = "discovery.get")]
@@ -124,12 +156,28 @@ pub enum Method {
 }
 
 impl Method {
-    pub const ALL: [Self; 58] = [
+    pub const ALL: [Self; 74] = [
         Self::SystemRestart,
         Self::ServerInfo,
         Self::ConfigGet,
         Self::ConfigUpdate,
         Self::ProtocolsCatalog,
+        Self::NetworksList,
+        Self::NetworksGet,
+        Self::ThingsCatalog,
+        Self::ThingsList,
+        Self::ThingsGet,
+        Self::ThingsAdd,
+        Self::ThingsUpdate,
+        Self::ThingsRemove,
+        Self::ThingsStatus,
+        Self::ThingsLatest,
+        Self::ThingsPoll,
+        Self::ThingsWrite,
+        Self::ThingsWriteMany,
+        Self::ThingsInvoke,
+        Self::ThingsLog,
+        Self::ThingsPurgeLog,
         Self::DiscoveryStart,
         Self::DiscoveryGet,
         Self::DiscoveryCancel,
@@ -192,6 +240,22 @@ impl Method {
             Self::ConfigGet => "config.get",
             Self::ConfigUpdate => "config.update",
             Self::ProtocolsCatalog => "protocols.catalog",
+            Self::NetworksList => "networks.list",
+            Self::NetworksGet => "networks.get",
+            Self::ThingsCatalog => "things.catalog",
+            Self::ThingsList => "things.list",
+            Self::ThingsGet => "things.get",
+            Self::ThingsAdd => "things.add",
+            Self::ThingsUpdate => "things.update",
+            Self::ThingsRemove => "things.remove",
+            Self::ThingsStatus => "things.status",
+            Self::ThingsLatest => "things.latest",
+            Self::ThingsPoll => "things.poll",
+            Self::ThingsWrite => "things.write",
+            Self::ThingsWriteMany => "things.writeMany",
+            Self::ThingsInvoke => "things.invoke",
+            Self::ThingsLog => "things.log",
+            Self::ThingsPurgeLog => "things.purgeLog",
             Self::DiscoveryStart => "discovery.start",
             Self::DiscoveryGet => "discovery.get",
             Self::DiscoveryCancel => "discovery.cancel",

@@ -1,7 +1,7 @@
 use crate::config::{
     Archive, Config, CorruptPolicy, FileSetConfig, HistoryConfig, HistoryStatesConfig,
-    HistoryTasksConfig, HttpServerConfig, LogConfig, MessageHistoryConfig, RunFeedConfig,
-    StateEngineConfig, StaticAssetsConfig, TaskEngineConfig,
+    HistoryTasksConfig, HistoryThingsConfig, HttpServerConfig, LogConfig, MessageHistoryConfig,
+    RunFeedConfig, StateEngineConfig, StaticAssetsConfig, TaskEngineConfig,
 };
 use crate::utils::{FileMode, HumanDuration, Size};
 use std::path::PathBuf;
@@ -54,6 +54,7 @@ impl Default for FileSetConfig {
             schedules: PathBuf::from("schedules.yaml"),
             commands: PathBuf::from("commands.yaml"),
             states: PathBuf::from("states.yaml"),
+            things: PathBuf::from("things.yaml"),
         }
     }
 }
@@ -67,6 +68,7 @@ impl Default for HistoryConfig {
             messages: MessageHistoryConfig::default(),
             tasks: HistoryTasksConfig::default(),
             states: HistoryStatesConfig::default(),
+            things: HistoryThingsConfig::default(),
         }
     }
 }
@@ -96,6 +98,15 @@ impl Default for HistoryStatesConfig {
     fn default() -> Self {
         Self {
             dir: PathBuf::from(default_state_history_dir()),
+            segment_size: Size::from_bytes(1024 * 1024),
+        }
+    }
+}
+
+impl Default for HistoryThingsConfig {
+    fn default() -> Self {
+        Self {
+            dir: PathBuf::from(default_thing_history_dir()),
             segment_size: Size::from_bytes(1024 * 1024),
         }
     }
@@ -236,6 +247,21 @@ const fn default_state_history_dir() -> &'static str {
 }
 
 #[cfg(all(feature = "server-defaults", windows))]
+const fn default_thing_history_dir() -> &'static str {
+    "./things"
+}
+
+#[cfg(all(feature = "server-defaults", not(windows)))]
+const fn default_thing_history_dir() -> &'static str {
+    "/var/lib/hodeco/things"
+}
+
+#[cfg(not(feature = "server-defaults"))]
+const fn default_thing_history_dir() -> &'static str {
+    "./things"
+}
+
+#[cfg(all(feature = "server-defaults", windows))]
 const fn default_static_dir() -> &'static str {
     "./site"
 }
@@ -274,6 +300,7 @@ mod tests {
             assert_eq!(config.history.messages.dir, PathBuf::from("./messages"));
             assert_eq!(config.history.tasks.dir, PathBuf::from("./tasks"));
             assert_eq!(config.history.states.dir, PathBuf::from("./states"));
+            assert_eq!(config.history.things.dir, PathBuf::from("./things"));
             assert_eq!(
                 config.http_server.static_assets.dir,
                 PathBuf::from("./site")
@@ -297,6 +324,10 @@ mod tests {
                 PathBuf::from("/var/lib/hodeco/states")
             );
             assert_eq!(
+                config.history.things.dir,
+                PathBuf::from("/var/lib/hodeco/things")
+            );
+            assert_eq!(
                 config.http_server.static_assets.dir,
                 PathBuf::from("/usr/share/hodeco/site")
             );
@@ -309,6 +340,7 @@ mod tests {
             assert_eq!(config.history.messages.dir, PathBuf::from("./messages"));
             assert_eq!(config.history.tasks.dir, PathBuf::from("./tasks"));
             assert_eq!(config.history.states.dir, PathBuf::from("./states"));
+            assert_eq!(config.history.things.dir, PathBuf::from("./things"));
             assert_eq!(
                 config.http_server.static_assets.dir,
                 PathBuf::from("./site")

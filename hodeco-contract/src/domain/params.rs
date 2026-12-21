@@ -34,6 +34,15 @@ pub struct ParamDef {
     pub is_const: bool,
     #[serde(rename = "enum", default, skip_serializing_if = "Vec::is_empty")]
     pub enum_values: Vec<Value>,
+    /// Human-readable labels keyed by the serialized enum value (for example
+    /// `"1"` or `"heat"`). Values themselves remain the machine-readable
+    /// contract; the UI uses these labels in pickers.
+    #[serde(
+        rename = "enumLabels",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub enum_labels: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -66,6 +75,7 @@ impl ParamDef {
             required: false,
             is_const: false,
             enum_values: Vec::new(),
+            enum_labels: BTreeMap::new(),
             min: None,
             max: None,
             description: Some(description.to_string()),

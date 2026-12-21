@@ -139,7 +139,7 @@ pub fn load(path: &Path) -> Result<Config, ConfigError> {
     Ok(config)
 }
 
-/// Loads the core configuration and the five sibling catalogs.
+/// Loads the core configuration and the six sibling catalogs.
 ///
 /// Missing catalog files are treated as empty. A malformed core file, catalog,
 /// or cross-file reference fails startup with a path-specific error.
@@ -168,6 +168,23 @@ fn load_bundle_from(path: &Path, config: Config) -> Result<ConfigBundle, ConfigE
     let schedules: SchedulesFile = read_optional_yaml(&base.join(&config.files.schedules))?;
     let commands: CommandsFile = read_optional_yaml(&base.join(&config.files.commands))?;
     let states: StatesFile = read_optional_yaml(&base.join(&config.files.states))?;
+    let things_path = base.join(&config.files.things);
+    let things = match std::fs::read_to_string(&things_path) {
+        Ok(input) => {
+            crate::things::parse_things_text(&input, &services.services).map_err(|message| {
+                ConfigError::Validation(format!("{}: {message}", things_path.display()))
+            })?
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            crate::things::ThingCatalog::default()
+        }
+        Err(source) => {
+            return Err(ConfigError::Read {
+                path: things_path,
+                source,
+            });
+        }
+    };
 
     let bundle = ConfigBundle {
         config,
@@ -176,6 +193,7 @@ fn load_bundle_from(path: &Path, config: Config) -> Result<ConfigBundle, ConfigE
         schedules,
         commands,
         states,
+        things,
     };
     validate_bundle(&bundle)?;
     Ok(bundle)
@@ -270,7 +288,7 @@ fn write_yaml_atomic(path: &Path, output: &str) -> Result<(), ConfigError> {
     Ok(())
 }
 
-/// Resolves the five catalog paths against the core configuration directory.
+/// Resolves the six catalog paths against the core configuration directory.
 pub fn catalog_path(config_path: &Path, config: &Config) -> CatalogPaths {
     let base = config_base(config_path).to_path_buf();
     CatalogPaths {
@@ -279,6 +297,7 @@ pub fn catalog_path(config_path: &Path, config: &Config) -> CatalogPaths {
         schedules: base.join(&config.files.schedules),
         commands: base.join(&config.files.commands),
         states: base.join(&config.files.states),
+        things: base.join(&config.files.things),
     }
 }
 
@@ -289,6 +308,7 @@ pub struct CatalogPaths {
     pub schedules: PathBuf,
     pub commands: PathBuf,
     pub states: PathBuf,
+    pub things: PathBuf,
 }
 
 #[cfg(unix)]
@@ -381,6 +401,7 @@ pub fn prepare_runtime_directories(config: &Config) -> Result<Vec<String>, Confi
     ensure_directory(&config.history.messages.dir, None)?;
     ensure_directory(&config.history.tasks.dir, None)?;
     ensure_directory(&config.history.states.dir, None)?;
+    ensure_directory(&config.history.things.dir, None)?;
 
     let static_assets = &config.http_server.static_assets;
     let mut warnings = Vec::new();

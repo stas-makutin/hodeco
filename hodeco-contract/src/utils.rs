@@ -10,6 +10,14 @@ pub(crate) fn is_false(value: &bool) -> bool {
     !*value
 }
 
+pub(crate) fn is_true(value: &bool) -> bool {
+    *value
+}
+
+pub(crate) fn default_true() -> bool {
+    true
+}
+
 pub(crate) fn is_zero_u64(value: &u64) -> bool {
     *value == 0
 }

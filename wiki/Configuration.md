@@ -1,10 +1,10 @@
 # Configuration
 
-hodeco reads a core `config.yaml` plus five sibling catalogs:
-`services.yaml`, `tasks.yaml`, `schedules.yaml`, `commands.yaml`, and
-`states.yaml`.
+hodeco reads a core `config.yaml` plus six sibling catalogs:
+`services.yaml`, `tasks.yaml`, `schedules.yaml`, `commands.yaml`,
+`states.yaml`, and `things.yaml`.
 
-You do not have to create all six. With no files at all hodeco starts with
+You do not have to create all seven files. With no files at all hodeco starts with
 sensible defaults, and the smallest useful setup is a single serial service:
 
 ```yaml
@@ -25,16 +25,17 @@ behavior that is easy to miss.
 > **New to the terms?** Read [How hodeco works](Concepts) first. It explains
 > what a service, message, task, and schedule are.
 
-## The six files
+## The configuration files
 
 | File | Purpose | Usually edited |
 | --- | --- | --- |
-| `config.yaml` | Core settings: server, logging, message/task/state history, paths, task-engine and state-engine limits. | Rarely, after the first run. |
+| `config.yaml` | Core settings: server, logging, message/task/state/thing history, paths, task-engine and state-engine limits. | Rarely, after the first run. |
 | `services.yaml` | One entry per controller. | When adding or moving a controller. |
 | `commands.yaml` | External executables that tasks can run. | When adding automation. |
 | `schedules.yaml` | Shared timezone/location and reusable schedules. | When adding time-based automation. |
 | `tasks.yaml` | Triggers, actions, next rules, and history settings. | When adding automation. |
 | `states.yaml` | Background state collectors, target groups, probes, and per-state history. | When building dashboards or state caches. |
+| `things.yaml` | Protocol-agnostic Things with typed properties, actions, events, bindings, scopes, and history limits. | When modelling devices for bulk control and integrations. |
 
 The catalogs can also be managed from the UI and the corresponding RPC methods.
 `config.yaml` is the only file updated through `config.update`.
@@ -56,6 +57,7 @@ The configuration file is optional. These are the platform defaults:
 | Message history | `<working_dir>\messages` | `/var/lib/hodeco/messages` |
 | Task history | `<working_dir>\tasks` | `/var/lib/hodeco/tasks` |
 | State history | `<working_dir>\states` | `/var/lib/hodeco/states` |
+| Thing history | `<working_dir>\things` | `/var/lib/hodeco/things` |
 | Static assets | `<working_dir>\site` | `/usr/share/hodeco/site` |
 
 Relative core paths are resolved after the configured `workingDir` is created
@@ -119,6 +121,9 @@ history:
   states:
     dir: /var/lib/hodeco/states
     segmentSize: 1 MiB
+  things:
+    dir: /var/lib/hodeco/things
+    segmentSize: 1 MiB
 
 files:
   services: services.yaml
@@ -126,6 +131,7 @@ files:
   schedules: schedules.yaml
   commands: commands.yaml
   states: states.yaml
+  things: things.yaml
 
 taskEngine:
   maxTriggerPayloadSize: 16 KiB   # hard maximum 64 KiB
@@ -149,8 +155,8 @@ needed and enters it before resolving relative paths. On Windows the default is
 the executable directory; on Linux it is `/var/lib/hodeco` for a system install.
 
 If you move data somewhere else, prefer absolute paths for `log.dir`,
-`history.messages.dir`, `history.tasks.dir`, `history.states.dir`, and
-`httpServer.static.dir`. Keeping everything relative to a portable
+`history.messages.dir`, `history.tasks.dir`, `history.states.dir`,
+`history.things.dir`, and `httpServer.static.dir`. Keeping everything relative to a portable
 `config.yaml` works well for a release archive; see
 [Getting Started](Getting-Started).
 
@@ -192,10 +198,8 @@ if you expose hodeco beyond your LAN, put it behind a reverse proxy that provide
 both.
 
 `precompressed: true` serves a matching `.br` or `.gz` sidecar and falls back to
-the raw file when the client accepts neither. JSON definition files are always
-read from the raw file so runtime edits are visible; for other assets, regenerate
-the sidecars after editing a raw file, because a stale sidecar can shadow a
-newer raw file.
+the raw file when the client accepts neither. Regenerate the sidecars after
+editing a raw file, because a stale sidecar can shadow a newer raw file.
 
 ### History (`history`)
 
@@ -211,17 +215,23 @@ newer raw file.
 | `messages.pendingTimeout` | How long an unresolved outgoing message stays pending before it is recorded as timed out. |
 | `tasks.dir` | Directory for per-task history partitions. |
 | `tasks.segmentSize` | Target size of a task segment before it is rotated. |
-| `states.dir` | Directory for per-state collector history partitions. |
+| `states.dir` | Directory for per-state collector history partitions and `latest.bin` snapshots. |
 | `states.segmentSize` | Target size of a state segment before it is rotated. |
+| `things.dir` | Directory for Thing-owned collectors (`<thing-id>/latest.bin` and opt-in `.hseg` logs). |
+| `things.segmentSize` | Target size of a Thing log segment before it is rotated. |
 
-History uses one `.hseg` format for messages, tasks, and states. Message segments
-have a rebuildable `.hidx` sparse row checkpoint sidecar; deleting it is safe.
-Task and state segments do not create sidecars. Message history keeps finalized
+History uses one `.hseg` format for messages, tasks, states, and things. Message
+segments have a rebuildable `.hidx` sparse row checkpoint sidecar; deleting it
+is safe. Task and state/Thing segments do not create sidecars. State and Thing
+collectors also persist an atomically replaced `latest.bin` snapshot; per-probe
+`history` flags exclude individual probes/properties from `.hseg` logging while
+still updating latest values and events. Message history keeps finalized
 messages only; outgoing messages are held in memory until they reach a terminal
 state, time out, or the runtime shuts down. Per-task `maxRows` and `maxSize` limits
-live in `tasks.yaml`; per-state limits live in `states.yaml`. Task history is
-trimmed exactly; state history prunes down to a 90% low-water mark after exceeding
-its limits. See [Persistence](Persistence).
+live in `tasks.yaml`; per-state limits live in `states.yaml`; per-Thing limits
+live in `things.yaml`. Task history is trimmed exactly; state history prunes
+down to a 90% low-water mark after exceeding its limits. See
+[Persistence](Persistence).
 
 `history` replaces the old `messageLog` and `taskLog` sections. There is no data
 migration: old `messages.log` and `*.tlog` files are left untouched and are never
@@ -236,6 +246,7 @@ files:
   schedules: schedules.yaml
   commands: commands.yaml
   states: states.yaml
+  things: things.yaml
 ```
 
 These paths are relative to the directory containing `config.yaml`. You can
@@ -340,7 +351,7 @@ The parameters that usually matter:
   history.
 
 Service aliases and keys must be unique. You can manage services from the
-**Services** view or the `services.*` methods; edits to the file itself require a
+**Networks > Services** view or the `services.*` methods; edits to the file itself require a
 restart.
 
 Task and state catalogs accept either form of service reference:
@@ -433,8 +444,49 @@ tasks:
         tasks: log-success
 ```
 
-The task page covers trigger types, action behavior, next rules, run limits, and
+The task page covers trigger types (including Thing property/event triggers),
+action behavior (including thingWrite/thingInvoke), next rules, run limits, and
 history in detail: [Tasks](Tasks).
+
+## Things catalog (`things.yaml`)
+
+Things describe devices with named protocol bindings and typed capabilities:
+
+```yaml
+things:
+  - id: hallway-dimmer
+    title: Hallway dimmer
+    location: Hallway
+    scopes: [home, lighting]
+    bindings:
+      main: { network: ZW, node: 3 }
+    properties:
+      level:
+        title: Level
+        poll: 30s
+        binding: main
+        codec: multilevelSwitch
+        history: true
+    history:
+      maxRows: 10000
+      maxSize: 10 MiB
+    actions:
+      toggle:
+        binding: main
+        codec: multilevelSwitchToggle
+```
+
+Bindings reference a network ID (service alias or canonical key); Z-Wave
+bindings require `node` 1..232 and optional `endpoint` 0..127, while ZigBee
+bindings require `eui64` and optional `endpoint` 1..240 (default 1).
+Capabilities reference a binding plus a codec from `things.catalog`. The history
+block is optional and defaults to 10 MiB / 10,000 rows; it is allowed only when
+at least one property sets `history: true`, and zero limits are rejected when a
+property enables history. A missing network in `things.yaml` is a valid unresolved
+binding at startup; `things.add`/`things.update` still reject unknown networks.
+Invalid Thing entries load per-item and remain visible/editable in the API and UI
+without stopping startup. See [Things](Things) for semantics, codecs, and bulk
+control.
 
 ## How changes take effect
 
@@ -443,7 +495,7 @@ There are two different paths:
 | Change | When it applies |
 | --- | --- |
 | `config.update` (UI or API) | The core config is validated and written atomically. The response lists sections that need a restart; use `system.restart` or the Server tab to apply them in place. |
-| `services.*`, `tasks.*`, `schedules.*`, `commands.*`, `states.*` | The relevant catalog is written atomically and applied immediately. No restart is needed. |
+| `services.*`, `tasks.*`, `schedules.*`, `commands.*`, `states.*`, `things.*` | The relevant catalog is written atomically and applied immediately. No restart is needed. |
 | Editing a YAML file directly | Requires a restart. There is no file watcher. |
 
 A restart applies restart-scoped settings in place: the gateway tears down its
@@ -457,18 +509,25 @@ write-back to succeed. The packages make `/etc/hodeco` group-writable by
 `hodeco`; a manual install may need a writable `--config` path or adjusted
 permissions.
 
-Removing a service or changing its alias is rejected while a task or state
-target references it. Deleting a schedule or command that a task still uses is
-rejected with `scheduleInUse` or `commandInUse`; the error includes the task
-IDs. Disabled tasks still count as users. Remove the references first, then
-delete the catalog entry.
+Removing a service or changing/clearing its alias is allowed even when Things,
+tasks, or state targets reference it; those references become unresolved and
+can be fixed later by editing the definition or restoring the alias/service.
+Deleting a schedule or command that a task still uses is rejected with
+`scheduleInUse` or `commandInUse`; removing or renaming a Thing or capability
+referenced by a task is rejected with `thingInUse` (40), and an update that
+invalidates an existing task condition/value is rejected as invalid params.
+Disabled tasks still count as users. Remove the references first, then delete
+the catalog entry.
 
 ## Validation and IDs
 
-- Service aliases and keys, task/schedule/command/state IDs, task trigger/action
-  IDs, and state target/probe IDs must be unique within their scope.
-- Task, schedule, command, and state IDs are immutable ASCII slugs matching
-  `[a-z][a-z0-9_-]{0,63}`. The server generates one when an API/UI create
+- Service aliases and keys (and effective network IDs), task/schedule/command/
+  state/Thing IDs, task trigger/action IDs, Thing binding/capability keys, and
+  state target/probe IDs must be unique within their scope. Effective network
+  ID collisions are configuration errors.
+- Task, schedule, command, state, and Thing IDs are immutable ASCII slugs
+  matching `[a-z][a-z0-9_-]{0,63}`; state IDs cannot contain `/`, and the
+  `things/` namespace is reserved for Thing collectors. The server generates one when an API/UI create
   request omits it.
 - Unknown fields are rejected.
 - Missing catalog files are treated as empty. A missing default `config.yaml`
@@ -492,7 +551,7 @@ delete the catalog entry.
 | Startup fails with an unknown field | A typo or a field from an older version. | Remove or correct the field. Unknown fields are rejected on purpose. |
 | Duplicate ID or alias error | Two entries share a key. | Make IDs and aliases unique within their catalog. |
 | Changes in the UI do not persist | The service account cannot write the file. | Fix ownership/permissions, or use a writable `--config` path. |
-| A deleted service keeps coming back in errors | A task or state target still references its alias. | Update or remove the task/state references first. |
+| A deleted service leaves Things/states/tasks unavailable | References still name the removed alias or network. | Edit the definitions to point at the restored/new service or alias; unresolved references are kept and editable. |
 | A duration or delay is rejected | The value is outside the allowed range, or delay actions total too much. | Keep each delay plus jitter under 24 hours and the total below `runTimeout`. |
 | The UI still uses old files after an edit | The file was edited directly. | Restart the gateway; there is no file watcher. |
 

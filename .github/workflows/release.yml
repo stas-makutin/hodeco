@@ -102,10 +102,16 @@ jobs:
           cargo fmt --manifest-path hodeco-ui/Cargo.toml --all --check
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy -p hodeco-zwave --features ui --all-targets --locked -- -D warnings
+          cargo clippy -p hodeco-zigbee --features ui --all-targets --locked -- -D warnings
 
       - name: Test
-        run: cargo test --workspace --locked
+        run: |
+          cargo test --workspace --locked
+          cargo test -p hodeco-zwave --features ui --locked
+          cargo test -p hodeco-zigbee --features ui --locked
 
       - name: Check contract for wasm32
         run: cargo check -p hodeco-contract --target wasm32-unknown-unknown --locked
@@ -415,7 +421,6 @@ jobs:
           set -euo pipefail
           rm -rf pkgroot
           mkdir -p \
-            pkgroot/conffiles \
             pkgroot/etc/hodeco \
             pkgroot/usr/bin \
             pkgroot/usr/lib/systemd/system \
@@ -429,11 +434,6 @@ jobs:
           install -m 0644 packaging/hodeco.sysusers.conf \
             pkgroot/usr/lib/sysusers.d/hodeco.conf
           cp -a hodeco-ui/dist/. pkgroot/usr/share/hodeco/site/
-          # entities.json is installed as a conffile by nfpm, so keep it out of
-          # the site tree to avoid a content collision.
-          mv pkgroot/usr/share/hodeco/site/entities.json pkgroot/conffiles/entities.json
-          test -f pkgroot/conffiles/entities.json
-          test ! -e pkgroot/usr/share/hodeco/site/entities.json
           cp README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-LICENSES.md \
             pkgroot/usr/share/doc/hodeco/
           cp hodeco-ui/THIRD-PARTY-LICENSES.md \

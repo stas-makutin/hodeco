@@ -13,4 +13,5 @@ pub mod service;
 pub mod service_main;
 pub mod services;
 pub mod states;
+pub mod things;
 pub mod utils;

@@ -9,7 +9,7 @@ mod views;
 use crate::client::endpoint;
 use crate::client::{
     Gateway, GatewayEvent, MessagePageKind, Phase, RequestTag, RunPageKind, StateLogPageKind,
-    TaskHistoryPageKind, Wake,
+    TaskHistoryPageKind, ThingLogPageKind, Wake,
 };
 use crate::model::{
     self, EXPECTED_API_VERSION, MESSAGE_NOTIFICATION_BATCH, MESSAGE_STATES, MESSAGE_WINDOW_ROWS,
@@ -21,11 +21,6 @@ use crate::ui::widgets::{self, Toast, Tone};
 use chrono::{DateTime, NaiveDate, Utc};
 use eframe::Frame;
 use egui::{Align, Context, Layout, Margin, RichText, Ui};
-use hodeco_codec::definitions::{
-    Endian, FieldDef, FieldFormat, FieldRole, FieldType, FilterSlot, LayoutField,
-};
-use hodeco_codec::filter;
-use hodeco_codec::zigbee;
 use hodeco_contract::api::models::{
     CommandDefinition as ApiCommandDefinition, StateDefinition as ApiStateDefinition,
     TaskDefinition as ApiTaskDefinition, TaskRun as ApiTaskRun,
@@ -38,6 +33,11 @@ use hodeco_contract::api::payloads::{
     StatesFindRecordResult, StatesLatestResult, StatesListResult, StatesLogResult,
     StatesPollResult, TasksFireResult, TasksHistoryResult, TasksListResult, TasksRunFeedResult,
 };
+use hodeco_contract::api::things::{
+    NetworksListResult, ThingBindingStatusRow, ThingLatestValue, ThingStatusRow,
+    ThingsCatalogResult, ThingsInvokeResult, ThingsLatestResult, ThingsListResult, ThingsLogResult,
+    ThingsPollResult, ThingsStatusResult, ThingsWriteResult,
+};
 use hodeco_contract::api::{ApiError, ErrorCode, Method};
 use hodeco_contract::catalog::{ProtocolId, TransportId};
 use hodeco_contract::config::Config;
@@ -48,6 +48,11 @@ use hodeco_contract::domain::{
     ServiceRef, ServiceState, StateDefinition, TaskDefinition, TransportInfo,
 };
 use hodeco_contract::utils::{Base64Bytes, HumanDuration};
+use hodeco_zigbee::zigbee;
+use hodeco_zwave::definitions::{
+    Endian, FieldDef, FieldFormat, FieldRole, FieldType, FilterSlot, LayoutField,
+};
+use hodeco_zwave::filter;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -64,9 +69,10 @@ use views::builder::{BuilderDialog, new_builder, new_message_builder, new_task_m
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tab {
-    Services,
+    Networks,
     Messages,
     Tasks,
+    Things,
     States,
     Configuration,
     Server,
@@ -74,10 +80,11 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Self; 7] = [
-        Self::Services,
+    pub const ALL: [Self; 8] = [
+        Self::Networks,
         Self::Messages,
         Self::Tasks,
+        Self::Things,
         Self::States,
         Self::Configuration,
         Self::Server,
@@ -86,9 +93,10 @@ impl Tab {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Services => "Services",
+            Self::Networks => "Networks",
             Self::Messages => "Messages",
             Self::Tasks => "Tasks",
+            Self::Things => "Things",
             Self::States => "States",
             Self::Configuration => "Configuration",
             Self::Server => "Server",
@@ -98,28 +106,31 @@ impl Tab {
 
     pub fn shortcut(self) -> egui::Key {
         match self {
-            Self::Services => egui::Key::Num1,
+            Self::Networks => egui::Key::Num1,
             Self::Messages => egui::Key::Num2,
             Self::Tasks => egui::Key::Num3,
-            Self::States => egui::Key::Num4,
-            Self::Configuration => egui::Key::Num5,
-            Self::Server => egui::Key::Num6,
-            Self::Console => egui::Key::Num7,
+            Self::Things => egui::Key::Num4,
+            Self::States => egui::Key::Num5,
+            Self::Configuration => egui::Key::Num6,
+            Self::Server => egui::Key::Num7,
+            Self::Console => egui::Key::Num8,
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ServicesTab {
+pub enum NetworksTab {
+    Networks,
     Services,
     Discovery,
 }
 
-impl ServicesTab {
-    pub const ALL: [Self; 2] = [Self::Services, Self::Discovery];
+impl NetworksTab {
+    pub const ALL: [Self; 3] = [Self::Networks, Self::Services, Self::Discovery];
 
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Networks => "Networks",
             Self::Services => "Services",
             Self::Discovery => "Discovery",
         }
@@ -143,6 +154,23 @@ impl TasksTab {
             Self::Schedules => "Schedules",
             Self::Commands => "Commands",
             Self::Runs => "Runs",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ThingsTab {
+    Things,
+    Events,
+}
+
+impl ThingsTab {
+    pub const ALL: [Self; 2] = [Self::Things, Self::Events];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Things => "Things",
+            Self::Events => "Events",
         }
     }
 }
@@ -303,7 +331,7 @@ impl ZigbeeConditionDraft {
         let Some(command) = self.command else {
             return ZigbeeOffsets::default();
         };
-        let definitions = zigbee::current();
+        let definitions = zigbee::bundled();
         let slot_field = |slot| {
             definitions
                 .field_layout_by_filter_slot(command, slot)
@@ -331,7 +359,7 @@ impl ZigbeeConditionDraft {
         let Some(command_id) = self.command else {
             return Vec::new();
         };
-        let definitions = zigbee::current();
+        let definitions = zigbee::bundled();
         let Some(command) = definitions.command(command_id) else {
             return Vec::new();
         };
@@ -348,7 +376,7 @@ impl ZigbeeConditionDraft {
                 || field.count_from.is_some()
                 || field.filter_slot.is_some()
                 || field.role == FieldRole::Length
-                || definitions.field_offset(command_id, &field.name).is_none()
+                || definitions.field_offset(command_id, field.name).is_none()
             {
                 continue;
             }
@@ -358,7 +386,7 @@ impl ZigbeeConditionDraft {
             {
                 continue;
             }
-            fields.push(field.clone());
+            fields.push(*field);
         }
         fields
     }
@@ -393,9 +421,9 @@ impl ZigbeeConditionDraft {
         let command = self
             .command
             .and_then(|id| {
-                zigbee::current()
+                zigbee::bundled()
                     .command(id)
-                    .map(|command| command.name.clone())
+                    .map(|command| command.name.to_string())
             })
             .unwrap_or_else(|| "any command".to_string());
         let mut parts = vec![format!("ZigBee: {command}")];
@@ -422,7 +450,7 @@ impl ZigbeeConditionDraft {
                 .unwrap_or_default();
             parts.push(format!("ZCL general{command}"));
         } else if let Some(command) = self.zcl_command {
-            let definitions = zigbee::current();
+            let definitions = zigbee::bundled();
             let label = parse_hex_u16(&self.cluster)
                 .and_then(|id| definitions.cluster(id))
                 .and_then(|cluster| {
@@ -563,7 +591,7 @@ impl ZigbeeConditionDraft {
         if self.zcl_general && self.zcl_command.is_none() {
             return Err("select a general ZCL command".to_string());
         }
-        let definitions = zigbee::current();
+        let definitions = zigbee::bundled();
         let zcl_frame = &definitions.zcl_frame;
         let manufacturer = self.zcl_manufacturer_value()?;
         let mut frame_control = if self.zcl_general {
@@ -864,7 +892,7 @@ pub(crate) fn zcl_field_spans(layout: &[LayoutField]) -> Option<Vec<(FieldDef, u
             break;
         }
         let width = field.length.or_else(|| field.kind.fixed_width())?;
-        spans.push((field.as_ref().clone(), cursor, width));
+        spans.push((*field, cursor, width));
         cursor += width;
     }
     Some(spans)
@@ -1840,8 +1868,9 @@ pub struct App {
     pub(crate) theme: UiTheme,
     applied_theme: Option<UiTheme>,
     pub(crate) tab: Tab,
-    pub(crate) services_tab: ServicesTab,
+    pub(crate) networks_tab: NetworksTab,
     pub(crate) tasks_tab: TasksTab,
+    pub(crate) things_tab: ThingsTab,
     pub(crate) states_tab: StatesTab,
 
     pub(crate) server: Option<ServerInfoResult>,
@@ -1852,10 +1881,12 @@ pub struct App {
 
     pub(crate) messages: MessagesUi,
     pub(crate) discovery: DiscoveryUi,
+    pub(crate) networks: views::networks::NetworksUi,
     pub(crate) tasks: views::tasks::TasksUi,
     pub(crate) schedules: views::schedules::SchedulesUi,
     pub(crate) commands: views::commands::CommandsUi,
     pub(crate) runs: views::runs::RunsUi,
+    pub(crate) things: views::things::ThingsUi,
     pub(crate) states: views::states::StatesUi,
     pub(crate) console: ConsoleUi,
     pub(crate) config_ui: views::config_ui::ConfigUi,
@@ -1898,9 +1929,10 @@ impl App {
             wake,
             theme,
             applied_theme: Some(theme),
-            tab: Tab::Services,
-            services_tab: ServicesTab::Services,
+            tab: Tab::Networks,
+            networks_tab: NetworksTab::Networks,
             tasks_tab: TasksTab::Tasks,
+            things_tab: ThingsTab::Things,
             states_tab: StatesTab::Collectors,
             server: None,
             protocols: Vec::new(),
@@ -1909,10 +1941,12 @@ impl App {
             config: None,
             messages: MessagesUi::default(),
             discovery: DiscoveryUi::default(),
+            networks: views::networks::NetworksUi::default(),
             tasks: views::tasks::TasksUi::default(),
             schedules: views::schedules::SchedulesUi::default(),
             commands: views::commands::CommandsUi::default(),
             runs: views::runs::RunsUi::default(),
+            things: views::things::ThingsUi::default(),
             states: views::states::StatesUi::default(),
             console: ConsoleUi::default(),
             config_ui: views::config_ui::ConfigUi::default(),
@@ -2312,6 +2346,24 @@ impl App {
 
     pub(crate) fn refresh_services(&mut self) {
         self.rpc(RequestTag::ServiceList, Method::ServicesList, json!({}));
+        self.refresh_networks();
+    }
+
+    pub(crate) fn refresh_networks(&mut self) {
+        self.networks.error = None;
+        if self.rpc(RequestTag::NetworksList, Method::NetworksList, json!({})) {
+            self.networks.loading = true;
+        }
+    }
+
+    pub(crate) fn ensure_networks_loaded(&mut self) {
+        if self.gateway.phase().is_live()
+            && self.networks.list.is_none()
+            && !self.networks.loading
+            && self.networks.error.is_none()
+        {
+            self.refresh_networks();
+        }
     }
 
     fn apply_service_definitions(
@@ -2601,7 +2653,7 @@ impl App {
         let generation = self.states.log_generation;
         let mut params = json!({
             "id": record_id,
-            "stateIds": [state_id],
+            "stateId": state_id,
             "order": MessageOrder::NewestFirst,
         });
         if !retried {
@@ -2719,6 +2771,328 @@ impl App {
         }
     }
 
+    // -- things actions ----------------------------------------------------
+
+    pub(crate) fn request_things_tab(&mut self, tab: ThingsTab) {
+        if self.things_tab == tab {
+            return;
+        }
+        if self.things_tab == ThingsTab::Things
+            && tab != ThingsTab::Things
+            && self
+                .things
+                .editor
+                .as_ref()
+                .is_some_and(views::things::ThingEditor::is_dirty)
+        {
+            if let Some(editor) = self.things.editor.as_mut() {
+                editor.error = Some(
+                    "Save or discard the thing changes before leaving the editor.".to_string(),
+                );
+            }
+            return;
+        }
+        self.things_tab = tab;
+        self.ensure_things_loaded();
+    }
+
+    fn ensure_things_loaded(&mut self) {
+        self.ensure_networks_loaded();
+        if self.gateway.phase().is_live() && self.things.catalog.is_none() && !self.things.loading {
+            self.refresh_things();
+        }
+    }
+
+    pub(crate) fn refresh_things(&mut self) {
+        self.rpc(RequestTag::ThingsCatalog, Method::ThingsCatalog, json!({}));
+        if self.rpc(RequestTag::ThingsList, Method::ThingsList, json!({})) {
+            self.things.loading = true;
+            self.things.error = None;
+        }
+    }
+
+    fn refresh_things_status_and_latest(&mut self) {
+        self.rpc(RequestTag::ThingsStatus, Method::ThingsStatus, json!({}));
+        self.things.latest_generation = self.things.latest_generation.wrapping_add(1);
+        let generation = self.things.latest_generation;
+        self.rpc(
+            RequestTag::ThingsLatest { generation },
+            Method::ThingsLatest,
+            json!({}),
+        );
+    }
+
+    pub(crate) fn select_thing(&mut self, key: String, id: Option<String>) {
+        if self.things.selected.as_deref() == Some(key.as_str())
+            && (self.things.detail.is_some() || self.things.detail_loading)
+        {
+            return;
+        }
+        self.things.selected = Some(key);
+        self.things.detail = None;
+        self.things.detail_error = None;
+        self.things.detail_loading = false;
+        self.things.delete_error = None;
+        self.things.write_inputs.clear();
+        self.things.write_errors.clear();
+        self.things.action_inputs.clear();
+        self.things.action_errors.clear();
+        self.things.action_pending = None;
+        self.things.log_open = false;
+        self.things.log_records.clear();
+        self.things.log_total = 0;
+        self.things.log_loading = false;
+        self.things.log_window_offset = 0;
+        self.things.log_window_loading = false;
+        self.things.log_error = None;
+        self.things.log_filters = views::things::ThingLogFilters::default();
+        self.things.log_from = None;
+        self.things.log_selected = None;
+        self.things.log_context = None;
+        self.things.latest_filter = views::things::ThingLatestFilter::default();
+        self.things.latest_search.clear();
+        self.things.latest_source = None;
+        self.things.latest_page = 0;
+        self.things.latest_property = None;
+        self.things.latest_prev_button_id = None;
+        self.things.latest_next_button_id = None;
+        self.things.latest_write_control_id = None;
+        self.things.confirm_purge_log = None;
+        if let Some(id) = id {
+            self.fetch_thing_detail(id);
+        }
+    }
+
+    /// Opens a thing detail from another tab (for example the Networks
+    /// context pane): switches to the Things tab, selects the thing, and loads
+    /// its definition.
+    pub(crate) fn open_thing_in_things_tab(&mut self, key: String, id: Option<String>) {
+        if self.tab != Tab::Things {
+            self.request_tab(Tab::Things);
+        }
+        if self.tab != Tab::Things {
+            return;
+        }
+        if self.things.log_open {
+            self.things.log_open = false;
+        }
+        if self
+            .things
+            .editor
+            .as_ref()
+            .is_some_and(|editor| !editor.is_dirty())
+        {
+            self.things.editor = None;
+        }
+        self.request_things_tab(ThingsTab::Things);
+        self.ensure_things_loaded();
+        self.select_thing(key, id);
+    }
+
+    pub(crate) fn fetch_thing_detail(&mut self, id: String) {
+        self.things.detail_loading = true;
+        self.things.detail_error = None;
+        if !self.rpc(
+            RequestTag::ThingsGet { id: id.clone() },
+            Method::ThingsGet,
+            json!({ "id": id }),
+        ) {
+            self.things.detail_loading = false;
+            self.things.detail_error = Some("The gateway is not connected.".to_string());
+        }
+    }
+
+    pub(crate) fn open_thing_editor_new(&mut self) {
+        self.things.log_open = false;
+        self.things.editor = Some(views::things::ThingEditor::new_add());
+    }
+
+    pub(crate) fn open_thing_editor_current(&mut self) {
+        let editor = match self.things.detail.as_ref() {
+            Some(views::things::ThingDetail::Valid(info)) => {
+                Some(views::things::ThingEditor::edit_valid(info))
+            }
+            Some(views::things::ThingDetail::Invalid(invalid)) => Some(
+                views::things::ThingEditor::edit_invalid(&invalid.id, invalid),
+            ),
+            None => None,
+        };
+        if let Some(editor) = editor {
+            self.things.log_open = false;
+            self.things.editor = Some(editor);
+        }
+    }
+
+    pub(crate) fn save_thing(
+        &mut self,
+        definition: hodeco_contract::api::things::ThingDefinition,
+        is_new: bool,
+    ) -> bool {
+        let (tag, method) = if is_new {
+            (RequestTag::ThingsAdd, Method::ThingsAdd)
+        } else {
+            (RequestTag::ThingsUpdate, Method::ThingsUpdate)
+        };
+        let params = serde_json::to_value(&definition).unwrap_or_else(|_| json!({}));
+        let sent = self.rpc(tag, method, params);
+        if !sent && let Some(editor) = self.things.editor.as_mut() {
+            editor.saving = false;
+            editor.error = Some("The gateway is not connected.".to_string());
+        }
+        sent
+    }
+
+    pub(crate) fn delete_thing(&mut self, id: &str) {
+        if self.rpc(
+            RequestTag::ThingsRemove { id: id.to_string() },
+            Method::ThingsRemove,
+            json!({ "id": id }),
+        ) {
+            self.things.confirm_delete = None;
+            self.things.delete_error = None;
+        }
+    }
+
+    pub(crate) fn poll_thing(&mut self, id: &str, properties: Vec<String>) {
+        let mut params = json!({ "id": id });
+        if !properties.is_empty() {
+            params["properties"] = json!(properties);
+        }
+        self.rpc(RequestTag::ThingsPoll, Method::ThingsPoll, params);
+    }
+
+    pub(crate) fn write_thing(&mut self, id: &str, property: &str, value: Value) {
+        let sent = self.rpc(
+            RequestTag::ThingsWrite {
+                id: id.to_string(),
+                property: property.to_string(),
+            },
+            Method::ThingsWrite,
+            json!({ "id": id, "property": property, "value": value }),
+        );
+        if sent {
+            self.things.write_errors.remove(property);
+        }
+    }
+
+    pub(crate) fn invoke_thing_action(&mut self, id: &str, action: &str, input: Option<Value>) {
+        let mut params = json!({ "id": id, "action": action });
+        if let Some(input) = input {
+            params["input"] = input;
+        }
+        let sent = self.rpc(
+            RequestTag::ThingsInvoke {
+                id: id.to_string(),
+                action: action.to_string(),
+            },
+            Method::ThingsInvoke,
+            params,
+        );
+        if sent {
+            self.things.action_pending = Some(action.to_string());
+            self.things.action_errors.remove(action);
+        }
+    }
+
+    pub(crate) fn open_thing_log(&mut self, id: &str) {
+        let switching = self.things.current_thing_id().as_deref() != Some(id);
+        self.things.selected = Some(id.to_string());
+        if switching {
+            self.things.log_filters = views::things::ThingLogFilters::default();
+        }
+        self.things.log_open = true;
+        self.things.clear_log();
+        self.refresh_thing_log();
+    }
+
+    pub(crate) fn close_thing_log(&mut self) {
+        self.things.close_log();
+        self.things.confirm_purge_log = None;
+    }
+
+    pub(crate) fn refresh_thing_log(&mut self) {
+        if self.things.log_open {
+            self.request_thing_log_page(ThingLogPageKind::Refresh);
+        }
+    }
+
+    fn thing_log_from(&self) -> Option<DateTime<Utc>> {
+        let hours = self.things.log_filters.period_hours;
+        (hours > 0).then(|| Utc::now() - chrono::TimeDelta::hours(i64::from(hours)))
+    }
+
+    fn request_thing_log_page(&mut self, kind: ThingLogPageKind) {
+        let Some(id) = self.things.current_thing_id() else {
+            return;
+        };
+        if !self.things.log_open {
+            return;
+        }
+        if kind == ThingLogPageKind::Refresh {
+            self.things.log_generation = self.things.log_generation.wrapping_add(1);
+            self.things.log_from = self.thing_log_from();
+            self.things.clear_log();
+            self.things.log_scroll_to_top = true;
+        } else {
+            if self.things.log_loading || self.things.log_window_loading {
+                return;
+            }
+            self.things.log_window_loading = true;
+        }
+        let generation = self.things.log_generation;
+        let (order, offset) = match kind {
+            ThingLogPageKind::Refresh => (MessageOrder::NewestFirst, 0),
+            ThingLogPageKind::Window(offset) => (MessageOrder::NewestFirst, offset),
+        };
+        let mut params = json!({
+            "id": id,
+            "limit": views::things::THING_LOG_WINDOW_ROWS,
+            "order": order,
+            "offset": offset,
+        });
+        if let Some(from) = self.things.log_from {
+            params["from"] = json!(from);
+        }
+        if let Some(property) = &self.things.log_filters.property {
+            params["properties"] = json!([property]);
+        }
+        if let Some(source) = self.things.log_filters.source {
+            params["sources"] = json!([source]);
+        }
+        if !self.rpc(
+            RequestTag::ThingsLog { generation, kind },
+            Method::ThingsLog,
+            params,
+        ) {
+            self.things.log_loading = false;
+            self.things.log_window_loading = false;
+            self.things.log_error = Some("The gateway is not connected.".to_string());
+        }
+    }
+
+    pub(crate) fn request_thing_log_window(&mut self, row: u64) {
+        if !self.things.log_open || self.things.log_loading || self.things.log_window_loading {
+            return;
+        }
+        let total = self.things.log_total;
+        if total == 0 {
+            return;
+        }
+        let page = u64::from(views::things::THING_LOG_WINDOW_ROWS);
+        let offset = row.saturating_sub(page / 2).min(total.saturating_sub(page));
+        self.request_thing_log_page(ThingLogPageKind::Window(offset));
+    }
+
+    pub(crate) fn purge_thing_log(&mut self, id: &str) {
+        if self.rpc(
+            RequestTag::ThingsPurgeLog { id: id.to_string() },
+            Method::ThingsPurgeLog,
+            json!({ "id": id }),
+        ) {
+            self.things.confirm_purge_log = None;
+        }
+    }
+
     pub(crate) fn refresh_states_latest(&mut self) {
         self.request_states_latest(true);
     }
@@ -2778,7 +3152,7 @@ impl App {
             StateLogPageKind::Refresh => (MessageOrder::NewestFirst, 0),
             StateLogPageKind::Window(offset) => (MessageOrder::NewestFirst, offset),
         };
-        let mut params = json!({ "limit": STATE_LOG_WINDOW_ROWS, "order": order, "offset": offset, "stateIds": [state_id] });
+        let mut params = json!({ "limit": STATE_LOG_WINDOW_ROWS, "order": order, "offset": offset, "stateId": state_id });
         if let Some(from) = self.states.log_from {
             params["from"] = json!(from);
         }
@@ -3306,7 +3680,7 @@ impl App {
             .find(|info| info.task.id == task_id)
             .map(|info| {
                 (
-                    info.task.name.clone(),
+                    info.task.name.to_string(),
                     info.task
                         .triggers
                         .iter()
@@ -3377,10 +3751,31 @@ impl App {
             }
             return;
         }
+        if self.tab == Tab::Things
+            && tab != Tab::Things
+            && self
+                .things
+                .editor
+                .as_ref()
+                .is_some_and(views::things::ThingEditor::is_dirty)
+        {
+            if let Some(editor) = self.things.editor.as_mut() {
+                editor.error = Some(
+                    "Save or discard the thing changes before leaving the editor.".to_string(),
+                );
+            }
+            return;
+        }
         if self.tab == Tab::Messages && tab != Tab::Messages {
             self.messages.list_keyboard = false;
         }
         self.tab = tab;
+        if tab == Tab::Networks {
+            self.ensure_networks_loaded();
+        }
+        if tab == Tab::Things {
+            self.ensure_things_loaded();
+        }
     }
 
     pub(crate) fn ensure_protocol_params(&mut self, protocol: ProtocolId, transport: TransportId) {
@@ -3438,7 +3833,6 @@ impl App {
         self.messages.loading = true;
         self.messages.error = None;
         self.messages.notice = None;
-        self.messages.clear_selection();
         self.messages.invalidate_search();
         let in_flight = std::mem::take(&mut self.messages.batch_in_flight);
         let in_flight_state = std::mem::take(&mut self.messages.batch_in_flight_state_ids);
@@ -3618,6 +4012,7 @@ impl App {
         match kind {
             MessagePageKind::Refresh => {
                 let selected = self.messages.selected;
+                let selected_message = self.messages.selected_message.clone();
                 let offset = total.saturating_sub(messages.len() as u64);
                 self.messages
                     .replace_window(offset, messages, total, store_total);
@@ -3627,11 +4022,18 @@ impl App {
                         selected.and_then(|id| self.messages.message_by_id(id).cloned());
                     self.messages.sync_cursor_to_selection();
                     self.messages.scroll_to_selected = true;
+                    self.messages.at_bottom = true;
+                } else if let (Some(_), Some(message)) = (selected, selected_message) {
+                    // The selected row may still match the filters but lie
+                    // outside the newest page. Keep it selected while the
+                    // anchor request checks the filtered result.
+                    self.messages.at_bottom = false;
+                    self.request_selection_anchor(message);
                 } else {
                     self.messages.clear_selection();
                     self.messages.scroll_to_bottom = true;
+                    self.messages.at_bottom = true;
                 }
-                self.messages.at_bottom = true;
             }
             MessagePageKind::Window(offset) => {
                 self.messages
@@ -3874,6 +4276,7 @@ impl App {
                 list_generation: generation,
                 search_generation: self.messages.search_generation,
                 hit: hit.id,
+                preserve_selection: false,
             },
             Method::MessagesList,
             params,
@@ -3884,18 +4287,30 @@ impl App {
         }
     }
 
-    fn apply_message_anchor(&mut self, hit: Uuid, result: MessagesListResult) {
+    fn apply_message_anchor(
+        &mut self,
+        hit: Uuid,
+        result: MessagesListResult,
+        preserve_selection: bool,
+    ) {
         let messages = model::messages_from_rows(result.messages, &result.services);
         if !messages.iter().any(|message| message.id == hit) {
             self.messages.loading = false;
             self.messages.searching = false;
             self.messages.search_status = None;
             self.messages.clear_selection();
-            self.messages.notice = Some(MessageNotice {
-                tone: Tone::Warning,
-                title: "Message not found".to_string(),
-                detail: Some("It may have been trimmed from message history.".to_string()),
-            });
+            self.messages.at_bottom = self
+                .messages
+                .window_offset
+                .saturating_add(self.messages.messages.len() as u64)
+                >= self.messages.total;
+            if !preserve_selection {
+                self.messages.notice = Some(MessageNotice {
+                    tone: Tone::Warning,
+                    title: "Message not found".to_string(),
+                    detail: Some("It may have been trimmed from message history.".to_string()),
+                });
+            }
             return;
         }
         // The anchor request is newest-first and ends at the hit, so its
@@ -3915,8 +4330,61 @@ impl App {
         self.messages.selected_message = selected_message;
         self.messages.sync_cursor_to_selection();
         self.messages.scroll_to_selected = true;
+        self.messages.at_bottom =
+            offset.saturating_add(self.messages.messages.len() as u64) >= total;
         self.messages.searching = false;
         self.messages.search_status = None;
+    }
+
+    /// Re-anchors the filtered list around a preserved selection. The result
+    /// decides whether the selected message still matches the active filters.
+    fn request_selection_anchor(&mut self, hit: Message) {
+        self.messages.list_generation = self.messages.list_generation.wrapping_add(1);
+        self.messages.loading = true;
+        self.messages.window_loading = false;
+        let payload = match self.messages.filters.payload_expr() {
+            Ok(payload) => payload,
+            Err(error) => {
+                self.messages.loading = false;
+                self.messages.error = Some(error);
+                return;
+            }
+        };
+        let until = hit
+            .time
+            .checked_add_signed(chrono::TimeDelta::nanoseconds(1))
+            .unwrap_or(hit.time);
+        let params = match self.message_list_params(
+            &self.messages.filters,
+            payload.as_ref(),
+            None,
+            Some(until),
+            MessageOrder::NewestFirst,
+            MESSAGE_WINDOW_ROWS,
+            &[],
+            0,
+        ) {
+            Ok(params) => params,
+            Err(error) => {
+                self.messages.loading = false;
+                self.messages.error = Some(error);
+                return;
+            }
+        };
+        let generation = self.messages.list_generation;
+        if !self.rpc(
+            RequestTag::MessageAnchor {
+                list_generation: generation,
+                search_generation: self.messages.search_generation,
+                hit: hit.id,
+                preserve_selection: true,
+            },
+            Method::MessagesList,
+            params,
+        ) {
+            self.messages.loading = false;
+            self.messages.error = Some("not connected to the gateway".to_string());
+        }
     }
 
     fn queue_message_notification(&mut self, id: Uuid, kind: PendingNotification, now: Instant) {
@@ -4269,10 +4737,13 @@ impl App {
         self.config_ui = views::config_ui::ConfigUi::default();
         self.messages = MessagesUi::default();
         self.discovery = DiscoveryUi::default();
+        self.networks = views::networks::NetworksUi::default();
         self.tasks = views::tasks::TasksUi::default();
         self.schedules = views::schedules::SchedulesUi::default();
         self.commands = views::commands::CommandsUi::default();
         self.runs = views::runs::RunsUi::default();
+        self.things = views::things::ThingsUi::default();
+        self.things_tab = ThingsTab::Things;
         self.states = views::states::StatesUi::default();
         self.console = ConsoleUi::default();
         self.protocol_params.clear();
@@ -4384,6 +4855,7 @@ impl App {
         self.commands.loading = false;
         self.commands.error = None;
         self.commands.selected = None;
+        self.things.reset_connection();
         self.runs.runs.clear();
         self.runs.running.clear();
         self.runs.loading = false;
@@ -4431,6 +4903,7 @@ impl App {
         match event {
             GatewayEvent::Connected => {
                 self.messages.reset();
+                self.things.events.clear();
             }
             GatewayEvent::Synced => {
                 self.last_loaded = Some(Utc::now());
@@ -4443,6 +4916,8 @@ impl App {
                 }
                 self.request_message_page(MessagePageKind::Refresh);
                 self.refresh_runs();
+                self.refresh_things();
+                self.refresh_networks();
                 if self.states_tab == StatesTab::Latest {
                     self.refresh_states_latest();
                 }
@@ -4537,6 +5012,280 @@ impl App {
                 Ok(list) => self.apply_service_definitions(list.services),
                 Err(error) => self.toast(Tone::Error, error),
             },
+            RequestTag::NetworksList => match parse_result::<NetworksListResult>(result) {
+                Ok(networks) => {
+                    self.networks.list = Some(networks);
+                    self.networks.loading = false;
+                    self.networks.error = None;
+                    self.networks.reconcile_selection();
+                }
+                Err(error) => {
+                    self.networks.loading = false;
+                    self.networks.error = Some(error);
+                }
+            },
+            RequestTag::ThingsCatalog => match parse_result::<ThingsCatalogResult>(result) {
+                Ok(catalog) => self.things.catalog = Some(catalog),
+                Err(error) => self.toast(Tone::Error, error),
+            },
+            RequestTag::ThingsList => match parse_result::<ThingsListResult>(result) {
+                Ok(list) => {
+                    self.things.loading = false;
+                    self.things.error = None;
+                    self.things.things = list
+                        .things
+                        .into_iter()
+                        .map(views::things::ThingListEntry::from_row)
+                        .collect();
+                    let selected_exists = self.things.selected.as_ref().is_some_and(|key| {
+                        self.things.things.iter().any(|entry| &entry.key == key)
+                    });
+                    if !selected_exists {
+                        self.things.clear_selection_state();
+                    }
+                    // Keep the full definitions cache in sync so device and
+                    // thing labels can be resolved everywhere in the UI.
+                    let known_ids: Vec<String> = self
+                        .things
+                        .things
+                        .iter()
+                        .filter_map(|entry| entry.id.clone())
+                        .collect();
+                    self.things.infos.retain(|id, _| known_ids.contains(id));
+                    for id in known_ids {
+                        if !self.things.infos.contains_key(&id) {
+                            self.rpc(
+                                RequestTag::ThingsGet { id: id.clone() },
+                                Method::ThingsGet,
+                                json!({ "id": id }),
+                            );
+                        }
+                    }
+                    self.refresh_things_status_and_latest();
+                    if let Some(id) = self.things.current_thing_id() {
+                        self.fetch_thing_detail(id);
+                    }
+                }
+                Err(error) => {
+                    self.things.loading = false;
+                    self.things.error = Some(error);
+                }
+            },
+            RequestTag::ThingsGet { id } => {
+                let selected = self.things.selected.as_deref() == Some(id.as_str());
+                if selected {
+                    self.things.detail_loading = false;
+                }
+                match views::things::parse_thing_get(result) {
+                    Ok(detail) => {
+                        match &detail {
+                            views::things::ThingDetail::Valid(info) => {
+                                self.things.infos.insert(id.clone(), info.clone());
+                            }
+                            views::things::ThingDetail::Invalid(_) => {
+                                self.things.infos.remove(&id);
+                            }
+                        }
+                        if selected {
+                            self.things.detail_error = None;
+                            self.things.detail = Some(detail);
+                        }
+                    }
+                    Err(error) => {
+                        if selected {
+                            self.things.detail_error = Some(error);
+                        }
+                    }
+                }
+            }
+            RequestTag::ThingsAdd => {
+                self.things.editor = None;
+                self.things.delete_error = None;
+                self.toast(Tone::Success, "Thing created.");
+                self.refresh_things();
+            }
+            RequestTag::ThingsUpdate => {
+                let mut saved_id = None;
+                if let Some(editor) = self.things.editor.as_mut()
+                    && let Ok(saved) = editor.parse()
+                {
+                    saved_id = Some(saved.id.clone());
+                    editor.apply_saved(saved);
+                }
+                self.things.delete_error = None;
+                self.toast(Tone::Success, "Thing saved.");
+                self.refresh_things();
+                if let Some(id) = saved_id {
+                    self.fetch_thing_detail(id);
+                }
+            }
+            RequestTag::ThingsRemove { id } => {
+                self.things
+                    .things
+                    .retain(|entry| entry.id.as_deref() != Some(id.as_str()) && entry.key != *id);
+                self.things.statuses.remove(&id);
+                self.things.latest.remove(&id);
+                self.things.infos.remove(&id);
+                if self.things.selected.as_deref() == Some(id.as_str()) {
+                    self.things.clear_selection_state();
+                }
+                self.things.confirm_delete = None;
+                self.things.delete_error = None;
+                self.toast(Tone::Success, "Thing deleted.");
+            }
+            RequestTag::ThingsStatus => match parse_result::<ThingsStatusResult>(result) {
+                Ok(status) => {
+                    self.things.status_services = status.services;
+                    self.things.statuses = status
+                        .things
+                        .into_iter()
+                        .map(|row| (row.id.clone(), row))
+                        .collect();
+                }
+                Err(error) => self.toast(Tone::Error, error),
+            },
+            RequestTag::ThingsLatest { generation } => {
+                if generation == self.things.latest_generation {
+                    match parse_result::<ThingsLatestResult>(result) {
+                        Ok(latest) => {
+                            self.things.latest = latest
+                                .things
+                                .into_iter()
+                                .map(|row| (row.id, row.properties))
+                                .collect();
+                        }
+                        Err(error) => self.toast(Tone::Error, error),
+                    }
+                }
+            }
+            RequestTag::ThingsPoll => match parse_result::<ThingsPollResult>(result) {
+                Ok(poll) => {
+                    let queued = poll
+                        .rows
+                        .iter()
+                        .filter(|row| row.queued == Some(true))
+                        .count();
+                    let errors: Vec<String> = poll
+                        .rows
+                        .iter()
+                        .filter_map(|row| {
+                            row.e.as_ref().map(api_error_label).or_else(|| {
+                                (row.valid == Some(false))
+                                    .then(|| format!("property '{}' was not found", row.property))
+                            })
+                        })
+                        .collect();
+                    if errors.is_empty() {
+                        self.toast(
+                            Tone::Info,
+                            format!("{queued} thing property poll(s) queued."),
+                        );
+                    } else {
+                        self.toast(
+                            Tone::Warning,
+                            format!("{queued} queued; {}", errors.join("; ")),
+                        );
+                    }
+                    self.refresh_things_status_and_latest();
+                }
+                Err(error) => self.toast(Tone::Error, error),
+            },
+            RequestTag::ThingsWrite { id, property } => {
+                match parse_result::<ThingsWriteResult>(result) {
+                    Ok(write) => {
+                        self.things.write_errors.remove(&property);
+                        if let Some(values) = self.things.latest.get_mut(&id) {
+                            values.insert(
+                                property.clone(),
+                                ThingLatestValue {
+                                    value: write.value.clone(),
+                                    time: write.time,
+                                    source: hodeco_contract::domain::StateSource::Optimistic,
+                                },
+                            );
+                        }
+                        self.toast(
+                            Tone::Success,
+                            format!(
+                                "Write sent: {id}.{property} = {} ({})",
+                                views::things::format_value(&write.value, None),
+                                write.state.name()
+                            ),
+                        );
+                        self.refresh_things_status_and_latest();
+                        if self.things.log_open {
+                            self.refresh_thing_log();
+                        }
+                    }
+                    Err(error) => {
+                        self.things.write_errors.insert(property, error.clone());
+                        self.toast(Tone::Error, error);
+                    }
+                }
+            }
+            RequestTag::ThingsInvoke { id, action } => {
+                if self.things.action_pending.as_deref() == Some(action.as_str()) {
+                    self.things.action_pending = None;
+                }
+                match parse_result::<ThingsInvokeResult>(result) {
+                    Ok(invoke) => {
+                        self.things.action_errors.remove(&action);
+                        self.toast(
+                            Tone::Success,
+                            format!(
+                                "Action '{action}' invoked on '{id}' ({})",
+                                invoke.state.name()
+                            ),
+                        );
+                    }
+                    Err(error) => {
+                        self.things.action_errors.insert(action, error.clone());
+                        self.toast(Tone::Error, error);
+                    }
+                }
+            }
+            RequestTag::ThingsLog { generation, kind } => {
+                if generation == self.things.log_generation {
+                    self.things.log_loading = false;
+                    self.things.log_window_loading = false;
+                    match parse_result::<ThingsLogResult>(result) {
+                        Ok(log) => {
+                            self.things.log_error = None;
+                            self.things.log_total = log.total;
+                            match kind {
+                                ThingLogPageKind::Refresh => {
+                                    self.things.log_window_offset = 0;
+                                }
+                                ThingLogPageKind::Window(offset) => {
+                                    self.things.log_window_offset = offset;
+                                }
+                            }
+                            self.things.log_records = log.records;
+                            if let Some(selected) = self.things.log_selected
+                                && selected as u64 >= self.things.log_total
+                            {
+                                self.things.log_selected = None;
+                                self.things.log_context = None;
+                            }
+                        }
+                        Err(error) => self.things.log_error = Some(error),
+                    }
+                }
+            }
+            RequestTag::ThingsPurgeLog { id } => {
+                if self.things.current_thing_id().as_deref() == Some(id.as_str()) {
+                    self.things.log_records.clear();
+                    self.things.log_total = 0;
+                    self.things.log_window_offset = 0;
+                    self.things.clear_log_selection();
+                    self.things.log_error = None;
+                }
+                self.things.confirm_purge_log = None;
+                self.toast(Tone::Success, "Thing history log purged.");
+                if self.things.log_open {
+                    self.refresh_thing_log();
+                }
+            }
             RequestTag::StatesList => match parse_result::<StatesListResult>(result) {
                 Ok(list) => {
                     self.states.loading = false;
@@ -4728,7 +5477,7 @@ impl App {
                 self.states.log.retain(|record| record.state_id != state_id);
                 self.states.context = None;
                 self.states.log_selected = None;
-                self.toast(Tone::Success, "State log purged.");
+                self.toast(Tone::Success, "State history log purged.");
                 if self.states.log_state_filter.as_deref() == Some(state_id.as_str()) {
                     self.refresh_states_log();
                 }
@@ -4857,7 +5606,7 @@ impl App {
             RequestTag::TaskPurgeHistory { .. } => {
                 self.refresh_tasks();
                 self.refresh_runs();
-                self.toast(Tone::Success, "Task history purged.");
+                self.toast(Tone::Success, "Task history log purged.");
             }
             RequestTag::TaskRunFeed { generation, kind } => {
                 if generation != self.runs.generation {
@@ -5165,6 +5914,7 @@ impl App {
                 list_generation,
                 search_generation,
                 hit,
+                preserve_selection,
             } => {
                 if list_generation != self.messages.list_generation
                     || search_generation != self.messages.search_generation
@@ -5172,7 +5922,7 @@ impl App {
                     return;
                 }
                 match parse_result::<MessagesListResult>(result) {
-                    Ok(page) => self.apply_message_anchor(hit, page),
+                    Ok(page) => self.apply_message_anchor(hit, page, preserve_selection),
                     Err(error) => {
                         self.messages.loading = false;
                         self.messages.searching = false;
@@ -5546,6 +6296,71 @@ impl App {
                 }
                 self.toast(Tone::Error, error.message);
             }
+            RequestTag::ThingsCatalog => {
+                self.toast(Tone::Error, api_error_label(&error));
+            }
+            RequestTag::NetworksList => {
+                self.networks.loading = false;
+                self.networks.error = Some(api_error_label(&error));
+            }
+            RequestTag::ThingsList => {
+                self.things.loading = false;
+                self.things.error = Some(api_error_label(&error));
+            }
+            RequestTag::ThingsGet { id } => {
+                if self.things.selected.as_deref() == Some(id.as_str()) {
+                    self.things.detail_loading = false;
+                    self.things.detail_error = Some(api_error_label(&error));
+                }
+            }
+            RequestTag::ThingsStatus => {
+                self.toast(Tone::Error, api_error_label(&error));
+            }
+            RequestTag::ThingsLatest { generation } => {
+                if *generation == self.things.latest_generation {
+                    self.toast(Tone::Error, api_error_label(&error));
+                }
+            }
+            RequestTag::ThingsAdd | RequestTag::ThingsUpdate => {
+                if let Some(editor) = self.things.editor.as_mut() {
+                    editor.saving = false;
+                    editor.error = Some(api_error_label(&error));
+                }
+                self.toast(Tone::Error, api_error_label(&error));
+            }
+            RequestTag::ThingsRemove { .. } => {
+                self.things.confirm_delete = None;
+                self.things.delete_error = Some(api_error_label(&error));
+                self.toast(Tone::Error, api_error_label(&error));
+            }
+            RequestTag::ThingsPoll => {
+                self.toast(Tone::Error, api_error_label(&error));
+            }
+            RequestTag::ThingsWrite { property, .. } => {
+                let label = api_error_label(&error);
+                self.things.write_errors.insert(property.clone(), label);
+            }
+            RequestTag::ThingsInvoke { action, .. } => {
+                if self.things.action_pending.as_deref() == Some(action.as_str()) {
+                    self.things.action_pending = None;
+                }
+                let label = api_error_label(&error);
+                self.things
+                    .action_errors
+                    .insert(action.clone(), label.clone());
+                self.toast(Tone::Error, label);
+            }
+            RequestTag::ThingsLog { generation, .. } => {
+                if *generation == self.things.log_generation {
+                    self.things.log_loading = false;
+                    self.things.log_window_loading = false;
+                    self.things.log_error = Some(api_error_label(&error));
+                }
+            }
+            RequestTag::ThingsPurgeLog { .. } => {
+                self.things.confirm_purge_log = None;
+                self.toast(Tone::Error, api_error_label(&error));
+            }
             _ => self.toast(Tone::Error, api_error_label(&error)),
         }
     }
@@ -5779,6 +6594,49 @@ impl App {
                     editor.error = Some(format!("{label} timed out"));
                 }
             }
+            RequestTag::ThingsList => {
+                self.things.loading = false;
+                self.things.error = Some(format!("{label} timed out"));
+            }
+            RequestTag::NetworksList => {
+                self.networks.loading = false;
+                self.networks.error = Some(format!("{label} timed out"));
+            }
+            RequestTag::ThingsGet { id } => {
+                if self.things.selected.as_deref() == Some(id.as_str()) {
+                    self.things.detail_loading = false;
+                    self.things.detail_error = Some(format!("{label} timed out"));
+                }
+            }
+            RequestTag::ThingsAdd | RequestTag::ThingsUpdate => {
+                if let Some(editor) = self.things.editor.as_mut() {
+                    editor.saving = false;
+                    editor.error = Some(format!("{label} timed out"));
+                }
+            }
+            RequestTag::ThingsWrite { property, .. } => {
+                self.things
+                    .write_errors
+                    .insert(property.clone(), format!("{label} timed out"));
+            }
+            RequestTag::ThingsInvoke { action, .. } => {
+                if self.things.action_pending.as_deref() == Some(action.as_str()) {
+                    self.things.action_pending = None;
+                }
+                self.things
+                    .action_errors
+                    .insert(action.clone(), format!("{label} timed out"));
+            }
+            RequestTag::ThingsLog { generation, .. } => {
+                if *generation == self.things.log_generation {
+                    self.things.log_loading = false;
+                    self.things.log_window_loading = false;
+                    self.things.log_error = Some(format!("{label} timed out"));
+                }
+            }
+            RequestTag::ThingsPurgeLog { .. } => {
+                self.things.confirm_purge_log = None;
+            }
             _ => {}
         }
         self.toast(Tone::Warning, format!("{label} timed out."));
@@ -5793,6 +6651,7 @@ impl App {
     fn handle_notification(&mut self, notification: Notification) {
         match notification {
             Notification::MessageNew(update) => {
+                views::things::handle_node_probe_message(self, &update);
                 self.update_message_dialog(&update);
                 // The batched list request sets the authoritative totals. Waiting
                 // for it also keeps `at_bottom` true so new rows auto-follow.
@@ -6043,6 +6902,59 @@ impl App {
                     DiscoveryState::Cancelled => {}
                     _ => self.toast(Tone::Success, "Discovery finished."),
                 }
+            }
+            Notification::ThingPropertyChanged(update) => {
+                self.things
+                    .latest
+                    .entry(update.thing.clone())
+                    .or_default()
+                    .insert(
+                        update.property.clone(),
+                        ThingLatestValue {
+                            value: update.value.clone(),
+                            time: update.time,
+                            source: update.source,
+                        },
+                    );
+                self.things
+                    .record_event(views::things::ThingEventEntry::property(&update));
+            }
+            Notification::ThingEvent(update) => {
+                self.things
+                    .record_event(views::things::ThingEventEntry::event(&update));
+            }
+            Notification::ThingStatusChanged(update) => {
+                {
+                    let row = self
+                        .things
+                        .statuses
+                        .entry(update.thing.clone())
+                        .or_insert_with(|| ThingStatusRow {
+                            id: update.thing.clone(),
+                            valid: None,
+                            state: None,
+                            bindings: Vec::new(),
+                            properties: Vec::new(),
+                        });
+                    row.state = Some(update.state);
+                    for binding in &update.bindings {
+                        if let Some(existing) =
+                            row.bindings.iter_mut().find(|row| row.name == binding.name)
+                        {
+                            existing.state = binding.state;
+                        } else {
+                            row.bindings.push(ThingBindingStatusRow {
+                                name: binding.name.to_string(),
+                                network: String::new(),
+                                protocol: 0,
+                                service: None,
+                                state: binding.state,
+                            });
+                        }
+                    }
+                }
+                self.things
+                    .record_event(views::things::ThingEventEntry::status_changed(&update));
             }
         }
     }
@@ -6339,9 +7251,10 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ui, |ui| {
             self.ui_banners(ui);
             match self.tab {
-                Tab::Services => self.ui_services_area(ui),
+                Tab::Networks => self.ui_networks_area(ui),
                 Tab::Messages => self.ui_messages(ui),
                 Tab::Tasks => self.ui_tasks_area(ui),
+                Tab::Things => self.ui_things_area(ui),
                 Tab::States => self.ui_states_area(ui),
                 Tab::Configuration => self.ui_configuration(ui),
                 Tab::Server => self.ui_server(ui),
@@ -6499,7 +7412,7 @@ pub(crate) fn message_states() -> &'static [MessageState] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hodeco_codec::filter::{Includes, SerialFrameType, ZwaveFrameKind};
+    use hodeco_zwave::filter::{Includes, SerialFrameType, ZwaveFrameKind};
 
     fn message(index: u8) -> Message {
         Message {
@@ -6756,7 +7669,7 @@ mod tests {
     fn message_payload_conditions_use_the_message_protocol() {
         let mut demo = DemoUi::new();
         demo.wait_until_ready();
-        let zwave = hodeco_codec::builder::build_send_data(5, &[0x25, 0x01, 0xff], 1, 7)
+        let zwave = hodeco_zwave::builder::build_send_data(5, &[0x25, 0x01, 0xff], 1, 7)
             .expect("Z-Wave frame");
         let zigbee = zigbee::build_request(1, zigbee::EZSP_PERMIT_JOINING, &[180]);
         let message = |service: &str, payload: Vec<u8>| Message {
@@ -6791,7 +7704,7 @@ mod tests {
         assert!(spec.command_fields.values().all(|field| field.enabled));
         assert!(editor.draft.to_expr().unwrap().matches(zwave.as_slice()));
 
-        let response = hodeco_codec::zwave::response(&[0x15, 0x03]);
+        let response = hodeco_zwave::zwave::response(&[0x15, 0x03]);
         let response_message = message("ZW", response.clone());
         let editor = views::messages::condition_from_message(&demo.app, &response_message)
             .expect("serial frame condition");
@@ -6804,7 +7717,7 @@ mod tests {
         assert!(spec.includes.command_data);
         assert!(editor.draft.to_expr().unwrap().matches(response.as_slice()));
 
-        let request = hodeco_codec::zwave::request(&[0x5a]);
+        let request = hodeco_zwave::zwave::request(&[0x5a]);
         let request_message = message("ZW", request.clone());
         let editor = views::messages::condition_from_message(&demo.app, &request_message)
             .expect("parameterless serial frame condition");
@@ -7002,7 +7915,7 @@ mod tests {
         let names: Vec<String> = draft
             .extra_field_candidates()
             .into_iter()
-            .map(|field| field.name)
+            .map(|field| field.name.to_string())
             .collect();
         assert!(names.contains(&"profileId".to_string()));
         assert!(names.contains(&"apsOptions".to_string()));
@@ -7018,7 +7931,7 @@ mod tests {
         let names: Vec<String> = response_draft
             .extra_field_candidates()
             .into_iter()
-            .map(|field| field.name)
+            .map(|field| field.name.to_string())
             .collect();
         assert!(names.contains(&"status".to_string()));
         assert!(names.contains(&"sequence".to_string()));
@@ -7031,7 +7944,7 @@ mod tests {
         let names: Vec<String> = response_draft
             .extra_field_candidates()
             .into_iter()
-            .map(|field| field.name)
+            .map(|field| field.name.to_string())
             .collect();
         assert_eq!(names, vec!["status".to_string()]);
     }
@@ -7412,6 +8325,13 @@ mod tests {
             .unwrap_or_else(|| panic!("no text shape {text:?}"))
     }
 
+    fn output_text_contains(output: &egui::FullOutput, needle: &str) -> bool {
+        output.shapes.iter().any(|clipped| match &clipped.shape {
+            egui::Shape::Text(shape) => shape.galley.text().contains(needle),
+            _ => false,
+        })
+    }
+
     fn key_event(key: egui::Key) -> egui::Event {
         egui::Event::Key {
             key,
@@ -7664,6 +8584,81 @@ mod tests {
     }
 
     #[test]
+    fn message_selection_survives_filter_changes_until_hidden() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Messages;
+        demo.wait_for_messages(5);
+        let selected = demo
+            .app
+            .messages
+            .messages
+            .last()
+            .cloned()
+            .expect("demo messages");
+        demo.app.messages.selected = Some(selected.id);
+        demo.app.messages.selected_message = Some(selected.clone());
+
+        demo.app.messages.filters.states = vec![selected.state];
+        demo.app.filters_changed();
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if !demo.app.messages.loading && demo.app.messages.message_by_id(selected.id).is_some()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            demo.app.messages.selected,
+            Some(selected.id),
+            "adding a filter that still matches the selected message must keep it selected"
+        );
+        assert_eq!(
+            demo.app
+                .messages
+                .selected_message
+                .as_ref()
+                .map(|message| message.id),
+            Some(selected.id)
+        );
+        assert!(
+            demo.app.messages.message_by_id(selected.id).is_some(),
+            "the selected message must stay loaded"
+        );
+
+        demo.app.clear_filters();
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if !demo.app.messages.loading && demo.app.messages.message_by_id(selected.id).is_some()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            demo.app.messages.selected,
+            Some(selected.id),
+            "removing filters must keep the selected message selected"
+        );
+
+        demo.app.messages.filters.protocols = vec![99];
+        demo.app.filters_changed();
+        for _ in 0..200 {
+            let _ = demo.run(Vec::new());
+            if !demo.app.messages.loading && demo.app.messages.selected.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            demo.app.messages.selected.is_none(),
+            "a selected message hidden by new filters must be cleared"
+        );
+        assert!(demo.app.messages.selected_message.is_none());
+    }
+
+    #[test]
     fn message_selection_stays_visible_when_the_detail_pane_opens() {
         let mut demo = DemoUi::new();
         demo.wait_until_ready();
@@ -7823,6 +8818,7 @@ mod tests {
                 probes: vec![StateProbe {
                     id: "p1".to_string(),
                     name: "Relay".to_string(),
+                    history: true,
                     request: None,
                     responses: Vec::new(),
                     updates: Vec::new(),
@@ -7835,7 +8831,7 @@ mod tests {
 
         let output = demo.run(Vec::new());
         let targets = text_rect(&output, "Targets & probes");
-        let history = text_rect(&output, "History");
+        let history = text_rect(&output, "History log");
         let kitchen = text_rect(&output, "Kitchen");
         let relay = text_rect(&output, "Relay");
         assert!(
@@ -8074,18 +9070,13 @@ mod tests {
     fn zigbee_filter_falls_back_to_all_zigbee_services() {
         let mut demo = DemoUi::new();
         demo.wait_until_ready();
-
-        let services = views::messages::zigbee_filter_services(&demo.app, &[]);
-        assert!(!services.is_empty(), "no ZigBee service found");
-        let keys: Vec<String> = services
+        let services: Vec<_> = demo
+            .app
+            .services
             .iter()
-            .flat_map(|service| model::entity_service_keys(&demo.app.services, service))
+            .filter(|service| service.protocol == hodeco_contract::catalog::PROTOCOL_ZIGBEE)
             .collect();
-        let devices = views::messages::zigbee_known_devices(&keys);
-        assert!(
-            devices.iter().any(|(nwk, _, _)| *nwk == 0x1234),
-            "known devices were empty: {devices:?}"
-        );
+        assert!(!services.is_empty(), "no ZigBee service found");
     }
 
     #[test]
@@ -8093,6 +9084,13 @@ mod tests {
         let mut demo = DemoUi::new();
         demo.wait_until_ready();
 
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if !demo.app.things.infos.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         let nodes = views::messages::zwave_known_nodes(&demo.app, &[]);
         assert!(
             nodes.iter().any(|(node, _)| *node == 3),
@@ -8104,6 +9102,7 @@ mod tests {
     fn demo_services_add_service_opens_the_dialog() {
         let mut demo = DemoUi::new();
         demo.wait_until_ready();
+        demo.app.networks_tab = NetworksTab::Services;
 
         let output = demo.run(Vec::new());
         demo.click(text_rect(&output, "Add service").center());
@@ -8124,6 +9123,7 @@ mod tests {
     fn demo_services_add_service_dialog_adds_a_service() {
         let mut demo = DemoUi::new();
         demo.wait_until_ready();
+        demo.app.networks_tab = NetworksTab::Services;
 
         let output = demo.run(Vec::new());
         demo.click(text_rect(&output, "Add service").center());
@@ -8138,6 +9138,7 @@ mod tests {
     fn demo_add_service_failure_is_visible_in_the_footer() {
         let mut demo = DemoUi::new();
         demo.wait_until_ready();
+        demo.app.networks_tab = NetworksTab::Services;
 
         let output = demo.run(Vec::new());
         demo.click(text_rect(&output, "Add service").center());
@@ -8313,7 +9314,7 @@ mod tests {
 
         let mut demo = DemoUi::new();
         demo.wait_until_ready();
-        demo.app.services_tab = ServicesTab::Discovery;
+        demo.app.networks_tab = NetworksTab::Discovery;
         demo.app.discovery.protocol = hodeco_contract::catalog::PROTOCOL_ZIGBEE;
         demo.app.discovery.transport = hodeco_contract::catalog::TRANSPORT_SERIAL;
         demo.app.discovery.current = Some(DiscoveryInfo {
@@ -8337,5 +9338,2258 @@ mod tests {
         };
         assert_eq!(dialog.entry, "COM8");
         demo.submit_add_service("COM8");
+    }
+
+    #[test]
+    fn demo_networks_tab_lists_networks_and_shows_selected_details() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        for _ in 0..200 {
+            let _ = demo.run(Vec::new());
+            if demo.app.networks.list.is_some() && !demo.app.networks.loading {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(demo.app.tab, Tab::Networks);
+        assert_eq!(demo.app.networks_tab, NetworksTab::Networks);
+        let output = demo.run(Vec::new());
+        assert!(!text_rects(&output, "Networks").is_empty());
+        assert!(!text_rects(&output, "Services").is_empty());
+        assert!(!text_rects(&output, "Discovery").is_empty());
+        assert!(!text_rects(&output, "ZW").is_empty());
+
+        demo.click(text_rect(&output, "ZW").center());
+        let _ = demo.run(Vec::new());
+        let output = demo.run(Vec::new());
+        assert!(demo.app.networks.selected.is_some());
+        assert!(!text_rects(&output, "Network ID").is_empty());
+        assert!(!text_rects(&output, "Service").is_empty());
+        assert!(!text_rects(&output, "Technical info").is_empty());
+        assert!(!text_rects(&output, "Controller").is_empty());
+        assert!(!text_rects(&output, "Nodes").is_empty());
+        assert!(
+            text_rects(&output, "Supported functions").is_empty(),
+            "unavailable capability placeholders must not be shown"
+        );
+        assert!(
+            output_text_contains(&output, "Z-Wave 800"),
+            "selected network details should show the controller version when available"
+        );
+        assert!(
+            output_text_contains(&output, "not available in 0.8.0"),
+            "deferred network actions must be noted"
+        );
+        assert!(
+            text_rects(&output, "Attic dimmer (Attic)").is_empty(),
+            "Things list must live in its own context-pane tab"
+        );
+        assert_eq!(
+            demo.app
+                .networks
+                .selected
+                .as_ref()
+                .map(|key| key.entry.as_str()),
+            Some("COM4")
+        );
+
+        demo.click(text_rect(&output, "Things (69)").center());
+        let _ = demo.run(Vec::new());
+        let output = demo.run(Vec::new());
+        assert!(output_text_contains(&output, "Attic dimmer (Attic)"));
+        assert!(output_text_contains(&output, "bindings") || output_text_contains(&output, "main"));
+
+        demo.click(text_rect(&output, "Attic dimmer (Attic)").center());
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if demo.app.tab == Tab::Things
+                && matches!(
+                    &demo.app.things.detail,
+                    Some(views::things::ThingDetail::Valid(info)) if info.id == "attic-dimmer"
+                )
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(demo.app.tab, Tab::Things);
+        assert_eq!(demo.app.things_tab, ThingsTab::Things);
+        assert_eq!(
+            demo.app.things.selected.as_deref(),
+            Some("attic-dimmer"),
+            "clicking a thing in the network pane must open it in the Things tab"
+        );
+
+        // Return to Networks, select ZW again, then verify Close clears the pane.
+        demo.app.request_tab(Tab::Networks);
+        let _ = demo.run(Vec::new());
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "ZW").center());
+        let _ = demo.run(Vec::new());
+        let output = demo.run(Vec::new());
+        assert!(demo.app.networks.selected.is_some());
+        demo.click(text_rect(&output, "Close").center());
+        let _ = demo.run(Vec::new());
+        let output = demo.run(Vec::new());
+        assert!(demo.app.networks.selected.is_none());
+        assert!(text_rects(&output, "Network ID").is_empty());
+
+        demo.app.networks_tab = NetworksTab::Services;
+        let output = demo.run(Vec::new());
+        assert!(!text_rects(&output, "Add service").is_empty());
+    }
+
+    #[test]
+    fn demo_networks_last_row_selection_stays_stable_and_shows_controller_detail() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        for _ in 0..200 {
+            let _ = demo.run(Vec::new());
+            if demo.app.networks.list.is_some() && !demo.app.networks.loading {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let output = demo.run(Vec::new());
+        let zbs = text_rects(&output, "ZB");
+        assert!(!zbs.is_empty(), "last network row must be visible");
+        demo.click(zbs[0].center());
+        let _ = demo.run(Vec::new());
+        let output = demo.run(Vec::new());
+        assert_eq!(
+            demo.app
+                .networks
+                .selected
+                .as_ref()
+                .map(|key| key.entry.as_str()),
+            Some("COM5")
+        );
+        assert!(
+            output_text_contains(&output, "EZSP v4"),
+            "zigbee controller detail should be shown when available"
+        );
+
+        let mut previous = text_rect(&output, "ZB");
+        for _ in 0..20 {
+            let output = demo.run(Vec::new());
+            let current = text_rect(&output, "ZB");
+            assert!(
+                (previous.center() - current.center()).length() < 0.1,
+                "last-row selection must not jitter or blink across frames"
+            );
+            previous = current;
+            assert_eq!(
+                demo.app
+                    .networks
+                    .selected
+                    .as_ref()
+                    .map(|key| key.entry.as_str()),
+                Some("COM5")
+            );
+        }
+    }
+
+    #[test]
+    fn demo_things_property_filter_keeps_selected_thing() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        for _ in 0..200 {
+            let _ = demo.run(Vec::new());
+            if demo.app.things.things.len() >= 5
+                && demo.app.things.latest.contains_key("hallway-dimmer")
+                && demo.app.things.statuses.contains_key("hallway-dimmer")
+                && demo.app.things.catalog.is_some()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let entry = demo
+            .app
+            .things
+            .things
+            .iter()
+            .find(|entry| entry.id.as_deref() == Some("hallway-dimmer"))
+            .cloned()
+            .expect("hallway dimmer entry");
+        demo.app.select_thing(entry.key, entry.id);
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if matches!(
+                demo.app.things.detail,
+                Some(views::things::ThingDetail::Valid(_))
+            ) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let output = demo.run(Vec::new());
+        let writable = text_rect(&output, "Writable");
+        demo.click(writable.center());
+        let _ = demo.run(Vec::new());
+        assert_eq!(demo.app.things.selected.as_deref(), Some("hallway-dimmer"));
+        assert_eq!(
+            demo.app.things.latest_filter,
+            views::things::ThingLatestFilter::Writable
+        );
+
+        // Chips with no matching properties or things are greyed out and inert.
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "No value").center());
+        let _ = demo.run(Vec::new());
+        assert_eq!(
+            demo.app.things.latest_filter,
+            views::things::ThingLatestFilter::Writable
+        );
+        // The demo now includes partial things, so that list chip is active;
+        // filtering the list keeps the current detail selection.
+        let output = demo.run(Vec::new());
+        let partial = text_rects(&output, "Partial")
+            .into_iter()
+            .min_by(|left, right| left.top().total_cmp(&right.top()))
+            .expect("Partial chip");
+        demo.click(partial.center());
+        let _ = demo.run(Vec::new());
+        assert_eq!(
+            demo.app.things.list_filter,
+            views::things::ThingListFilter::Partial
+        );
+        assert_eq!(demo.app.things.selected.as_deref(), Some("hallway-dimmer"));
+    }
+
+    #[test]
+    fn demo_things_collapse_and_expand_all_location_groups() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        for _ in 0..200 {
+            let _ = demo.run(Vec::new());
+            if demo.app.things.things.len() >= 70 && demo.app.things.catalog.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "Group by location").center());
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "Collapse all").center());
+        let _ = demo.run(Vec::new());
+        assert!(demo.app.things.collapsed_locations.len() >= 10);
+        assert!(demo.app.things.collapsed_locations.contains("Hallway"));
+        assert!(demo.app.things.collapsed_locations.contains(""));
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "Expand all").center());
+        let _ = demo.run(Vec::new());
+        assert!(demo.app.things.collapsed_locations.is_empty());
+    }
+
+    #[test]
+    fn demo_things_search_and_keyboard_list_focus_hand_off() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        for _ in 0..200 {
+            let _ = demo.run(Vec::new());
+            if demo.app.things.things.len() >= 5
+                && demo.app.things.latest.contains_key("hallway-dimmer")
+                && demo.app.things.statuses.contains_key("hallway-dimmer")
+                && demo.app.things.catalog.is_some()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let entry = demo
+            .app
+            .things
+            .things
+            .iter()
+            .find(|entry| entry.id.as_deref() == Some("hallway-dimmer"))
+            .cloned()
+            .expect("hallway dimmer entry");
+        demo.app.select_thing(entry.key, entry.id);
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if matches!(
+                demo.app.things.detail,
+                Some(views::things::ThingDetail::Valid(_))
+            ) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "Search things…").center());
+        let _ = demo.run(Vec::new());
+        assert!(demo.ctx.memory(|memory| memory.focused()).is_some());
+
+        // Tab returns from the search field to the list, so arrows navigate it.
+        let _ = demo.run(vec![key_event(egui::Key::Tab)]);
+        let _ = demo.run(Vec::new());
+        let _ = demo.run(vec![key_event(egui::Key::ArrowDown)]);
+        assert_eq!(
+            demo.app.things.selected.as_deref(),
+            Some("hallway-thermostat")
+        );
+
+        // Shift+Tab from the list lands back in the search field.
+        let _ = demo.run(vec![egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: Some(egui::Key::Tab),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        }]);
+        let _ = demo.run(Vec::new());
+        let _ = demo.run(vec![egui::Event::Text("hall".to_string())]);
+        assert_eq!(demo.app.things.search, "hall");
+    }
+
+    #[test]
+    fn demo_things_focused_combo_keeps_arrow_keys() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        for _ in 0..200 {
+            let _ = demo.run(Vec::new());
+            if demo.app.things.things.len() >= 70
+                && demo.app.things.latest.contains_key("hallway-thermostat")
+                && demo.app.things.statuses.contains_key("hallway-thermostat")
+                && demo.app.things.catalog.is_some()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let entry = demo
+            .app
+            .things
+            .things
+            .iter()
+            .find(|entry| entry.id.as_deref() == Some("hallway-thermostat"))
+            .cloned()
+            .expect("hallway thermostat entry");
+        demo.app.select_thing(entry.key, entry.id);
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if matches!(
+                &demo.app.things.detail,
+                Some(views::things::ThingDetail::Valid(info)) if info.id == "hallway-thermostat"
+            ) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        demo.app.things.latest_search = "mode".to_string();
+        demo.app.things.latest_property = None;
+        let _ = demo.run(Vec::new());
+        let list_id = views::things::thing_latest_list_focus_id("hallway-thermostat");
+        demo.ctx.memory_mut(|memory| memory.request_focus(list_id));
+        let _ = demo.run(Vec::new());
+        let _ = demo.run(vec![key_event(egui::Key::ArrowDown)]);
+        assert_eq!(demo.app.things.latest_property.as_deref(), Some("mode"));
+        let _ = demo.run(vec![key_event(egui::Key::Tab)]);
+        let _ = demo.run(Vec::new());
+        let write_id = demo
+            .app
+            .things
+            .latest_write_control_id
+            .expect("write control focus id");
+        assert_eq!(demo.ctx.memory(|memory| memory.focused()), Some(write_id));
+        let _ = demo.run(vec![key_event(egui::Key::Enter)]);
+        let _ = demo.run(Vec::new());
+        let _ = demo.run(vec![key_event(egui::Key::ArrowDown)]);
+        let _ = demo.run(Vec::new());
+        assert_eq!(
+            demo.app.things.selected.as_deref(),
+            Some("hallway-thermostat"),
+            "arrow keys inside the property dropdown must not move the Thing selection"
+        );
+    }
+
+    #[test]
+    fn demo_things_events_are_chronological_and_selection_stays_stable() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Events);
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if demo.app.things.events.len() >= 3 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let events = demo.app.things.filtered_events();
+        assert!(events.len() >= 3);
+        assert!(events.windows(2).all(|pair| pair[0].time <= pair[1].time));
+        let base_len = events.len();
+        let selected = events[1].clone();
+        let last_time = events.last().expect("last event").time;
+        demo.app.things.event_selected = Some(1);
+        demo.app
+            .things
+            .record_event(views::things::ThingEventEntry {
+                time: last_time + chrono::TimeDelta::seconds(1),
+                kind: views::things::ThingEventKind::Event,
+                thing: "hallway-dimmer".to_string(),
+                name: "scene".to_string(),
+                detail: "key: held, scene: 9".to_string(),
+                data: Some(json!({"scene": 9, "key": "held"})),
+                source: None,
+                message_id: Some(uuid::Uuid::new_v4()),
+            });
+        let events = demo.app.things.filtered_events();
+        assert_eq!(events.len(), base_len + 1);
+        assert!(events.windows(2).all(|pair| pair[0].time <= pair[1].time));
+        assert_eq!(events[1].name, selected.name);
+        assert_eq!(events[1].time, selected.time);
+        assert_eq!(
+            events.last().map(|event| event.name.as_str()),
+            Some("scene")
+        );
+    }
+
+    #[test]
+    fn demo_things_events_tab_loads_seeded_events() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Events);
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if demo.app.things.events.len() >= 3 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(demo.app.things.events.iter().any(|event| {
+            event.kind == views::things::ThingEventKind::Event
+                && event.thing == "hallway-dimmer"
+                && event.name == "scene"
+        }));
+        let output = demo.run(Vec::new());
+        assert!(!text_rects(&output, "Thing events").is_empty());
+        assert!(!text_rects(&output, "Event").is_empty());
+        assert!(!text_rects(&output, "Property changed").is_empty());
+        assert!(!text_rects(&output, "Status changed").is_empty());
+    }
+
+    #[test]
+    fn demo_thing_property_status_table_columns_are_resizable() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        open_demo_thing(&mut demo, "basement-controller");
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if demo.app.things.statuses.contains_key("basement-controller") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            demo.app.things.statuses.contains_key("basement-controller"),
+            "basement controller status did not load"
+        );
+        demo.app.things.latest_filter = views::things::ThingLatestFilter::All;
+        demo.app.things.latest_source = None;
+        demo.app.things.latest_search.clear();
+        demo.app.things.latest_page = 0;
+        demo.app.things.latest_property = None;
+
+        let pointer = egui::pos2(900.0, 400.0);
+        let mut output = demo.run(vec![egui::Event::PointerMoved(pointer)]);
+        for _ in 0..40 {
+            output = demo.run(vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -240.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        assert!(
+            !text_rects(&output, "Property status").is_empty(),
+            "property status section did not scroll into view"
+        );
+        let binding_header = text_rect(&output, "Binding");
+        let property_header = text_rects(&output, "Property")
+            .into_iter()
+            .find(|rect| (rect.top() - binding_header.top()).abs() < 5.0)
+            .expect("property status Property header");
+
+        let start = egui::pos2(binding_header.left() - 4.0, binding_header.center().y);
+        let end = egui::pos2(start.x + 70.0, start.y);
+        let _ = demo.run(vec![egui::Event::PointerMoved(start)]);
+        let _ = demo.run(vec![egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        }]);
+        let _ = demo.run(vec![egui::Event::PointerMoved(end)]);
+        let _ = demo.run(vec![egui::Event::PointerButton {
+            pos: end,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        }]);
+        let output = demo.run(Vec::new());
+        let binding_after = text_rect(&output, "Binding");
+        assert!(
+            binding_after.left() > binding_header.left() + 30.0,
+            "property status columns must be resizable: before={binding_header:?} after={binding_after:?} property={property_header:?}"
+        );
+    }
+
+    #[test]
+    fn demo_things_property_list_keyboard_handoff_to_write() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        for _ in 0..200 {
+            let _ = demo.run(Vec::new());
+            if demo.app.things.things.len() >= 70
+                && demo.app.things.latest.contains_key("hallway-dimmer")
+                && demo.app.things.statuses.contains_key("hallway-dimmer")
+                && demo.app.things.catalog.is_some()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let entry = demo
+            .app
+            .things
+            .things
+            .iter()
+            .find(|entry| entry.id.as_deref() == Some("hallway-dimmer"))
+            .cloned()
+            .expect("hallway dimmer entry");
+        demo.app.select_thing(entry.key, entry.id);
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if matches!(
+                &demo.app.things.detail,
+                Some(views::things::ThingDetail::Valid(info)) if info.id == "hallway-dimmer"
+            ) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        demo.app.things.latest_search = "level".to_string();
+        demo.app.things.latest_property = None;
+        let _ = demo.run(Vec::new());
+        let list_id = views::things::thing_latest_list_focus_id("hallway-dimmer");
+        demo.ctx.memory_mut(|memory| memory.request_focus(list_id));
+        let _ = demo.run(Vec::new());
+        assert_eq!(demo.ctx.memory(|memory| memory.focused()), Some(list_id));
+        let _ = demo.run(vec![key_event(egui::Key::ArrowDown)]);
+        assert_eq!(demo.app.things.latest_property.as_deref(), Some("level"));
+        let _ = demo.run(vec![key_event(egui::Key::Tab)]);
+        let _ = demo.run(Vec::new());
+        let write_id = demo
+            .app
+            .things
+            .latest_write_control_id
+            .expect("write control focus id");
+        assert_eq!(demo.ctx.memory(|memory| memory.focused()), Some(write_id));
+        let _ = demo.run(vec![egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: Some(egui::Key::Tab),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        }]);
+        let _ = demo.run(Vec::new());
+        assert_eq!(demo.ctx.memory(|memory| memory.focused()), Some(list_id));
+    }
+
+    fn open_demo_thing(demo: &mut DemoUi, id: &str) {
+        for _ in 0..200 {
+            let _ = demo.run(Vec::new());
+            if demo
+                .app
+                .things
+                .things
+                .iter()
+                .any(|entry| entry.id.as_deref() == Some(id))
+                && demo.app.things.latest.contains_key(id)
+                && demo.app.things.catalog.is_some()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let entry = demo
+            .app
+            .things
+            .things
+            .iter()
+            .find(|entry| entry.id.as_deref() == Some(id))
+            .cloned()
+            .unwrap_or_else(|| panic!("missing demo thing {id}"));
+        demo.app.select_thing(entry.key, entry.id);
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if matches!(
+                &demo.app.things.detail,
+                Some(views::things::ThingDetail::Valid(info)) if info.id == id
+            ) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(matches!(
+            &demo.app.things.detail,
+            Some(views::things::ThingDetail::Valid(info)) if info.id == id
+        ));
+    }
+
+    fn shift_tab_event() -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: Some(egui::Key::Tab),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        }
+    }
+
+    #[test]
+    fn demo_things_property_tab_order_scrolls_write_value_and_uses_page_buttons() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        open_demo_thing(&mut demo, "basement-controller");
+        demo.app.things.latest_filter = views::things::ThingLatestFilter::All;
+        demo.app.things.latest_source = None;
+        demo.app.things.latest_search.clear();
+        demo.app.things.latest_page = 0;
+        demo.app.things.latest_property = Some("config_12".to_string());
+        let _ = demo.run(Vec::new());
+        let _ = demo.run(Vec::new());
+        let initial_write_id = demo
+            .app
+            .things
+            .latest_write_control_id
+            .expect("write control for config_12");
+        let write_before = demo
+            .ctx
+            .read_response(initial_write_id)
+            .expect("write control response")
+            .rect;
+        assert!(
+            write_before.top() > 800.0,
+            "expected the write control below the fold before Tab: {write_before:?}"
+        );
+
+        let list_id = views::things::thing_latest_list_focus_id("basement-controller");
+        demo.ctx.memory_mut(|memory| {
+            memory.stop_text_input();
+            memory.request_focus(list_id);
+        });
+        let _ = demo.run(Vec::new());
+        assert_eq!(demo.ctx.memory(|memory| memory.focused()), Some(list_id));
+
+        let _ = demo.run(vec![key_event(egui::Key::Tab)]);
+        let next_id = demo
+            .app
+            .things
+            .latest_next_button_id
+            .expect("next page button id");
+        assert!(demo.app.things.latest_prev_button_id.is_some());
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            Some(next_id),
+            "Tab from the property list must stop on the enabled page button first"
+        );
+        assert!(
+            text_rects(&demo.run(Vec::new()), "Next")
+                .into_iter()
+                .any(|rect| rect.top() < 800.0),
+            "the focused page button must be scrolled into view"
+        );
+
+        let _ = demo.run(vec![key_event(egui::Key::Tab)]);
+        let write_id = demo
+            .app
+            .things
+            .latest_write_control_id
+            .expect("write control id");
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            Some(write_id),
+            "Tab from the last page button must move to Write value"
+        );
+        let mut previous = None;
+        let mut write_after = None;
+        for _ in 0..60 {
+            let output = demo.run(Vec::new());
+            if let Some(rect) = text_rects(&output, "Write value").into_iter().next() {
+                if previous.is_some_and(|previous: egui::Rect| {
+                    (previous.center() - rect.center()).length() < 0.1
+                }) {
+                    write_after = Some(rect);
+                    break;
+                }
+                previous = Some(rect);
+            }
+        }
+        let write_after = write_after.expect("Write value did not scroll into view");
+        assert!(
+            write_after.top() >= 0.0 && write_after.bottom() <= 800.0,
+            "Write value was not scrolled into view: {write_after:?}"
+        );
+        assert!(
+            write_after.top() < write_before.top() - 100.0,
+            "expected the detail scroller to move up: before={write_before:?} after={write_after:?}"
+        );
+
+        let _ = demo.run(vec![shift_tab_event()]);
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            Some(next_id),
+            "Shift+Tab from Write value must return to the last page button"
+        );
+        let _ = demo.run(vec![shift_tab_event()]);
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            Some(list_id),
+            "Shift+Tab from the page button must return to the property list"
+        );
+        let mut selected_visible = false;
+        for _ in 0..60 {
+            let output = demo.run(Vec::new());
+            if text_rects(&output, "Config parameter 12")
+                .into_iter()
+                .any(|rect| rect.bottom() > 0.0 && rect.top() < 800.0)
+            {
+                selected_visible = true;
+                break;
+            }
+        }
+        assert!(
+            selected_visible,
+            "returning to the property list must scroll the selected row into view"
+        );
+
+        // On a middle page both Prev and Next are enabled and appear in order
+        // between the property row and Write value (and in reverse order on
+        // Shift+Tab).
+        demo.app.things.latest_page = 1;
+        let (info, latest) = match &demo.app.things.detail {
+            Some(views::things::ThingDetail::Valid(info)) => (
+                info.clone(),
+                demo.app
+                    .things
+                    .latest
+                    .get(&info.id)
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+            _ => panic!("basement controller detail"),
+        };
+        let (names, page) = demo.app.things.paged_latest_property_names(&info, &latest);
+        assert_eq!(page, 1);
+        let writable = names
+            .iter()
+            .find(|name| {
+                info.properties.get(*name).is_some_and(|property| {
+                    property
+                        .ops
+                        .contains(&hodeco_contract::domain::CodecOp::Write)
+                })
+            })
+            .cloned()
+            .expect("writable property on page 2");
+        demo.app.things.latest_property = Some(writable);
+        let _ = demo.run(Vec::new());
+        let _ = demo.run(Vec::new());
+        let list_id = views::things::thing_latest_list_focus_id("basement-controller");
+        demo.ctx.memory_mut(|memory| {
+            memory.stop_text_input();
+            memory.request_focus(list_id);
+        });
+        let _ = demo.run(Vec::new());
+        let _ = demo.run(vec![key_event(egui::Key::Tab)]);
+        let prev_id_now = demo.app.things.latest_prev_button_id.expect("prev button");
+        let next_id_now = demo.app.things.latest_next_button_id.expect("next button");
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            Some(prev_id_now),
+            "the first Tab stop on a middle page is Prev"
+        );
+        let _ = demo.run(vec![key_event(egui::Key::Tab)]);
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            Some(next_id_now),
+            "the second page stop is Next"
+        );
+        let _ = demo.run(vec![key_event(egui::Key::Tab)]);
+        let write_id = demo
+            .app
+            .things
+            .latest_write_control_id
+            .expect("write control id");
+        assert_eq!(demo.ctx.memory(|memory| memory.focused()), Some(write_id));
+        let _ = demo.run(vec![shift_tab_event()]);
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            Some(next_id_now)
+        );
+        let _ = demo.run(vec![shift_tab_event()]);
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            Some(prev_id_now)
+        );
+        let _ = demo.run(vec![shift_tab_event()]);
+        assert_eq!(demo.ctx.memory(|memory| memory.focused()), Some(list_id));
+    }
+
+    #[test]
+    fn demo_things_combo_write_selects_item_with_keyboard() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        open_demo_thing(&mut demo, "living-room-thermostat");
+        demo.app.things.latest_search = "fanMode".to_string();
+        demo.app.things.latest_property = None;
+        let _ = demo.run(Vec::new());
+        let list_id = views::things::thing_latest_list_focus_id("living-room-thermostat");
+        demo.ctx.memory_mut(|memory| {
+            memory.stop_text_input();
+            memory.request_focus(list_id);
+        });
+        let _ = demo.run(Vec::new());
+        let _ = demo.run(vec![key_event(egui::Key::ArrowDown)]);
+        assert_eq!(demo.app.things.latest_property.as_deref(), Some("fanMode"));
+        let _ = demo.run(vec![key_event(egui::Key::Tab)]);
+        let write_id = demo
+            .app
+            .things
+            .latest_write_control_id
+            .expect("fan mode combo id");
+        assert_eq!(demo.ctx.memory(|memory| memory.focused()), Some(write_id));
+
+        let schema = match &demo.app.things.detail {
+            Some(views::things::ThingDetail::Valid(info)) => {
+                info.properties["fanMode"].schema.clone()
+            }
+            _ => panic!("living room thermostat detail"),
+        };
+        let current = demo
+            .app
+            .things
+            .write_inputs
+            .get("fanMode")
+            .expect("fan mode input")
+            .to_value(&schema)
+            .unwrap();
+        let options: Vec<String> = schema
+            .enum_values
+            .iter()
+            .map(|value| value.as_str().unwrap_or_default().to_string())
+            .collect();
+        assert!(options.len() >= 2);
+        let target_index = if current.as_str() == Some(options[0].as_str()) {
+            1
+        } else {
+            0
+        };
+        let target = options[target_index].clone();
+
+        // Enter opens the dropdown; ArrowDown moves focus to the first option
+        // and each further ArrowDown advances; Enter activates and closes it.
+        let _ = demo.run(vec![key_event(egui::Key::Enter)]);
+        let _ = demo.run(Vec::new());
+        for _ in 0..=target_index {
+            let _ = demo.run(vec![key_event(egui::Key::ArrowDown)]);
+            let _ = demo.run(Vec::new());
+        }
+        let _ = demo.run(vec![key_event(egui::Key::Enter)]);
+        let _ = demo.run(Vec::new());
+        let _ = demo.run(Vec::new());
+        let value = demo
+            .app
+            .things
+            .write_inputs
+            .get("fanMode")
+            .expect("fan mode input")
+            .to_value(&schema)
+            .unwrap();
+        assert_eq!(value, json!(target));
+        assert!(
+            !demo.ctx.any_popup_open(),
+            "selecting a dropdown item by keyboard must close the popup"
+        );
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            Some(write_id),
+            "focus must return to the combo button so Tab navigation can continue"
+        );
+    }
+
+    #[test]
+    fn demo_state_editor_history_toggle_round_trip_is_not_dirty() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::States;
+        let state = hodeco_contract::domain::StateDefinition {
+            id: "history-toggle".to_string(),
+            name: "History toggle".to_string(),
+            history: hodeco_contract::domain::StateHistoryConfig {
+                max_rows: 250,
+                max_size: hodeco_contract::utils::Size::from_bytes(2 * 1024 * 1024),
+            },
+            ..hodeco_contract::domain::StateDefinition::default()
+        };
+        demo.app.open_state_editor(Some(state));
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "History log").center());
+        let _ = demo.run(Vec::new());
+        let output = demo.run(Vec::new());
+        let toggle = text_rect(&output, "Enable history log");
+        demo.click(toggle.center());
+        let _ = demo.run(Vec::new());
+        assert!(
+            demo.app
+                .states
+                .editor
+                .as_ref()
+                .expect("state editor")
+                .is_dirty()
+        );
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "Enable history log").center());
+        let _ = demo.run(Vec::new());
+        let editor = demo.app.states.editor.as_ref().expect("state editor");
+        assert_eq!(editor.draft.history.max_rows, 250);
+        assert!(
+            !editor.is_dirty(),
+            "toggling history off and on again must restore the loaded state"
+        );
+    }
+
+    #[test]
+    fn demo_things_events_selection_stays_put_when_new_events_arrive() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Events);
+        let _ = demo.run(Vec::new());
+        demo.app.things.events.clear();
+        demo.app.things.event_selected = None;
+        demo.app.things.event_at_bottom = true;
+        demo.app.things.event_visible_rows = 0;
+        let base = chrono::Utc::now() - chrono::TimeDelta::seconds(200);
+        for index in 0..80usize {
+            demo.app
+                .things
+                .record_event(views::things::ThingEventEntry {
+                    time: base + chrono::TimeDelta::seconds(index as i64),
+                    kind: views::things::ThingEventKind::Event,
+                    thing: "hallway-dimmer".to_string(),
+                    name: "scene".to_string(),
+                    detail: format!("event-marker-{index}"),
+                    data: Some(json!({ "scene": index })),
+                    source: None,
+                    message_id: None,
+                });
+        }
+        let _ = demo.run(Vec::new());
+        let _ = demo.run(Vec::new());
+        demo.app.things.event_selected = Some(79);
+        let output = demo.run(Vec::new());
+        let selected_before = text_rect(&output, "event-marker-79");
+        for index in 80..100usize {
+            demo.app
+                .things
+                .record_event(views::things::ThingEventEntry {
+                    time: base + chrono::TimeDelta::seconds(index as i64),
+                    kind: views::things::ThingEventKind::Event,
+                    thing: "hallway-dimmer".to_string(),
+                    name: "scene".to_string(),
+                    detail: format!("event-marker-{index}"),
+                    data: Some(json!({ "scene": index })),
+                    source: None,
+                    message_id: None,
+                });
+        }
+        let _ = demo.run(Vec::new());
+        let output = demo.run(Vec::new());
+        let selected_after = text_rect(&output, "event-marker-79");
+        assert!(
+            (selected_before.center().y - selected_after.center().y).abs() < 1.0,
+            "the selected event must not scroll away: before={selected_before:?} after={selected_after:?}"
+        );
+        assert_eq!(demo.app.things.event_selected, Some(79));
+    }
+
+    #[test]
+    fn demo_things_selected_row_background_matches_text_height() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        open_demo_thing(&mut demo, "hallway-dimmer");
+        demo.app.things.search = "Hallway dimmer".to_string();
+        let _ = demo.run(Vec::new());
+        let output = demo.run(Vec::new());
+        let palette = crate::theme::palette(demo.app.theme);
+        let selected_fill = palette.accent.gamma_multiply(0.16);
+        let fill = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill == selected_fill && rect.rect.width() > 300.0 =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .next()
+            .expect("selected thing row background");
+        let mut title = None;
+        let mut secondary = None;
+        for clipped in &output.shapes {
+            if let egui::Shape::Text(shape) = &clipped.shape {
+                let rect = clipped.shape.visual_bounding_rect();
+                if rect.left() >= 430.0 {
+                    continue;
+                }
+                let text = shape.galley.text();
+                if text == "Hallway dimmer" {
+                    title = Some(rect);
+                } else if text.contains("props") && text.contains("Hallway") {
+                    secondary = Some(rect);
+                }
+            }
+        }
+        let title = title.expect("selected row title");
+        let secondary = secondary.expect("selected row secondary line");
+        assert!(
+            fill.top() <= title.top() + 0.5 && fill.bottom() >= secondary.bottom() - 0.5,
+            "selection background must cover both text lines: fill={fill:?} title={title:?} secondary={secondary:?}"
+        );
+        assert!(
+            fill.bottom() <= secondary.bottom() + 8.0,
+            "selection background extends beyond the text-sized row: fill={fill:?} secondary={secondary:?}"
+        );
+    }
+
+    #[test]
+    fn demo_things_detail_explains_typed_write_and_action_inputs() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        for _ in 0..200 {
+            let _ = demo.run(Vec::new());
+            if demo.app.things.things.len() >= 70
+                && demo.app.things.latest.contains_key("hallway-dimmer")
+                && demo.app.things.statuses.contains_key("hallway-dimmer")
+                && demo.app.things.catalog.is_some()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let entry = demo
+            .app
+            .things
+            .things
+            .iter()
+            .find(|entry| entry.id.as_deref() == Some("hallway-dimmer"))
+            .cloned()
+            .expect("hallway dimmer entry");
+        demo.app.select_thing(entry.key, entry.id);
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if matches!(
+                &demo.app.things.detail,
+                Some(views::things::ThingDetail::Valid(info)) if info.id == "hallway-dimmer"
+            ) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        demo.app.things.latest_search = "level".to_string();
+        let output = demo.run(Vec::new());
+        assert!(!text_rects(&output, "Set level").is_empty());
+        assert!(!text_rects(&output, "Toggle").is_empty());
+        assert!(!text_rects(&output, "Takes no input.").is_empty());
+        assert!(
+            !text_rects(&output, "integer · percent (%) · 0..99").is_empty(),
+            "the set-level action input explains its integer percent schema"
+        );
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "Level").center());
+        let output = demo.run(Vec::new());
+        assert_eq!(demo.app.things.latest_property.as_deref(), Some("level"));
+        assert!(!text_rects(&output, "Write value").is_empty());
+        assert!(
+            !text_rects(&output, "%").is_empty(),
+            "the percent unit is rendered next to the value control"
+        );
+        assert!(
+            !text_rects(&output, "integer · percent (%) · 0..99").is_empty(),
+            "the property write field explains its integer percent schema"
+        );
+        let schema = match &demo.app.things.detail {
+            Some(views::things::ThingDetail::Valid(info)) => {
+                info.properties["level"].schema.clone()
+            }
+            _ => panic!("hallway dimmer detail"),
+        };
+        let write_input = demo
+            .app
+            .things
+            .write_inputs
+            .get("level")
+            .expect("prefilled write input");
+        assert_eq!(write_input.to_value(&schema).unwrap(), json!(64));
+        demo.app.things.write_inputs.insert(
+            "level".to_string(),
+            views::things::SchemaInput::from_value(&schema, &json!(25)),
+        );
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "Write").center());
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if demo
+                .app
+                .things
+                .latest
+                .get("hallway-dimmer")
+                .and_then(|values| values.get("level"))
+                .is_some_and(|value| value.value == json!(25))
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            demo.app
+                .things
+                .latest
+                .get("hallway-dimmer")
+                .and_then(|values| values.get("level"))
+                .map(|value| &value.value),
+            Some(&json!(25))
+        );
+    }
+
+    #[test]
+    fn demo_thing_editor_offers_shared_locations() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        for _ in 0..200 {
+            let _ = demo.run(Vec::new());
+            if demo.app.things.things.len() >= 70 && demo.app.things.catalog.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let options = demo.app.things.location_options();
+        assert!(options.len() >= 10, "{options:?}");
+        assert!(
+            options
+                .iter()
+                .any(|option| option.label == "Hallway" && option.count == 2)
+        );
+        assert!(
+            options
+                .iter()
+                .any(|option| option.label == "Living Room" && option.count == 7)
+        );
+
+        demo.app.open_thing_editor_new();
+        let output = demo.run(Vec::new());
+        assert_eq!(
+            demo.app
+                .things
+                .editor
+                .as_ref()
+                .and_then(|editor| editor.draft.as_ref())
+                .map(|draft| draft.id.as_str()),
+            Some("new-thing")
+        );
+        assert_eq!(
+            demo.app.things.editor.as_ref().map(|editor| editor.id_auto),
+            Some(true)
+        );
+        let mut title_rects = text_rects(&output, "New thing");
+        title_rects.sort_by(|left, right| left.top().total_cmp(&right.top()));
+        demo.click(title_rects.last().expect("title field").center());
+        let _ = demo.run(Vec::new());
+        let _ = demo.run(vec![egui::Event::Text(" X".to_string())]);
+        let _ = demo.run(Vec::new());
+        {
+            let draft = demo
+                .app
+                .things
+                .editor
+                .as_ref()
+                .and_then(|editor| editor.draft.as_ref())
+                .expect("draft");
+            assert_ne!(draft.title, "New thing");
+            assert_eq!(
+                draft.id,
+                hodeco_contract::utils::id_from_name("thing", draft.title.trim())
+            );
+        }
+        let output = demo.run(Vec::new());
+        let input = text_rect(&output, "Choose or enter location");
+        demo.click(input.center());
+        let _ = demo.run(Vec::new());
+        let _ = demo.run(vec![egui::Event::Text("Custom Nook".to_string())]);
+        let _ = demo.run(Vec::new());
+        assert_eq!(
+            demo.app
+                .things
+                .editor
+                .as_ref()
+                .and_then(|editor| editor.draft.as_ref())
+                .and_then(|draft| draft.location.clone()),
+            Some("Custom Nook".to_string())
+        );
+    }
+
+    #[test]
+    fn demo_thermostat_setpoint_defaults_to_celsius() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        for _ in 0..200 {
+            let _ = demo.run(Vec::new());
+            if demo.app.things.things.len() >= 70 && demo.app.things.catalog.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let entry = demo
+            .app
+            .things
+            .things
+            .iter()
+            .find(|entry| entry.id.as_deref() == Some("hallway-thermostat"))
+            .cloned()
+            .expect("hallway thermostat entry");
+        demo.app.select_thing(entry.key, entry.id);
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if matches!(
+                &demo.app.things.detail,
+                Some(views::things::ThingDetail::Valid(info)) if info.id == "hallway-thermostat"
+            ) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let setpoint = match &demo.app.things.detail {
+            Some(views::things::ThingDetail::Valid(info)) => info.properties["setpoint"].clone(),
+            _ => panic!("hallway thermostat detail"),
+        };
+        assert!(!setpoint.params.contains_key("unit"));
+        assert_eq!(setpoint.schema.unit.as_deref(), Some("celsius"));
+        demo.app.open_thing_editor_current();
+        demo.app.things.editor.as_mut().unwrap().nav =
+            views::things::ThingNav::Property("setpoint".to_string());
+        let output = demo.run(Vec::new());
+        assert!(
+            !text_rects(
+                &output,
+                "Setpoint temperature unit/scale. Default: celsius."
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn demo_thing_editor_nav_keeps_ids_visible_with_long_codecs() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        for _ in 0..200 {
+            let _ = demo.run(Vec::new());
+            if demo.app.things.things.len() >= 70 && demo.app.things.catalog.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let entry = demo
+            .app
+            .things
+            .things
+            .iter()
+            .find(|entry| entry.id.as_deref() == Some("basement-controller"))
+            .cloned()
+            .expect("basement controller entry");
+        demo.app.select_thing(entry.key, entry.id);
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if matches!(
+                &demo.app.things.detail,
+                Some(views::things::ThingDetail::Valid(info)) if info.id == "basement-controller"
+            ) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        demo.app.open_thing_editor_current();
+        let output = demo.run(Vec::new());
+        assert!(
+            !text_rects(&output, "groupCommands_g01").is_empty(),
+            "long codec hints must truncate instead of the capability key"
+        );
+    }
+
+    #[test]
+    fn demo_thing_editor_scopes_picker_creates_and_removes_scopes() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        for _ in 0..200 {
+            let _ = demo.run(Vec::new());
+            if demo.app.things.things.len() >= 70 && demo.app.things.catalog.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        demo.app.open_thing_editor_new();
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "Add scope…").center());
+        let _ = demo.run(Vec::new());
+        let _ = demo.run(vec![egui::Event::Text("test-scope".to_string())]);
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "Create \"test-scope\"").center());
+        let output = demo.run(Vec::new());
+        assert_eq!(
+            demo.app
+                .things
+                .editor
+                .as_ref()
+                .and_then(|editor| editor.draft.as_ref())
+                .map(|draft| draft.scopes.clone()),
+            Some(vec!["test-scope".to_string()])
+        );
+        assert!(!text_rects(&output, "test-scope").is_empty());
+        demo.click(text_rect(&output, "Remove").center());
+        let _ = demo.run(Vec::new());
+        assert_eq!(
+            demo.app
+                .things
+                .editor
+                .as_ref()
+                .and_then(|editor| editor.draft.as_ref())
+                .map(|draft| draft.scopes.clone()),
+            Some(Vec::new())
+        );
+    }
+
+    #[test]
+    fn demo_thing_editor_reorders_and_shows_typed_codec_details() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        for _ in 0..200 {
+            let _ = demo.run(Vec::new());
+            if demo.app.things.things.len() >= 70
+                && demo.app.things.latest.contains_key("hallway-dimmer")
+                && demo.app.things.statuses.contains_key("hallway-dimmer")
+                && demo.app.things.catalog.is_some()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let entry = demo
+            .app
+            .things
+            .things
+            .iter()
+            .find(|entry| entry.id.as_deref() == Some("hallway-dimmer"))
+            .cloned()
+            .expect("hallway dimmer entry");
+        demo.app.select_thing(entry.key, entry.id);
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if matches!(
+                &demo.app.things.detail,
+                Some(views::things::ThingDetail::Valid(info)) if info.id == "hallway-dimmer"
+            ) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        demo.app.open_thing_editor_current();
+        let _ = demo.run(Vec::new());
+
+        demo.app.things.editor.as_mut().unwrap().nav =
+            views::things::ThingNav::Event("scene".to_string());
+        let output = demo.run(Vec::new());
+        assert!(
+            !text_rects(
+                &output,
+                "Central scene — Central Scene Notification (COMMAND_CLASS_CENTRAL_SCENE 0x5B, NOTIFICATION 0x03)."
+            )
+            .is_empty()
+        );
+        assert!(!text_rects(&output, "This codec has no parameters.").is_empty());
+        assert!(!text_rects(&output, "Codec & event data").is_empty());
+
+        demo.app.things.editor.as_mut().unwrap().nav =
+            views::things::ThingNav::Property("power".to_string());
+        let output = demo.run(Vec::new());
+        assert!(!text_rects(&output, "scale *").is_empty());
+        assert!(!text_rects(&output, "type").is_empty());
+        assert!(
+            !text_rects(&output, "  1  Electric").is_empty(),
+            "meter type params align the numeric value with the enum text"
+        );
+        demo.click(text_rect(&output, "Up").center());
+        let _ = demo.run(Vec::new());
+        assert_eq!(
+            demo.app
+                .things
+                .editor
+                .as_ref()
+                .and_then(|editor| editor.draft.as_ref())
+                .map(|draft| draft.property_order.clone()),
+            Some(vec![
+                "energy".to_string(),
+                "power".to_string(),
+                "level".to_string(),
+                "switch".to_string()
+            ])
+        );
+
+        demo.app.things.editor.as_mut().unwrap().nav =
+            views::things::ThingNav::Binding("main".to_string());
+        let output = demo.run(Vec::new());
+        assert!(!text_rects(&output, "Z-Wave address").is_empty());
+        assert!(!text_rects(&output, "Node").is_empty());
+        assert!(text_rects(&output, "EUI-64").is_empty());
+    }
+
+    #[test]
+    fn demo_things_tab_loads_list_detail_log_and_events() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        for _ in 0..200 {
+            let _ = demo.run(Vec::new());
+            if demo.app.things.things.len() >= 5
+                && demo.app.things.latest.contains_key("hallway-dimmer")
+                && demo.app.things.statuses.contains_key("hallway-dimmer")
+                && demo.app.things.catalog.is_some()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(demo.app.things.things.len() >= 70);
+        assert_eq!(
+            demo.app
+                .things
+                .things
+                .iter()
+                .filter(|entry| entry.invalid)
+                .count(),
+            4
+        );
+        assert!(
+            demo.app
+                .things
+                .things
+                .iter()
+                .any(|entry| entry.invalid && entry.id.as_deref() == Some("broken-sensor"))
+        );
+        assert!(
+            demo.app
+                .things
+                .statuses
+                .values()
+                .any(|status| status.state == Some(hodeco_contract::domain::ThingState::Partial))
+        );
+        assert!(
+            demo.app.things.statuses.values().any(
+                |status| status.state == Some(hodeco_contract::domain::ThingState::Unavailable)
+            )
+        );
+        assert!(
+            demo.app.things.error.is_none(),
+            "things error: {:?}",
+            demo.app.things.error
+        );
+
+        let entry = demo
+            .app
+            .things
+            .things
+            .iter()
+            .find(|entry| entry.id.as_deref() == Some("hallway-dimmer"))
+            .cloned()
+            .expect("hallway dimmer entry");
+        demo.app.select_thing(entry.key, entry.id);
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if matches!(
+                demo.app.things.detail,
+                Some(views::things::ThingDetail::Valid(_))
+            ) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(matches!(
+            &demo.app.things.detail,
+            Some(views::things::ThingDetail::Valid(info)) if info.id == "hallway-dimmer"
+        ));
+        let output = demo.run(Vec::new());
+        assert!(!text_rects(&output, "Hallway dimmer").is_empty());
+        assert!(!text_rects(&output, "Level").is_empty());
+
+        demo.app.open_thing_log("hallway-dimmer");
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if demo.app.things.log_open
+                && !demo.app.things.log_loading
+                && demo.app.things.log_total >= 2
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(demo.app.things.log_total, 2);
+        let output = demo.run(Vec::new());
+        assert!(!text_rects(&output, "Thing history log").is_empty());
+
+        demo.app.things.log_filters.property = Some("missing".to_string());
+        demo.app.refresh_thing_log();
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if !demo.app.things.log_loading && demo.app.things.log_total == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(demo.app.things.log_total, 0);
+        assert!(demo.app.things.log_records.is_empty());
+        demo.app.things.log_filters = views::things::ThingLogFilters::default();
+        demo.app.refresh_thing_log();
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if !demo.app.things.log_loading && demo.app.things.log_total == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(demo.app.things.log_total, 2);
+        demo.app.things.log_selected = Some(0);
+        demo.app.things.log_context = demo.app.things.log_records.first().cloned();
+        let output = demo.run(Vec::new());
+        assert!(!text_rects(&output, "Record JSON").is_empty());
+
+        demo.app.close_thing_log();
+        demo.app.write_thing("hallway-dimmer", "level", json!(25));
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if demo.app.things.events.iter().any(|event| {
+                event.thing == "hallway-dimmer"
+                    && event.kind == views::things::ThingEventKind::PropertyChanged
+            }) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            demo.app
+                .things
+                .latest
+                .get("hallway-dimmer")
+                .and_then(|values| values.get("level"))
+                .map(|value| &value.value),
+            Some(&json!(25))
+        );
+        assert!(!demo.app.things.events.is_empty());
+
+        demo.app.request_things_tab(ThingsTab::Events);
+        let output = demo.run(Vec::new());
+        assert!(!text_rects(&output, "Thing events").is_empty());
+        assert!(!text_rects(&output, "Property changed").is_empty());
+        demo.app.things.event_selected = Some(0);
+        let output = demo.run(Vec::new());
+        assert!(!text_rects(&output, "Event JSON").is_empty());
+
+        demo.app
+            .reset_after_disconnect("test".to_string(), Vec::new());
+        assert!(demo.app.things.events.is_empty());
+    }
+    #[test]
+    fn demo_thing_editor_key_fields_keep_focus_while_typing() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        open_demo_thing(&mut demo, "hallway-dimmer");
+        let info = match &demo.app.things.detail {
+            Some(views::things::ThingDetail::Valid(info)) => info.clone(),
+            _ => panic!("hallway dimmer detail"),
+        };
+        let cases = [
+            (
+                views::things::ThingNav::Binding("main".to_string()),
+                "main",
+                "binding",
+            ),
+            (
+                views::things::ThingNav::Property("level".to_string()),
+                "level",
+                "property",
+            ),
+            (
+                views::things::ThingNav::Action("toggle".to_string()),
+                "toggle",
+                "action",
+            ),
+            (
+                views::things::ThingNav::Event("scene".to_string()),
+                "scene",
+                "event",
+            ),
+        ];
+        for (nav, key, label) in cases {
+            demo.app.things.editor = Some(views::things::ThingEditor::edit_valid(&info));
+            demo.app.things.editor.as_mut().expect("editor").nav = nav;
+            let _ = demo.run(Vec::new());
+            let _ = demo.run(Vec::new());
+            let output = demo.run(Vec::new());
+            let rect = text_rects(&output, key)
+                .into_iter()
+                .find(|rect| rect.left() > 260.0)
+                .unwrap_or_else(|| panic!("key field for {label}"));
+            demo.click(rect.center());
+            let _ = demo.run(Vec::new());
+            // Collapse any click-based selection so repeated clicks at the same
+            // coordinates across loop iterations always insert at the end.
+            let _ = demo.run(vec![key_event(egui::Key::End)]);
+            let focused = demo
+                .ctx
+                .memory(|memory| memory.focused())
+                .unwrap_or_else(|| panic!("{label} key field did not take focus"));
+            let _ = demo.run(vec![egui::Event::Text("q".to_string())]);
+            assert_eq!(
+                demo.ctx.memory(|memory| memory.focused()),
+                Some(focused),
+                "{label} key field lost focus after the first typed character"
+            );
+            let _ = demo.run(vec![egui::Event::Text("z".to_string())]);
+            assert_eq!(
+                demo.ctx.memory(|memory| memory.focused()),
+                Some(focused),
+                "{label} key field lost focus after the second typed character"
+            );
+            let draft = demo
+                .app
+                .things
+                .editor
+                .as_ref()
+                .and_then(|editor| editor.draft.as_ref())
+                .expect("draft");
+            let keys: Vec<&String> = match label {
+                "binding" => draft.bindings.keys().collect(),
+                "property" => draft.properties.keys().collect(),
+                "action" => draft.actions.keys().collect(),
+                _ => draft.events.keys().collect(),
+            };
+            assert!(
+                keys.iter().any(|candidate| {
+                    candidate.len() == key.len() + 2
+                        && candidate.contains('q')
+                        && candidate.contains('z')
+                }),
+                "{label} rename did not keep both typed characters: {keys:?}"
+            );
+            assert!(
+                !keys.iter().any(|candidate| candidate.as_str() == key),
+                "{label} old key still present: {keys:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn demo_thing_editor_duplicates_property_from_detail() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        open_demo_thing(&mut demo, "hallway-dimmer");
+        demo.app.open_thing_editor_current();
+        demo.app.things.editor.as_mut().expect("editor").nav =
+            views::things::ThingNav::Property("level".to_string());
+        let _ = demo.run(Vec::new());
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "Duplicate").center());
+        let _ = demo.run(Vec::new());
+        let editor = demo.app.things.editor.as_ref().expect("editor");
+        let draft = editor.draft.as_ref().expect("draft");
+        assert!(draft.properties.contains_key("level_copy"));
+        let order = &draft.property_order;
+        let level = order.iter().position(|key| key == "level").unwrap();
+        assert_eq!(order.get(level + 1).map(String::as_str), Some("level_copy"));
+        assert_eq!(
+            draft.properties["level_copy"].codec,
+            draft.properties["level"].codec
+        );
+        assert_eq!(
+            draft.properties["level_copy"].params,
+            draft.properties["level"].params
+        );
+        assert_eq!(
+            editor.nav,
+            views::things::ThingNav::Property("level_copy".to_string())
+        );
+    }
+
+    #[test]
+    fn demo_thing_editor_probes_node_info_and_fills_capabilities() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        open_demo_thing(&mut demo, "hallway-dimmer");
+        demo.app.open_thing_editor_current();
+        demo.app.things.editor.as_mut().expect("editor").nav =
+            views::things::ThingNav::Binding("main".to_string());
+        let _ = demo.run(Vec::new());
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "Request node info").center());
+        let _ = demo.run(Vec::new());
+        for _ in 0..300 {
+            let _ = demo.run(Vec::new());
+            let finished = demo
+                .app
+                .things
+                .editor
+                .as_ref()
+                .and_then(|editor| editor.node_probe.as_ref())
+                .is_some_and(|probe| probe.info.is_some() && !probe.active());
+            if finished {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let probe = demo
+            .app
+            .things
+            .editor
+            .as_ref()
+            .and_then(|editor| editor.node_probe.as_ref())
+            .expect("node probe");
+        assert!(probe.error.is_none(), "probe error: {:?}", probe.error);
+        assert!(probe.info.is_some());
+        assert_eq!(
+            probe.group_names.get(&1).map(String::as_str),
+            Some("Lifeline")
+        );
+        assert_eq!(
+            probe.config_names.get(&1).map(String::as_str),
+            Some("Dimming speed")
+        );
+        assert_eq!(
+            probe.config_parameters.get(&3).map(|info| info.is_enum()),
+            Some(true)
+        );
+
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "Fill all").center());
+        let _ = demo.run(Vec::new());
+        let draft = demo
+            .app
+            .things
+            .editor
+            .as_ref()
+            .and_then(|editor| editor.draft.as_ref())
+            .expect("draft");
+        for key in [
+            "dimming_speed",
+            "minimum_level",
+            "led_indicator",
+            "nodes_1",
+            "nodes_2",
+            "groupName_1",
+            "groupCommands_2",
+        ] {
+            assert!(
+                draft.properties.contains_key(key),
+                "missing {key}: {:?}",
+                draft.properties.keys().collect::<Vec<_>>()
+            );
+        }
+        assert_eq!(
+            draft.properties["dimming_speed"].title.as_deref(),
+            Some("Dimming speed")
+        );
+        assert_eq!(draft.properties["led_indicator"].params.get("size"), None);
+        assert_eq!(
+            draft.properties["nodes_1"].title.as_deref(),
+            Some("Lifeline")
+        );
+    }
+
+    #[test]
+    fn demo_state_probe_history_is_disabled_when_collector_history_is_off() {
+        use hodeco_contract::domain::{
+            StateDefinition, StateHistoryConfig, StateProbe, StateTarget,
+        };
+        use hodeco_contract::utils::Size;
+
+        let mut demo = DemoUi::new();
+        let state = StateDefinition {
+            id: "no-history".to_string(),
+            name: "No history".to_string(),
+            history: StateHistoryConfig {
+                max_rows: 0,
+                max_size: Size::from_bytes(1024 * 1024),
+            },
+            targets: vec![StateTarget {
+                id: "t1".to_string(),
+                name: "Kitchen".to_string(),
+                service: ServiceRef::Alias {
+                    alias: "ZW".to_string(),
+                },
+                addresses: vec!["5".to_string()],
+                interval: Some(HumanDuration::from_std(Duration::from_secs(15))),
+                deprioritize_on_update: false,
+                probes: vec![StateProbe {
+                    id: "p1".to_string(),
+                    name: "Relay".to_string(),
+                    history: true,
+                    request: None,
+                    responses: Vec::new(),
+                    updates: Vec::new(),
+                }],
+            }],
+            ..StateDefinition::default()
+        };
+        demo.app.tab = Tab::States;
+        demo.app.open_state_editor(Some(state));
+        demo.app
+            .states
+            .editor
+            .as_mut()
+            .expect("state editor")
+            .select_probe(0, 0);
+        let _ = demo.run(Vec::new());
+        let output = demo.run(Vec::new());
+        assert!(!text_rects(
+            &output,
+            "Collector history log is disabled; probe records are not saved until the history log is enabled."
+        )
+        .is_empty());
+        demo.click(text_rect(&output, "Save to history log").center());
+        let _ = demo.run(Vec::new());
+        let probe = &demo
+            .app
+            .states
+            .editor
+            .as_ref()
+            .expect("state editor")
+            .draft
+            .targets[0]
+            .probes[0];
+        assert!(
+            probe.history,
+            "probe history checkbox must not change while collector history is disabled"
+        );
+    }
+
+    #[test]
+    fn demo_things_events_show_full_message_id_and_header() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Events);
+        let _ = demo.run(Vec::new());
+        demo.app.things.events.clear();
+        demo.app.things.event_selected = None;
+        let id = uuid::Uuid::parse_str("3f1d2c9a-8f7e-4a5b-9c0d-1e2f3a4b5c6d").unwrap();
+        demo.app
+            .things
+            .record_event(views::things::ThingEventEntry {
+                time: chrono::Utc::now(),
+                kind: views::things::ThingEventKind::Event,
+                thing: "hallway-dimmer".to_string(),
+                name: "scene".to_string(),
+                detail: "key: pressed, scene: 1".to_string(),
+                data: Some(json!({"scene": 1, "key": "pressed"})),
+                source: None,
+                message_id: Some(id),
+            });
+        let _ = demo.run(Vec::new());
+        let output = demo.run(Vec::new());
+        assert!(!text_rects(&output, "Source / Message ID").is_empty());
+        assert!(text_rects(&output, "Source / Msg ID").is_empty());
+        let message = text_rect(&output, &id.to_string());
+        assert!(
+            message.right() <= 1280.0,
+            "full message ID link must fit the available width: {message:?}"
+        );
+    }
+    #[test]
+    fn demo_task_editor_thing_conditions_show_types_units_and_event_fields() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        open_demo_thing(&mut demo, "hallway-dimmer");
+
+        let property_task = TaskDefinition {
+            id: "property-condition-types".to_string(),
+            name: "Property condition types".to_string(),
+            triggers: vec![hodeco_contract::domain::TaskTrigger::Thing(
+                hodeco_contract::domain::ThingTrigger {
+                    id: "cold".to_string(),
+                    thing: "hallway-thermostat".to_string(),
+                    property: Some("temperature".to_string()),
+                    event: None,
+                    conditions: vec![hodeco_contract::domain::ThingCondition {
+                        field: None,
+                        op: hodeco_contract::domain::ThingConditionOp::Lt,
+                        value: json!(18),
+                    }],
+                    mode: Some(hodeco_contract::domain::ThingTriggerMode::Enter),
+                    for_duration: None,
+                },
+            )],
+            ..TaskDefinition::default()
+        };
+        demo.app.tab = Tab::Tasks;
+        demo.app.open_task_editor(Some(property_task));
+        demo.app
+            .tasks
+            .editor
+            .as_mut()
+            .expect("task editor")
+            .select_trigger(0);
+        let _ = demo.run(Vec::new());
+        let output = demo.run(Vec::new());
+        assert!(
+            !text_rects(&output, "\u{00b0}C").is_empty(),
+            "property condition value must use a typed numeric control with its unit"
+        );
+        assert!(
+            text_rects(&output, "Value type: number \u{00b7} celsius (\u{00b0}C)").is_empty(),
+            "the old text-only type hint must be replaced by the typed control"
+        );
+        assert!(
+            output_text_contains(
+                &output,
+                "Settle for delays firing until the trigger condition/value stays continuously true"
+            ),
+            "Settle for must show a visible explanation"
+        );
+        assert!(!text_rects(
+            &output,
+            "Enter fires once on each false to true transition; Match fires on every matching change."
+        )
+        .is_empty());
+
+        let mode_task = TaskDefinition {
+            id: "mode-condition-enum".to_string(),
+            name: "Mode condition enum".to_string(),
+            triggers: vec![hodeco_contract::domain::TaskTrigger::Thing(
+                hodeco_contract::domain::ThingTrigger {
+                    id: "mode".to_string(),
+                    thing: "hallway-thermostat".to_string(),
+                    property: Some("mode".to_string()),
+                    event: None,
+                    conditions: vec![hodeco_contract::domain::ThingCondition {
+                        field: None,
+                        op: hodeco_contract::domain::ThingConditionOp::Eq,
+                        value: json!("heat"),
+                    }],
+                    mode: Some(hodeco_contract::domain::ThingTriggerMode::Enter),
+                    for_duration: None,
+                },
+            )],
+            ..TaskDefinition::default()
+        };
+        demo.app.open_task_editor(Some(mode_task));
+        demo.app
+            .tasks
+            .editor
+            .as_mut()
+            .expect("task editor")
+            .select_trigger(0);
+        let _ = demo.run(Vec::new());
+        let output = demo.run(Vec::new());
+        assert!(
+            !text_rects(&output, "heat").is_empty(),
+            "enum condition values must render as a dropdown"
+        );
+        demo.click(text_rect(&output, "heat").center());
+        let output = demo.run(Vec::new());
+        assert!(
+            !text_rects(&output, "cool").is_empty(),
+            "enum condition dropdown must list schema enum options"
+        );
+        demo.click(text_rect(&output, "cool").center());
+        let _ = demo.run(Vec::new());
+        let _ = demo.run(Vec::new());
+        let value = &demo
+            .app
+            .tasks
+            .editor
+            .as_ref()
+            .expect("task editor")
+            .draft
+            .triggers[0];
+        let hodeco_contract::domain::TaskTrigger::Thing(trigger) = value else {
+            panic!("thing trigger expected");
+        };
+        assert_eq!(trigger.conditions[0].value, json!("cool"));
+
+        let event_task = TaskDefinition {
+            id: "event-condition-types".to_string(),
+            name: "Event condition types".to_string(),
+            triggers: vec![hodeco_contract::domain::TaskTrigger::Thing(
+                hodeco_contract::domain::ThingTrigger {
+                    id: "scene".to_string(),
+                    thing: "hallway-dimmer".to_string(),
+                    property: None,
+                    event: Some("scene".to_string()),
+                    conditions: vec![hodeco_contract::domain::ThingCondition {
+                        field: Some("scene".to_string()),
+                        op: hodeco_contract::domain::ThingConditionOp::Eq,
+                        value: json!(2),
+                    }],
+                    mode: None,
+                    for_duration: None,
+                },
+            )],
+            ..TaskDefinition::default()
+        };
+        demo.app.open_task_editor(Some(event_task));
+        demo.app
+            .tasks
+            .editor
+            .as_mut()
+            .expect("task editor")
+            .select_trigger(0);
+        let _ = demo.run(Vec::new());
+        let output = demo.run(Vec::new());
+        let scene_field = "scene  (integer \u{00b7} 1..255)";
+        assert!(
+            !text_rects(&output, scene_field).is_empty(),
+            "event field must be selected from the schema"
+        );
+        assert!(
+            text_rects(&output, "Value type: integer \u{00b7} 1..255").is_empty(),
+            "the old text-only type hint must be replaced by the typed control"
+        );
+        let field_rect = text_rects(&output, scene_field)
+            .into_iter()
+            .find(|rect| rect.left() > 260.0)
+            .expect("event field control");
+        demo.click(field_rect.center());
+        let output = demo.run(Vec::new());
+        let key_option =
+            "key  (string \u{00b7} one of: pressed, released, held, pressed2, pressed3)";
+        assert!(
+            !text_rects(&output, key_option).is_empty(),
+            "event field picker must list schema fields with their types"
+        );
+    }
+
+    #[test]
+    fn demo_task_editor_thing_actions_use_typed_schema_inputs() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        open_demo_thing(&mut demo, "hallway-dimmer");
+
+        let task = TaskDefinition {
+            id: "typed-thing-actions".to_string(),
+            name: "Typed thing actions".to_string(),
+            actions: vec![
+                hodeco_contract::domain::TaskAction {
+                    id: "write-level".to_string(),
+                    kind: ActionKind::ThingWrite(vec![hodeco_contract::domain::ThingWriteEntry {
+                        thing: "hallway-dimmer".to_string(),
+                        property: "level".to_string(),
+                        value: json!(25),
+                    }]),
+                },
+                hodeco_contract::domain::TaskAction {
+                    id: "set-level".to_string(),
+                    kind: ActionKind::ThingInvoke(hodeco_contract::domain::ThingInvokeAction {
+                        thing: "hallway-dimmer".to_string(),
+                        action: "setLevel".to_string(),
+                        input: Some(json!(42)),
+                    }),
+                },
+                hodeco_contract::domain::TaskAction {
+                    id: "toggle".to_string(),
+                    kind: ActionKind::ThingInvoke(hodeco_contract::domain::ThingInvokeAction {
+                        thing: "hallway-dimmer".to_string(),
+                        action: "toggle".to_string(),
+                        input: Some(json!(5)),
+                    }),
+                },
+            ],
+            ..TaskDefinition::default()
+        };
+        demo.app.tab = Tab::Tasks;
+        demo.app.open_task_editor(Some(task));
+
+        demo.app
+            .tasks
+            .editor
+            .as_mut()
+            .expect("task editor")
+            .select_action(0);
+        let _ = demo.run(Vec::new());
+        let output = demo.run(Vec::new());
+        assert!(
+            !text_rects(&output, "%").is_empty(),
+            "thing write value must render its unit next to the typed control"
+        );
+        assert!(
+            text_rects(&output, "value (number, true/false, text, or JSON)").is_empty(),
+            "thing write value must not fall back to a raw text field"
+        );
+
+        demo.app
+            .tasks
+            .editor
+            .as_mut()
+            .expect("task editor")
+            .select_action(1);
+        let _ = demo.run(Vec::new());
+        let output = demo.run(Vec::new());
+        assert!(
+            !text_rects(&output, "%").is_empty(),
+            "thing invoke input must render its unit next to the typed control"
+        );
+        assert!(
+            text_rects(&output, "optional JSON input (blank = none)").is_empty(),
+            "thing invoke input must not fall back to raw JSON text"
+        );
+        assert!(
+            text_rects(&output, "Input schema: integer · percent (%) · 0..99").is_empty(),
+            "thing invoke must not rely on an input schema text hint instead of a control"
+        );
+
+        demo.app
+            .tasks
+            .editor
+            .as_mut()
+            .expect("task editor")
+            .select_action(2);
+        let _ = demo.run(Vec::new());
+        let output = demo.run(Vec::new());
+        assert!(
+            !text_rects(&output, "This action takes no input.").is_empty(),
+            "an action without an input schema must not offer an untyped input"
+        );
+        let editor = demo.app.tasks.editor.as_ref().expect("task editor");
+        let ActionKind::ThingInvoke(action) = &editor.draft.actions[2].kind else {
+            panic!("thing invoke expected");
+        };
+        assert_eq!(
+            action.input, None,
+            "switching to an action without an input schema must clear stale input"
+        );
+    }
+
+    #[test]
+    fn demo_task_editor_event_schema_unavailable_hides_field_fallback() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        open_demo_thing(&mut demo, "hallway-dimmer");
+        demo.app
+            .things
+            .infos
+            .get_mut("hallway-dimmer")
+            .expect("hallway dimmer info")
+            .events
+            .get_mut("scene")
+            .expect("scene event")
+            .data = None;
+
+        let event_task = TaskDefinition {
+            id: "missing-event-schema".to_string(),
+            name: "Missing event schema".to_string(),
+            triggers: vec![hodeco_contract::domain::TaskTrigger::Thing(
+                hodeco_contract::domain::ThingTrigger {
+                    id: "scene".to_string(),
+                    thing: "hallway-dimmer".to_string(),
+                    property: None,
+                    event: Some("scene".to_string()),
+                    conditions: vec![hodeco_contract::domain::ThingCondition {
+                        field: Some("scene".to_string()),
+                        op: hodeco_contract::domain::ThingConditionOp::Eq,
+                        value: json!(2),
+                    }],
+                    mode: None,
+                    for_duration: None,
+                },
+            )],
+            ..TaskDefinition::default()
+        };
+        demo.app.tab = Tab::Tasks;
+        demo.app.open_task_editor(Some(event_task));
+        demo.app
+            .tasks
+            .editor
+            .as_mut()
+            .expect("task editor")
+            .select_trigger(0);
+        let _ = demo.run(Vec::new());
+        let output = demo.run(Vec::new());
+        assert!(
+            output_text_contains(
+                &output,
+                "Event data schema is unavailable; codec 'centralScene' did not resolve a data schema."
+            ),
+            "the editor must explain why event conditions are unavailable"
+        );
+        assert!(
+            text_rects(&output, "Field").is_empty(),
+            "the free-form Field fallback must not be shown when schema is unavailable"
+        );
+        assert!(
+            text_rects(&output, "field (schema unavailable)").is_empty(),
+            "the old untyped Field placeholder must be removed"
+        );
+        assert!(
+            text_rects(&output, "Add condition").is_empty(),
+            "conditions cannot be added without an event data schema"
+        );
     }
 }

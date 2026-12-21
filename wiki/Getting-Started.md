@@ -53,8 +53,8 @@ ls /dev/ttyUSB* /dev/ttyACM*
 `/dev/ttyUSB0` and `/dev/ttyACM0` are typical, but the number can change after a
 replug. Prefer `/dev/serial/by-id/...` in a permanent configuration.
 
-If you already know the protocol and baud rate, the **Discovery** view in the
-Services tab can probe the host's serial ports and report which ones respond.
+If you already know the protocol and baud rate, the **Discovery** sub-tab in the
+**Networks** tab can probe the host's serial ports and report which ones respond.
 It is a port scan, not device pairing. A ZigBee probe includes a coordinator
 reset and EZSP version negotiation, so each ZigBee port can take a few seconds.
 
@@ -121,7 +121,7 @@ Work through these checkpoints after the process starts.
    the top-level tabs.
 3. **Log.** The operational log should report the listening address. The file
    location is in the [Configuration](Configuration) defaults table.
-4. **Service.** Add your controller in the **Services** view, or edit
+4. **Service.** Add your controller in **Networks > Services**, or edit
    `services.yaml` next to `config.yaml`:
 
    ```yaml
@@ -172,7 +172,8 @@ sudo dnf install ./hodeco-<version>-1.x86_64.rpm
 
 The package creates or repairs the `hodeco` system user and group, adds the
 account to `dialout`, `uucp`, and `plugdev` when those groups exist, and prepares
-`/etc/hodeco`, `/var/lib/hodeco`, and `/var/log/hodeco` with the correct
+`/etc/hodeco`, `/var/log/hodeco`, and the four runtime data directories under
+`/var/lib/hodeco` (`messages`, `tasks`, `states`, `things`) with the correct
 ownership.
 
 It enables `hodeco.service` and starts it on a fresh install. On an upgrade it
@@ -185,10 +186,9 @@ sudo systemctl restart hodeco
 ```
 
 `/etc/hodeco/config.yaml` is a package configuration file, so local edits
-survive upgrades. The device-label catalog `site/entities.json` is also a
-configuration file, so custom node labels survive package upgrades. Uninstalling
-stops and disables the unit but keeps the `hodeco` user and the data directories
-for a later reinstall.
+survive upgrades. Device labels live in `things.yaml`, not a separate site
+catalog. Uninstalling stops and disables the unit but keeps the `hodeco` user
+and the data directories for a later reinstall.
 
 For the package layout and which file to download, see [Releases](Releases).
 
@@ -315,13 +315,13 @@ address the server bound, and why a configuration file was rejected.
 | Config changes do not persist | The service user cannot write the config or catalog file. | Use a writable `--config` path or adjust permissions. Package installs make `/etc/hodeco` group-writable. |
 | Windows service commands fail | The prompt is not elevated. | Run the prompt as Administrator. |
 | A Linux release has no UI | The portable archive was started without its config, so Linux defaults point at `/var/lib/hodeco` and `/usr/share/hodeco/site`. | Run from the extracted folder with `--config config.yaml`. |
-| Frames do not appear | The controller is connected but idle, or the protocol/baud settings are wrong. | Open the Services view and check the state; then check the log for decode or timeout errors. |
+| Frames do not appear | The controller is connected but idle, or the protocol/baud settings are wrong. | Open **Networks > Services** and check the state; then check the log for decode or timeout errors. |
 
 ## Related pages
 
 Now that the gateway is running, pick the page that matches what you want to do:
 
-- [Configuration](Configuration) — the six files, the full reference, and the
+- [Configuration](Configuration) — the configuration and catalog files, the full reference, and the
   service parameters.
 - [HTTP API](HTTP-API) — make your first request and find the method you need.
 - [WebSocket](WebSocket) — subscribe to live events.

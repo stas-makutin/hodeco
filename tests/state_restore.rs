@@ -42,6 +42,7 @@ fn state_definition() -> StateDefinition {
     let polled = StateProbe {
         id: "switch".to_string(),
         name: "Switch".to_string(),
+        history: true,
         request: Some(StateRequest::ZWave(StateZWaveCommand {
             endpoint: None,
             command_class: 0x25,
@@ -84,6 +85,7 @@ fn state_definition() -> StateDefinition {
                 probes: vec![StateProbe {
                     id: "barrier".to_string(),
                     name: "Barrier".to_string(),
+                    history: true,
                     request: None,
                     responses: vec![StateResponse::ZWave(StateZWaveResponse {
                         endpoint: None,
@@ -168,16 +170,34 @@ async fn latest_values_are_restored_with_their_sources_after_reopen() {
     drop(history);
 
     // Reopen as a process restart would, then rebuild the runtime exactly like
-    // app startup: compile the catalog, load latest for configured points, and
-    // pass those records to StateRuntime.
-    let (history, report) = StateHistory::open(root, 256, None, CorruptPolicy::Ignore, &limits);
+    // app startup: load `latest.bin` snapshots (never scanning `.hseg` logs),
+    // keep records for configured points, and pass them to StateRuntime.
+    let (_history, report) =
+        StateHistory::open(root.clone(), 256, None, CorruptPolicy::Ignore, &limits);
     assert!(report.corrupt.is_empty());
+
+    let latest_unsolicited = StateRecord {
+        payload: Base64Bytes::from(vec![0x66, 0x03, 0x02]),
+        ..unsolicited.clone()
+    };
+    let latest_store =
+        hodeco::history::LatestStore::new(root.clone(), dir.path().join("things"), None);
+    latest_store
+        .write(
+            &definition.id,
+            &[polled.clone(), latest_unsolicited.clone()],
+        )
+        .unwrap();
+    let (loaded, corrupt) = latest_store.load_all();
+    assert!(corrupt.is_empty());
 
     let snapshot = AutomationSnapshot {
         tasks: BTreeMap::new(),
         schedules: BTreeMap::new(),
         commands: BTreeMap::new(),
         states: BTreeMap::from([(definition.id.clone(), definition.clone())]),
+        things: BTreeMap::new(),
+        invalid_things: Vec::new(),
         location: None,
         timezone: None,
     };
@@ -193,7 +213,17 @@ async fn latest_values_are_restored_with_their_sources_after_reopen() {
         .keys()
         .map(|key| key.record_key())
         .collect::<BTreeSet<_>>();
-    let restored = history.latest_records_for(&expected).unwrap();
+    let restored: Vec<_> = loaded
+        .into_iter()
+        .filter(|record| {
+            expected.contains(&(
+                record.state_id.clone(),
+                record.target_id.clone(),
+                record.probe_id.clone(),
+                record.device.clone(),
+            ))
+        })
+        .collect();
     assert_eq!(restored.len(), 2);
 
     let runtime = StateRuntime::new(Default::default(), compiled, restored);
@@ -232,7 +262,7 @@ async fn latest_values_are_restored_with_their_sources_after_reopen() {
             .record
             .as_ref()
             .map(|record| record.payload.as_slice()),
-        Some(unsolicited.payload.as_slice())
+        Some(latest_unsolicited.payload.as_slice())
     );
     assert_eq!(
         barrier.record.as_ref().map(|record| record.time),

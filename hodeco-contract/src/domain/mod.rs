@@ -8,6 +8,7 @@ pub mod schedule;
 pub mod service;
 pub mod state;
 pub mod task;
+pub mod thing;
 pub mod transport;
 
 pub use command::*;
@@ -26,4 +27,5 @@ pub use schedule::*;
 pub use service::{ServiceInfo, ServiceKey, ServiceRef, ServiceState, ServiceStatus};
 pub use state::*;
 pub use task::*;
+pub use thing::*;
 pub use transport::TransportInfo;

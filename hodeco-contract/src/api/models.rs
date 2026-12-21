@@ -10,8 +10,9 @@ use crate::catalog::{
 };
 use crate::domain::{
     ActionKind, DelayAction, HttpTrigger, MessageAction, MessageActionPayload, MessageTrigger,
-    MessageTriggerWhen, NextRule, ScheduleTrigger, ServiceRef, StateHistoryConfig, StateProbe,
-    StateTarget, TaskAction, TaskEnabledAction, TaskHistoryConfig, TaskTrigger,
+    MessageTriggerWhen, NextRule, RunThingInvokeAction, RunThingWriteAction, ScheduleTrigger,
+    ServiceRef, StateHistoryConfig, StateProbe, StateTarget, TaskAction, TaskEnabledAction,
+    TaskHistoryConfig, TaskTrigger, ThingInvokeAction, ThingWriteEntry,
 };
 use crate::utils::{Base64Bytes, HumanDuration, Size, is_false};
 use serde::{Deserialize, Serialize};
@@ -239,11 +240,57 @@ pub struct MessageTriggerDefinition {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ThingTriggerDefinition {
+    pub id: String,
+    pub thing: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conditions: Vec<crate::domain::ThingCondition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<crate::domain::ThingTriggerMode>,
+    #[serde(default, rename = "for", skip_serializing_if = "Option::is_none")]
+    pub for_ms: Option<u64>,
+}
+
+impl From<&crate::domain::ThingTrigger> for ThingTriggerDefinition {
+    fn from(trigger: &crate::domain::ThingTrigger) -> Self {
+        Self {
+            id: trigger.id.clone(),
+            thing: trigger.thing.clone(),
+            property: trigger.property.clone(),
+            event: trigger.event.clone(),
+            conditions: trigger.conditions.clone(),
+            mode: trigger.mode,
+            for_ms: trigger.for_duration.map(HumanDuration::as_millis),
+        }
+    }
+}
+
+impl From<ThingTriggerDefinition> for crate::domain::ThingTrigger {
+    fn from(trigger: ThingTriggerDefinition) -> Self {
+        Self {
+            id: trigger.id,
+            thing: trigger.thing,
+            property: trigger.property,
+            event: trigger.event,
+            conditions: trigger.conditions,
+            mode: trigger.mode,
+            for_duration: trigger.for_ms.map(HumanDuration::from_millis),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum TaskTriggerDefinition {
     Message(MessageTriggerDefinition),
     Schedule(ScheduleTrigger),
     Http(HttpTrigger),
+    Thing(ThingTriggerDefinition),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -273,6 +320,10 @@ pub struct TaskActionDefinition {
     pub jitter: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_enabled: Option<TaskEnabledAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thing_write: Option<Vec<ThingWriteEntry>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thing_invoke: Option<ThingInvokeAction>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -342,6 +393,7 @@ impl From<&crate::domain::TaskDefinition> for TaskDefinition {
                         TaskTriggerDefinition::Schedule(trigger.clone())
                     }
                     TaskTrigger::Http(trigger) => TaskTriggerDefinition::Http(trigger.clone()),
+                    TaskTrigger::Thing(trigger) => TaskTriggerDefinition::Thing(trigger.into()),
                 })
                 .collect(),
             actions: definition
@@ -365,6 +417,8 @@ impl From<&TaskAction> for TaskActionDefinition {
             delay: None,
             jitter: None,
             task_enabled: None,
+            thing_write: None,
+            thing_invoke: None,
         };
         match &action.kind {
             ActionKind::Command(command) => {
@@ -385,6 +439,12 @@ impl From<&TaskAction> for TaskActionDefinition {
             }
             ActionKind::TaskEnabled(task) => {
                 definition.task_enabled = Some(task.clone());
+            }
+            ActionKind::ThingWrite(writes) => {
+                definition.thing_write = Some(writes.clone());
+            }
+            ActionKind::ThingInvoke(action) => {
+                definition.thing_invoke = Some(action.clone());
             }
         }
         definition
@@ -440,6 +500,7 @@ impl From<TaskDefinition> for crate::domain::TaskDefinition {
                     }
                     TaskTriggerDefinition::Schedule(trigger) => TaskTrigger::Schedule(trigger),
                     TaskTriggerDefinition::Http(trigger) => TaskTrigger::Http(trigger),
+                    TaskTriggerDefinition::Thing(trigger) => TaskTrigger::Thing(trigger.into()),
                 })
                 .collect(),
             actions: definition
@@ -468,6 +529,10 @@ impl From<TaskActionDefinition> for TaskAction {
                     ttl: message.ttl.map(HumanDuration::from_millis),
                 },
             })
+        } else if let Some(thing_write) = definition.thing_write {
+            ActionKind::ThingWrite(thing_write)
+        } else if let Some(thing_invoke) = definition.thing_invoke {
+            ActionKind::ThingInvoke(thing_invoke)
         } else if let Some(delay) = definition.delay {
             ActionKind::Delay(DelayAction {
                 delay: HumanDuration::from_millis(delay),
@@ -512,6 +577,7 @@ pub enum TaskTriggerListRow {
     Message(MessageTriggerListRow),
     Schedule(ScheduleTrigger),
     Http(HttpTrigger),
+    Thing(ThingTriggerDefinition),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -553,6 +619,10 @@ pub struct TaskActionListRow {
     pub jitter: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_enabled: Option<TaskEnabledAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thing_write: Option<Vec<ThingWriteEntry>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thing_invoke: Option<ThingInvokeAction>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -655,6 +725,10 @@ pub struct RunAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_enabled: Option<crate::domain::RunTaskEnabledAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thing_write: Option<RunThingWriteAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thing_invoke: Option<RunThingInvokeAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
@@ -677,6 +751,8 @@ impl From<&crate::domain::RunAction> for RunAction {
                 jitter: delay.jitter.map(HumanDuration::as_millis),
             }),
             task_enabled: action.task_enabled.clone(),
+            thing_write: action.thing_write.clone(),
+            thing_invoke: action.thing_invoke.clone(),
             error: action.error.clone(),
         }
     }

@@ -9,6 +9,7 @@
 
 - [Tasks](Tasks)
 - [Schedules](Schedules)
+- [Things](Things)
 - [States](States)
 - [Persistence](Persistence)
 - [Logging](Logging)
@@ -17,7 +18,7 @@
 
 - [HTTP API](HTTP-API)
 - [WebSocket](WebSocket)
-- [Codec Data Files](Data-Files)
+- [Protocol Metadata](Data-Files)
 
 **Project**
 

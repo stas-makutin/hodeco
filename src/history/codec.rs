@@ -23,10 +23,14 @@ const TRIGGER_SCHEDULE: u8 = 0x11;
 const TRIGGER_HTTP: u8 = 0x12;
 const TRIGGER_TASK: u8 = 0x14;
 const TRIGGER_MANUAL: u8 = 0x15;
+const TRIGGER_THING_PROPERTY: u8 = 0x16;
+const TRIGGER_THING_EVENT: u8 = 0x17;
 const ACTION_COMMAND: u8 = 0x30;
 const ACTION_MESSAGE: u8 = 0x31;
 const ACTION_DELAY: u8 = 0x32;
 const ACTION_TASK_ENABLED: u8 = 0x33;
+const ACTION_THING_WRITE: u8 = 0x34;
+const ACTION_THING_INVOKE: u8 = 0x35;
 const SELECTOR_RESULT: u8 = 0x40;
 const NEXT_TASKS: u8 = 0x41;
 const NEXT_SKIPPED: u8 = 0x42;
@@ -130,6 +134,32 @@ pub(crate) fn encode_run(run: &TaskRun) -> Result<Vec<u8>, HistoryError> {
             block.opt_bytes(trigger.payload.as_ref().map(Base64Bytes::as_slice));
             blocks.push((TRIGGER_TASK, block.finish()));
         }
+        RunTrigger::ThingProperty(trigger) => {
+            let mut block = Writer::default();
+            block.string(&trigger.thing);
+            block.string(&trigger.property);
+            block.string(&serde_json::to_string(&trigger.value).unwrap_or_else(|_| "null".into()));
+            block.opt_string(
+                trigger
+                    .previous
+                    .as_ref()
+                    .map(|value| serde_json::to_string(value).unwrap_or_else(|_| "null".into()))
+                    .as_deref(),
+            );
+            block.u8(trigger.source as u8);
+            block.time(trigger.time);
+            block.opt_uuid(trigger.message_id);
+            blocks.push((TRIGGER_THING_PROPERTY, block.finish()));
+        }
+        RunTrigger::ThingEvent(trigger) => {
+            let mut block = Writer::default();
+            block.string(&trigger.thing);
+            block.string(&trigger.event);
+            block.string(&serde_json::to_string(&trigger.data).unwrap_or_else(|_| "null".into()));
+            block.time(trigger.time);
+            block.uuid(trigger.message_id);
+            blocks.push((TRIGGER_THING_EVENT, block.finish()));
+        }
     }
 
     for action in &run.actions {
@@ -232,9 +262,81 @@ pub(crate) fn encode_run(run: &TaskRun) -> Result<Vec<u8>, HistoryError> {
                 blocks.push((ACTION_TASK_ENABLED, block.finish()));
             }
             _ => {
-                return Err(HistoryError::Corrupt(
-                    "an action has no result kind".to_string(),
-                ));
+                if let Some(thing_write) = &action.thing_write {
+                    if action.error.is_some() {
+                        flags |= FLAG_ERROR;
+                    }
+                    block.u16(flags);
+                    block.u32(u32::try_from(thing_write.writes.len()).unwrap_or(u32::MAX));
+                    block.u32(u32::try_from(thing_write.batches.len()).unwrap_or(u32::MAX));
+                    for batch in &thing_write.batches {
+                        block.string(&batch.network);
+                        block.u16(batch.protocol);
+                        block.u8(batch.mode);
+                        block.u32(batch.count);
+                        block.uuid(batch.message_id);
+                        block.time(batch.time);
+                        block.u8(batch.state as u8);
+                    }
+                    for write in &thing_write.writes {
+                        block.string(&write.thing);
+                        block.string(&write.property);
+                        block.string(
+                            &serde_json::to_string(&write.value).unwrap_or_else(|_| "null".into()),
+                        );
+                        let mut wflags = 0u8;
+                        if write.batch.is_some() {
+                            wflags |= 1;
+                        }
+                        if write.error_code.is_some() || write.error.is_some() {
+                            wflags |= 2;
+                        }
+                        block.u8(wflags);
+                        if let Some(batch) = write.batch {
+                            block.u8(batch as u8);
+                        }
+                        if wflags & 2 != 0 {
+                            block.u16(write.error_code.unwrap_or(0));
+                            block.string(write.error.as_deref().unwrap_or(""));
+                        }
+                    }
+                    if let Some(error) = &action.error {
+                        block.string(error);
+                    }
+                    blocks.push((ACTION_THING_WRITE, block.finish()));
+                } else if let Some(thing_invoke) = &action.thing_invoke {
+                    if action.error.is_some() {
+                        flags |= FLAG_ERROR;
+                    }
+                    block.u16(flags);
+                    block.string(&thing_invoke.thing);
+                    block.string(&thing_invoke.action);
+                    block.opt_string(
+                        thing_invoke
+                            .input
+                            .as_ref()
+                            .map(|value| {
+                                serde_json::to_string(value).unwrap_or_else(|_| "null".into())
+                            })
+                            .as_deref(),
+                    );
+                    block.opt_uuid(thing_invoke.message_id);
+                    if thing_invoke.error_code.is_some() || thing_invoke.error.is_some() {
+                        block.u8(1);
+                        block.u16(thing_invoke.error_code.unwrap_or(0));
+                        block.string(thing_invoke.error.as_deref().unwrap_or(""));
+                    } else {
+                        block.u8(0);
+                    }
+                    if let Some(error) = &action.error {
+                        block.string(error);
+                    }
+                    blocks.push((ACTION_THING_INVOKE, block.finish()));
+                } else {
+                    return Err(HistoryError::Corrupt(
+                        "an action has no result kind".to_string(),
+                    ));
+                }
             }
         }
     }
@@ -391,7 +493,8 @@ pub(crate) fn decode_run(task_id: &str, body: &[u8]) -> Result<TaskRun, HistoryE
                 }
                 trigger = Some(decode_trigger(k, block)?);
             }
-            ACTION_COMMAND | ACTION_MESSAGE | ACTION_DELAY | ACTION_TASK_ENABLED => {
+            ACTION_COMMAND | ACTION_MESSAGE | ACTION_DELAY | ACTION_TASK_ENABLED
+            | ACTION_THING_WRITE | ACTION_THING_INVOKE => {
                 actions.push(decode_action(kind, block)?);
             }
             SELECTOR_RESULT => {
@@ -500,7 +603,13 @@ fn decode_chain(body: &[u8]) -> Result<RunChain, HistoryError> {
 fn is_trigger_block(kind: u8) -> bool {
     matches!(
         kind,
-        TRIGGER_MESSAGE | TRIGGER_SCHEDULE | TRIGGER_HTTP | TRIGGER_TASK | TRIGGER_MANUAL
+        TRIGGER_MESSAGE
+            | TRIGGER_SCHEDULE
+            | TRIGGER_HTTP
+            | TRIGGER_TASK
+            | TRIGGER_MANUAL
+            | TRIGGER_THING_PROPERTY
+            | TRIGGER_THING_EVENT
     )
 }
 
@@ -511,6 +620,7 @@ fn trigger_type_from_kind(kind: u8) -> TriggerType {
         TRIGGER_HTTP => TriggerType::Http,
         TRIGGER_TASK => TriggerType::Task,
         TRIGGER_MANUAL => TriggerType::Manual,
+        TRIGGER_THING_PROPERTY | TRIGGER_THING_EVENT => TriggerType::Thing,
         _ => TriggerType::Manual,
     }
 }
@@ -522,6 +632,8 @@ fn set_trigger_id(trigger: &mut RunTrigger, id: &str) {
         RunTrigger::Http(trigger) => trigger.id = id.to_string(),
         RunTrigger::Manual(trigger) => trigger.id = id.to_string(),
         RunTrigger::Task(trigger) => trigger.id = id.to_string(),
+        RunTrigger::ThingProperty(trigger) => trigger.id = id.to_string(),
+        RunTrigger::ThingEvent(trigger) => trigger.id = id.to_string(),
     }
 }
 
@@ -599,6 +711,50 @@ fn decode_trigger(kind: u8, body: &[u8]) -> Result<RunTrigger, HistoryError> {
             rule: next_condition_from_code(reader.u8()?)?,
             payload: reader.opt_bytes()?.map(Base64Bytes::from),
         })),
+        TRIGGER_THING_PROPERTY => {
+            let thing = reader.string()?;
+            let property = reader.string()?;
+            let value: serde_json::Value =
+                serde_json::from_str(&reader.string()?).unwrap_or(serde_json::Value::Null);
+            let previous = reader
+                .opt_string()?
+                .and_then(|text| serde_json::from_str(&text).ok());
+            let source_code = reader.u8()?;
+            let source = hodeco_contract::domain::StateSource::from_code(source_code)
+                .ok_or_else(|| HistoryError::Corrupt("invalid state source code".into()))?;
+            let time = reader.time()?;
+            let message_id = reader.opt_uuid()?;
+            Ok(RunTrigger::ThingProperty(
+                hodeco_contract::domain::ThingPropertyRunTrigger {
+                    id: String::new(),
+                    thing,
+                    property,
+                    value,
+                    previous,
+                    source,
+                    time,
+                    message_id,
+                },
+            ))
+        }
+        TRIGGER_THING_EVENT => {
+            let thing = reader.string()?;
+            let event = reader.string()?;
+            let data: serde_json::Value =
+                serde_json::from_str(&reader.string()?).unwrap_or(serde_json::Value::Null);
+            let time = reader.time()?;
+            let message_id = reader.uuid()?;
+            Ok(RunTrigger::ThingEvent(
+                hodeco_contract::domain::ThingEventRunTrigger {
+                    id: String::new(),
+                    thing,
+                    event,
+                    data,
+                    time,
+                    message_id,
+                },
+            ))
+        }
         _ => Err(HistoryError::Corrupt(format!(
             "unknown trigger block {kind:#04x}"
         ))),
@@ -638,6 +794,8 @@ fn decode_action(kind: u8, body: &[u8]) -> Result<RunAction, HistoryError> {
             message: None,
             delay: None,
             task_enabled: None,
+            thing_write: None,
+            thing_invoke: None,
             error: if flags & FLAG_ERROR != 0 {
                 Some(reader.string()?)
             } else {
@@ -671,6 +829,8 @@ fn decode_action(kind: u8, body: &[u8]) -> Result<RunAction, HistoryError> {
             }),
             delay: None,
             task_enabled: None,
+            thing_write: None,
+            thing_invoke: None,
             error: if flags & FLAG_ERROR != 0 {
                 Some(reader.string()?)
             } else {
@@ -697,6 +857,8 @@ fn decode_action(kind: u8, body: &[u8]) -> Result<RunAction, HistoryError> {
                 },
             }),
             task_enabled: None,
+            thing_write: None,
+            thing_invoke: None,
             error: if flags & FLAG_ERROR != 0 {
                 Some(reader.string()?)
             } else {
@@ -716,12 +878,123 @@ fn decode_action(kind: u8, body: &[u8]) -> Result<RunAction, HistoryError> {
                 enabled: flags & FLAG_ENABLED != 0,
                 changed: flags & FLAG_CHANGED != 0,
             }),
+            thing_write: None,
+            thing_invoke: None,
             error: if flags & FLAG_ERROR != 0 {
                 Some(reader.string()?)
             } else {
                 None
             },
         }),
+        ACTION_THING_WRITE => {
+            let write_count = reader.u32()? as usize;
+            let batch_count = reader.u32()? as usize;
+            let mut batches = Vec::with_capacity(batch_count);
+            for _ in 0..batch_count {
+                let network = reader.string()?;
+                let protocol = reader.u16()?;
+                let mode = reader.u8()?;
+                let count = reader.u32()?;
+                let message_id = reader.uuid()?;
+                let time = reader.time()?;
+                let state_code = reader.u8()?;
+                let state = message_state_from_code(state_code)?;
+                batches.push(hodeco_contract::domain::RunThingWriteBatch {
+                    network,
+                    protocol,
+                    mode,
+                    count,
+                    message_id,
+                    time,
+                    state,
+                });
+            }
+            let mut writes = Vec::with_capacity(write_count);
+            for _ in 0..write_count {
+                let thing = reader.string()?;
+                let property = reader.string()?;
+                let value: serde_json::Value =
+                    serde_json::from_str(&reader.string()?).unwrap_or(serde_json::Value::Null);
+                let wflags = reader.u8()?;
+                let batch = if wflags & 1 != 0 {
+                    Some(reader.u8()? as usize)
+                } else {
+                    None
+                };
+                let (error_code, error) = if wflags & 2 != 0 {
+                    let code = reader.u16()?;
+                    let message = reader.string()?;
+                    (Some(code), Some(message))
+                } else {
+                    (None, None)
+                };
+                let message_id = batch.and_then(|index| batches.get(index).map(|b| b.message_id));
+                writes.push(hodeco_contract::domain::RunThingWrite {
+                    thing,
+                    property,
+                    value,
+                    batch,
+                    message_id,
+                    error_code,
+                    error,
+                });
+            }
+            Ok(RunAction {
+                id,
+                started_at,
+                finished_at,
+                status,
+                command: None,
+                message: None,
+                delay: None,
+                task_enabled: None,
+                thing_write: Some(hodeco_contract::domain::RunThingWriteAction { writes, batches }),
+                thing_invoke: None,
+                error: if flags & FLAG_ERROR != 0 {
+                    Some(reader.string()?)
+                } else {
+                    None
+                },
+            })
+        }
+        ACTION_THING_INVOKE => {
+            let thing = reader.string()?;
+            let action = reader.string()?;
+            let input = reader
+                .opt_string()?
+                .and_then(|text| serde_json::from_str(&text).ok());
+            let message_id = reader.opt_uuid()?;
+            let has_error = reader.u8()? != 0;
+            let (error_code, invoke_error) = if has_error {
+                (Some(reader.u16()?), Some(reader.string()?))
+            } else {
+                (None, None)
+            };
+            Ok(RunAction {
+                id,
+                started_at,
+                finished_at,
+                status,
+                command: None,
+                message: None,
+                delay: None,
+                task_enabled: None,
+                thing_write: None,
+                thing_invoke: Some(hodeco_contract::domain::RunThingInvokeAction {
+                    thing,
+                    action,
+                    input,
+                    message_id,
+                    error_code,
+                    error: invoke_error,
+                }),
+                error: if flags & FLAG_ERROR != 0 {
+                    Some(reader.string()?)
+                } else {
+                    None
+                },
+            })
+        }
         _ => Err(HistoryError::Corrupt(
             "unknown action block kind".to_string(),
         )),
@@ -1110,6 +1383,109 @@ mod tests {
                 alias: "ZW".to_string()
             }
         );
+    }
+
+    #[test]
+    fn thing_triggers_and_actions_round_trip() {
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        let trigger = RunTrigger::ThingEvent(hodeco_contract::domain::ThingEventRunTrigger {
+            id: "scene".into(),
+            thing: "dimmer".into(),
+            event: "scene".into(),
+            data: serde_json::json!({"scene": 1, "key": "pressed"}),
+            time: now,
+            message_id: Uuid::new_v4(),
+        });
+        let batch_id = Uuid::new_v4();
+        let actions = vec![
+            RunAction {
+                id: "write".into(),
+                started_at: now,
+                finished_at: now,
+                status: ActionOutcome::Succeeded,
+                command: None,
+                message: None,
+                delay: None,
+                task_enabled: None,
+                thing_write: Some(hodeco_contract::domain::RunThingWriteAction {
+                    writes: vec![hodeco_contract::domain::RunThingWrite {
+                        thing: "dimmer".into(),
+                        property: "level".into(),
+                        value: serde_json::json!(10),
+                        batch: Some(0),
+                        message_id: Some(batch_id),
+                        error_code: None,
+                        error: None,
+                    }],
+                    batches: vec![hodeco_contract::domain::RunThingWriteBatch {
+                        network: "ZW".into(),
+                        protocol: 1,
+                        mode: 0,
+                        count: 1,
+                        message_id: batch_id,
+                        time: now,
+                        state: MessageState::OutgoingPending,
+                    }],
+                }),
+                thing_invoke: None,
+                error: None,
+            },
+            RunAction {
+                id: "invoke".into(),
+                started_at: now,
+                finished_at: now,
+                status: ActionOutcome::Failed,
+                command: None,
+                message: None,
+                delay: None,
+                task_enabled: None,
+                thing_write: None,
+                thing_invoke: Some(hodeco_contract::domain::RunThingInvokeAction {
+                    thing: "dimmer".into(),
+                    action: "toggle".into(),
+                    input: None,
+                    message_id: None,
+                    error_code: Some(39),
+                    error: Some("thing unavailable".into()),
+                }),
+                error: Some("thing unavailable".into()),
+            },
+        ];
+        let run = TaskRun {
+            summary: RunSummary {
+                id,
+                task_id: "task".into(),
+                time: now,
+                started_at: now,
+                delayed_until: None,
+                finished_at: now,
+                trigger: TriggerRef {
+                    id: "scene".into(),
+                    kind: TriggerType::Thing,
+                },
+                outcome: RunOutcome::Failed,
+                action_count: 2,
+                next_count: 0,
+                error: Some("thing unavailable".into()),
+            },
+            trigger,
+            actions,
+            selector: None,
+            next_tasks: Vec::new(),
+            skipped_next: Vec::new(),
+            chain: RunChain {
+                chain_id: Uuid::new_v4(),
+                parent_run_id: None,
+                depth: 0,
+            },
+            error: None,
+        };
+        let encoded = encode_run(&run).expect("encode thing run");
+        let decoded = decode_run("task", &encoded).expect("decode thing run");
+        assert_eq!(decoded.trigger, run.trigger);
+        assert_eq!(decoded.actions, run.actions);
+        assert_eq!(decoded.summary.trigger.kind, TriggerType::Thing);
     }
 
     #[test]

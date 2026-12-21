@@ -1,11 +1,12 @@
 //! Generated parameter examples for the RPC console.
 
-use super::Method;
-use super::models::{
+use chrono::NaiveDate;
+use hodeco_contract::api::Method;
+use hodeco_contract::api::models::{
     CommandDefinition, StateDefinition, StateHistoryDefinition, StateTargetDefinition,
     TaskDefinition,
 };
-use super::payloads::{
+use hodeco_contract::api::payloads::{
     CommandsGetParams, CommandsRemoveParams, ConfigUpdateParams, DiscoveryCancelParams,
     DiscoveryGetParams, DiscoveryStartParams, EventsSubscribeParams, EventsUnsubscribeParams,
     MessagesFindParams, MessagesGetParams, MessagesListParams, SchedulesGetParams,
@@ -16,14 +17,13 @@ use super::payloads::{
     StatesRemoveParams, TasksCancelRunParams, TasksFireParams, TasksGetParams, TasksGetRunParams,
     TasksHistoryParams, TasksPurgeHistoryParams, TasksRemoveParams, TasksRunFeedParams,
 };
-use crate::catalog::{PROTOCOL_ZWAVE, TRANSPORT_SERIAL};
-use crate::config::Config;
-use crate::domain::{
+use hodeco_contract::catalog::{PROTOCOL_ZWAVE, TRANSPORT_SERIAL};
+use hodeco_contract::config::Config;
+use hodeco_contract::domain::{
     AtSpec, Location, OneOrMany, ScheduleDefinition, ServiceRef, StateProbe, StateRequest,
     StateResponse, StateZWaveCommand, StateZWaveResponse,
 };
-use crate::utils::{Base64Bytes, HumanDuration};
-use chrono::NaiveDate;
+use hodeco_contract::utils::{Base64Bytes, HumanDuration};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -44,7 +44,35 @@ pub fn example_params(method: Method) -> Value {
         | Method::SchedulesList
         | Method::SchedulesStatus
         | Method::CommandsList
-        | Method::CommandsStatus => json!({}),
+        | Method::CommandsStatus
+        | Method::NetworksList
+        | Method::ThingsCatalog
+        | Method::ThingsList
+        | Method::ThingsStatus
+        | Method::ThingsLatest => json!({}),
+        Method::NetworksGet => json!({ "id": "ZW" }),
+        Method::ThingsGet | Method::ThingsRemove | Method::ThingsPurgeLog => {
+            json!({ "id": "hallway-dimmer" })
+        }
+        Method::ThingsAdd | Method::ThingsUpdate => json!({
+            "id": "hallway-dimmer",
+            "title": "Hallway dimmer",
+            "bindings": { "main": { "network": "ZW", "node": 3 } },
+            "properties": {
+                "level": { "binding": "main", "codec": "multilevelSwitch", "poll": 30000 }
+            }
+        }),
+        Method::ThingsPoll => json!({ "id": "hallway-dimmer" }),
+        Method::ThingsWrite => {
+            json!({ "id": "hallway-dimmer", "property": "level", "value": 50 })
+        }
+        Method::ThingsWriteMany => json!({
+            "writes": [
+                { "id": "hallway-dimmer", "property": "level", "value": 0 }
+            ]
+        }),
+        Method::ThingsInvoke => json!({ "id": "hallway-dimmer", "action": "toggle" }),
+        Method::ThingsLog => json!({ "id": "hallway-dimmer", "limit": 50 }),
         Method::MessagesList => encode(MessagesListParams {
             limit: Some(50),
             ..MessagesListParams::default()
@@ -96,15 +124,23 @@ pub fn example_params(method: Method) -> Value {
         Method::StatesRemove => encode(StatesRemoveParams {
             id: "dashboards".to_string(),
         }),
-        Method::StatesFindRecord => json!({ "id": Uuid::nil() }),
+        Method::StatesFindRecord => json!({ "id": Uuid::nil(), "stateId": "dashboards" }),
         Method::StatesLatest => encode(StatesLatestParams {
             state_ids: vec!["dashboards".to_string()],
             ..StatesLatestParams::default()
         }),
         Method::StatesLog => encode(StatesLogParams {
-            state_ids: vec!["dashboards".to_string()],
+            state_id: "dashboards".to_string(),
+            target_ids: Vec::new(),
+            probe_ids: Vec::new(),
+            devices: Vec::new(),
+            sources: Vec::new(),
+            from: None,
+            until: None,
+            order: Default::default(),
             limit: Some(50),
-            ..StatesLogParams::default()
+            offset: 0,
+            payload: None,
         }),
         Method::StatesPoll => encode(StatesPollParams {
             id: "dashboards".to_string(),
@@ -217,6 +253,7 @@ fn state_example() -> StateDefinition {
             probes: vec![StateProbe {
                 id: "switch".to_string(),
                 name: "Switch state".to_string(),
+                history: true,
                 request: Some(StateRequest::ZWave(StateZWaveCommand {
                     endpoint: None,
                     command_class: 0x25,

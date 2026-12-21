@@ -6,21 +6,76 @@ use crate::automation::runtime::{AdmitError, RunCancelReason, RunControl};
 use crate::logging::{debug, warn};
 use crate::messages::StoreEvent;
 use chrono::{DateTime, TimeDelta, Utc};
+use hodeco_contract::api::notifications::ThingEventNotification;
 use hodeco_contract::api::payloads::{TaskRunFinishedNotification, TaskRunStartedNotification};
 use hodeco_contract::domain::{
     ActionKind, ActionOutcome, DelayAction, MessageState, MessageTrigger, NextCondition,
     NextSkipReason, NextSkipRecord, NextTaskRecord, RunAction, RunChain, RunCommandAction,
     RunDelayAction, RunError, RunMessageAction, RunOutcome, RunStage, RunSummary,
     RunTaskEnabledAction, RunTrigger, SelectorOutcome, SelectorResult, ServiceRef, TaskAction,
-    TaskDefinition, TaskInfo, TaskRun, TaskRunTrigger, TriggerRef,
+    TaskDefinition, TaskInfo, TaskRun, TaskRunTrigger, ThingCondition, ThingConditionOp,
+    ThingEventRunTrigger, ThingPropertyRunTrigger, ThingTrigger, ThingTriggerMode, TriggerRef,
 };
 use hodeco_contract::utils::{Base64Bytes, HumanDuration};
 use hodeco_schedule::jitter;
+use parking_lot::Mutex;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+/// In-memory debounce/enter timers for Thing property triggers.
+#[derive(Default)]
+pub struct ThingTriggerTimers {
+    next: AtomicU64,
+    timers: Mutex<HashMap<(String, String), (u64, CancellationToken)>>,
+}
+
+impl ThingTriggerTimers {
+    fn replace(&self, key: &(String, String)) -> (u64, CancellationToken) {
+        let mut timers = self.timers.lock();
+        if let Some((_, old)) = timers.remove(key) {
+            old.cancel();
+        }
+        let generation = self.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let token = CancellationToken::new();
+        timers.insert(key.clone(), (generation, token.clone()));
+        (generation, token)
+    }
+
+    fn cancel(&self, key: &(String, String)) {
+        if let Some((_, token)) = self.timers.lock().remove(key) {
+            token.cancel();
+        }
+    }
+
+    fn is_current(&self, key: &(String, String), generation: u64) -> bool {
+        self.timers
+            .lock()
+            .get(key)
+            .is_some_and(|(current, _)| *current == generation)
+    }
+
+    fn remove(&self, key: &(String, String), generation: u64) {
+        let mut timers = self.timers.lock();
+        if timers
+            .get(key)
+            .is_some_and(|(current, _)| *current == generation)
+        {
+            timers.remove(key);
+        }
+    }
+
+    /// Cancels all pending timers, for example after a catalog reload.
+    pub fn clear(&self) {
+        let timers = std::mem::take(&mut *self.timers.lock());
+        for (_, token) in timers.into_values() {
+            token.cancel();
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FireError {
@@ -209,25 +264,26 @@ async fn run_task(
     control: RunControl,
 ) {
     let timeout = task.run_timeout.as_std();
-    let timer_control = control.clone();
-    let timer = if timeout.is_zero() {
-        None
-    } else {
-        Some(AbortOnDrop(Some(tokio::spawn(async move {
-            tokio::time::sleep(timeout).await;
-            timer_control.cancel(RunCancelReason::Timeout);
-        }))))
-    };
-
     let execution = if control.is_cancelled() {
         cancelled_execution(&task, control.reason())
-    } else {
+    } else if timeout.is_zero() {
         execute(
             &state, &task, &trigger, run_id, started_at, &chain, &control,
         )
         .await
+    } else {
+        let run = execute(
+            &state, &task, &trigger, run_id, started_at, &chain, &control,
+        );
+        tokio::pin!(run);
+        tokio::select! {
+            execution = &mut run => execution,
+            _ = tokio::time::sleep(timeout) => {
+                control.cancel(RunCancelReason::Timeout);
+                run.await
+            }
+        }
     };
-    drop(timer);
 
     let finished_at = Utc::now();
     let time = state.runtime.next_history_time(finished_at);
@@ -321,16 +377,6 @@ async fn run_task(
         },
     ));
     drop(guard);
-}
-
-struct AbortOnDrop(Option<tokio::task::JoinHandle<()>>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        if let Some(handle) = self.0.take() {
-            handle.abort();
-        }
-    }
 }
 
 struct Execution {
@@ -707,6 +753,8 @@ async fn execute_action(
                     message: None,
                     delay: None,
                     task_enabled: None,
+                    thing_write: None,
+                    thing_invoke: None,
                     error: Some(format!(
                         "command '{}' does not exist",
                         command_action.command
@@ -765,6 +813,8 @@ async fn execute_action(
                 message: None,
                 delay: None,
                 task_enabled: None,
+                thing_write: None,
+                thing_invoke: None,
                 error,
             }
         }
@@ -805,6 +855,8 @@ async fn execute_action(
                 }),
                 delay: None,
                 task_enabled: None,
+                thing_write: None,
+                thing_invoke: None,
                 error,
             }
         }
@@ -830,6 +882,8 @@ async fn execute_action(
                     jitter: delay_action.jitter,
                 }),
                 task_enabled: None,
+                thing_write: None,
+                thing_invoke: None,
                 error: cancelled.then(|| "delay cancelled".to_string()),
             }
         }
@@ -858,6 +912,66 @@ async fn execute_action(
                     enabled: task_action.enabled,
                     changed,
                 }),
+                thing_write: None,
+                thing_invoke: None,
+                error,
+            }
+        }
+        ActionKind::ThingWrite(writes) => {
+            let (record, succeeded) =
+                crate::things::service::execute_task_write(state, writes).await;
+            let error = if succeeded {
+                None
+            } else {
+                record
+                    .writes
+                    .iter()
+                    .find_map(|write| write.error.clone())
+                    .or_else(|| Some("one or more thing writes failed".to_string()))
+            };
+            RunAction {
+                id: action.id.clone(),
+                started_at: action_started,
+                finished_at: Utc::now(),
+                status: if succeeded {
+                    ActionOutcome::Succeeded
+                } else {
+                    ActionOutcome::Failed
+                },
+                command: None,
+                message: None,
+                delay: None,
+                task_enabled: None,
+                thing_write: Some(record),
+                thing_invoke: None,
+                error,
+            }
+        }
+        ActionKind::ThingInvoke(thing_action) => {
+            let record = crate::things::service::execute_task_invoke(
+                state,
+                &thing_action.thing,
+                &thing_action.action,
+                thing_action.input.clone(),
+            )
+            .await;
+            let succeeded = record.error_code.is_none();
+            let error = record.error.clone();
+            RunAction {
+                id: action.id.clone(),
+                started_at: action_started,
+                finished_at: Utc::now(),
+                status: if succeeded {
+                    ActionOutcome::Succeeded
+                } else {
+                    ActionOutcome::Failed
+                },
+                command: None,
+                message: None,
+                delay: None,
+                task_enabled: None,
+                thing_write: None,
+                thing_invoke: Some(record),
                 error,
             }
         }
@@ -918,6 +1032,8 @@ fn failed_action(
         message: None,
         delay: None,
         task_enabled: None,
+        thing_write: None,
+        thing_invoke: None,
         error,
     }
 }
@@ -939,14 +1055,25 @@ fn action_stdin(base: &ActionBase<'_>, actions: Option<Value>) -> Result<Vec<u8>
                 .unwrap_or_else(|_| serde_json::Value::String(String::new()))
         })
         .unwrap_or_else(|| serde_json::Value::String(String::new()));
+    let run_trigger = match base.trigger {
+        RunTrigger::ThingProperty(_) | RunTrigger::ThingEvent(_) => {
+            serde_json::to_value(base.trigger).unwrap_or_else(|_| {
+                json!({
+                    "id": base.trigger.id(),
+                    "type": base.trigger.kind(),
+                })
+            })
+        }
+        _ => json!({
+            "id": base.trigger.id(),
+            "type": base.trigger.kind(),
+        }),
+    };
     let value = json!({
         "run": {
             "id": base.run_id,
             "taskId": base.task.id,
-            "trigger": {
-                "id": base.trigger.id(),
-                "type": base.trigger.kind(),
-            },
+            "trigger": run_trigger,
             "parentRunId": base.chain.parent_run_id,
             "chainId": base.chain.chain_id,
             "depth": base.chain.depth,
@@ -988,6 +1115,22 @@ fn trigger_metadata(trigger: &RunTrigger) -> Value {
         ),
         RunTrigger::Task(trigger) => json!({
             "rule": trigger.rule,
+        }),
+        RunTrigger::ThingProperty(trigger) => json!({
+            "thing": trigger.thing,
+            "property": trigger.property,
+            "value": trigger.value,
+            "previous": trigger.previous,
+            "source": trigger.source,
+            "time": trigger.time,
+            "messageId": trigger.message_id,
+        }),
+        RunTrigger::ThingEvent(trigger) => json!({
+            "thing": trigger.thing,
+            "event": trigger.event,
+            "data": trigger.data,
+            "time": trigger.time,
+            "messageId": trigger.message_id,
         }),
     }
 }
@@ -1105,6 +1248,21 @@ async fn run_selector(
 // ---------------------------------------------------------------------------
 
 pub fn handle_store_event(state: &AppState, event: &StoreEvent) {
+    handle_store_events(state, std::slice::from_ref(event));
+}
+
+pub fn handle_store_events(state: &AppState, events: &[StoreEvent]) {
+    let snapshot = state.automation.snapshot();
+    for event in events {
+        handle_store_event_with_snapshot(state, &snapshot, event);
+    }
+}
+
+fn handle_store_event_with_snapshot(
+    state: &AppState,
+    snapshot: &crate::automation::AutomationSnapshot,
+    event: &StoreEvent,
+) {
     let (message, key, transition) = match event {
         StoreEvent::New { key, message } => (message, key, MessageTransition::New),
         StoreEvent::StateChanged { key, message } => {
@@ -1118,7 +1276,6 @@ pub fn handle_store_event(state: &AppState, event: &StoreEvent) {
     {
         return;
     }
-    let snapshot = state.automation.snapshot();
     for task in snapshot.tasks.values() {
         if !task.enabled {
             continue;
@@ -1217,6 +1374,265 @@ fn message_trigger_matches(
     true
 }
 
+// ---------------------------------------------------------------------------
+// Thing triggers
+// ---------------------------------------------------------------------------
+
+fn value_eq(a: &Value, b: &Value) -> bool {
+    if let (Some(a), Some(b)) = (a.as_f64(), b.as_f64()) {
+        return a == b;
+    }
+    a == b
+}
+
+fn compare_condition(actual: Option<&Value>, condition: &ThingCondition) -> bool {
+    let Some(actual) = actual else {
+        return false;
+    };
+    match condition.op {
+        ThingConditionOp::Eq => value_eq(actual, &condition.value),
+        ThingConditionOp::Ne => !value_eq(actual, &condition.value),
+        ThingConditionOp::Gt => match (actual.as_f64(), condition.value.as_f64()) {
+            (Some(a), Some(b)) => a > b,
+            _ => false,
+        },
+        ThingConditionOp::Gte => match (actual.as_f64(), condition.value.as_f64()) {
+            (Some(a), Some(b)) => a >= b,
+            _ => false,
+        },
+        ThingConditionOp::Lt => match (actual.as_f64(), condition.value.as_f64()) {
+            (Some(a), Some(b)) => a < b,
+            _ => false,
+        },
+        ThingConditionOp::Lte => match (actual.as_f64(), condition.value.as_f64()) {
+            (Some(a), Some(b)) => a <= b,
+            _ => false,
+        },
+    }
+}
+
+fn property_conditions_match(conditions: &[ThingCondition], value: &Value) -> bool {
+    conditions
+        .iter()
+        .all(|condition| compare_condition(Some(value), condition))
+}
+
+fn event_conditions_match(conditions: &[ThingCondition], data: &Value) -> bool {
+    if conditions.is_empty() {
+        return true;
+    }
+    if let Some(map) = data.as_object() {
+        conditions.iter().all(|condition| {
+            let actual = condition.field.as_deref().and_then(|field| map.get(field));
+            compare_condition(actual, condition)
+        })
+    } else {
+        conditions
+            .iter()
+            .all(|condition| condition.field.is_none() && compare_condition(Some(data), condition))
+    }
+}
+
+fn fire_thing_property_trigger(
+    state: &AppState,
+    task: &TaskDefinition,
+    trigger: &ThingTrigger,
+    change: &crate::things::runtime::ThingPropertyChange,
+) {
+    let Some(property) = &trigger.property else {
+        return;
+    };
+    let run_trigger = RunTrigger::ThingProperty(ThingPropertyRunTrigger {
+        id: trigger.id.clone(),
+        thing: change.thing.clone(),
+        property: property.clone(),
+        value: change.value.clone(),
+        previous: change.previous.clone(),
+        source: change.source,
+        time: change.time,
+        message_id: change.message_id,
+    });
+    let _ = fire(state, task, run_trigger, root_chain());
+}
+
+fn schedule_thing_property_trigger(
+    state: &AppState,
+    task: &TaskDefinition,
+    trigger: &ThingTrigger,
+    change: &crate::things::runtime::ThingPropertyChange,
+    duration: std::time::Duration,
+    require_condition: bool,
+) {
+    let key = (task.id.clone(), trigger.id.clone());
+    let (generation, token) = state.thing_timers.replace(&key);
+    let state = state.clone();
+    let task_id = task.id.clone();
+    let trigger = trigger.clone();
+    let change = change.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = token.cancelled() => return,
+            _ = state.cancel.cancelled() => return,
+            _ = tokio::time::sleep(duration) => {}
+        }
+        if !state.thing_timers.is_current(&key, generation) {
+            return;
+        }
+        state.thing_timers.remove(&key, generation);
+        let Some(task) = state.automation.task(&task_id) else {
+            return;
+        };
+        if !task.enabled {
+            return;
+        }
+        // Drop the timer if the task was edited to remove or change this
+        // trigger while the settle window was pending.
+        let trigger_still_current = task.triggers.iter().any(|candidate| {
+            matches!(
+                candidate,
+                hodeco_contract::domain::TaskTrigger::Thing(current) if current == &trigger
+            )
+        });
+        if !trigger_still_current {
+            return;
+        }
+        let property = trigger.property.as_deref().unwrap_or("");
+        let Some(latest) = state.thing_runtime.latest_value(&trigger.thing, property) else {
+            return;
+        };
+        if require_condition && !property_conditions_match(&trigger.conditions, &latest.value) {
+            return;
+        }
+        let current = crate::things::runtime::ThingPropertyChange {
+            thing: trigger.thing.clone(),
+            property: property.to_string(),
+            value: latest.value,
+            previous: change.previous,
+            source: latest.source,
+            time: latest.time,
+            message_id: change.message_id,
+        };
+        fire_thing_property_trigger(&state, &task, &trigger, &current);
+    });
+}
+
+pub fn handle_thing_property_changes(
+    state: &AppState,
+    changes: &[crate::things::runtime::ThingPropertyChange],
+    thing_events: &[ThingEventNotification],
+) {
+    if !thing_events.is_empty() {
+        handle_thing_events(state, thing_events);
+    }
+    let snapshot = state.automation.snapshot();
+    for change in changes {
+        for task in snapshot.tasks.values() {
+            if !task.enabled {
+                continue;
+            }
+            let mut fired = false;
+            for trigger in task.triggers.iter().filter_map(|trigger| match trigger {
+                hodeco_contract::domain::TaskTrigger::Thing(trigger) => Some(trigger),
+                _ => None,
+            }) {
+                if trigger.thing != change.thing
+                    || trigger.property.as_deref() != Some(change.property.as_str())
+                {
+                    continue;
+                }
+                let has_conditions = !trigger.conditions.is_empty();
+                let mode = trigger.mode.unwrap_or(ThingTriggerMode::Enter);
+                let matches_new = !has_conditions
+                    || property_conditions_match(&trigger.conditions, &change.value);
+                let matches_prev = has_conditions
+                    && change.previous.as_ref().is_some_and(|previous| {
+                        property_conditions_match(&trigger.conditions, previous)
+                    });
+                let key = (task.id.clone(), trigger.id.clone());
+                match (has_conditions, mode) {
+                    (false, _) => {
+                        if let Some(for_duration) = trigger.for_duration {
+                            schedule_thing_property_trigger(
+                                state,
+                                task,
+                                trigger,
+                                change,
+                                for_duration.as_std(),
+                                false,
+                            );
+                        } else {
+                            fire_thing_property_trigger(state, task, trigger, change);
+                        }
+                        fired = true;
+                    }
+                    (true, ThingTriggerMode::Match) => {
+                        if matches_new {
+                            fire_thing_property_trigger(state, task, trigger, change);
+                            fired = true;
+                        }
+                    }
+                    (true, ThingTriggerMode::Enter) => {
+                        if matches_new && !matches_prev {
+                            if let Some(for_duration) = trigger.for_duration {
+                                schedule_thing_property_trigger(
+                                    state,
+                                    task,
+                                    trigger,
+                                    change,
+                                    for_duration.as_std(),
+                                    true,
+                                );
+                            } else {
+                                fire_thing_property_trigger(state, task, trigger, change);
+                            }
+                            fired = true;
+                        } else if !matches_new && matches_prev {
+                            state.thing_timers.cancel(&key);
+                        }
+                    }
+                }
+                if fired {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+pub fn handle_thing_events(state: &AppState, notifications: &[ThingEventNotification]) {
+    let snapshot = state.automation.snapshot();
+    for notification in notifications {
+        for task in snapshot.tasks.values() {
+            if !task.enabled {
+                continue;
+            }
+            for trigger in task.triggers.iter().filter_map(|trigger| match trigger {
+                hodeco_contract::domain::TaskTrigger::Thing(trigger) => Some(trigger),
+                _ => None,
+            }) {
+                if trigger.thing != notification.thing
+                    || trigger.event.as_deref() != Some(notification.event.as_str())
+                {
+                    continue;
+                }
+                if !event_conditions_match(&trigger.conditions, &notification.data) {
+                    continue;
+                }
+                let run_trigger = RunTrigger::ThingEvent(ThingEventRunTrigger {
+                    id: trigger.id.clone(),
+                    thing: notification.thing.clone(),
+                    event: notification.event.clone(),
+                    data: notification.data.clone(),
+                    time: notification.time,
+                    message_id: notification.message_id,
+                });
+                let _ = fire(state, task, run_trigger, root_chain());
+                break;
+            }
+        }
+    }
+}
+
 pub fn task_info(state: &AppState, task: &TaskDefinition) -> TaskInfo {
     let (suppressed_runs, last_suppressed_reason) = state.runtime.suppressed(&task.id);
     TaskInfo {
@@ -1296,6 +1712,8 @@ mod tests {
             message: None,
             delay: None,
             task_enabled: None,
+            thing_write: None,
+            thing_invoke: None,
             error: None,
         };
         let value = selector_action(&action);
@@ -1346,6 +1764,8 @@ mod tests {
             message: None,
             delay: None,
             task_enabled: None,
+            thing_write: None,
+            thing_invoke: None,
             error: None,
         };
         let failure = RunAction {

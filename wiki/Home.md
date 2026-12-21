@@ -28,7 +28,7 @@ with no external database and no cloud account.
 | Connect a Z-Wave or ZigBee controller | [Getting Started](Getting-Started), then [Configuration](Configuration) |
 | Automate lights, commands, or notifications | [Concepts](Concepts), then [Tasks](Tasks) and [Schedules](Schedules) |
 | Write a script or integrate another app | [HTTP API](HTTP-API) and [WebSocket](WebSocket) |
-| Change the protocol builder or device labels | [Codec Data Files](Data-Files) |
+| Change the protocol builder or device labels | [Protocol Metadata](Data-Files), [Things](Things) |
 | Build it from source or contribute | [Development](Development) |
 
 ## The idea in one minute
@@ -82,11 +82,12 @@ The detailed version, including serial-port discovery and troubleshooting, is in
 
 | Piece | What it is |
 | --- | --- |
-| `hodeco` | The gateway: HTTP/WebSocket API, service lifecycle, logging, message/task/state history, background state collection, Z-Wave and ZigBee EZSP serial services. |
+| `hodeco` | The gateway: HTTP/WebSocket API, service lifecycle, logging, message/task/state/thing history, background state collection, Things runtime, and Z-Wave and ZigBee EZSP serial services. |
 | `hodeco-contract` | The shared contract: wire types, method names, errors, configuration schema, parameter metadata, and the static protocol catalog. No Tokio or transport dependencies, so it also builds for WASM. |
 | `hodeco-schedule` | Shared calendar, solar, repeat, and jitter computation used by the gateway scheduler and the UI preview/demo paths. |
 | `hodeco-ui` | The egui admin and diagnostics frontend. Native and browser/WASM builds from the same code. |
-| `hodeco-codec` | Pure Z-Wave and ZigBee EZSP/ZCL decoding, hex helpers, frame builders, command definitions, and entity catalog shared with the UI. |
+| `hodeco-codec` | UI-side codec primitives: hex helpers, semantic decode result types, and descriptor schema types; not linked into the gateway. |
+| `hodeco-zwave` / `hodeco-zigbee` | Pure protocol crates: framing, Z-Wave Thing codecs and controller profiles, plus static definitions and UI-only metadata behind the `ui` feature. |
 
 ## What it does
 
@@ -100,16 +101,22 @@ The detailed version, including serial-port discovery and troubleshooting, is in
   commands by name, search with masked payload expressions, and reopen in the
   message builder with Send again.
 - **Collects device state.** Background collectors poll Z-Wave targets at a
-  controlled pace, expose a fast latest-value cache, and keep per-state record
-  logs by default.
+  controlled pace, expose a fast latest-value cache, persist `latest.bin`
+  snapshots, and keep per-state record logs; individual probes can opt out of
+  logging with `history: false`.
+- **Models Things.** `things.yaml` describes protocol-agnostic devices with
+  typed properties, actions, events, scopes, and named bindings. Things compile
+  onto the state and task engines, support bulk writes with Z-Wave multicast
+  batching, and emit live property/event/status notifications.
 - **Streams events.** Subscribe to `messages`, `discovery`, `services`, `tasks`,
-  and `states` over a WebSocket. Slow consumers get a clear `1013` close instead
-  of silently falling behind.
+  `states`, and `things` over a WebSocket. Slow consumers get a clear `1013`
+  close instead of silently falling behind.
 - **Ships its own UI.** The egui admin and diagnostics app is compiled to WASM
-  and served by the same process. It includes services, discovery, message
-  history, state collectors, tasks/schedules/commands/runs, configuration, a
-  console, a JSON-driven protocol builder, and a demo mode that works without
-  hardware.
+  and served by the same process. It includes Networks (with Services and
+  Discovery sub-tabs), message history, Things (values, writes, actions, logs,
+  and live Events), state collectors, tasks/schedules/commands/runs,
+  configuration, a console, a static-definition protocol builder, and a demo
+  mode that works without hardware.
 - **Runs as a service.** Windows service and systemd integration are built in,
   including log and state directory handling.
 
@@ -133,12 +140,13 @@ was written.
 
 - [How hodeco works](Concepts) — the vocabulary and the mental model.
 - [Getting Started](Getting-Started) — install, run, connect a controller.
-- [Configuration](Configuration) — the six YAML files and what each field does.
+- [Configuration](Configuration) — the configuration and six catalogs and what each field does.
 
 **Use it day to day**
 
 - [Tasks](Tasks) — triggers, actions, next rules, and run history.
 - [Schedules](Schedules) — fixed times, solar events, repeats, and previews.
+- [Things](Things) — device models, codecs, bulk writes, and task integration.
 - [States](States) — background polling, latest values, and state logs.
 - [Persistence](Persistence) — what is stored, what survives a restart, and what
   to back up.
@@ -148,7 +156,7 @@ was written.
 
 - [HTTP API](HTTP-API) — endpoints, request shapes, methods, and recipes.
 - [WebSocket](WebSocket) — subscriptions, notifications, and reconnection.
-- [Codec Data Files](Data-Files) — the JSON formats behind the protocol builder.
+- [Protocol Metadata](Data-Files) — compiled protocol crates and definitions.
 
 **Project and releases**
 
@@ -157,7 +165,7 @@ was written.
 
 ## Project status
 
-The project is pre-1.0 (`0.7.8`). The API version is independent of the
+The project is pre-1.0 (`0.8.0`). The API version is independent of the
 crate version and is currently `1.0`. Z-Wave and ZigBee EZSP over serial are
 supported today. New protocols are added behind the same shared contract, so the
 API shape stays consistent as support grows.

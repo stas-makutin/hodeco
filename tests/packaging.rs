@@ -9,40 +9,32 @@ struct NfpmConfig {
 
 #[derive(Debug, Deserialize)]
 struct NfpmContent {
-    #[serde(default)]
-    src: Option<String>,
     dst: String,
-    #[serde(default, rename = "type")]
-    kind: Option<String>,
 }
 
 #[test]
-fn entities_json_is_installed_as_a_conffile() {
+fn package_does_not_install_entities_json() {
     let config: NfpmConfig =
         serde_yaml_ng::from_str(include_str!("../packaging/nfpm.yaml")).unwrap();
 
     let entries: Vec<&NfpmContent> = config
         .contents
         .iter()
-        .filter(|entry| entry.dst == "/usr/share/hodeco/site/entities.json")
+        .filter(|entry| entry.dst.contains("entities.json"))
         .collect();
 
-    assert_eq!(
-        entries.len(),
-        1,
-        "entities.json must have exactly one package entry"
-    );
-    let entry = entries[0];
-    assert_eq!(
-        entry.kind.as_deref(),
-        Some("config|noreplace"),
-        "entities.json must survive package upgrades"
-    );
     assert!(
-        entry
-            .src
-            .as_deref()
-            .is_some_and(|src| src.ends_with("/conffiles/entities.json")),
-        "entities.json must be staged outside the replaceable site tree"
+        entries.is_empty(),
+        "entities.json was removed and must not be packaged"
     );
+}
+
+#[test]
+fn packaging_configures_and_creates_thing_history_root() {
+    let system = include_str!("../packaging/config.yaml");
+    assert!(system.contains("/var/lib/hodeco/things"));
+    let portable = include_str!("../packaging/portable-config.yaml");
+    assert!(portable.contains("things:"));
+    let postinstall = include_str!("../packaging/scripts/postinstall.sh");
+    assert!(postinstall.contains("/var/lib/hodeco/things"));
 }

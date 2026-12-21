@@ -1,27 +1,27 @@
 //! Message builder dialog for Z-Wave serial frames, ZigBee EZSP/ZCL, and raw
 //! messages.
 //!
-//! The dialog is a thin presentation layer over `hodeco-codec::builder`; all
-//! byte-level validation happens in the codec crate.
+//! The dialog is a thin presentation layer over the protocol crates' UI
+//! modules; all byte-level validation happens in the protocol crates.
 
 use super::super::App;
 use crate::model;
-use crate::ui::{params, widgets};
+use crate::ui::{fields, widgets};
 use egui::{ComboBox, Context, DragValue, Id, RichText, TextEdit, Ui};
-use hodeco_codec::builder::{self as codec, SpecialOperation};
-use hodeco_codec::definitions::{
-    self, Endian, FieldDef, FieldFormat, FieldRole, FieldType, LayoutField, PackedGroupDef,
-    SerialBuilderKind, SerialCommandDef,
-};
-use hodeco_codec::entities;
 use hodeco_codec::hex::spaced_hex;
 use hodeco_codec::parsed::FrameOrigin;
-use hodeco_codec::zigbee as zigbee_codec;
+use hodeco_contract::api::things::ThingInfo;
 use hodeco_contract::catalog::{
     PROTOCOL_ZIGBEE_NAME, PROTOCOL_ZWAVE_NAME, SERVICE_PARAM_OUTGOING_MAX_TTL,
 };
 use hodeco_contract::domain::{ProtocolInfo, ServiceInfo, ServiceRef};
 use hodeco_contract::utils::{Base64Bytes, HumanDuration};
+use hodeco_zigbee::zigbee as zigbee_codec;
+use hodeco_zwave::builder::{self as codec, SpecialOperation};
+use hodeco_zwave::definitions::{
+    self, Endian, FieldDef, FieldDefExt, FieldFormat, FieldRole, FieldType, LayoutField,
+    PackedGroupDef, SerialBuilderKind, SerialCommandDef,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -50,11 +50,11 @@ fn generate_callback_id() -> u8 {
 pub enum BuilderOperation {
     /// Universal escape hatch available for every protocol.
     RawMessage,
-    /// Z-Wave-only host-side operations provided by `hodeco-codec`.
+    /// Z-Wave-only host-side operations provided by `hodeco-zwave`.
     Special(SpecialOperation),
-    /// A Serial API request generated from a `zwave.json` serial command.
+    /// A Serial API request generated from a static `hodeco-zwave` command.
     SerialCommand(u8),
-    /// An EZSP request generated from a `zigbee.json` command.
+    /// An EZSP request generated from a static `hodeco-zigbee` command.
     EzspCommand(u16),
 }
 
@@ -78,7 +78,7 @@ impl BuilderOperation {
             Self::RawMessage => OperationKind::RawMessage,
             Self::Special(SpecialOperation::RawFrame) => OperationKind::RawFrame,
             Self::Special(SpecialOperation::Broadcast) => OperationKind::Broadcast,
-            Self::SerialCommand(id) => definitions::current()
+            Self::SerialCommand(id) => definitions::bundled()
                 .serial_command(id)
                 .map(|command| match command.builder {
                     SerialBuilderKind::Generic => OperationKind::Generic,
@@ -94,11 +94,11 @@ impl BuilderOperation {
         match self {
             Self::RawMessage => "Raw message".to_string(),
             Self::Special(operation) => operation.label().to_string(),
-            Self::SerialCommand(id) => definitions::current()
+            Self::SerialCommand(id) => definitions::bundled()
                 .serial_command(id)
                 .map(SerialCommandDef::label)
                 .unwrap_or_else(|| format!("Serial API command 0x{id:02x}")),
-            Self::EzspCommand(id) => zigbee_codec::current()
+            Self::EzspCommand(id) => zigbee_codec::bundled()
                 .command(id)
                 .map(|command| format!("{} (0x{id:04x})", command.name))
                 .unwrap_or_else(|| format!("EZSP command 0x{id:04x}")),
@@ -109,11 +109,11 @@ impl BuilderOperation {
         match self {
             Self::RawMessage => 0,
             Self::Special(operation) => operation.priority(),
-            Self::SerialCommand(id) => definitions::current()
+            Self::SerialCommand(id) => definitions::bundled()
                 .serial_command(id)
                 .map(|command| command.priority)
                 .unwrap_or(1000),
-            Self::EzspCommand(id) => zigbee_codec::current()
+            Self::EzspCommand(id) => zigbee_codec::bundled()
                 .command(id)
                 .map(|command| command.priority)
                 .unwrap_or(1000),
@@ -268,6 +268,7 @@ pub struct BuilderDialog {
     pub zcl_fields: BTreeMap<String, SerialFieldState>,
     pub zcl_raw: String,
     pub ttl: String,
+    pub initial_ttl: String,
     pub error: Option<String>,
 }
 
@@ -292,8 +293,8 @@ pub fn new_builder(
         service: selected_service,
         protocol: protocol.clone(),
         operation: BuilderOperation::default_for_protocol(&protocol),
-        command_class: Some(hodeco_codec::builder::CC_BASIC),
-        command_id: Some(hodeco_codec::builder::BASIC_SET),
+        command_class: Some(hodeco_zwave::builder::CC_BASIC),
+        command_id: Some(hodeco_zwave::builder::BASIC_SET),
         callback_id: generate_callback_id(),
         node: String::new(),
         nodes: String::new(),
@@ -318,6 +319,7 @@ pub fn new_builder(
         zcl_fields: BTreeMap::new(),
         zcl_raw: String::new(),
         ttl: String::new(),
+        initial_ttl: String::new(),
         error: None,
     }
 }
@@ -336,6 +338,7 @@ pub fn new_task_message_builder(
     let mut dialog = new_builder(service, services, protocols);
     dialog.purpose = BuilderPurpose::TaskMessage { action_index };
     dialog.ttl = ttl.map(|ttl| ttl.to_string()).unwrap_or_default();
+    dialog.initial_ttl = dialog.ttl.clone();
     restore_builder_payload(&mut dialog, current.as_slice());
     dialog
 }
@@ -400,7 +403,7 @@ fn restore_zigbee_builder(dialog: &mut BuilderDialog, payload: &[u8]) -> bool {
         return false;
     }
     let command_id = u16::from_le_bytes([payload[3], payload[4]]);
-    let definitions = zigbee_codec::current();
+    let definitions = zigbee_codec::bundled();
     let Some(command) = definitions.command(command_id) else {
         return false;
     };
@@ -421,10 +424,10 @@ fn restore_zigbee_builder(dialog: &mut BuilderDialog, payload: &[u8]) -> bool {
             if field.derived {
                 continue;
             }
-            if let Some(bytes) = field_bytes.get(&field.name)
+            if let Some(bytes) = field_bytes.get(field.name)
                 && let Some(state) = ezsp_state_from_bytes(field, bytes)
             {
-                dialog.serial_fields.insert(field.name.clone(), state);
+                dialog.serial_fields.insert(field.name.to_string(), state);
             }
         }
     }
@@ -524,13 +527,13 @@ struct ZWaveDataFrame<'a> {
 /// restoration. Control frames are not supported here.
 fn parse_zwave_data_frame(payload: &[u8]) -> Option<ZWaveDataFrame<'_>> {
     if payload.len() < 5
-        || payload[0] != hodeco_codec::zwave::FRAME_SOF
+        || payload[0] != hodeco_zwave::zwave::FRAME_SOF
         || usize::from(payload[1]) + 2 != payload.len()
     {
         return None;
     }
     let checksum_index = payload.len() - 1;
-    if payload[checksum_index] != hodeco_codec::zwave::checksum(&payload[1..checksum_index]) {
+    if payload[checksum_index] != hodeco_zwave::zwave::checksum(&payload[1..checksum_index]) {
         return None;
     }
     Some(ZWaveDataFrame {
@@ -548,10 +551,10 @@ fn restore_zwave_sendable_mapping(dialog: &mut BuilderDialog, payload: &[u8]) ->
     };
     match (frame.frame_type, frame.command) {
         (
-            hodeco_codec::zwave::FRAME_REQUEST,
-            hodeco_codec::zwave::SERIAL_APPLICATION_COMMAND_HANDLER,
+            hodeco_zwave::zwave::FRAME_REQUEST,
+            hodeco_zwave::zwave::SERIAL_APPLICATION_COMMAND_HANDLER,
         ) => restore_application_report_as_send_data(dialog, frame.params),
-        (hodeco_codec::zwave::FRAME_RESPONSE, _) => {
+        (hodeco_zwave::zwave::FRAME_RESPONSE, _) => {
             restore_serial_response_as_request(dialog, frame.command)
         }
         _ => false,
@@ -572,8 +575,8 @@ fn restore_application_report_as_send_data(dialog: &mut BuilderDialog, params: &
         return false;
     }
     clear_zwave_payload_state(dialog);
-    dialog.operation = BuilderOperation::SerialCommand(hodeco_codec::zwave::SERIAL_SEND_DATA);
-    dialog.reset_serial_fields(hodeco_codec::zwave::SERIAL_SEND_DATA);
+    dialog.operation = BuilderOperation::SerialCommand(hodeco_zwave::zwave::SERIAL_SEND_DATA);
+    dialog.reset_serial_fields(hodeco_zwave::zwave::SERIAL_SEND_DATA);
     dialog.node = source.to_string();
     dialog.nodes.clear();
     dialog.callback_id = generate_callback_id();
@@ -583,7 +586,7 @@ fn restore_application_report_as_send_data(dialog: &mut BuilderDialog, params: &
 }
 
 fn restore_serial_response_as_request(dialog: &mut BuilderDialog, command: u8) -> bool {
-    if definitions::current()
+    if definitions::bundled()
         .serial_command(command)
         .is_none_or(|definition| definition.incoming_only)
     {
@@ -613,10 +616,10 @@ fn restore_zwave_frame(dialog: &mut BuilderDialog, payload: &[u8]) -> bool {
     let Some(frame) = parse_zwave_data_frame(payload) else {
         return false;
     };
-    if frame.frame_type != hodeco_codec::zwave::FRAME_REQUEST {
+    if frame.frame_type != hodeco_zwave::zwave::FRAME_REQUEST {
         return false;
     }
-    let decoded = hodeco_codec::zwave::decode_with_origin(payload, FrameOrigin::Outgoing);
+    let decoded = hodeco_zwave::zwave::decode_with_origin(payload, FrameOrigin::Outgoing);
     if decoded.frames.len() != 1
         || decoded.frames[0].checksum_ok != Some(true)
         || decoded.frames[0].range.start != 0
@@ -627,8 +630,8 @@ fn restore_zwave_frame(dialog: &mut BuilderDialog, payload: &[u8]) -> bool {
 
     clear_zwave_payload_state(dialog);
     match frame.command {
-        hodeco_codec::zwave::SERIAL_SEND_DATA => restore_zwave_send_data(dialog, frame.params),
-        hodeco_codec::zwave::SERIAL_SEND_DATA_MULTI => {
+        hodeco_zwave::zwave::SERIAL_SEND_DATA => restore_zwave_send_data(dialog, frame.params),
+        hodeco_zwave::zwave::SERIAL_SEND_DATA_MULTI => {
             restore_zwave_send_data_multi(dialog, frame.params)
         }
         _ => restore_zwave_serial_command(dialog, frame.command, frame.params),
@@ -652,7 +655,7 @@ fn restore_zwave_send_data(dialog: &mut BuilderDialog, params: &[u8]) -> bool {
     dialog.operation = if broadcast {
         BuilderOperation::Special(SpecialOperation::Broadcast)
     } else {
-        BuilderOperation::SerialCommand(hodeco_codec::zwave::SERIAL_SEND_DATA)
+        BuilderOperation::SerialCommand(hodeco_zwave::zwave::SERIAL_SEND_DATA)
     };
     dialog.node = if broadcast {
         String::new()
@@ -689,7 +692,7 @@ fn restore_zwave_send_data_multi(dialog: &mut BuilderDialog, params: &[u8]) -> b
     let data = &params[data_start..data_end];
     let tx_options = params[data_end];
     let callback_id = params[data_end + 1];
-    dialog.operation = BuilderOperation::SerialCommand(hodeco_codec::zwave::SERIAL_SEND_DATA_MULTI);
+    dialog.operation = BuilderOperation::SerialCommand(hodeco_zwave::zwave::SERIAL_SEND_DATA_MULTI);
     dialog.node.clear();
     dialog.nodes = nodes
         .iter()
@@ -705,7 +708,7 @@ fn restore_zwave_send_data_multi(dialog: &mut BuilderDialog, params: &[u8]) -> b
 }
 
 fn restore_zwave_serial_command(dialog: &mut BuilderDialog, command: u8, params: &[u8]) -> bool {
-    let definitions = definitions::current();
+    let definitions = definitions::bundled();
     let Some(definition) = definitions.serial_command(command) else {
         return false;
     };
@@ -714,7 +717,7 @@ fn restore_zwave_serial_command(dialog: &mut BuilderDialog, command: u8, params:
     }
     dialog.operation = BuilderOperation::SerialCommand(command);
     if !definition.fields.is_empty() {
-        let Some(fields) = decode_fields(&definition.fields, params) else {
+        let Some(fields) = decode_fields(definition.fields, params) else {
             return false;
         };
         dialog.serial_fields = fields;
@@ -735,7 +738,7 @@ fn restore_zwave_command(dialog: &mut BuilderDialog) -> bool {
     let class_id = data[0];
     let command_id = data[1];
     let params = &data[2..];
-    let definitions = definitions::current();
+    let definitions = definitions::bundled();
     let Some(_) = definitions.command_class(class_id) else {
         return false;
     };
@@ -805,7 +808,7 @@ fn restore_zwave_command(dialog: &mut BuilderDialog) -> bool {
                     return false;
                 }
             } else {
-                let Some(fields) = decode_fields(&command.fields, params) else {
+                let Some(fields) = decode_fields(command.fields, params) else {
                     return false;
                 };
                 dialog.serial_fields.extend(fields);
@@ -821,16 +824,16 @@ fn computed_target_names(layout: &[LayoutField]) -> BTreeSet<String> {
     let field_map = layout_field_map(layout);
     let mut targets = BTreeSet::new();
     for field in layout.iter().flat_map(LayoutField::fields) {
-        if let Some(target) = &field.length_from {
+        if let Some(target) = field.length_from {
             let source_has_mapping = field_map
-                .get(target.as_str())
+                .get(target)
                 .is_some_and(|source| has_length_mapping(source));
             if !source_has_mapping && !matches!(field.kind, FieldType::Int | FieldType::Uint) {
-                targets.insert(target.clone());
+                targets.insert(target.to_string());
             }
         }
-        if let Some(target) = &field.count_from {
-            targets.insert(target.clone());
+        if let Some(target) = field.count_from {
+            targets.insert(target.to_string());
         }
     }
     targets
@@ -855,15 +858,15 @@ pub(crate) fn decode_fields(
                 let raw = bytes
                     .iter()
                     .fold(0u64, |value, byte| (value << 8) | u64::from(*byte));
-                for field in &group.fields {
+                for field in group.fields {
                     let mask = field.mask?;
                     if mask == 0 || field.shift >= 64 {
                         return None;
                     }
                     let value = (raw & mask) >> field.shift;
-                    values.insert(field.name.clone(), value);
-                    if !field.derived && !computed.contains(&field.name) {
-                        states.insert(field.name.clone(), group_field_state(field, value)?);
+                    values.insert(field.name.to_string(), value);
+                    if !field.derived && !computed.contains(field.name) {
+                        states.insert(field.name.to_string(), group_field_state(field, value)?);
                     }
                 }
                 cursor = end;
@@ -871,13 +874,13 @@ pub(crate) fn decode_fields(
             LayoutField::Field(field) => {
                 if !field.combine.is_empty() {
                     let mut value = 0u64;
-                    for source in &field.combine {
-                        let source_value = *values.get(&source.field)?;
+                    for source in field.combine {
+                        let source_value = *values.get(source.field)?;
                         value |= source_value.checked_shl(u32::from(source.shift))?;
                     }
-                    values.insert(field.name.clone(), value);
+                    values.insert(field.name.to_string(), value);
                     if field.allow_custom {
-                        states.insert(field.name.clone(), combined_state(field, value));
+                        states.insert(field.name.to_string(), combined_state(field, value));
                     }
                     continue;
                 }
@@ -890,10 +893,10 @@ pub(crate) fn decode_fields(
                 let end = cursor.checked_add(width)?;
                 let bytes = data.get(cursor..end)?;
                 if let Some(value) = field_number(field, bytes) {
-                    values.insert(field.name.clone(), value);
+                    values.insert(field.name.to_string(), value);
                 }
-                if !field.derived && !computed.contains(&field.name) {
-                    states.insert(field.name.clone(), field_state(field, bytes)?);
+                if !field.derived && !computed.contains(field.name) {
+                    states.insert(field.name.to_string(), field_state(field, bytes)?);
                 }
                 cursor = end;
             }
@@ -910,7 +913,7 @@ fn field_width(
 ) -> Option<usize> {
     if matches!(field.kind, FieldType::Int | FieldType::Uint) {
         let width = field.length.or_else(|| {
-            let source = field.length_from.as_deref()?;
+            let source = field.length_from?;
             let source_field = layout.get(source)?;
             let raw = *values.get(source)?;
             source_field
@@ -935,12 +938,12 @@ fn field_width(
     if let Some(width) = field.length {
         return Some(width);
     }
-    if let Some(source) = &field.length_from {
+    if let Some(source) = field.length_from {
         let raw = *values.get(source)?;
-        let source_field = layout.get(source.as_str()).copied();
+        let source_field = layout.get(source).copied();
         return Some(source_length(source_field, raw));
     }
-    if let Some(source) = &field.count_from {
+    if let Some(source) = field.count_from {
         return usize::try_from(*values.get(source)?).ok();
     }
     Some(available)
@@ -1066,9 +1069,9 @@ fn combined_value_from_states(
     states: &BTreeMap<String, SerialFieldState>,
 ) -> Option<u64> {
     let mut result = 0u64;
-    for source in &field.combine {
-        let source_field = field_map.get(source.field.as_str())?;
-        let state = states.get(&source.field)?;
+    for source in field.combine {
+        let source_field = field_map.get(source.field)?;
+        let state = states.get(source.field)?;
         let value = numeric_state_value(source_field, state).ok()?;
         let bits = source
             .bits
@@ -1089,8 +1092,8 @@ fn apply_combined_value(
     states: &mut BTreeMap<String, SerialFieldState>,
     value: u64,
 ) {
-    for source in &field.combine {
-        let Some(source_field) = field_map.get(source.field.as_str()).copied() else {
+    for source in field.combine {
+        let Some(source_field) = field_map.get(source.field).copied() else {
             continue;
         };
         let bits = source
@@ -1106,7 +1109,7 @@ fn apply_combined_value(
         };
         let source_value = (value >> source.shift) & mask;
         if let Some(state) = group_field_state(source_field, source_value) {
-            states.insert(source.field.clone(), state);
+            states.insert(source.field.to_string(), state);
         }
     }
 }
@@ -1132,20 +1135,20 @@ fn serial_number_state(field: &FieldDef, value: u64, width: usize) -> Option<Ser
 }
 
 fn command_has_zcl_payload(command_id: u16) -> bool {
-    zigbee_codec::current().request_has_role(command_id, FieldRole::Payload)
+    zigbee_codec::bundled().request_has_role(command_id, FieldRole::Payload)
 }
 
 fn zigbee_request_field_name(command_id: u16, role: FieldRole) -> Option<String> {
-    zigbee_codec::current()
+    zigbee_codec::bundled()
         .request_field_name_by_role(command_id, role)
         .map(str::to_string)
 }
 
 fn zcl_layout(command: &zigbee_codec::ZclCommandDef, to_client: bool) -> &[LayoutField] {
     if to_client {
-        &command.response_fields
+        command.response_fields
     } else {
-        &command.fields
+        command.fields
     }
 }
 
@@ -1175,8 +1178,8 @@ impl BuilderDialog {
     fn reset_serial_fields(&mut self, command_id: u8) {
         self.serial_fields.clear();
         self.serial_params.clear();
-        if let Some(command) = definitions::current().serial_command(command_id) {
-            self.reset_layout_fields(&command.fields);
+        if let Some(command) = definitions::bundled().serial_command(command_id) {
+            self.reset_layout_fields(command.fields);
         }
     }
 
@@ -1189,7 +1192,7 @@ impl BuilderDialog {
                 continue;
             }
             self.serial_fields
-                .insert(field.name.clone(), default_serial_state(field));
+                .insert(field.name.to_string(), default_serial_state(field));
         }
         for field in fields
             .iter()
@@ -1199,17 +1202,17 @@ impl BuilderDialog {
             let value = combined_value_from_states(field, &field_map, &self.serial_fields)
                 .unwrap_or_default();
             self.serial_fields
-                .insert(field.name.clone(), combined_state(field, value));
+                .insert(field.name.to_string(), combined_state(field, value));
         }
     }
 
     fn reset_zigbee_fields(&mut self, command_id: u16) {
         self.serial_fields.clear();
         self.serial_params.clear();
-        if let Some(command) = zigbee_codec::current().command(command_id) {
+        if let Some(command) = zigbee_codec::bundled().command(command_id) {
             for field in command.fields.iter().flat_map(LayoutField::fields) {
                 self.serial_fields
-                    .insert(field.name.clone(), default_serial_state(field));
+                    .insert(field.name.to_string(), default_serial_state(field));
             }
         }
         if !command_has_zcl_payload(command_id) {
@@ -1258,7 +1261,7 @@ impl BuilderDialog {
         if let Some(cluster_id) = cluster_id {
             self.sync_zcl_ezsp_fields();
             if !self.zcl_general
-                && let Some(command_id) = zigbee_codec::current()
+                && let Some(command_id) = zigbee_codec::bundled()
                     .cluster(cluster_id)
                     .and_then(|cluster| cluster.commands.first().map(|command| command.id))
             {
@@ -1287,7 +1290,7 @@ impl BuilderDialog {
                 .flat_map(LayoutField::fields)
             {
                 self.zcl_fields
-                    .insert(field.name.clone(), default_serial_state(field));
+                    .insert(field.name.to_string(), default_serial_state(field));
             }
         }
     }
@@ -1296,7 +1299,7 @@ impl BuilderDialog {
         if !self.zcl_general {
             return;
         }
-        let definitions = zigbee_codec::current();
+        let definitions = zigbee_codec::bundled();
         let valid = self.zcl_command.is_some_and(|id| {
             definitions
                 .general_command(id)
@@ -1330,7 +1333,7 @@ impl BuilderDialog {
     fn zcl_command_def(&self) -> Option<zigbee_codec::ZclCommandDef> {
         let cluster_id = self.zcl_cluster?;
         let command_id = self.zcl_command?;
-        zigbee_codec::current()
+        zigbee_codec::bundled()
             .cluster(cluster_id)
             .and_then(|cluster| {
                 cluster
@@ -1349,7 +1352,7 @@ impl BuilderDialog {
     }
 
     fn build_zcl_payload(&self) -> Result<Vec<u8>, String> {
-        let definitions = zigbee_codec::current();
+        let definitions = zigbee_codec::bundled();
         let (command_id, payload) = if self.zcl_general {
             let command_id = self
                 .zcl_command
@@ -1415,9 +1418,9 @@ impl BuilderDialog {
         self.command_params.clear();
         self.raw_command.clear();
         if let (Some(class_id), Some(command_id)) = (self.command_class, self.command_id)
-            && let Some(command) = definitions::current().command(class_id, command_id)
+            && let Some(command) = definitions::bundled().command(class_id, command_id)
         {
-            self.reset_layout_fields(&command.fields);
+            self.reset_layout_fields(command.fields);
         }
     }
 
@@ -1426,7 +1429,7 @@ impl BuilderDialog {
             return;
         }
         self.command_class = class_id;
-        let definitions = definitions::current();
+        let definitions = definitions::bundled();
         self.command_id = class_id
             .and_then(|id| definitions.command_class(id))
             .and_then(|class| class.commands.first().map(|command| command.id));
@@ -1450,7 +1453,7 @@ impl BuilderDialog {
 
     fn command_class_label(&self) -> String {
         match self.command_class {
-            Some(class_id) => definitions::current()
+            Some(class_id) => definitions::bundled()
                 .command_class(class_id)
                 .map(model::command_class_label)
                 .unwrap_or_else(|| format!("0x{class_id:02x}")),
@@ -1460,7 +1463,7 @@ impl BuilderDialog {
 
     fn command_label(&self) -> String {
         match (self.command_class, self.command_id) {
-            (Some(class_id), Some(command_id)) => definitions::current()
+            (Some(class_id), Some(command_id)) => definitions::bundled()
                 .command(class_id, command_id)
                 .map(|command| format!("{} (0x{class_id:02x}/0x{command_id:02x})", command.name))
                 .unwrap_or_else(|| format!("0x{class_id:02x}/0x{command_id:02x}")),
@@ -1487,7 +1490,7 @@ impl BuilderDialog {
         {
             return value;
         }
-        let definitions = definitions::current();
+        let definitions = definitions::bundled();
         self.operation
             .serial_command_id()
             .and_then(|id| definitions.serial_command(id))
@@ -1544,12 +1547,12 @@ impl BuilderDialog {
                 codec::scene_activation_set(scene, dimming)
             }
             CommandPreset::Generic => {
-                let definitions = definitions::current();
+                let definitions = definitions::bundled();
                 let command = definitions.command(class_id, command_id).ok_or_else(|| {
                     format!("command 0x{command_id:02x} is not defined for class 0x{class_id:02x}")
                 })?;
                 let mut bytes = vec![class_id, command_id];
-                bytes.extend(encode_fields(&command.fields, &self.serial_fields)?);
+                bytes.extend(encode_fields(command.fields, &self.serial_fields)?);
                 bytes
             }
         };
@@ -1584,7 +1587,7 @@ impl BuilderDialog {
             },
             BuilderOperation::EzspCommand(command_id) => {
                 let sequence = parse_u8(&self.zigbee_sequence, "EZSP sequence")?;
-                let definitions = zigbee_codec::current();
+                let definitions = zigbee_codec::bundled();
                 let command = definitions.command(command_id);
                 let params = match command {
                     Some(command) if command.no_request_parameters => Vec::new(),
@@ -1598,7 +1601,7 @@ impl BuilderDialog {
                             let zcl = self.build_zcl_payload()?;
                             states.insert(field, SerialFieldState::Text(spaced_hex(&zcl)));
                         }
-                        encode_fields(&command.fields, &states)?
+                        encode_fields(command.fields, &states)?
                     }
                     _ => hodeco_codec::parse_hex(&self.serial_params)
                         .map_err(|error| format!("invalid parameters: {error}"))?,
@@ -1617,7 +1620,7 @@ impl BuilderDialog {
                     codec::build_send_data_multi(&nodes, &command, self.tx_options(), callback)
                 }
                 _ => {
-                    let definitions = definitions::current();
+                    let definitions = definitions::bundled();
                     let command = definitions.serial_command(command_id);
                     let params = match command {
                         Some(command) if command.no_request_parameters => Vec::new(),
@@ -1644,98 +1647,33 @@ impl BuilderDialog {
             .map_err(|error| format!("invalid TTL: {error}"))
     }
 
-    fn node_label(&self, services: &[ServiceInfo], node: u8) -> String {
-        let keys = self
+    fn node_label(
+        &self,
+        services: &[ServiceInfo],
+        things: &BTreeMap<String, ThingInfo>,
+        node: u8,
+    ) -> String {
+        let label = self
             .service
             .as_ref()
-            .map(|reference| model::entity_service_keys(services, reference))
-            .unwrap_or_default();
-        match entities::current().node_label(&keys, node) {
-            Some(device) => format!("{node:>3}  {}", device.display()),
-            None => format!("{node:>3}  (unknown)"),
+            .and_then(|reference| model::thing_for_zwave_node(things, services, reference, node))
+            .map(model::thing_label);
+        match label {
+            Some(label) => format!("{node:>3}  {label}"),
+            None => format!("{node:>3}  (raw address)"),
         }
     }
 
-    fn known_zigbee_devices(&self, services: &[ServiceInfo]) -> Vec<(u16, Option<u8>, String)> {
-        let keys = self
-            .service
-            .as_ref()
-            .map(|reference| model::entity_service_keys(services, reference))
-            .unwrap_or_default();
-        let profile = match self.operation {
-            BuilderOperation::EzspCommand(command_id) => {
-                let field = zigbee_codec::current()
-                    .request_field_by_role(command_id, FieldRole::Profile)
-                    .cloned();
-                field.and_then(|field| {
-                    let state = self.serial_fields.get(&field.name)?;
-                    let SerialFieldState::Text(text) = state else {
-                        return None;
-                    };
-                    let width = field.kind.fixed_width().unwrap_or(2);
-                    parse_serial_uint(text, width, field.format, &field.label)
-                        .ok()
-                        .and_then(|value| u16::try_from(value).ok())
-                })
-            }
-            _ => None,
-        };
-        model::known_zigbee_devices(&keys, profile)
-    }
-
-    fn zigbee_direct_destination(&self) -> bool {
-        let BuilderOperation::EzspCommand(command_id) = self.operation else {
-            return true;
-        };
-        let definitions = zigbee_codec::current();
-        let Some(field) = definitions.request_field_by_role(command_id, FieldRole::DestinationType)
-        else {
-            return true;
-        };
-        let Some(direct) = field.values.iter().find(|value| value.direct) else {
-            return false;
-        };
-        self.serial_fields.get(&field.name).is_none_or(
-            |state| matches!(state, SerialFieldState::Enum(value) if *value == direct.value),
-        )
-    }
-
-    fn zigbee_destination_label(&self, services: &[ServiceInfo]) -> Option<String> {
-        let field = zigbee_destination_field(self.operation)?;
-        let state = self.serial_fields.get(&field)?;
-        let SerialFieldState::Text(text) = state else {
-            return None;
-        };
-        let nwk = parse_hex_u16_text(text)?;
-        let keys = self
-            .service
-            .as_ref()
-            .map(|reference| model::entity_service_keys(services, reference))
-            .unwrap_or_default();
-        let catalog = entities::current();
-        let device = catalog.network_device(&keys, nwk)?;
-        let BuilderOperation::EzspCommand(command_id) = self.operation else {
-            return None;
-        };
-        let endpoint = zigbee_request_field_name(command_id, FieldRole::DestinationEndpoint)
-            .and_then(|name| self.serial_fields.get(&name))
-            .and_then(|state| match state {
-                SerialFieldState::Text(text) => text.trim().parse::<u8>().ok(),
-                _ => None,
-            });
-        Some(match endpoint {
-            Some(endpoint) => format!("0x{nwk:04x}  {} · endpoint {endpoint}", device.display()),
-            None => format!("0x{nwk:04x}  {}", device.display()),
-        })
-    }
-
-    fn known_nodes(&self, services: &[ServiceInfo]) -> Vec<(u8, String)> {
-        let keys = self
-            .service
-            .as_ref()
-            .map(|reference| model::entity_service_keys(services, reference))
-            .unwrap_or_default();
-        model::known_zwave_nodes(&keys)
+    fn known_nodes(
+        &self,
+        services: &[ServiceInfo],
+        things: &BTreeMap<String, ThingInfo>,
+    ) -> Vec<(u8, String)> {
+        let selected: Vec<ServiceRef> = self.service.iter().cloned().collect();
+        model::known_zwave_nodes(things, services, &selected)
+            .into_iter()
+            .map(|(node, label)| (node, format!("{node:>3}  {label}")))
+            .collect()
     }
 }
 
@@ -1744,7 +1682,7 @@ fn operation_items(dialog: &BuilderDialog) -> Vec<(BuilderOperation, String)> {
 }
 
 fn operation_items_for(protocol: &str) -> Vec<(BuilderOperation, String)> {
-    let definitions = definitions::current();
+    let definitions = definitions::bundled();
     let mut items: Vec<(i32, BuilderOperation, String)> = vec![(
         BuilderOperation::RawMessage.priority(),
         BuilderOperation::RawMessage,
@@ -1762,7 +1700,7 @@ fn operation_items_for(protocol: &str) -> Vec<(BuilderOperation, String)> {
     }
 
     if protocol == "zwave" {
-        for command in &definitions.serial_commands {
+        for command in definitions.serial_commands {
             if command.incoming_only {
                 continue;
             }
@@ -1775,7 +1713,7 @@ fn operation_items_for(protocol: &str) -> Vec<(BuilderOperation, String)> {
     }
 
     if protocol == "zigbee" {
-        for command in &zigbee_codec::current().commands {
+        for command in zigbee_codec::bundled().commands {
             if command.incoming_only {
                 continue;
             }
@@ -1804,7 +1742,7 @@ fn command_items_for(class_id: u8) -> Vec<(u8, String)> {
 
 fn default_operation_for(protocol: &str) -> BuilderOperation {
     if protocol == "zigbee" {
-        let definitions = zigbee_codec::current();
+        let definitions = zigbee_codec::bundled();
         if let Some(command) = definitions
             .commands
             .iter()
@@ -1826,7 +1764,7 @@ fn default_operation_for(protocol: &str) -> BuilderOperation {
         return BuilderOperation::RawMessage;
     }
 
-    let definitions = definitions::current();
+    let definitions = definitions::bundled();
     if let Some(command) = definitions
         .serial_commands
         .iter()
@@ -1881,7 +1819,7 @@ fn emphasized_operations_for(protocol: &str) -> Vec<BuilderOperation> {
     }
     if protocol == "zwave" {
         operations.extend(
-            definitions::current()
+            definitions::bundled()
                 .serial_commands
                 .iter()
                 .filter(|command| !command.incoming_only && command.emphasize)
@@ -1890,7 +1828,7 @@ fn emphasized_operations_for(protocol: &str) -> Vec<BuilderOperation> {
     }
     if protocol == "zigbee" {
         operations.extend(
-            zigbee_codec::current()
+            zigbee_codec::bundled()
                 .commands
                 .iter()
                 .filter(|command| !command.incoming_only && command.emphasize)
@@ -1916,7 +1854,7 @@ fn show_zcl_composer(
     error_color: egui::Color32,
     dialog: &mut BuilderDialog,
 ) {
-    let definitions = zigbee_codec::current();
+    let definitions = zigbee_codec::bundled();
     let cluster_text = dialog
         .zcl_cluster
         .and_then(|id| definitions.cluster(id))
@@ -1931,7 +1869,7 @@ fn show_zcl_composer(
             {
                 dialog.select_zcl_cluster(None);
             }
-            for cluster in &definitions.clusters {
+            for cluster in definitions.clusters {
                 if ui
                     .selectable_label(
                         dialog.zcl_cluster == Some(cluster.id),
@@ -2026,7 +1964,7 @@ fn show_zcl_composer(
             ComboBox::from_id_salt("builder-zcl-command")
                 .selected_text(command_text)
                 .show_ui(ui, |ui| {
-                    for command in &cluster.commands {
+                    for command in cluster.commands {
                         if ui
                             .selectable_label(
                                 dialog.zcl_command == Some(command.id),
@@ -2044,7 +1982,7 @@ fn show_zcl_composer(
         if let Some(command) = dialog
             .zcl_command
             .and_then(|id| definitions.general_command(id))
-            && let Some(description) = &command.description
+            && let Some(description) = command.description
         {
             ui.label(RichText::new(description).size(13.5).color(muted));
         }
@@ -2052,20 +1990,20 @@ fn show_zcl_composer(
         dialog
             .zcl_command
             .and_then(|id| cluster.commands.iter().find(|command| command.id == id))
-    }) && let Some(description) = &command.description
+    }) && let Some(description) = command.description
     {
         ui.label(RichText::new(description).size(13.5).color(muted));
     }
     let mut direction_changed = false;
     ui.horizontal(|ui| {
         ui.label(RichText::new("ZCL sequence").strong());
-        widgets::numeric_input(ui, &mut dialog.zcl_sequence, "0–255", 90.0, false);
+        widgets::numeric_input(ui, &mut dialog.zcl_sequence, "0ΓÇô255", 90.0, false);
         ui.checkbox(
             &mut dialog.zcl_disable_default_response,
             "Disable default response",
         );
         direction_changed = ui
-            .checkbox(&mut dialog.zcl_direction_to_client, "Server → client")
+            .checkbox(&mut dialog.zcl_direction_to_client, "Server ΓåÆ client")
             .changed();
     });
     if direction_changed {
@@ -2155,17 +2093,17 @@ pub(crate) fn matchable_fields(layout: &[LayoutField], hidden: &[&str]) -> Vec<S
         .iter()
         .flat_map(LayoutField::fields)
         .filter(|field| field.allow_custom && !field.combine.is_empty())
-        .flat_map(|field| field.combine.iter().map(|source| source.field.as_str()))
+        .flat_map(|field| field.combine.iter().map(|source| source.field))
         .collect();
     layout
         .iter()
         .flat_map(LayoutField::fields)
         .filter(|field| {
-            !hidden.contains(&field.name.as_str())
+            !hidden.contains(&field.name)
                 && (field.combine.is_empty() || field.allow_custom)
-                && !editable_combined_sources.contains(field.name.as_str())
+                && !editable_combined_sources.contains(field.name)
         })
-        .map(|field| field.name.clone())
+        .map(|field| field.name.to_string())
         .collect()
 }
 
@@ -2180,7 +2118,7 @@ pub(crate) fn selected_match_fields(
         return selected;
     }
     for name in matchable_fields(layout, &[]) {
-        let field_mask = hodeco_codec::filter::command_match_mask(
+        let field_mask = hodeco_zwave::filter::command_match_mask(
             layout,
             &BTreeSet::from([name.clone()]),
             params_len,
@@ -2259,7 +2197,7 @@ fn show_fields_grid_inner(
         .iter()
         .flat_map(LayoutField::fields)
         .filter(|field| field.allow_custom && !field.combine.is_empty())
-        .flat_map(|field| field.combine.iter().map(|source| source.field.as_str()))
+        .flat_map(|field| field.combine.iter().map(|source| source.field))
         .collect();
     let context = field_context(layout, states);
     let computed = computed_values(layout, states);
@@ -2270,21 +2208,21 @@ fn show_fields_grid_inner(
         .spacing([14.0, 6.0])
         .show(ui, |ui| {
             for field in layout.iter().flat_map(LayoutField::fields).filter(|field| {
-                !hidden.contains(&field.name.as_str())
+                !hidden.contains(&field.name)
                     && (field.combine.is_empty() || field.allow_custom)
-                    && !editable_combined_sources.contains(field.name.as_str())
+                    && !editable_combined_sources.contains(field.name)
             }) {
                 if let Some(selected) = selected.as_deref_mut() {
-                    let mut checked = selected.contains(&field.name);
+                    let mut checked = selected.contains(field.name);
                     if ui
                         .checkbox(&mut checked, "")
                         .on_hover_text("Include this field in the update match")
                         .changed()
                     {
                         if checked {
-                            selected.insert(field.name.clone());
+                            selected.insert(field.name.to_string());
                         } else {
-                            selected.remove(&field.name);
+                            selected.remove(field.name);
                         }
                     }
                 }
@@ -2294,10 +2232,10 @@ fn show_fields_grid_inner(
                     field.label,
                     serial_field_suffix(field)
                 ));
-                if let Some(description) = &field.description {
+                if let Some(description) = field.description {
                     response.on_hover_text(description);
                 }
-                if let Some(value) = computed.get(&field.name) {
+                if let Some(value) = computed.get(field.name) {
                     ui.horizontal(|ui| {
                         ui.monospace(value.to_string());
                         ui.label(RichText::new("computed").size(12.5).color(muted));
@@ -2307,20 +2245,20 @@ fn show_fields_grid_inner(
                     let before = combined
                         .then(|| {
                             states
-                                .get(&field.name)
+                                .get(field.name)
                                 .and_then(|state| numeric_state_value(field, state).ok())
                         })
                         .flatten();
                     {
                         let state = states
-                            .entry(field.name.clone())
+                            .entry(field.name.to_string())
                             .or_insert_with(|| default_serial_state(field));
                         let node_id = format!("{id_prefix}-{}-node", field.name);
                         serial_field_widget(ui, field, state, known_nodes, &node_id, &context);
                     }
                     if combined {
                         let after = states
-                            .get(&field.name)
+                            .get(field.name)
                             .and_then(|state| numeric_state_value(field, state).ok());
                         if before != after
                             && let Some(value) = after
@@ -2399,7 +2337,7 @@ fn default_state_from_text(field: &FieldDef, text: &str) -> SerialFieldState {
                 .find(|value| value.name.eq_ignore_ascii_case(text))
                 .map(|value| value.value)
                 .or_else(|| {
-                    parse_serial_uint(text, 1, field.format, &field.label)
+                    parse_serial_uint(text, 1, field.format, field.label)
                         .ok()
                         .and_then(|value| u8::try_from(value).ok())
                 })
@@ -2412,7 +2350,7 @@ fn default_state_from_text(field: &FieldDef, text: &str) -> SerialFieldState {
                 }),
         ),
         FieldType::Flags | FieldType::TxOptions => SerialFieldState::Flags(
-            parse_serial_uint(text, 1, field.format, &field.label)
+            parse_serial_uint(text, 1, field.format, field.label)
                 .ok()
                 .and_then(|value| u8::try_from(value).ok())
                 .unwrap_or_default(),
@@ -2425,7 +2363,7 @@ fn layout_field_map(layout: &[LayoutField]) -> BTreeMap<&str, &FieldDef> {
     layout
         .iter()
         .flat_map(LayoutField::fields)
-        .map(|field| (field.name.as_str(), field))
+        .map(|field| (field.name, field))
         .collect()
 }
 
@@ -2435,10 +2373,10 @@ fn field_context(
 ) -> BTreeMap<String, u64> {
     let mut context = BTreeMap::new();
     for field in layout.iter().flat_map(LayoutField::fields) {
-        if let Some(state) = states.get(&field.name)
+        if let Some(state) = states.get(field.name)
             && let Ok(value) = numeric_state_value(field, state)
         {
-            context.insert(field.name.clone(), value);
+            context.insert(field.name.to_string(), value);
         }
     }
     context
@@ -2454,7 +2392,7 @@ fn numeric_state_value(field: &FieldDef, state: &SerialFieldState) -> Result<u64
         SerialFieldState::Enum(value) | SerialFieldState::Flags(value) => Ok(u64::from(*value)),
         SerialFieldState::Text(text) => {
             let width = field.kind.fixed_width().unwrap_or(1);
-            parse_serial_uint(text, width, field.format, &field.label)
+            parse_serial_uint(text, width, field.format, field.label)
         }
     }
 }
@@ -2464,7 +2402,7 @@ fn selected_enum_length(
     states: &BTreeMap<String, SerialFieldState>,
 ) -> Result<usize, String> {
     let state = states
-        .get(&field.name)
+        .get(field.name)
         .cloned()
         .unwrap_or_else(|| default_serial_state(field));
     let raw = numeric_state_value(field, &state)?;
@@ -2489,7 +2427,7 @@ fn int_width(
             .as_ref()
             .ok_or_else(|| format!("{} has no length source", field.label))?;
         let source_field = field_map
-            .get(source.as_str())
+            .get(source)
             .ok_or_else(|| format!("{} references unknown length field {source}", field.label))?;
         selected_enum_length(source_field, states)?
     };
@@ -2549,7 +2487,7 @@ fn encode_group(
     let group_bits = group.length * 8;
     let mut raw = 0u64;
     let mut used_mask = 0u64;
-    for field in &group.fields {
+    for field in group.fields {
         let mask = field
             .mask
             .ok_or_else(|| format!("packed field '{}' has no mask", field.name))?;
@@ -2575,11 +2513,11 @@ fn encode_group(
             ));
         }
         used_mask |= mask;
-        let value = if let Some(value) = computed.get(&field.name) {
+        let value = if let Some(value) = computed.get(field.name) {
             *value
         } else {
             let state = states
-                .get(&field.name)
+                .get(field.name)
                 .cloned()
                 .unwrap_or_else(|| default_serial_state(field));
             numeric_state_value(field, &state)?
@@ -2601,23 +2539,23 @@ fn computed_values(
     let mut computed = BTreeMap::new();
     for field in layout.iter().flat_map(LayoutField::fields) {
         let state = states
-            .get(&field.name)
+            .get(field.name)
             .cloned()
             .unwrap_or_else(|| default_serial_state(field));
-        if let Some(target) = &field.length_from {
+        if let Some(target) = field.length_from {
             let source_has_mapping = field_map
-                .get(target.as_str())
+                .get(target)
                 .is_some_and(|source| has_length_mapping(source));
             if !source_has_mapping && !matches!(field.kind, FieldType::Int | FieldType::Uint) {
                 let length = serial_field_payload(field, &state)
                     .map(|bytes| bytes.len())
                     .unwrap_or_default();
-                computed.insert(target.clone(), length as u64);
+                computed.insert(target.to_string(), length as u64);
             }
         }
-        if let Some(target) = &field.count_from {
+        if let Some(target) = field.count_from {
             let count = serial_field_count(field, &state).unwrap_or_default();
-            computed.insert(target.clone(), count as u64);
+            computed.insert(target.to_string(), count as u64);
         }
     }
     computed
@@ -2635,7 +2573,7 @@ pub(crate) fn encode_fields(
         .filter(|field| field.allow_custom && !field.combine.is_empty())
     {
         let state = synced_states
-            .get(&field.name)
+            .get(field.name)
             .cloned()
             .unwrap_or_else(|| default_serial_state(field));
         let value = numeric_state_value(field, &state)?;
@@ -2659,13 +2597,13 @@ pub(crate) fn encode_fields(
 
         if field.kind == FieldType::Int {
             let state = states
-                .get(&field.name)
+                .get(field.name)
                 .cloned()
                 .unwrap_or_else(|| default_serial_state(field));
             let SerialFieldState::Text(text) = state else {
                 return Err(format!("{} must be a signed integer", field.label));
             };
-            let value = parse_signed(&text, &field.label)?;
+            let value = parse_signed(&text, field.label)?;
             if let Some(min) = field.min
                 && value < min
             {
@@ -2677,36 +2615,36 @@ pub(crate) fn encode_fields(
                 return Err(format!("{} is above maximum {max}", field.label));
             }
             let width = int_width(field, &field_map, states)?;
-            bytes.extend(encode_signed(value, width, &field.label, field.endian)?);
+            bytes.extend(encode_signed(value, width, field.label, field.endian)?);
             continue;
         }
 
         if field.kind == FieldType::Uint {
             let state = states
-                .get(&field.name)
+                .get(field.name)
                 .cloned()
                 .unwrap_or_else(|| default_serial_state(field));
             let SerialFieldState::Text(text) = state else {
                 return Err(format!("{} must be an unsigned integer", field.label));
             };
             let width = int_width(field, &field_map, states)?;
-            let value = parse_serial_uint(&text, width, field.format, &field.label)?;
+            let value = parse_serial_uint(&text, width, field.format, field.label)?;
             bytes.extend(field.endian.encode_unsigned(value, width));
             continue;
         }
 
-        if let Some(value) = computed.get(&field.name) {
+        if let Some(value) = computed.get(field.name) {
             encode_serial_number(field, *value, &mut bytes)?;
             continue;
         }
 
         let state = states
-            .get(&field.name)
+            .get(field.name)
             .cloned()
             .unwrap_or_else(|| default_serial_state(field));
         let mut payload = serial_field_payload(field, &state)?;
-        if let Some(source) = &field.length_from
-            && let Some(source_field) = field_map.get(source.as_str())
+        if let Some(source) = field.length_from
+            && let Some(source_field) = field_map.get(source)
             && has_length_mapping(source_field)
         {
             let expected = selected_enum_length(source_field, states)?;
@@ -2757,7 +2695,7 @@ fn encode_serial_fields(
     command: &SerialCommandDef,
     states: &BTreeMap<String, SerialFieldState>,
 ) -> Result<Vec<u8>, String> {
-    encode_fields(&command.fields, states)
+    encode_fields(command.fields, states)
 }
 
 fn encode_serial_number(field: &FieldDef, value: u64, bytes: &mut Vec<u8>) -> Result<(), String> {
@@ -2787,17 +2725,17 @@ fn serial_field_payload(field: &FieldDef, state: &SerialFieldState) -> Result<Ve
             Ok(vec![*value])
         }
         (kind, SerialFieldState::Text(text)) => match kind {
-            FieldType::Node => Ok(vec![parse_u8(text, &field.label)?]),
+            FieldType::Node => Ok(vec![parse_u8(text, field.label)?]),
             FieldType::NodeList => parse_nodes(text),
             FieldType::Uint8 => Ok(vec![
-                parse_serial_uint(text, 1, field.format, &field.label)? as u8,
+                parse_serial_uint(text, 1, field.format, field.label)? as u8
             ]),
             FieldType::Uint16 => Ok(field
                 .endian
-                .encode_unsigned(parse_serial_uint(text, 2, field.format, &field.label)?, 2)),
+                .encode_unsigned(parse_serial_uint(text, 2, field.format, field.label)?, 2)),
             FieldType::Uint32 => Ok(field
                 .endian
-                .encode_unsigned(parse_serial_uint(text, 4, field.format, &field.label)?, 4)),
+                .encode_unsigned(parse_serial_uint(text, 4, field.format, field.label)?, 4)),
             FieldType::Bool => Ok(vec![u8::from(parse_bool(text)?)]),
             FieldType::Enum
             | FieldType::Flags
@@ -2805,7 +2743,7 @@ fn serial_field_payload(field: &FieldDef, state: &SerialFieldState) -> Result<Ve
             | FieldType::Duration
             | FieldType::CallbackId => {
                 Ok(vec![
-                    parse_serial_uint(text, 1, field.format, &field.label)? as u8,
+                    parse_serial_uint(text, 1, field.format, field.label)? as u8
                 ])
             }
             FieldType::Hex | FieldType::CommandClassData => hodeco_codec::parse_hex(text)
@@ -2882,7 +2820,7 @@ fn serial_field_widget(
         SerialFieldState::Text(text) => match field.kind {
             FieldType::Node => {
                 ui.horizontal(|ui| {
-                    widgets::numeric_input(ui, text, "1–232, or 255 broadcast", 140.0, false);
+                    widgets::numeric_input(ui, text, "1ΓÇô232, or 255 broadcast", 140.0, false);
                     if !known_nodes.is_empty() {
                         node_picker(ui, node_picker_id, known_nodes, text, false);
                     }
@@ -2940,13 +2878,13 @@ fn serial_field_widget(
                 if field.allow_custom {
                     editable_enum_widget(ui, field, text, context);
                 } else {
-                    let mut value = parse_u8(text, &field.label).unwrap_or_default();
+                    let mut value = parse_u8(text, field.label).unwrap_or_default();
                     enum_widget(ui, field, &mut value, context);
                     *state = SerialFieldState::Enum(value);
                 }
             }
             FieldType::Flags | FieldType::TxOptions => {
-                let mut value = parse_u8(text, &field.label).unwrap_or_default();
+                let mut value = parse_u8(text, field.label).unwrap_or_default();
                 flags_widget(ui, field, &mut value);
                 *state = SerialFieldState::Flags(value);
             }
@@ -2972,7 +2910,7 @@ fn serial_field_widget(
 fn enum_widget(ui: &mut Ui, field: &FieldDef, value: &mut u8, context: &BTreeMap<String, u64>) {
     if field.values.is_empty() {
         let mut text = value.to_string();
-        if widgets::numeric_input(ui, &mut text, "0–255", 120.0, false)
+        if widgets::numeric_input(ui, &mut text, "0ΓÇô255", 120.0, false)
             && let Ok(parsed) = text.parse::<u8>()
         {
             *value = parsed;
@@ -2986,7 +2924,7 @@ fn enum_widget(ui: &mut Ui, field: &FieldDef, value: &mut u8, context: &BTreeMap
         .find(|(choice, _)| *choice == *value)
         .map(|(choice, name)| format!("{name} (0x{choice:02x})"))
         .unwrap_or_else(|| format!("0x{value:02x}"));
-    ComboBox::from_id_salt(("serial-enum", field.name.as_str()))
+    ComboBox::from_id_salt(("serial-enum", field.name))
         .selected_text(selected)
         .width(220.0)
         .show_ui(ui, |ui| {
@@ -3013,11 +2951,11 @@ fn editable_enum_widget(
         })
         .unwrap_or_else(|| match current {
             Some(value) => format!("Custom (0x{value:02x})"),
-            None => "Custom…".to_string(),
+            None => "CustomΓÇª".to_string(),
         });
     let mut picked = None;
     ui.horizontal(|ui| {
-        ComboBox::from_id_salt(("serial-enum", field.name.as_str()))
+        ComboBox::from_id_salt(("serial-enum", field.name))
             .selected_text(selected)
             .width(220.0)
             .show_ui(ui, |ui| {
@@ -3042,8 +2980,8 @@ fn editable_enum_widget(
 
 fn enum_choices<'a>(field: &'a FieldDef, context: &BTreeMap<String, u64>) -> Vec<(u8, &'a str)> {
     let mut choices: Vec<(u8, &'a str, usize)> = Vec::new();
-    for candidate in &field.values {
-        if !enum_conditions_match(&candidate.when, context) {
+    for candidate in field.values {
+        if !enum_conditions_match(candidate.when, context) {
             continue;
         }
         let specificity = candidate.when.len();
@@ -3052,10 +2990,10 @@ fn enum_choices<'a>(field: &'a FieldDef, context: &BTreeMap<String, u64>) -> Vec
             .find(|(value, _, _)| *value == candidate.value)
         {
             if specificity > existing.2 {
-                *existing = (candidate.value, candidate.name.as_str(), specificity);
+                *existing = (candidate.value, candidate.name, specificity);
             }
         } else {
-            choices.push((candidate.value, candidate.name.as_str(), specificity));
+            choices.push((candidate.value, candidate.name, specificity));
         }
     }
     choices
@@ -3064,13 +3002,10 @@ fn enum_choices<'a>(field: &'a FieldDef, context: &BTreeMap<String, u64>) -> Vec
         .collect()
 }
 
-fn enum_conditions_match(
-    conditions: &BTreeMap<String, Vec<u64>>,
-    context: &BTreeMap<String, u64>,
-) -> bool {
+fn enum_conditions_match(conditions: &[(&str, &[u64])], context: &BTreeMap<String, u64>) -> bool {
     conditions.iter().all(|(name, expected)| {
         context
-            .get(name)
+            .get(*name)
             .is_some_and(|value| expected.contains(value))
     })
 }
@@ -3089,13 +3024,13 @@ fn flags_widget(ui: &mut Ui, field: &FieldDef, value: &mut u8) {
         field
             .values
             .iter()
-            .map(|item| (item.value, item.name.as_str()))
+            .map(|item| (item.value, item.name))
             .collect()
     };
 
     if options.is_empty() {
         let mut text = value.to_string();
-        if widgets::numeric_input(ui, &mut text, "0–255", 120.0, false)
+        if widgets::numeric_input(ui, &mut text, "0ΓÇô255", 120.0, false)
             && let Ok(parsed) = text.parse::<u8>()
         {
             *value = parsed;
@@ -3125,7 +3060,7 @@ fn flags_widget(ui: &mut Ui, field: &FieldDef, value: &mut u8) {
 pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> bool {
     let mut keep_open = true;
     let theme = app.theme;
-    let known_nodes = dialog.known_nodes(&app.services);
+    let known_nodes = dialog.known_nodes(&app.services, &app.things.infos);
     let task_message = matches!(&dialog.purpose, BuilderPurpose::TaskMessage { .. });
     let title = if task_message {
         "Compose message"
@@ -3261,8 +3196,8 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                         && let BuilderOperation::SerialCommand(id) = dialog.operation
                     {
                         ui.add_space(4.0);
-                        if let Some(command) = definitions::current().serial_command(id) {
-                            if let Some(description) = &command.description {
+                        if let Some(command) = definitions::bundled().serial_command(id) {
+                            if let Some(description) = command.description {
                                 ui.label(
                                     RichText::new(description)
                                         .size(13.5)
@@ -3300,7 +3235,7 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                                     ui,
                                     app.palette().muted,
                                     ("builder-serial-fields", command.id),
-                                    &command.fields,
+                                    command.fields,
                                     &mut dialog.serial_fields,
                                     &[],
                                     &known_nodes,
@@ -3330,7 +3265,7 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                     if dialog.operation.needs_nodes() {
                         let multi = operation_kind == OperationKind::SendDataMulti;
                         ui.add_space(6.0);
-                        let known = dialog.known_nodes(&app.services);
+                        let known = dialog.known_nodes(&app.services, &app.things.infos);
                         ui.horizontal(|ui| {
                             ui.label(if multi { "Target nodes" } else { "Target node" });
                             widgets::numeric_input(
@@ -3341,9 +3276,9 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                                     &mut dialog.node
                                 },
                                 if multi {
-                                    "1–232, comma separated"
+                                    "1ΓÇô232, comma separated"
                                 } else {
-                                    "1–232"
+                                    "1ΓÇô232"
                                 },
                                 if multi { 220.0 } else { 110.0 },
                                 multi,
@@ -3368,7 +3303,11 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                             show_node_hints(ui, app, dialog, true);
                         } else if let Ok(node) = dialog.node.trim().parse::<u8>() {
                             ui.label(
-                                RichText::new(dialog.node_label(&app.services, node))
+                                RichText::new(dialog.node_label(
+                                    &app.services,
+                                    &app.things.infos,
+                                    node,
+                                ))
                                     .monospace()
                                     .size(13.5)
                                     .color(app.palette().muted),
@@ -3439,7 +3378,7 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                             if let Some(command_id) = dialog.command_id {
                                 let preset = dialog.command_preset();
                                 if preset == CommandPreset::Generic {
-                                    let definitions = definitions::current();
+                                    let definitions = definitions::bundled();
                                     if let Some(command) =
                                         definitions.command(class_id, command_id)
                                         && !command.fields.is_empty()
@@ -3449,7 +3388,7 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                                             ui,
                                             app.palette().muted,
                                             ("builder-command-fields", class_id, command_id),
-                                            &command.fields,
+                                            command.fields,
                                             &mut dialog.serial_fields,
                                             &[],
                                             &known_nodes,
@@ -3474,7 +3413,7 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                                                 widgets::numeric_input(
                                                     ui,
                                                     &mut dialog.value,
-                                                    "0–255",
+                                                    "0ΓÇô255",
                                                     110.0,
                                                     false,
                                                 );
@@ -3485,7 +3424,7 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                                                 widgets::numeric_input(
                                                     ui,
                                                     &mut dialog.scene_id,
-                                                    "0–255",
+                                                    "0ΓÇô255",
                                                     110.0,
                                                     false,
                                                 );
@@ -3494,7 +3433,7 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                                                 widgets::numeric_input(
                                                     ui,
                                                     &mut dialog.dimming,
-                                                    "0–255",
+                                                    "0ΓÇô255",
                                                     110.0,
                                                     false,
                                                 );
@@ -3552,7 +3491,7 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
 
                     if dialog.operation.uses_tx_options() {
                         ui.add_space(8.0);
-                        let definitions = definitions::current();
+                        let definitions = definitions::bundled();
                         if let Some(field) = dialog
                             .operation
                             .serial_command_id()
@@ -3568,7 +3507,7 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                             ui.label(RichText::new("TX options").strong());
                             let state = dialog
                                 .serial_fields
-                                .entry(field.name.clone())
+                                .entry(field.name.to_string())
                                 .or_insert_with(|| default_serial_state(field));
                             let node_id = format!("builder-tx-{}-node", field.name);
                             serial_field_widget(
@@ -3614,8 +3553,8 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                     && let BuilderOperation::EzspCommand(command_id) = dialog.operation
                 {
                     ui.add_space(4.0);
-                    if let Some(command) = zigbee_codec::current().command(command_id) {
-                        if let Some(description) = &command.description {
+                    if let Some(command) = zigbee_codec::bundled().command(command_id) {
+                        if let Some(description) = command.description {
                             ui.label(
                                 RichText::new(description)
                                     .size(13.5)
@@ -3628,7 +3567,7 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                             widgets::numeric_input(
                                 ui,
                                 &mut dialog.zigbee_sequence,
-                                "0–255",
+                                "0ΓÇô255",
                                 90.0,
                                 false,
                             );
@@ -3692,7 +3631,7 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                                 ui,
                                 app.palette().muted,
                                 ("builder-zigbee-fields", command.id),
-                                &command.fields,
+                                command.fields,
                                 &mut display_fields,
                                 &hidden,
                                 &[],
@@ -3702,46 +3641,15 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                                     dialog.serial_fields.insert(name, state);
                                 }
                             }
-                            if let Some(field) = zigbee_destination_field(dialog.operation) {
+                            if zigbee_destination_field(dialog.operation).is_some() {
                                 ui.add_space(6.0);
-                                if dialog.zigbee_direct_destination() {
-                                    let known = dialog.known_zigbee_devices(&app.services);
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new("Known device").strong());
-                                        if let Some((nwk, endpoint)) =
-                                            zigbee_device_picker(ui, &known)
-                                        {
-                                            dialog.serial_fields.insert(
-                                                field.clone(),
-                                                SerialFieldState::Text(spaced_hex(
-                                                    &nwk.to_be_bytes(),
-                                                )),
-                                            );
-                                            if let Some(endpoint) = endpoint
-                                                && let Some(endpoint_field) =
-                                                    zigbee_request_field_name(
-                                                        command_id,
-                                                        FieldRole::DestinationEndpoint,
-                                                    )
-                                            {
-                                                dialog.serial_fields.insert(
-                                                    endpoint_field,
-                                                    SerialFieldState::Text(endpoint.to_string()),
-                                                );
-                                            }
-                                        }
-                                    });
-                                    if let Some(label) =
-                                        dialog.zigbee_destination_label(&app.services)
-                                    {
-                                        ui.label(
-                                            RichText::new(label)
-                                                .monospace()
-                                                .size(13.5)
-                                                .color(app.palette().muted),
-                                        );
-                                    }
-                                }
+                                ui.label(
+                                    RichText::new(
+                                        "Enter the destination network address as raw hex.",
+                                    )
+                                    .size(13.0)
+                                    .color(app.palette().muted),
+                                );
                             }
                             if zcl_carrier {
                                 ui.add_space(8.0);
@@ -3789,15 +3697,30 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                     .as_ref()
                     .and_then(|reference| model::find_service(&app.services, reference))
                     .and_then(|service| service_ttl_default(&app.protocols, service));
-                let mut ttl_value = dialog.ttl.trim().parse::<HumanDuration>().ok();
-                if params::duration_override_editor(
+                let ttl_default_label = ttl_default
+                    .map(|ttl| ttl.to_string())
+                    .unwrap_or_else(|| "30 s".to_string());
+                let previous_ttl = (!dialog.initial_ttl.trim().is_empty())
+                    .then(|| dialog.initial_ttl.clone());
+                let mut ttl_enabled = !dialog.ttl.trim().is_empty();
+                let mut ttl_text = if ttl_enabled {
+                    dialog.ttl.clone()
+                } else {
+                    ttl_default_label.clone()
+                };
+                if fields::optional_duration(
                     ui,
-                    "builder-ttl",
-                    "TTL",
-                    &mut ttl_value,
-                    ttl_default,
+                    theme,
+                    &mut ttl_enabled,
+                    &mut ttl_text,
+                    previous_ttl.as_deref(),
+                    "Override TTL",
+                    &ttl_default_label,
+                    std::time::Duration::from_millis(1),
+                    true,
+                    None,
                 ) {
-                    dialog.ttl = ttl_value.map(|ttl| ttl.to_string()).unwrap_or_default();
+                    dialog.ttl = if ttl_enabled { ttl_text } else { String::new() };
                 }
                 ui.label(
                     RichText::new(format!(
@@ -3816,11 +3739,11 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                 match dialog.build() {
                     Ok(frame) => {
                         let decoded = match dialog.protocol.as_str() {
-                            "zwave" => Some(hodeco_codec::zwave::decode_with_origin(
+                            "zwave" => Some(hodeco_zwave::zwave::decode_with_origin(
                                 &frame,
                                 FrameOrigin::Outgoing,
                             )),
-                            "zigbee" => Some(hodeco_codec::zigbee::decode(&frame)),
+                            "zigbee" => Some(hodeco_zigbee::zigbee::decode(&frame)),
                             _ => None,
                         };
                         ui.label(
@@ -3971,44 +3894,6 @@ fn zigbee_destination_field(operation: BuilderOperation) -> Option<String> {
     zigbee_request_field_name(command_id, FieldRole::Target)
 }
 
-fn parse_hex_u16_text(text: &str) -> Option<u16> {
-    let bytes = hodeco_codec::parse_hex(text).ok()?;
-    match bytes.as_slice() {
-        [hi, lo] => Some(u16::from_be_bytes([*hi, *lo])),
-        [byte] => Some(u16::from(*byte)),
-        _ => None,
-    }
-}
-
-fn zigbee_device_picker(
-    ui: &mut Ui,
-    known: &[(u16, Option<u8>, String)],
-) -> Option<(u16, Option<u8>)> {
-    let mut chosen = None;
-    ComboBox::from_id_salt("builder-zigbee-device-picker")
-        .selected_text("Known device")
-        .width(220.0)
-        .show_ui(ui, |ui| {
-            if known.is_empty() {
-                ui.label(
-                    RichText::new("No ZigBee devices for this service")
-                        .size(13.5)
-                        .color(ui.visuals().weak_text_color()),
-                );
-                return;
-            }
-            for (nwk, device_endpoint, label) in known {
-                if ui
-                    .selectable_label(false, RichText::new(label).monospace())
-                    .clicked()
-                {
-                    chosen = Some((*nwk, *device_endpoint));
-                }
-            }
-        });
-    chosen
-}
-
 pub(crate) fn node_picker(
     ui: &mut Ui,
     id_salt: &str,
@@ -4067,7 +3952,7 @@ fn show_node_hints(ui: &mut Ui, app: &App, dialog: &BuilderDialog, multi: bool) 
     if multi {
         let text = nodes
             .iter()
-            .map(|node| dialog.node_label(&app.services, *node))
+            .map(|node| dialog.node_label(&app.services, &app.things.infos, *node))
             .collect::<Vec<_>>()
             .join(", ");
         ui.label(RichText::new(text).size(13.5).color(app.palette().muted));
@@ -4081,7 +3966,7 @@ fn parse_u8(text: &str, field: &str) -> Result<u8, String> {
     } else {
         text.parse::<u8>()
     };
-    parsed.map_err(|_| format!("invalid {field} '{text}' (expected 0–255)"))
+    parsed.map_err(|_| format!("invalid {field} '{text}' (expected 0ΓÇô255)"))
 }
 
 fn parse_bool(text: &str) -> Result<bool, String> {
@@ -4124,8 +4009,8 @@ mod tests {
     #[test]
     fn new_builder_defaults_to_basic_set() {
         let dialog = new_builder(None, &[], &[]);
-        assert_eq!(dialog.command_class, Some(hodeco_codec::builder::CC_BASIC));
-        assert_eq!(dialog.command_id, Some(hodeco_codec::builder::BASIC_SET));
+        assert_eq!(dialog.command_class, Some(hodeco_zwave::builder::CC_BASIC));
+        assert_eq!(dialog.command_id, Some(hodeco_zwave::builder::BASIC_SET));
         let callback = dialog.callback_id;
         assert!(callback != 0 && !(ENGINE_CALLBACK_MIN..=ENGINE_CALLBACK_MAX).contains(&callback));
         assert_eq!(dialog.callback(), callback);
@@ -4181,7 +4066,7 @@ mod tests {
 
     #[test]
     fn serial_callback_id_field_defaults_to_zero() {
-        let definitions = definitions::current();
+        let definitions = definitions::bundled();
         let command = definitions.serial_command(0x13).unwrap();
         let field = command
             .fields
@@ -4196,8 +4081,8 @@ mod tests {
 
         let hex_field = FieldDef {
             default_value: None,
-            format: hodeco_codec::definitions::FieldFormat::Hex,
-            ..field.clone()
+            format: hodeco_zwave::definitions::FieldFormat::Hex,
+            ..*field
         };
         assert_eq!(
             default_serial_state(&hex_field),
@@ -4239,7 +4124,7 @@ mod tests {
         assert!(restore_protocol_builder(&mut dialog, &frame));
         assert_eq!(
             dialog.operation,
-            BuilderOperation::SerialCommand(hodeco_codec::zwave::SERIAL_SEND_DATA)
+            BuilderOperation::SerialCommand(hodeco_zwave::zwave::SERIAL_SEND_DATA)
         );
         assert_eq!(dialog.node, "5");
         assert_eq!(dialog.command_class, Some(0x25));
@@ -4256,7 +4141,7 @@ mod tests {
         assert_eq!(dialog.purpose, BuilderPurpose::Send);
         assert_eq!(
             dialog.operation,
-            BuilderOperation::SerialCommand(hodeco_codec::zwave::SERIAL_SEND_DATA)
+            BuilderOperation::SerialCommand(hodeco_zwave::zwave::SERIAL_SEND_DATA)
         );
         assert_eq!(dialog.node, "5");
         assert_eq!(dialog.command_class, Some(0x70));
@@ -4270,33 +4155,33 @@ mod tests {
 
     #[test]
     fn message_builder_restores_demo_send_data_payload() {
-        let frame = hodeco_codec::zwave::request(&[0x13, 0x02, 0x03, 0x20, 0x01, 0x63, 0x00, 0x01]);
+        let frame = hodeco_zwave::zwave::request(&[0x13, 0x02, 0x03, 0x20, 0x01, 0x63, 0x00, 0x01]);
         let dialog = new_message_builder(None, &[], &[], &Base64Bytes::from(frame.clone()));
         assert_eq!(
             dialog.operation,
-            BuilderOperation::SerialCommand(hodeco_codec::zwave::SERIAL_SEND_DATA)
+            BuilderOperation::SerialCommand(hodeco_zwave::zwave::SERIAL_SEND_DATA)
         );
         assert_eq!(dialog.build().unwrap(), frame);
     }
 
     #[test]
     fn message_builder_maps_responses_and_reports_to_sendable_requests() {
-        let response = hodeco_codec::zwave::response(&[0x15, 0x01, 0x02]);
+        let response = hodeco_zwave::zwave::response(&[0x15, 0x01, 0x02]);
         let dialog = new_message_builder(None, &[], &[], &Base64Bytes::from(response));
         assert_eq!(
             dialog.operation,
-            BuilderOperation::SerialCommand(hodeco_codec::zwave::SERIAL_GET_VERSION)
+            BuilderOperation::SerialCommand(hodeco_zwave::zwave::SERIAL_GET_VERSION)
         );
         assert_eq!(
             dialog.build().unwrap(),
-            hodeco_codec::zwave::request(&[hodeco_codec::zwave::SERIAL_GET_VERSION])
+            hodeco_zwave::zwave::request(&[hodeco_zwave::zwave::SERIAL_GET_VERSION])
         );
 
-        let report = hodeco_codec::zwave::request(&[0x04, 0x00, 0x04, 0x03, 0x20, 0x01, 0x2d]);
+        let report = hodeco_zwave::zwave::request(&[0x04, 0x00, 0x04, 0x03, 0x20, 0x01, 0x2d]);
         let dialog = new_message_builder(None, &[], &[], &Base64Bytes::from(report));
         assert_eq!(
             dialog.operation,
-            BuilderOperation::SerialCommand(hodeco_codec::zwave::SERIAL_SEND_DATA)
+            BuilderOperation::SerialCommand(hodeco_zwave::zwave::SERIAL_SEND_DATA)
         );
         assert_eq!(dialog.node, "4");
         assert_eq!(dialog.command_class, Some(0x20));
@@ -4334,8 +4219,8 @@ mod tests {
 
     #[test]
     fn message_builder_restores_every_sendable_serial_command() {
-        let definitions = definitions::current();
-        for command in &definitions.serial_commands {
+        let definitions = definitions::bundled();
+        for command in definitions.serial_commands {
             if command.incoming_only
                 || matches!(
                     command.builder,
@@ -4369,7 +4254,7 @@ mod tests {
         assert!(restore_protocol_builder(&mut dialog, &frame));
         assert_eq!(
             dialog.operation,
-            BuilderOperation::SerialCommand(hodeco_codec::zwave::SERIAL_SEND_DATA)
+            BuilderOperation::SerialCommand(hodeco_zwave::zwave::SERIAL_SEND_DATA)
         );
         assert_eq!(dialog.command_class, None);
         assert_eq!(dialog.raw_cc, "f0 01 aa");
@@ -4378,14 +4263,14 @@ mod tests {
 
     #[test]
     fn restores_thermostat_setpoint_fields() {
-        // Heating, size=2, Celsius, precision=1, value=20.0 °C.
+        // Heating, size=2, Celsius, precision=1, value=20.0 ┬░C.
         let command = [0x43, 0x01, 0x01, 0x22, 0x00, 0xC8];
         let frame = codec::build_send_data(5, &command, codec::TX_OPTION_ACK, 9).unwrap();
         let dialog =
             new_task_message_builder(None, &[], &[], 4, &Base64Bytes::from(frame.clone()), None);
         assert_eq!(
             dialog.operation,
-            BuilderOperation::SerialCommand(hodeco_codec::zwave::SERIAL_SEND_DATA)
+            BuilderOperation::SerialCommand(hodeco_zwave::zwave::SERIAL_SEND_DATA)
         );
         assert_eq!(dialog.command_class, Some(0x43));
         assert_eq!(dialog.command_id, Some(0x01));
@@ -4456,9 +4341,9 @@ mod tests {
 
     #[test]
     fn restores_every_fielded_zwave_command_from_defaults() {
-        let definitions = definitions::current();
-        for class in &definitions.command_classes {
-            for command in &class.commands {
+        let definitions = definitions::bundled();
+        for class in definitions.command_classes {
+            for command in class.commands {
                 if command.fields.is_empty() {
                     continue;
                 }
@@ -4527,7 +4412,7 @@ mod tests {
         assert!(restore_protocol_builder(&mut dialog, &frame));
         assert_eq!(
             dialog.operation,
-            BuilderOperation::SerialCommand(hodeco_codec::zwave::SERIAL_SEND_DATA_MULTI)
+            BuilderOperation::SerialCommand(hodeco_zwave::zwave::SERIAL_SEND_DATA_MULTI)
         );
         assert_eq!(dialog.nodes, "2, 7");
         assert_eq!(dialog.command_class, Some(0x20));
@@ -4558,7 +4443,7 @@ mod tests {
     fn operation_items_follow_the_catalog() {
         let dialog = new_builder(None, &[], &[]);
         let items = operation_items(&dialog);
-        let definitions = definitions::current();
+        let definitions = definitions::bundled();
 
         assert!(
             items
@@ -4579,7 +4464,7 @@ mod tests {
                 operation.label()
             );
         }
-        for command in &definitions.serial_commands {
+        for command in definitions.serial_commands {
             let operation = BuilderOperation::SerialCommand(command.id);
             if command.incoming_only {
                 assert!(
@@ -4600,17 +4485,17 @@ mod tests {
     #[test]
     fn carries_nodes_between_single_and_multi_send() {
         let mut dialog = new_builder(None, &[], &[]);
-        dialog.operation = BuilderOperation::SerialCommand(hodeco_codec::zwave::SERIAL_SEND_DATA);
+        dialog.operation = BuilderOperation::SerialCommand(hodeco_zwave::zwave::SERIAL_SEND_DATA);
         dialog.node = "7".to_string();
         let previous = dialog.operation;
         dialog.operation =
-            BuilderOperation::SerialCommand(hodeco_codec::zwave::SERIAL_SEND_DATA_MULTI);
+            BuilderOperation::SerialCommand(hodeco_zwave::zwave::SERIAL_SEND_DATA_MULTI);
         dialog.carry_node_between_operations(previous);
         assert_eq!(dialog.nodes, "7");
 
         dialog.nodes = "2, 7, 9".to_string();
         let previous = dialog.operation;
-        dialog.operation = BuilderOperation::SerialCommand(hodeco_codec::zwave::SERIAL_SEND_DATA);
+        dialog.operation = BuilderOperation::SerialCommand(hodeco_zwave::zwave::SERIAL_SEND_DATA);
         dialog.carry_node_between_operations(previous);
         assert_eq!(dialog.node, "2");
         assert_eq!(dialog.nodes, "2, 7, 9");
@@ -4618,9 +4503,9 @@ mod tests {
 
     #[test]
     fn reconstructs_match_fields_from_meter_mask() {
-        let definitions = definitions::current();
+        let definitions = definitions::bundled();
         let report = definitions.command(0x32, 0x02).unwrap();
-        let selected = selected_match_fields(&report.fields, &[0x9F, 0x18], 4);
+        let selected = selected_match_fields(report.fields, &[0x9F, 0x18], 4);
         assert!(selected.contains("meterType"));
         assert!(selected.contains("meterScale"));
         assert!(!selected.contains("rateType"));
@@ -4666,7 +4551,7 @@ mod tests {
         dialog
             .serial_fields
             .insert("data".into(), SerialFieldState::Text("20 01 63".into()));
-        let definitions = definitions::current();
+        let definitions = definitions::bundled();
         let command = definitions.serial_command(0x24).unwrap();
         assert_eq!(
             encode_serial_fields(command, &dialog.serial_fields).unwrap(),
@@ -4683,7 +4568,7 @@ mod tests {
         dialog
             .serial_fields
             .insert("data".into(), SerialFieldState::Text("20 01 ff".into()));
-        let definitions = definitions::current();
+        let definitions = definitions::bundled();
         let command = definitions.serial_command(0x14).unwrap();
         assert_eq!(
             encode_serial_fields(command, &dialog.serial_fields).unwrap(),
@@ -4706,7 +4591,7 @@ mod tests {
         dialog
             .serial_fields
             .insert("nodeParm".into(), SerialFieldState::Text("25 26".into()));
-        let definitions = definitions::current();
+        let definitions = definitions::bundled();
         let command = definitions.serial_command(0x03).unwrap();
         assert_eq!(
             encode_serial_fields(command, &dialog.serial_fields).unwrap(),
@@ -4720,7 +4605,7 @@ mod tests {
         dialog
             .serial_fields
             .insert("destinations".into(), SerialFieldState::Text("2, 3".into()));
-        let definitions = definitions::current();
+        let definitions = definitions::bundled();
         let command = definitions.serial_command(0x5C).unwrap();
         assert_eq!(
             encode_serial_fields(command, &dialog.serial_fields).unwrap(),
@@ -4764,7 +4649,7 @@ mod tests {
 
     #[test]
     fn conditional_enum_choices_follow_the_context() {
-        let definitions = definitions::current();
+        let definitions = definitions::bundled();
         let report = definitions.command(0x32, 0x02).unwrap();
         let scale = report
             .fields
@@ -5186,14 +5071,15 @@ mod tests {
     }
 
     #[test]
-    fn resolves_zigbee_devices_from_the_entity_catalog() {
+    fn known_zwave_nodes_come_from_gateway_things() {
+        use hodeco_contract::api::things::ThingBindingDefinition;
         use hodeco_contract::domain::{ServiceState, ServiceStatus};
 
         let services = vec![ServiceInfo {
-            alias: Some("ZB".to_string()),
-            protocol: hodeco_contract::catalog::PROTOCOL_ZIGBEE,
+            alias: Some("ZW".to_string()),
+            protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
             transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
-            entry: "COM5".to_string(),
+            entry: "COM4".to_string(),
             status: ServiceStatus {
                 state: ServiceState::Running,
                 error: None,
@@ -5201,42 +5087,49 @@ mod tests {
             },
             params: Default::default(),
         }];
+        let things = BTreeMap::from([(
+            "lamp".to_string(),
+            ThingInfo {
+                id: "lamp".to_string(),
+                title: "Office lamp".to_string(),
+                description: String::new(),
+                location: Some("Office".to_string()),
+                scopes: Vec::new(),
+                history: None,
+                bindings: BTreeMap::from([(
+                    "main".to_string(),
+                    ThingBindingDefinition {
+                        network: "ZW".to_string(),
+                        node: Some(7),
+                        eui64: None,
+                        endpoint: None,
+                    },
+                )]),
+                properties: Default::default(),
+                actions: Default::default(),
+                events: Default::default(),
+                property_order: Vec::new(),
+                action_order: Vec::new(),
+                event_order: Vec::new(),
+            },
+        )]);
         let dialog = new_builder(
             Some(ServiceRef::Alias {
-                alias: "ZB".to_string(),
+                alias: "ZW".to_string(),
             }),
             &services,
             &[],
         );
-        let devices = dialog.known_zigbee_devices(&services);
-        assert!(
-            devices
-                .iter()
-                .any(|(nwk, endpoint, _)| *nwk == 0x1234 && *endpoint == Some(1))
-        );
-    }
-
-    #[test]
-    fn zigbee_destination_picker_follows_semantic_roles() {
-        let mut dialog = new_builder(None, &[], &[]);
-        dialog.protocol = "zigbee".to_string();
-        dialog.operation = BuilderOperation::EzspCommand(zigbee_codec::EZSP_SEND_UNICAST);
-        dialog.reset_zigbee_fields(zigbee_codec::EZSP_SEND_UNICAST);
-
+        let nodes = dialog.known_nodes(&services, &things);
+        assert_eq!(nodes, vec![(7, "  7  Office lamp (Office)".to_string())]);
         assert_eq!(
-            zigbee_destination_field(dialog.operation).as_deref(),
-            Some("indexOrDestination")
+            dialog.node_label(&services, &things, 7),
+            "  7  Office lamp (Office)"
         );
-        assert!(dialog.zigbee_direct_destination());
-
-        dialog
-            .serial_fields
-            .insert("type".to_string(), SerialFieldState::Enum(1));
-        assert!(!dialog.zigbee_direct_destination());
-
-        dialog.operation = BuilderOperation::EzspCommand(zigbee_codec::EZSP_SEND_BROADCAST);
-        dialog.reset_zigbee_fields(zigbee_codec::EZSP_SEND_BROADCAST);
-        assert_eq!(zigbee_destination_field(dialog.operation), None);
+        assert_eq!(
+            dialog.node_label(&services, &things, 8),
+            "  8  (raw address)"
+        );
     }
 
     #[test]

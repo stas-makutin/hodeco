@@ -3,7 +3,9 @@
 
 use super::super::{App, Dialog};
 use crate::theme::{UiTheme, palette};
+use crate::ui::widgets::ScrollAreaFocusExt as _;
 use crate::ui::widgets::{self, Tone};
+
 use egui::{RichText, Ui};
 use hodeco_contract::api::payloads::ServerInfoResult;
 use hodeco_contract::domain::{ParamDef, ProtocolInfo, TransportInfo};
@@ -150,7 +152,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
 
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
-        .show(ui, |ui| {
+        .show_focus_scroll(ui, |ui| {
             egui::CollapsingHeader::new(format!("Protocols ({})", protocols.len()))
                 .default_open(true)
                 .show(ui, |ui| {

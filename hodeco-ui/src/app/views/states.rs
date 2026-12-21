@@ -2,19 +2,23 @@
 //! message-like context pane for raw state records.
 
 use super::super::{App, MessageView};
-use super::{builder, configuration, messages};
+use super::{builder, messages};
 use crate::model;
 use crate::theme::palette;
+use crate::ui::fields;
+use crate::ui::list;
+use crate::ui::widgets::ScrollAreaFocusExt as _;
 use crate::ui::widgets::{self, ComboOptions, ListNav, Tone};
+
 use egui::{RichText, Ui};
 use egui_extras::{Column, TableBuilder};
-use hodeco_codec::{definitions, entities};
 use hodeco_contract::domain::{
     Message, MessageState, ServiceInfo, ServiceRef, StateDefinition, StateInfo, StateLatestPoint,
     StateProbe, StateRecord, StateRequest, StateResponse, StateSource, StateTarget,
     StateZWaveCommand, StateZWaveResponse,
 };
 use hodeco_contract::utils::{Base64Bytes, HumanDuration, Size};
+use hodeco_zwave::definitions;
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 use std::time::Duration;
@@ -149,7 +153,7 @@ impl StateSection {
         match self {
             Self::General => "General",
             Self::Targets => "Targets & probes",
-            Self::History => "History",
+            Self::History => "History log",
         }
     }
 
@@ -194,6 +198,7 @@ pub struct StateEditor {
     pub error: Option<String>,
     pub confirm_delete: bool,
     history_enabled: bool,
+    history_rows: u32,
     history_size: String,
     target_intervals: Vec<String>,
     target_addresses: Vec<String>,
@@ -238,6 +243,11 @@ impl StateEditor {
 
     pub fn new(draft: StateDefinition, is_new: bool) -> Self {
         let history_enabled = draft.history.max_rows > 0;
+        let history_rows = if history_enabled {
+            draft.history.max_rows
+        } else {
+            hodeco_contract::domain::DEFAULT_STATE_HISTORY_ROWS
+        };
         let history_size = draft.history.max_size.to_string();
         let target_intervals = draft
             .targets
@@ -297,6 +307,7 @@ impl StateEditor {
             error: None,
             confirm_delete: false,
             history_enabled,
+            history_rows,
             history_size,
             target_intervals,
             target_addresses,
@@ -536,6 +547,33 @@ impl StateEditor {
         original != &self.draft
     }
 
+    fn set_history_enabled(&mut self, enabled: bool) {
+        if self.history_enabled == enabled {
+            return;
+        }
+        self.history_enabled = enabled;
+        if enabled {
+            self.draft.history.max_rows = if self.history_rows > 0 {
+                self.history_rows
+            } else {
+                hodeco_contract::domain::DEFAULT_STATE_HISTORY_ROWS
+            };
+            if self
+                .history_size
+                .trim()
+                .parse::<Size>()
+                .map_or(true, |size| size.as_bytes() == 0)
+            {
+                self.history_size = self.draft.history.max_size.to_string();
+            }
+        } else {
+            if self.draft.history.max_rows > 0 {
+                self.history_rows = self.draft.history.max_rows;
+            }
+            self.draft.history.max_rows = 0;
+        }
+    }
+
     /// Applies the server-normalized definition after a successful update and
     /// keeps the editor open, matching the task editor.
     pub fn apply_saved(&mut self, saved: StateDefinition) {
@@ -546,6 +584,11 @@ impl StateEditor {
         self.saving = false;
         self.error = None;
         self.history_enabled = self.draft.history.max_rows > 0;
+        self.history_rows = if self.history_enabled {
+            self.draft.history.max_rows
+        } else {
+            hodeco_contract::domain::DEFAULT_STATE_HISTORY_ROWS
+        };
         self.history_size = self.draft.history.max_size.to_string();
         self.target_intervals = self
             .draft
@@ -639,9 +682,9 @@ impl StateEditor {
     fn validate_text_fields(&self) -> Result<(), String> {
         if self.history_enabled {
             let size = Size::from_str(self.history_size.trim())
-                .map_err(|_| "History size must be a size such as 10 MiB.".to_string())?;
+                .map_err(|_| "History log size must be a size such as 10 MiB.".to_string())?;
             if size.as_bytes() < 1024 {
-                return Err("History size must be at least 1 KiB.".to_string());
+                return Err("History log size must be at least 1 KiB.".to_string());
             }
         }
         for (index, text) in self.target_intervals.iter().enumerate() {
@@ -662,9 +705,13 @@ impl StateEditor {
         self.validate_text_fields()?;
         if self.history_enabled {
             self.draft.history.max_size = Size::from_str(self.history_size.trim())
-                .map_err(|_| "History size must be a size such as 10 MiB.".to_string())?;
+                .map_err(|_| "History log size must be a size such as 10 MiB.".to_string())?;
             if self.draft.history.max_rows == 0 {
-                self.draft.history.max_rows = hodeco_contract::domain::DEFAULT_STATE_HISTORY_ROWS;
+                self.draft.history.max_rows = if self.history_rows > 0 {
+                    self.history_rows
+                } else {
+                    hodeco_contract::domain::DEFAULT_STATE_HISTORY_ROWS
+                };
             }
         } else {
             self.draft.history.max_rows = 0;
@@ -709,7 +756,7 @@ fn default_update_matcher(update: &StateRequest) -> UpdateMatcher {
     if command.params.is_empty() {
         return UpdateMatcher::Fields(BTreeSet::new());
     }
-    let definitions = definitions::current();
+    let definitions = definitions::bundled();
     let Some(definition) = definitions.command(command.command_class, command.command) else {
         return UpdateMatcher::Raw;
     };
@@ -718,17 +765,17 @@ fn default_update_matcher(update: &StateRequest) -> UpdateMatcher {
     }
     if !command.mask.is_empty() {
         return UpdateMatcher::Fields(builder::selected_match_fields(
-            &definition.fields,
+            definition.fields,
             command.mask.as_slice(),
             command.params.len(),
         ));
     }
-    if let Some(states) = builder::decode_fields(&definition.fields, command.params.as_slice())
-        && builder::encode_fields(&definition.fields, &states)
+    if let Some(states) = builder::decode_fields(definition.fields, command.params.as_slice())
+        && builder::encode_fields(definition.fields, &states)
             .is_ok_and(|bytes| bytes.as_slice() == command.params.as_slice())
     {
         return UpdateMatcher::Fields(
-            builder::matchable_fields(&definition.fields, &[])
+            builder::matchable_fields(definition.fields, &[])
                 .into_iter()
                 .collect(),
         );
@@ -755,12 +802,12 @@ fn decode_command_fields(
     if params.is_empty() {
         return None;
     }
-    let definitions = definitions::current();
+    let definitions = definitions::bundled();
     let definition = definitions.command(command_class, command)?;
     if definition.fields.is_empty() {
         return None;
     }
-    builder::decode_fields(&definition.fields, params)
+    builder::decode_fields(definition.fields, params)
 }
 
 fn response_hex(response: &StateResponse) -> String {
@@ -818,7 +865,7 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
     let rows = &app.states.states;
     let len = rows.len();
     let page = widgets::visible_page_rows(ui, 44.0, 28.0);
-    let (mut selected, nav) = list_selection(
+    let (mut selected, nav) = list::list_selection(
         ui,
         theme,
         "state-collectors-list",
@@ -853,7 +900,7 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
         egui::ScrollArea::horizontal()
             .id_salt("state-collectors-horizontal")
             .auto_shrink([false, true])
-            .show(ui, |ui| {
+            .show_focus_scroll(ui, |ui| {
                 ui.set_min_width(STATE_COLLECTORS_MIN_WIDTH);
                 let mut table = TableBuilder::new(ui)
                     .id_salt("state-collectors-table")
@@ -872,7 +919,7 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
                 if nav.is_some()
                     && let Some(index) = selected
                 {
-                    table = table.scroll_to_row(index, Some(egui::Align::Center));
+                    table = table.scroll_to_row(index, None);
                 }
                 table
                     .header(28.0, |mut header| {
@@ -972,8 +1019,8 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
                                         open_latest = Some(state.id.clone());
                                     }
                                     if ui
-                                        .add(egui::Button::new("Log").small())
-                                        .on_hover_text("Browse saved records")
+                                        .add(egui::Button::new("History log").small())
+                                        .on_hover_text("Browse the history log")
                                         .clicked()
                                     {
                                         open_log = Some(state.id.clone());
@@ -1042,7 +1089,7 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
     }
 
     if let Some(id) = app.states.confirm_delete.clone() {
-        let detail = format!("Delete state '{id}' and its saved record log?");
+        let detail = format!("Delete state '{id}' and its saved history log?");
         match widgets::confirm_modal(
             ui.ctx(),
             theme,
@@ -1161,7 +1208,7 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
                 egui::ScrollArea::vertical()
                     .id_salt("state-editor-nav")
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                    .show_focus_scroll(ui, |ui| {
                         state_nav_tree(ui, &mut editor);
                     });
             },
@@ -1182,7 +1229,7 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
                     .id_salt(("state-editor-scroll", nav_key))
                     .max_height(scroll_height)
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                    .show_focus_scroll(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         match editor.nav {
                             StateNav::Section(StateSection::General) => {
@@ -1218,7 +1265,7 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
 
     if editor.confirm_delete {
         let detail = format!(
-            "Delete state '{}'? The saved record log is removed too.",
+            "Delete state '{}'? The saved history log is removed too.",
             editor.draft.id
         );
         match widgets::confirm_modal(
@@ -1270,6 +1317,10 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
 
 fn general_section(app: &mut App, ui: &mut Ui, editor: &mut StateEditor) {
     let theme = app.theme;
+    let previous = editor
+        .original
+        .clone()
+        .unwrap_or_else(|| editor.initial.clone());
     widgets::control_group_fill(ui, "Details", |ui| {
         egui::Grid::new("state-general-grid")
             .num_columns(2)
@@ -1281,9 +1332,15 @@ fn general_section(app: &mut App, ui: &mut Ui, editor: &mut StateEditor) {
                     theme,
                     "Display name shown in the collector list.",
                     |ui| {
-                        let response =
-                            full_width_text(ui, &mut editor.draft.name, "Dashboard states");
-                        if response.changed() && editor.is_new && editor.id_auto {
+                        let changed = fields::text(
+                            ui,
+                            theme,
+                            &mut editor.draft.name,
+                            &previous.name,
+                            "Dashboard states",
+                            field_width(ui),
+                        );
+                        if changed && editor.is_new && editor.id_auto {
                             editor.draft.id = hodeco_contract::utils::id_from_name(
                                 "state",
                                 editor.draft.name.trim(),
@@ -1303,14 +1360,16 @@ fn general_section(app: &mut App, ui: &mut Ui, editor: &mut StateEditor) {
                     },
                     |ui| {
                         if editor.is_new {
-                            let response = widgets::auto_width_text_edit(
+                            let changed = fields::auto_text(
                                 ui,
+                                theme,
                                 &mut editor.draft.id,
+                                &previous.id,
                                 "generated from the name",
                                 180.0,
                                 360.0,
                             );
-                            if response.changed() {
+                            if changed {
                                 editor.id_auto = editor.draft.id.trim().is_empty();
                             }
                         } else {
@@ -1321,10 +1380,13 @@ fn general_section(app: &mut App, ui: &mut Ui, editor: &mut StateEditor) {
                 ui.end_row();
                 widgets::field_label(ui, theme, "Description");
                 widgets::field_with_note(ui, theme, "Optional notes for operators.", |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(&mut editor.draft.description)
-                            .desired_rows(3)
-                            .desired_width(field_width(ui)),
+                    fields::multiline(
+                        ui,
+                        theme,
+                        &mut editor.draft.description,
+                        &previous.description,
+                        3,
+                        field_width(ui),
                     );
                 });
                 ui.end_row();
@@ -1332,9 +1394,15 @@ fn general_section(app: &mut App, ui: &mut Ui, editor: &mut StateEditor) {
                 widgets::field_with_note(
                     ui,
                     theme,
-                    "Disabled collectors keep their state and log but stop polling.",
+                    "Disabled collectors keep their state and history log but stop polling.",
                     |ui| {
-                        ui.checkbox(&mut editor.draft.enabled, "Enabled");
+                        fields::checkbox(
+                            ui,
+                            theme,
+                            &mut editor.draft.enabled,
+                            "Enabled",
+                            previous.enabled,
+                        );
                     },
                 );
                 ui.end_row();
@@ -1598,6 +1666,12 @@ fn target_detail(app: &mut App, ui: &mut Ui, editor: &mut StateEditor, selected_
     let theme = app.theme;
     let palette = app.palette();
     let current_state_id = editor.draft.id.clone();
+    let previous_targets = editor
+        .original
+        .as_ref()
+        .unwrap_or(&editor.initial)
+        .targets
+        .clone();
     let mut remove_target = false;
     let mut open_copy = false;
     {
@@ -1615,6 +1689,11 @@ fn target_detail(app: &mut App, ui: &mut Ui, editor: &mut StateEditor, selected_
             .skip(selected_index)
             .take(1)
         {
+            let previous_target = previous_targets
+                .iter()
+                .find(|candidate| candidate.id == target.id)
+                .or_else(|| previous_targets.get(target_index))
+                .cloned();
             let target_title = if target.name.trim().is_empty() {
                 format!("Target {}", target_index + 1)
             } else {
@@ -1627,101 +1706,166 @@ fn target_detail(app: &mut App, ui: &mut Ui, editor: &mut StateEditor, selected_
                     }
                 });
                 egui::Grid::new(("state-target-grid", target_index))
-                .num_columns(2)
-                .spacing([18.0, 4.0])
-                .show(ui, |ui| {
-                    widgets::field_label(ui, theme, "Name");
-                    let name_response = full_width_text(ui, &mut target.name, "Binary switches");
-                    if name_response.changed() && target_id_auto[target_index] {
-                        target.id =
-                            hodeco_contract::utils::id_from_name("target", target.name.trim());
-                    }
-                    ui.end_row();
-                    widgets::field_label(ui, theme, "ID");
-                    let id_response = widgets::auto_width_text_edit(
-                        ui,
-                        &mut target.id,
-                        "generated from the name",
-                        160.0,
-                        360.0,
-                    );
-                    if id_response.changed() {
-                        target_id_auto[target_index] = target.id.trim().is_empty();
-                    }
-                    ui.end_row();
-                    widgets::field_label(ui, theme, "Service");
-                    service_picker(app, ui, target_index, &mut target.service);
-                    ui.end_row();
-                    widgets::field_label(ui, theme, "Nodes");
-                    ui.vertical(|ui| {
-                        let known = messages::zwave_known_nodes(
-                            app,
-                            std::slice::from_ref(&target.service),
+                    .num_columns(2)
+                    .spacing([18.0, 4.0])
+                    .show(ui, |ui| {
+                        widgets::field_label(ui, theme, "Name");
+                        let changed = fields::text_opt(
+                            ui,
+                            theme,
+                            &mut target.name,
+                            previous_target.as_ref().map(|target| target.name.as_str()),
+                            "Binary switches",
+                            field_width(ui),
                         );
-                        ui.horizontal(|ui| {
-                            let width = (field_width(ui) - 170.0).max(180.0);
-                            ui.add(
-                                egui::TextEdit::singleline(&mut target_addresses[target_index])
-                                    .hint_text("5, 6, 7")
-                                    .desired_width(width),
+                        if changed && target_id_auto[target_index] {
+                            target.id = hodeco_contract::utils::id_from_name(
+                                "target",
+                                target.name.trim(),
                             );
-                            builder::node_picker(
-                                ui,
-                                &format!("state-node-picker-{target_index}"),
-                                &known,
-                                &mut target_addresses[target_index],
-                                true,
+                        }
+                        ui.end_row();
+                        widgets::field_label(ui, theme, "ID");
+                        let changed = fields::auto_text_opt(
+                            ui,
+                            theme,
+                            &mut target.id,
+                            previous_target.as_ref().map(|target| target.id.as_str()),
+                            "generated from the name",
+                            160.0,
+                            360.0,
+                        );
+                        if changed {
+                            target_id_auto[target_index] = target.id.trim().is_empty();
+                        }
+                        ui.end_row();
+                        widgets::field_label(ui, theme, "Service");
+                        service_picker(
+                            app,
+                            ui,
+                            theme,
+                            target_index,
+                            &mut target.service,
+                            previous_target.as_ref().map(|target| &target.service),
+                        );
+                        ui.end_row();
+                        widgets::field_label(ui, theme, "Nodes");
+                        ui.vertical(|ui| {
+                            let known = messages::zwave_known_nodes(
+                                app,
+                                std::slice::from_ref(&target.service),
                             );
-                            target.addresses = target_addresses[target_index]
-                                .split([',', ' ', ';'])
-                                .filter(|part| !part.is_empty())
-                                .map(str::to_string)
-                                .collect();
+                            ui.horizontal(|ui| {
+                                let width = (field_width(ui) - 170.0).max(180.0);
+                                let previous_addresses = previous_target
+                                    .as_ref()
+                                    .map(|target| target.addresses.join(", "));
+                                let mut addresses = target_addresses[target_index].clone();
+                                fields::with_reset(
+                                    ui,
+                                    theme,
+                                    &mut addresses,
+                                    previous_addresses.as_ref(),
+                                    |addresses| addresses.clone(),
+                                    |ui, addresses| {
+                                        let response = ui.add(
+                                            egui::TextEdit::singleline(addresses)
+                                                .hint_text("5, 6, 7")
+                                                .desired_width(width),
+                                        );
+                                        widgets::scroll_on_focus(&response);
+                                        builder::node_picker(
+                                            ui,
+                                            &format!("state-node-picker-{target_index}"),
+                                            &known,
+                                            addresses,
+                                            true,
+                                        );
+                                    },
+                                );
+                                target_addresses[target_index] = addresses.clone();
+                                target.addresses = addresses
+                                    .split([',', ' ', ';'])
+                                    .filter(|part| !part.is_empty())
+                                    .map(str::to_string)
+                                    .collect();
+                            });
+                            if known.is_empty() {
+                                ui.label(
+                                    RichText::new(
+                                        "No known nodes for this service. Enter decimal node IDs.",
+                                    )
+                                    .small()
+                                    .color(palette.muted),
+                                );
+                            }
                         });
-                        if known.is_empty() {
+                        ui.end_row();
+                        widgets::field_label(ui, theme, "Poll interval");
+                        ui.vertical(|ui| {
+                            let previous_interval = match previous_target.as_ref() {
+                                Some(target) => Some(
+                                    target
+                                        .interval
+                                        .map(|interval| interval.to_string())
+                                        .unwrap_or_default(),
+                                ),
+                                None => {
+                                    Some(HumanDuration::from_std(Duration::from_secs(15)).to_string())
+                                }
+                            };
+                            let mut interval_text = target_intervals[target_index].clone();
+                            let changed = fields::with_reset(
+                                ui,
+                                theme,
+                                &mut interval_text,
+                                previous_interval.as_ref(),
+                                |interval| interval.clone(),
+                                |ui, interval| {
+                                    widgets::duration_editor(
+                                        ui,
+                                        interval,
+                                        Duration::from_secs(1),
+                                    );
+                                },
+                            );
+                            if changed {
+                                target_intervals[target_index] = interval_text;
+                                target.interval = if target_intervals[target_index]
+                                    .trim()
+                                    .is_empty()
+                                {
+                                    None
+                                } else {
+                                    HumanDuration::from_str(&target_intervals[target_index]).ok()
+                                };
+                            }
                             ui.label(
                                 RichText::new(
-                                    "No known nodes for this service. Enter decimal node IDs.",
+                                    "One node per interval. A target with N polling nodes refreshes \
+                                     each node about every N × interval. Leave empty for listen-only targets.",
                                 )
                                 .small()
                                 .color(palette.muted),
                             );
-                        }
-                    });
-                    ui.end_row();
-                    widgets::field_label(ui, theme, "Poll interval");
-                    ui.vertical(|ui| {
-                        widgets::duration_editor(
+                        });
+                        ui.end_row();
+                        widgets::field_label(ui, theme, "Optimistic updates");
+                        let previous_deprioritize = previous_target
+                            .as_ref()
+                            .is_some_and(|target| target.deprioritize_on_update);
+                        fields::checkbox_with_hover(
                             ui,
-                            &mut target_intervals[target_index],
-                            Duration::from_secs(1),
+                            theme,
+                            &mut target.deprioritize_on_update,
+                            "Treat updates as expected responses",
+                            previous_deprioritize,
+                            Some(
+                                "A matching outgoing command refreshes the probe and moves the node to the end of the target's poll queue, just like an incoming report.",
+                            ),
                         );
-                        ui.label(
-                            RichText::new(
-                                "One node per interval. A target with N polling nodes refreshes \
-                                 each node about every N × interval. Leave empty for listen-only targets.",
-                            )
-                            .small()
-                            .color(palette.muted),
-                        );
-                        target.interval = if target_intervals[target_index].trim().is_empty() {
-                            None
-                        } else {
-                            HumanDuration::from_str(&target_intervals[target_index]).ok()
-                        };
+                        ui.end_row();
                     });
-                    ui.end_row();
-                    widgets::field_label(ui, theme, "Optimistic updates");
-                    ui.checkbox(
-                        &mut target.deprioritize_on_update,
-                        "Treat updates as expected responses",
-                    )
-                    .on_hover_text(
-                        "A matching outgoing command refreshes the probe and moves the node to \
-                         the end of the target's poll queue, just like an incoming report.",
-                    );
-                    ui.end_row();
-                });
 
                 ui.add_space(6.0);
                 let probe_count = target.probes.len();
@@ -1762,6 +1906,23 @@ fn probe_detail(
     target_index: usize,
     probe_index: usize,
 ) {
+    let previous_state = editor
+        .original
+        .clone()
+        .unwrap_or_else(|| editor.initial.clone());
+    let current_target_id = editor
+        .draft
+        .targets
+        .get(target_index)
+        .map(|target| target.id.clone());
+    let previous_probe = previous_state
+        .targets
+        .iter()
+        .find(|target| Some(&target.id) == current_target_id.as_ref())
+        .or_else(|| previous_state.targets.get(target_index))
+        .and_then(|target| target.probes.get(probe_index))
+        .cloned();
+    let collector_history_enabled = editor.draft.history.max_rows > 0;
     let mut remove_probe = None;
     {
         let StateEditor {
@@ -1789,12 +1950,14 @@ fn probe_detail(
             target_index,
             probe_index,
             probe,
+            previous_probe,
             &mut probe_id_auto[target_index][probe_index],
             &known_nodes,
             params,
             command_fields,
             update_matcher,
             scroll_update,
+            collector_history_enabled,
             &mut remove_probe,
         );
     }
@@ -1848,7 +2011,7 @@ fn copy_probes_dialog(
                 egui::ScrollArea::vertical()
                     .max_height(320.0)
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                    .show_focus_scroll(ui, |ui| {
                         for (state_index, info) in app.states.states.iter().enumerate() {
                             for (target_index, target) in info.state.targets.iter().enumerate() {
                                 if target.probes.is_empty()
@@ -2011,12 +2174,14 @@ fn probe_editor(
     target_index: usize,
     probe_index: usize,
     probe: &mut StateProbe,
+    previous: Option<StateProbe>,
     id_auto: &mut bool,
     known_nodes: &[(u8, String)],
     params: &mut BTreeMap<String, String>,
     command_fields: &mut BTreeMap<String, BTreeMap<String, builder::SerialFieldState>>,
     update_matcher: &mut BTreeMap<String, UpdateMatcher>,
     scroll_update: &mut Option<(usize, usize, usize)>,
+    collector_history_enabled: bool,
     remove_probe: &mut Option<usize>,
 ) {
     let theme = app.theme;
@@ -2036,34 +2201,89 @@ fn probe_editor(
             .spacing([18.0, 4.0])
             .show(ui, |ui| {
                 widgets::field_label(ui, theme, "Name");
-                let name_response = full_width_text(ui, &mut probe.name, "Switch state");
-                if name_response.changed() && *id_auto {
+                let changed = fields::text_opt(
+                    ui,
+                    theme,
+                    &mut probe.name,
+                    previous.as_ref().map(|probe| probe.name.as_str()),
+                    "Switch state",
+                    field_width(ui),
+                );
+                if changed && *id_auto {
                     probe.id = hodeco_contract::utils::id_from_name("probe", probe.name.trim());
                 }
                 ui.end_row();
                 widgets::field_label(ui, theme, "ID");
-                let id_response = widgets::auto_width_text_edit(
+                let changed = fields::auto_text_opt(
                     ui,
+                    theme,
                     &mut probe.id,
+                    previous.as_ref().map(|probe| probe.id.as_str()),
                     "generated from the name",
                     140.0,
                     320.0,
                 );
-                if id_response.changed() {
+                if changed {
                     *id_auto = probe.id.trim().is_empty();
                 }
                 ui.end_row();
+                widgets::field_label(ui, theme, "History log");
+                widgets::field_with_note(
+                    ui,
+                    theme,
+                    if collector_history_enabled {
+                        "Append this probe's records to the collector's history log."
+                    } else {
+                        "Collector history log is disabled; probe records are not saved until the history log is enabled."
+                    },
+                    |ui| {
+                        ui.add_enabled_ui(collector_history_enabled, |ui| {
+                            fields::checkbox_with_hover(
+                                ui,
+                                theme,
+                                &mut probe.history,
+                                "Save to history log",
+                                previous.as_ref().map(|probe| probe.history).unwrap_or(true),
+                                None,
+                            );
+                        });
+                    },
+                );
+                ui.end_row();
             });
 
+        let previous_request = match &previous {
+            Some(probe) => probe.request.clone(),
+            None => Some(default_request()),
+        };
+        let previous_enabled = previous_request.is_some();
         let mut has_request = probe.request.is_some();
-        if ui
-            .checkbox(&mut has_request, "Poll with a request")
-            .on_hover_text("Leave unchecked for a listen-only probe.")
-            .changed()
-        {
-            probe.request = has_request.then(default_request);
-        }
+        ui.horizontal(|ui| {
+            let toggled = ui
+                .checkbox(&mut has_request, "Poll with a request")
+                .on_hover_text("Leave unchecked for a listen-only probe.")
+                .changed();
+            if fields::previous_hint(
+                ui,
+                theme,
+                has_request != previous_enabled,
+                if previous_enabled {
+                    "Enabled"
+                } else {
+                    "Disabled"
+                },
+            ) {
+                probe.request = previous_request.clone();
+                has_request = previous_enabled;
+            } else if toggled {
+                probe.request = has_request.then(default_request);
+            }
+        });
         if let Some(request) = &mut probe.request {
+            let previous_command = previous_request.as_ref().map(|request| {
+                let StateRequest::ZWave(command) = request;
+                command.clone()
+            });
             request_editor(
                 ui,
                 theme,
@@ -2072,6 +2292,7 @@ fn probe_editor(
                 None,
                 "Request",
                 request,
+                previous_command.as_ref(),
                 known_nodes,
                 params,
                 command_fields,
@@ -2092,6 +2313,13 @@ fn probe_editor(
         );
         let mut remove_response = None;
         for (response_index, response) in probe.responses.iter_mut().enumerate() {
+            let previous_response = previous
+                .as_ref()
+                .and_then(|probe| probe.responses.get(response_index))
+                .map(|response| {
+                    let StateResponse::ZWave(response) = response;
+                    response.clone()
+                });
             response_editor(
                 ui,
                 theme,
@@ -2099,6 +2327,7 @@ fn probe_editor(
                 probe_index,
                 response_index,
                 response,
+                previous_response.as_ref(),
                 params,
                 &mut remove_response,
             );
@@ -2131,6 +2360,13 @@ fn probe_editor(
             let matcher = update_matcher
                 .entry(key)
                 .or_insert_with(|| default_update_matcher(update));
+            let previous_update = previous
+                .as_ref()
+                .and_then(|probe| probe.updates.get(update_index))
+                .map(|update| {
+                    let StateRequest::ZWave(command) = update;
+                    command.clone()
+                });
             let update_scope = ui.scope(|ui| {
                 request_editor(
                     ui,
@@ -2140,6 +2376,7 @@ fn probe_editor(
                     Some(update_index),
                     &format!("Update {}", update_index + 1),
                     update,
+                    previous_update.as_ref(),
                     known_nodes,
                     params,
                     command_fields,
@@ -2191,6 +2428,7 @@ fn request_editor(
     update_index: Option<usize>,
     title: &str,
     request: &mut StateRequest,
+    previous: Option<&StateZWaveCommand>,
     known_nodes: &[(u8, String)],
     params: &mut BTreeMap<String, String>,
     command_fields: &mut BTreeMap<String, BTreeMap<String, builder::SerialFieldState>>,
@@ -2203,6 +2441,8 @@ fn request_editor(
         None => request_key(target_index, probe_index),
     };
     let text = params.entry(key.clone()).or_insert(initial);
+    let previous_hex =
+        previous.map(|command| hodeco_codec::hex::spaced_hex(command.params.as_slice()));
     let StateRequest::ZWave(command) = request;
     let mut remove = false;
     widgets::control_group_fill(ui, title, |ui| {
@@ -2223,14 +2463,21 @@ fn request_editor(
         .spacing([18.0, 4.0])
         .show(ui, |ui| {
             widgets::field_label(ui, theme, "Endpoint");
-            option_endpoint(ui, &mut command.endpoint);
+            option_endpoint(
+                ui,
+                theme,
+                &mut command.endpoint,
+                previous.and_then(|command| command.endpoint),
+            );
             ui.end_row();
             widgets::field_label(ui, theme, "Command class");
             let previous_class = command.command_class;
             command_class_picker(
                 ui,
+                theme,
                 &format!("state-request-class-{target_index}-{probe_index}-{update_index:?}"),
                 &mut command.command_class,
+                previous.map(|command| command.command_class),
             );
             if command.command_class != previous_class {
                 command.params = Base64Bytes::default();
@@ -2246,9 +2493,11 @@ fn request_editor(
             let previous_command = command.command;
             command_picker(
                 ui,
+                theme,
                 &format!("state-request-command-{target_index}-{probe_index}-{update_index:?}"),
                 command.command_class,
                 &mut command.command,
+                previous.map(|command| command.command),
             );
             if command.command != previous_command {
                 command.params = Base64Bytes::default();
@@ -2265,30 +2514,42 @@ fn request_editor(
                 command,
                 &key,
                 text,
+                previous_hex.as_deref(),
                 command_fields,
                 known_nodes,
                 matcher,
             );
         } else {
-            poll_parameters_editor(ui, theme, command, &key, text, command_fields, known_nodes);
+            poll_parameters_editor(
+                ui,
+                theme,
+                command,
+                &key,
+                text,
+                previous_hex.as_deref(),
+                command_fields,
+                known_nodes,
+            );
         }
     });
     remove
 }
 
+#[allow(clippy::too_many_arguments)]
 fn poll_parameters_editor(
     ui: &mut Ui,
     theme: crate::theme::UiTheme,
     command: &mut StateZWaveCommand,
     key: &str,
     text: &mut String,
+    previous_hex: Option<&str>,
     command_fields: &mut BTreeMap<String, BTreeMap<String, builder::SerialFieldState>>,
     known_nodes: &[(u8, String)],
 ) {
     command.mask = Base64Bytes::default();
     ui.add_space(4.0);
     widgets::field_label(ui, theme, "Parameters");
-    let definitions = definitions::current();
+    let definitions = definitions::bundled();
     let definition = definitions
         .command(command.command_class, command.command)
         .filter(|definition| !definition.fields.is_empty());
@@ -2299,24 +2560,40 @@ fn poll_parameters_editor(
             ui,
             palette(theme).muted,
             ("state-command-fields", fields_key.as_str()),
-            &definition.fields,
+            definition.fields,
             states,
             &[],
             known_nodes,
         );
-        if let Ok(bytes) = builder::encode_fields(&definition.fields, states) {
+        if let Ok(bytes) = builder::encode_fields(definition.fields, states) {
             command.params = Base64Bytes::from(bytes);
         }
-    } else if widgets::hex_input(
-        ui,
-        text,
-        "optional bytes after the command",
-        false,
-        1,
-        field_width(ui),
-    ) && let Ok(bytes) = hodeco_codec::parse_hex(text)
-    {
-        command.params = Base64Bytes::from(bytes);
+    } else {
+        let previous_hex = previous_hex.map(str::to_string);
+        let mut hex = text.clone();
+        let changed = fields::with_reset(
+            ui,
+            theme,
+            &mut hex,
+            previous_hex.as_ref(),
+            |hex| hex.clone(),
+            |ui, hex| {
+                widgets::hex_input(
+                    ui,
+                    hex,
+                    "optional bytes after the command",
+                    false,
+                    1,
+                    field_width(ui),
+                );
+            },
+        );
+        if changed {
+            *text = hex;
+            if let Ok(bytes) = hodeco_codec::parse_hex(text) {
+                command.params = Base64Bytes::from(bytes);
+            }
+        }
     }
 }
 
@@ -2327,11 +2604,12 @@ fn update_match_editor(
     command: &mut StateZWaveCommand,
     key: &str,
     text: &mut String,
+    previous_hex: Option<&str>,
     command_fields: &mut BTreeMap<String, BTreeMap<String, builder::SerialFieldState>>,
     known_nodes: &[(u8, String)],
     matcher: &mut UpdateMatcher,
 ) {
-    let definitions = definitions::current();
+    let definitions = definitions::bundled();
     let definition = definitions
         .command(command.command_class, command.command)
         .filter(|definition| !definition.fields.is_empty());
@@ -2341,7 +2619,7 @@ fn update_match_editor(
         let mut rendered_fields = false;
         if let UpdateMatcher::Fields(selected) = matcher {
             rendered_fields = true;
-            let available: BTreeSet<String> = builder::matchable_fields(&definition.fields, &[])
+            let available: BTreeSet<String> = builder::matchable_fields(definition.fields, &[])
                 .into_iter()
                 .collect();
             selected.retain(|name| available.contains(name));
@@ -2349,7 +2627,7 @@ fn update_match_editor(
             widgets::field_label(ui, theme, "Fields to match");
             ui.horizontal(|ui| {
                 if ui.small_button("Select all").clicked() {
-                    selected.extend(builder::matchable_fields(&definition.fields, &[]));
+                    selected.extend(builder::matchable_fields(definition.fields, &[]));
                 }
                 if ui.small_button("Clear").clicked() {
                     selected.clear();
@@ -2372,7 +2650,7 @@ fn update_match_editor(
                 ui,
                 palette(theme).muted,
                 ("state-match-fields", fields_key.as_str()),
-                &definition.fields,
+                definition.fields,
                 states,
                 &[],
                 known_nodes,
@@ -2381,9 +2659,9 @@ fn update_match_editor(
             if selected.is_empty() {
                 command.params = Base64Bytes::default();
                 command.mask = Base64Bytes::default();
-            } else if let Ok(bytes) = builder::encode_fields(&definition.fields, states) {
-                let mask = hodeco_codec::filter::command_match_mask(
-                    &definition.fields,
+            } else if let Ok(bytes) = builder::encode_fields(definition.fields, states) {
+                let mask = hodeco_zwave::filter::command_match_mask(
+                    definition.fields,
                     selected,
                     bytes.len(),
                 );
@@ -2430,14 +2708,27 @@ fn update_match_editor(
         .color(palette(theme).muted),
     );
     command.mask = Base64Bytes::default();
-    if widgets::hex_input(
+    let previous_hex = previous_hex.map(str::to_string);
+    let mut hex = text.clone();
+    let changed = fields::with_reset(
         ui,
-        text,
-        "bytes after the command, for example 01 21",
-        false,
-        1,
-        field_width(ui),
-    ) {
+        theme,
+        &mut hex,
+        previous_hex.as_ref(),
+        |hex| hex.clone(),
+        |ui, hex| {
+            widgets::hex_input(
+                ui,
+                hex,
+                "bytes after the command, for example 01 21",
+                false,
+                1,
+                field_width(ui),
+            );
+        },
+    );
+    if changed {
+        *text = hex;
         command.params = if text.trim().is_empty() {
             Base64Bytes::default()
         } else {
@@ -2474,6 +2765,7 @@ fn response_editor(
     probe_index: usize,
     response_index: usize,
     response: &mut StateResponse,
+    previous: Option<&StateZWaveResponse>,
     params: &mut BTreeMap<String, String>,
     remove: &mut Option<usize>,
 ) {
@@ -2497,14 +2789,21 @@ fn response_editor(
         .spacing([18.0, 4.0])
         .show(ui, |ui| {
             widgets::field_label(ui, theme, "Endpoint");
-            option_endpoint(ui, &mut command.endpoint);
+            option_endpoint(
+                ui,
+                theme,
+                &mut command.endpoint,
+                previous.and_then(|response| response.endpoint),
+            );
             ui.end_row();
             widgets::field_label(ui, theme, "Command class");
             let previous_class = command.command_class;
             command_class_picker(
                 ui,
+                theme,
                 &format!("state-response-class-{target_index}-{probe_index}-{response_index}"),
                 &mut command.command_class,
+                previous.map(|response| response.command_class),
             );
             if command.command_class != previous_class {
                 command.params = None;
@@ -2518,9 +2817,11 @@ fn response_editor(
             let previous_command = command.command;
             command_picker(
                 ui,
+                theme,
                 &format!("state-response-command-{target_index}-{probe_index}-{response_index}"),
                 command.command_class,
                 &mut command.command,
+                previous.map(|response| response.command),
             );
             if command.command != previous_command {
                 command.params = None;
@@ -2528,20 +2829,38 @@ fn response_editor(
             }
             ui.end_row();
             widgets::field_label(ui, theme, "Parameters prefix");
-            if widgets::hex_input(
+            let previous_hex = previous.map(|response| {
+                response
+                    .params
+                    .as_ref()
+                    .map(|params| hodeco_codec::hex::spaced_hex(params.as_slice()))
+                    .unwrap_or_default()
+            });
+            let mut hex = text.clone();
+            let changed = fields::with_reset(
                 ui,
-                text,
-                "optional prefix after the command",
-                false,
-                1,
-                field_width(ui),
-            ) && text.trim().is_empty()
-            {
-                command.params = None;
-            } else if !text.trim().is_empty()
-                && let Ok(bytes) = hodeco_codec::parse_hex(text)
-            {
-                command.params = Some(Base64Bytes::from(bytes));
+                theme,
+                &mut hex,
+                previous_hex.as_ref(),
+                |hex| hex.clone(),
+                |ui, hex| {
+                    widgets::hex_input(
+                        ui,
+                        hex,
+                        "optional prefix after the command",
+                        false,
+                        1,
+                        field_width(ui),
+                    );
+                },
+            );
+            if changed {
+                *text = hex;
+                if text.trim().is_empty() {
+                    command.params = None;
+                } else if let Ok(bytes) = hodeco_codec::parse_hex(text) {
+                    command.params = Some(Base64Bytes::from(bytes));
+                }
             }
             ui.end_row();
         });
@@ -2558,32 +2877,16 @@ fn history_section(app: &mut App, ui: &mut Ui, editor: &mut StateEditor) {
         .unwrap_or_else(|| editor.initial.history.clone());
     let previous_enabled = previous.max_rows > 0;
     let mut keep_history = editor.history_enabled;
-    widgets::control_group_fill(ui, "History", |ui| {
+    widgets::control_group_fill(ui, "History log", |ui| {
         ui.horizontal(|ui| {
             if ui
-                .checkbox(&mut keep_history, "Enable history")
-                .on_hover_text("Save state records to this collector's segmented history log")
+                .checkbox(&mut keep_history, "Enable history log")
+                .on_hover_text("Save state records to this collector's history log")
                 .changed()
             {
-                editor.history_enabled = keep_history;
-                if keep_history {
-                    if editor.draft.history.max_rows == 0 {
-                        editor.draft.history.max_rows =
-                            hodeco_contract::domain::DEFAULT_STATE_HISTORY_ROWS;
-                    }
-                    if editor
-                        .history_size
-                        .trim()
-                        .parse::<Size>()
-                        .map_or(true, |size| size.as_bytes() == 0)
-                    {
-                        editor.history_size = "10 MiB".to_string();
-                    }
-                } else {
-                    editor.draft.history.max_rows = 0;
-                }
+                editor.set_history_enabled(keep_history);
             }
-            if configuration::previous_hint(
+            if fields::previous_hint(
                 ui,
                 theme,
                 editor.history_enabled != previous_enabled,
@@ -2596,6 +2899,11 @@ fn history_section(app: &mut App, ui: &mut Ui, editor: &mut StateEditor) {
                 editor.history_enabled = previous_enabled;
                 keep_history = previous_enabled;
                 editor.draft.history = previous.clone();
+                editor.history_rows = if previous_enabled && previous.max_rows > 0 {
+                    previous.max_rows
+                } else {
+                    hodeco_contract::domain::DEFAULT_STATE_HISTORY_ROWS
+                };
                 editor.history_size = previous.max_size.to_string();
             }
         });
@@ -2609,32 +2917,27 @@ fn history_section(app: &mut App, ui: &mut Ui, editor: &mut StateEditor) {
                         widgets::field_with_note(
                             ui,
                             theme,
-                            "History size threshold; oldest records are dropped once storage exceeds it.",
+                            "History log size threshold; oldest records are dropped once storage exceeds it.",
                             |ui| {
-                                ui.horizontal(|ui| {
-                                    if super::tasks::size_editor(
-                                        ui,
-                                        &mut editor.history_size,
-                                        1024,
-                                    ) && let Ok(value) =
-                                        Size::from_str(editor.history_size.trim())
-                                    {
+                                let previous_size = if previous_enabled {
+                                    previous.max_size.to_string()
+                                } else {
+                                    editor.history_size.clone()
+                                };
+                                let mut size_text = editor.history_size.clone();
+                                let changed = fields::size(
+                                    ui,
+                                    theme,
+                                    &mut size_text,
+                                    &previous_size,
+                                    1024,
+                                );
+                                if changed && keep_history {
+                                    editor.history_size = size_text;
+                                    if let Ok(value) = Size::from_str(editor.history_size.trim()) {
                                         editor.draft.history.max_size = value;
                                     }
-                                    if keep_history
-                                        && previous_enabled
-                                        && configuration::previous_hint(
-                                            ui,
-                                            theme,
-                                            editor.history_size.trim()
-                                                != previous.max_size.to_string(),
-                                            previous.max_size.to_string(),
-                                        )
-                                    {
-                                        editor.history_size = previous.max_size.to_string();
-                                        editor.draft.history.max_size = previous.max_size;
-                                    }
-                                });
+                                }
                             },
                         );
                         ui.end_row();
@@ -2644,26 +2947,28 @@ fn history_section(app: &mut App, ui: &mut Ui, editor: &mut StateEditor) {
                             theme,
                             "Maximum retained records for this collector.",
                             |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::DragValue::new(
-                                            &mut editor.draft.history.max_rows,
-                                        )
-                                        .range(1..=100_000),
-                                    );
-                                    if keep_history
-                                        && previous_enabled
-                                        && configuration::previous_hint(
-                                            ui,
-                                            theme,
-                                            editor.draft.history.max_rows
-                                                != previous.max_rows,
-                                            previous.max_rows,
-                                        )
-                                    {
-                                        editor.draft.history.max_rows = previous.max_rows;
-                                    }
-                                });
+                                let previous_rows = if previous_enabled {
+                                    previous.max_rows.max(1)
+                                } else {
+                                    editor.history_rows.max(1)
+                                };
+                                let mut rows = if keep_history {
+                                    editor.draft.history.max_rows.max(1)
+                                } else {
+                                    editor.history_rows.max(1)
+                                };
+                                let changed = fields::drag_u32(
+                                    ui,
+                                    theme,
+                                    &mut rows,
+                                    previous_rows,
+                                    1..=100_000,
+                                    1.0,
+                                );
+                                if changed && keep_history {
+                                    editor.draft.history.max_rows = rows;
+                                    editor.history_rows = rows;
+                                }
                             },
                         );
                         ui.end_row();
@@ -2673,7 +2978,7 @@ fn history_section(app: &mut App, ui: &mut Ui, editor: &mut StateEditor) {
         if !keep_history {
             ui.label(
                 RichText::new(
-                    "Records are not saved to disk; states.latest still keeps the current value in memory.",
+                    "Records are not saved to the history log; the current value is still kept and persisted in latest.bin.",
                 )
                 .small()
                 .color(palette.muted),
@@ -2688,6 +2993,7 @@ fn history_section(app: &mut App, ui: &mut Ui, editor: &mut StateEditor) {
         if ui.button("Reset limits to defaults").clicked() {
             editor.history_enabled = true;
             keep_history = true;
+            editor.history_rows = hodeco_contract::domain::DEFAULT_STATE_HISTORY_ROWS;
             editor.draft.history.max_rows = hodeco_contract::domain::DEFAULT_STATE_HISTORY_ROWS;
             editor.history_size =
                 Size::from_bytes(hodeco_contract::domain::DEFAULT_STATE_HISTORY_SIZE).to_string();
@@ -2697,15 +3003,14 @@ fn history_section(app: &mut App, ui: &mut Ui, editor: &mut StateEditor) {
     });
 }
 
-fn full_width_text(ui: &mut Ui, value: &mut String, hint: &str) -> egui::Response {
-    ui.add(
-        egui::TextEdit::singleline(value)
-            .hint_text(hint)
-            .desired_width(field_width(ui)),
-    )
-}
-
-fn service_picker(app: &App, ui: &mut Ui, target_index: usize, service: &mut ServiceRef) {
+fn service_picker(
+    app: &App,
+    ui: &mut Ui,
+    theme: crate::theme::UiTheme,
+    target_index: usize,
+    service: &mut ServiceRef,
+    previous: Option<&ServiceRef>,
+) {
     let choices: Vec<(ServiceRef, String)> = app
         .services
         .iter()
@@ -2718,92 +3023,164 @@ fn service_picker(app: &App, ui: &mut Ui, target_index: usize, service: &mut Ser
             (model::service_ref(info), label)
         })
         .collect();
-    let selected_text = choices
-        .iter()
-        .find(|(candidate, _)| model::refs_match(&app.services, candidate, service))
-        .map(|(_, label)| label.clone())
+    let previous = previous.cloned();
+    let previous_label = previous
+        .as_ref()
+        .map(|reference| {
+            choices
+                .iter()
+                .find(|(candidate, _)| model::refs_match(&app.services, candidate, reference))
+                .map(|(_, label)| label.clone())
+                .unwrap_or_else(|| model::service_ref_label(reference))
+        })
         .unwrap_or_else(|| "Select a Z-Wave service".to_string());
-    let mut choice = None;
-    egui::ComboBox::from_id_salt(("state-service-picker", target_index))
-        .selected_text(selected_text)
-        .width(field_width(ui))
-        .show_ui(ui, |ui| {
-            for (reference, label) in &choices {
-                if ui
-                    .selectable_label(model::refs_match(&app.services, reference, service), label)
-                    .clicked()
-                {
-                    choice = Some(reference.clone());
-                }
-            }
-        });
-    if let Some(reference) = choice {
-        *service = reference;
-    }
-}
-
-fn option_endpoint(ui: &mut Ui, endpoint: &mut Option<u8>) {
-    let mut set = endpoint.is_some();
-    if ui
-        .checkbox(&mut set, "Use endpoint")
-        .on_hover_text("Wrap the command in Multi Channel Command Encapsulation.")
-        .changed()
-    {
-        *endpoint = set.then_some(0);
-    }
-    if let Some(value) = endpoint {
-        ui.add(egui::DragValue::new(value).range(0..=127));
-    }
-}
-
-fn command_class_picker(ui: &mut Ui, id: &str, class: &mut u8) {
-    let items = command_class_items();
-    let selected = items
-        .iter()
-        .find(|(id, _)| id == class)
-        .map(|(_, label)| label.clone())
-        .unwrap_or_else(|| format!("Unknown class (0x{class:02x})"));
-    let mut choice = Some(*class);
-    widgets::searchable_combo(
+    fields::with_reset(
         ui,
-        id,
-        selected,
-        field_width(ui),
-        &mut choice,
-        ComboOptions {
-            any_label: None,
-            emphasize: &[],
+        theme,
+        service,
+        previous.as_ref(),
+        |_| previous_label.clone(),
+        |ui, service| {
+            let selected_text = choices
+                .iter()
+                .find(|(candidate, _)| model::refs_match(&app.services, candidate, service))
+                .map(|(_, label)| label.clone())
+                .unwrap_or_else(|| "Select a Z-Wave service".to_string());
+            let mut choice = None;
+            egui::ComboBox::from_id_salt(("state-service-picker", target_index))
+                .selected_text(selected_text)
+                .width(field_width(ui))
+                .show_ui(ui, |ui| {
+                    for (reference, label) in &choices {
+                        if ui
+                            .selectable_label(
+                                model::refs_match(&app.services, reference, service),
+                                label,
+                            )
+                            .clicked()
+                        {
+                            choice = Some(reference.clone());
+                        }
+                    }
+                });
+            if let Some(reference) = choice {
+                *service = reference;
+            }
         },
-        &items,
     );
-    if let Some(selected_class) = choice {
-        *class = selected_class;
-    }
 }
 
-fn command_picker(ui: &mut Ui, id: &str, class: u8, command: &mut u8) {
+fn option_endpoint(
+    ui: &mut Ui,
+    theme: crate::theme::UiTheme,
+    endpoint: &mut Option<u8>,
+    previous: Option<u8>,
+) {
+    let mut enabled = endpoint.is_some();
+    let mut value = endpoint.unwrap_or(0);
+    fields::optional_number(
+        ui,
+        theme,
+        &mut enabled,
+        &mut value,
+        previous,
+        "Use endpoint",
+        0..=127,
+        1.0,
+        Some("Wrap the command in Multi Channel Command Encapsulation."),
+    );
+    *endpoint = enabled.then_some(value);
+}
+
+fn command_class_label(class: u8, items: &[(u8, String)]) -> String {
+    items
+        .iter()
+        .find(|(id, _)| id == &class)
+        .map(|(_, label)| label.clone())
+        .unwrap_or_else(|| format!("Unknown class (0x{class:02x})"))
+}
+
+fn command_class_picker(
+    ui: &mut Ui,
+    theme: crate::theme::UiTheme,
+    id: &str,
+    class: &mut u8,
+    previous: Option<u8>,
+) {
+    let items = command_class_items();
+
+    fields::with_reset(
+        ui,
+        theme,
+        class,
+        previous.as_ref(),
+        |class| command_class_label(*class, &items),
+        |ui, class| {
+            let selected = command_class_label(*class, &items);
+            let mut choice = Some(*class);
+            widgets::searchable_combo(
+                ui,
+                id,
+                selected,
+                field_width(ui),
+                &mut choice,
+                ComboOptions {
+                    any_label: None,
+                    emphasize: &[],
+                },
+                &items,
+            );
+            if let Some(selected_class) = choice {
+                *class = selected_class;
+            }
+        },
+    );
+}
+
+fn command_label(command: u8, items: &[(u8, String)]) -> String {
+    items
+        .iter()
+        .find(|(id, _)| id == &command)
+        .map(|(_, label)| label.clone())
+        .unwrap_or_else(|| format!("Unknown command (0x{command:02x})"))
+}
+
+fn command_picker(
+    ui: &mut Ui,
+    theme: crate::theme::UiTheme,
+    id: &str,
+    class: u8,
+    command: &mut u8,
+    previous: Option<u8>,
+) {
     let items = command_items_for(class);
     if items.is_empty() {
-        ui.add(egui::DragValue::new(command).range(0..=255));
+        let previous = previous.unwrap_or(*command);
+        fields::drag_u8(ui, theme, command, previous, 0..=255, 1.0);
         return;
     }
-    let selected = items
-        .iter()
-        .find(|(id, _)| id == command)
-        .map(|(_, label)| label.clone())
-        .unwrap_or_else(|| format!("Unknown command (0x{command:02x})"));
-    let mut choice = *command;
-    egui::ComboBox::from_id_salt(id)
-        .selected_text(selected)
-        .width(field_width(ui))
-        .show_ui(ui, |ui| {
-            for (id, label) in &items {
-                if ui.selectable_label(*command == *id, label).clicked() {
-                    choice = *id;
-                }
-            }
-        });
-    *command = choice;
+    fields::with_reset(
+        ui,
+        theme,
+        command,
+        previous.as_ref(),
+        |command| command_label(*command, &items),
+        |ui, command| {
+            let selected = command_label(*command, &items);
+            let mut choice = *command;
+            egui::ComboBox::from_id_salt(id)
+                .selected_text(selected)
+                .width(field_width(ui))
+                .show_ui(ui, |ui| {
+                    for (id, label) in &items {
+                        if ui.selectable_label(*command == *id, label).clicked() {
+                            choice = *id;
+                        }
+                    }
+                });
+            *command = choice;
+        },
+    );
 }
 
 fn command_class_items() -> Vec<(u8, String)> {
@@ -2883,7 +3260,7 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
         let rows = &app.states.latest;
         let len = rows.len();
         let page = widgets::visible_page_rows(ui, 42.0, 28.0);
-        let (mut selected, nav) = list_selection(
+        let (mut selected, nav) = list::list_selection(
             ui,
             theme,
             "state-latest-list",
@@ -2903,7 +3280,7 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
         egui::ScrollArea::horizontal()
             .id_salt("state-latest-horizontal")
             .auto_shrink([false, true])
-            .show(ui, |ui| {
+            .show_focus_scroll(ui, |ui| {
                 ui.set_min_width(STATE_LATEST_MIN_WIDTH);
                 let mut table = TableBuilder::new(ui)
                     .id_salt("state-latest-table")
@@ -2923,7 +3300,7 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
                 if (nav.is_some() || height_changed)
                     && let Some(index) = selected
                 {
-                    table = table.scroll_to_row(index, Some(egui::Align::Center));
+                    table = table.scroll_to_row(index, None);
                 }
                 table
                     .header(28.0, |mut header| {
@@ -2962,6 +3339,7 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
                                     ui,
                                     &palette,
                                     &app.services,
+                                    &app.things.infos,
                                     &point.service,
                                     &point.device,
                                 );
@@ -2970,7 +3348,7 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
                                 let source = point.record.as_ref().map(|record| record.source);
                                 ui.label(
                                     RichText::new(source_label(source))
-                                        .color(source_color(source, &palette)),
+                                        .color(crate::theme::source_color(source, &palette)),
                                 );
                             });
                             row.col(|ui| {
@@ -3060,7 +3438,7 @@ fn latest_toolbar(app: &mut App, ui: &mut Ui) {
             .states
             .states
             .iter()
-            .map(|info| (info.state.id.clone(), info.state.name.clone()))
+            .map(|info| (info.state.id.clone(), info.state.name.to_string()))
             .collect();
         let selected_text = current
             .as_ref()
@@ -3103,7 +3481,7 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
         .states
         .iter()
         .find(|info| info.state.id == state_id)
-        .map(|info| info.state.name.clone())
+        .map(|info| info.state.name.to_string())
     else {
         app.close_state_log();
         return;
@@ -3127,7 +3505,7 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
             back = true;
         }
         ui.add_space(8.0);
-        ui.label(RichText::new("State log").size(18.0).strong());
+        ui.label(RichText::new("State history log").size(18.0).strong());
         ui.label(RichText::new(&state_name).color(palette.muted));
         ui.label(RichText::new(&state_id).small().color(palette.muted));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3164,7 +3542,7 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
             ui,
             theme,
             Tone::Error,
-            "Could not load state records",
+            "Could not load the state history log",
             Some(&message),
             |ui| {
                 if ui.button("Retry").clicked() {
@@ -3176,15 +3554,15 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
     log_toolbar(app, ui);
     if let Some(state_id) = app.states.confirm_purge_log.clone() {
         let detail = format!(
-            "Delete the saved record log for state '{state_id}'? The latest value is cleared too."
+            "Delete the saved history log for state '{state_id}'? The latest value is cleared too."
         );
         match widgets::confirm_modal(
             ui.ctx(),
             theme,
             "purge-state-log",
-            "Purge state log",
+            "Purge state history log",
             &detail,
-            "Purge log",
+            "Purge history log",
         ) {
             Some(true) => app.purge_state_log(&state_id),
             Some(false) => app.states.confirm_purge_log = None,
@@ -3195,12 +3573,12 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
 
     if app.states.log.is_empty() && total == 0 {
         if app.states.log_loading || app.states.log_window_loading {
-            widgets::loading_state(ui, theme, "Loading state records…");
+            widgets::loading_state(ui, theme, "Loading state history log...");
         } else {
             widgets::empty_state(
                 ui,
                 theme,
-                "No state records",
+                "No history log records",
                 "Collected responses appear here after a poll or report.",
             );
         }
@@ -3213,7 +3591,7 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
         } else {
             widgets::visible_page_rows(ui, 42.0, 28.0)
         };
-        let (mut selected, nav) = list_selection(
+        let (mut selected, nav) = list::list_selection(
             ui,
             theme,
             "state-log-list",
@@ -3239,7 +3617,7 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
         egui::ScrollArea::horizontal()
             .id_salt("state-log-horizontal")
             .auto_shrink([false, true])
-            .show(ui, |ui| {
+            .show_focus_scroll(ui, |ui| {
                 ui.set_min_width(STATE_LOG_MIN_WIDTH);
                 let mut table = TableBuilder::new(ui)
                     .id_salt("state-log-table")
@@ -3260,7 +3638,7 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
                 } else if (nav.is_some() || height_changed)
                     && let Some(index) = selected
                 {
-                    table = table.scroll_to_row(index, Some(egui::Align::Center));
+                    table = table.scroll_to_row(index, None);
                 }
                 app.states.log_scroll_to_top = false;
                 table
@@ -3312,15 +3690,15 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
                                     ui,
                                     &palette,
                                     &app.services,
+                                    &app.things.infos,
                                     &record.service,
                                     &record.device,
                                 );
                             });
                             row.col(|ui| {
-                                ui.label(
-                                    RichText::new(source_label(Some(record.source)))
-                                        .color(source_color(Some(record.source), &palette)),
-                                );
+                                ui.label(RichText::new(source_label(Some(record.source))).color(
+                                    crate::theme::source_color(Some(record.source), &palette),
+                                ));
                             });
                             row.col(|ui| {
                                 ui.label(record.payload.len().to_string());
@@ -3463,7 +3841,7 @@ fn log_toolbar(app: &mut App, ui: &mut Ui) {
         app.states.log_filters.source = source;
 
         if ui
-            .button("Purge log")
+            .button("Purge history log")
             .on_hover_text("Delete saved records for this collector")
             .clicked()
         {
@@ -3497,7 +3875,12 @@ fn ui_context(app: &mut App, ui: &mut Ui, record_in_log: bool) {
         .show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                let device = match state_device_label(&services, &record.service, &record.device) {
+                let device = match state_device_label(
+                    &services,
+                    &app.things.infos,
+                    &record.service,
+                    &record.device,
+                ) {
                     Some(name) => format!("node {} · {name}", record.device),
                     None => format!("node {}", record.device),
                 };
@@ -3511,7 +3894,7 @@ fn ui_context(app: &mut App, ui: &mut Ui, record_in_log: bool) {
                 ui.separator();
                 ui.label(
                     RichText::new(source_label(Some(record.source)))
-                        .color(source_color(Some(record.source), &palette)),
+                        .color(crate::theme::source_color(Some(record.source), &palette)),
                 );
                 ui.label(RichText::new(model::format_datetime(record.time)).small());
                 ui.separator();
@@ -3558,7 +3941,7 @@ fn ui_context(app: &mut App, ui: &mut Ui, record_in_log: bool) {
                     ui.label(record_label);
                 } else if ui
                     .link(record_label)
-                    .on_hover_text("Find and select this record in the state log")
+                    .on_hover_text("Find and select this record in the state history log")
                     .clicked()
                 {
                     open_record = Some(record.id);
@@ -3582,7 +3965,7 @@ fn ui_context(app: &mut App, ui: &mut Ui, record_in_log: bool) {
             egui::ScrollArea::both()
                 .id_salt("state-context-scroll")
                 .auto_shrink([false, false])
-                .show(ui, |ui| {
+                .show_focus_scroll(ui, |ui| {
                     ui.set_max_width(width);
                     let message = record_display_message(&record);
                     match app.states.view {
@@ -3610,6 +3993,7 @@ fn ui_context(app: &mut App, ui: &mut Ui, record_in_log: bool) {
                                 ui,
                                 theme,
                                 &services,
+                                &app.things.infos,
                                 &message,
                                 app.states.view,
                                 app.states.text_encoding,
@@ -3696,36 +4080,6 @@ fn record_display_message(record: &StateRecord) -> Message {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn list_selection(
-    ui: &mut Ui,
-    theme: crate::theme::UiTheme,
-    salt: &str,
-    selected: Option<usize>,
-    len: usize,
-    fallback: usize,
-    page_step: usize,
-    no_dialog: bool,
-) -> (Option<usize>, Option<ListNav>) {
-    let nav = if no_dialog && len > 0 {
-        widgets::list_nav_global(ui)
-    } else {
-        None
-    };
-    let focus = widgets::list_focus(ui, theme, salt, nav.is_some(), false);
-    let mut selected = selected.filter(|index| *index < len);
-    if let Some(nav) = nav {
-        selected = Some(nav.apply_from(selected, fallback, len.saturating_sub(1), page_step));
-    }
-    if focus.focused
-        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
-        && selected.is_none()
-    {
-        selected = Some(0);
-    }
-    (selected, nav)
-}
-
 fn state_log_at(states: &StatesUi, index: usize) -> Option<&StateRecord> {
     index
         .checked_sub(states.log_window_offset as usize)
@@ -3734,14 +4088,12 @@ fn state_log_at(states: &StatesUi, index: usize) -> Option<&StateRecord> {
 
 fn state_device_label(
     services: &[ServiceInfo],
+    things: &BTreeMap<String, hodeco_contract::api::things::ThingInfo>,
     service: &ServiceRef,
     device: &str,
 ) -> Option<String> {
     let node = device.trim().parse::<u8>().ok()?;
-    let keys = model::entity_service_keys(services, service);
-    entities::current()
-        .node_label(&keys, node)
-        .map(entities::Device::display)
+    model::thing_for_zwave_node(things, services, service, node).map(model::thing_label)
 }
 
 fn compact_label(ui: &mut Ui, text: &str) {
@@ -3753,10 +4105,11 @@ fn state_device_cell(
     ui: &mut Ui,
     palette: &crate::theme::Palette,
     services: &[ServiceInfo],
+    things: &BTreeMap<String, hodeco_contract::api::things::ThingInfo>,
     service: &ServiceRef,
     device: &str,
 ) {
-    let Some(name) = state_device_label(services, service, device) else {
+    let Some(name) = state_device_label(services, things, service, device) else {
         ui.label(device);
         return;
     };
@@ -3771,15 +4124,6 @@ fn state_device_cell(
 
 fn source_label(source: Option<StateSource>) -> &'static str {
     source.map(StateSource::label).unwrap_or("—")
-}
-
-fn source_color(source: Option<StateSource>, palette: &crate::theme::Palette) -> egui::Color32 {
-    match source {
-        Some(StateSource::Polled) => palette.green,
-        Some(StateSource::Unsolicited) => palette.blue,
-        Some(StateSource::Optimistic) => palette.amber,
-        None => palette.muted,
-    }
 }
 
 fn default_target(app: &App) -> StateTarget {
@@ -3806,6 +4150,7 @@ fn default_probe() -> StateProbe {
     StateProbe {
         id: hodeco_contract::utils::id_from_name("probe", "New probe"),
         name: "New probe".to_string(),
+        history: true,
         // Match the Send message builder default: Basic.
         request: Some(StateRequest::ZWave(StateZWaveCommand {
             endpoint: None,
@@ -3916,16 +4261,46 @@ mod tests {
     }
 
     #[test]
-    fn device_label_resolves_known_zwave_node() {
+    fn device_label_resolves_gateway_thing_node() {
+        use hodeco_contract::api::things::{ThingBindingDefinition, ThingInfo};
         let service = ServiceRef::Alias {
             alias: "ZW".to_string(),
         };
+        let things = BTreeMap::from([(
+            "lamp".to_string(),
+            ThingInfo {
+                id: "lamp".to_string(),
+                title: "Office lamp".to_string(),
+                description: String::new(),
+                location: Some("Office".to_string()),
+                scopes: Vec::new(),
+                history: None,
+                bindings: BTreeMap::from([(
+                    "main".to_string(),
+                    ThingBindingDefinition {
+                        network: "ZW".to_string(),
+                        node: Some(2),
+                        eui64: None,
+                        endpoint: None,
+                    },
+                )]),
+                properties: Default::default(),
+                actions: Default::default(),
+                events: Default::default(),
+                property_order: Vec::new(),
+                action_order: Vec::new(),
+                event_order: Vec::new(),
+            },
+        )]);
         assert_eq!(
-            state_device_label(&[], &service, "2").as_deref(),
+            state_device_label(&[], &things, &service, "2").as_deref(),
             Some("Office lamp (Office)")
         );
-        assert_eq!(state_device_label(&[], &service, "200"), None);
-        assert_eq!(state_device_label(&[], &service, "not-a-node"), None);
+        assert_eq!(state_device_label(&[], &things, &service, "200"), None);
+        assert_eq!(
+            state_device_label(&[], &things, &service, "not-a-node"),
+            None
+        );
     }
 
     #[test]
@@ -4003,6 +4378,25 @@ mod tests {
             editor.draft.history.max_rows,
             hodeco_contract::domain::DEFAULT_STATE_HISTORY_ROWS
         );
+    }
+
+    #[test]
+    fn history_toggle_round_trip_restores_saved_limits_and_dirty_state() {
+        let mut definition = definition();
+        definition.history.max_rows = 250;
+        definition.history.max_size = Size::from_bytes(2 * 1024 * 1024);
+        let mut editor = StateEditor::new(definition, false);
+        assert!(!editor.is_dirty());
+        editor.set_history_enabled(false);
+        assert_eq!(editor.draft.history.max_rows, 0);
+        assert!(editor.is_dirty());
+        editor.set_history_enabled(true);
+        assert_eq!(editor.draft.history.max_rows, 250);
+        assert_eq!(
+            editor.draft.history.max_size,
+            Size::from_bytes(2 * 1024 * 1024)
+        );
+        assert!(!editor.is_dirty());
     }
 
     #[test]

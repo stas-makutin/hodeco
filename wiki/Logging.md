@@ -19,7 +19,7 @@ different rates. If you are troubleshooting, start with the table below.
 | A controller will not connect | `hodeco.log` for the serial open error, then check the port and permissions. |
 | Frames are missing or decode oddly | The Messages view first, then the message history directory for persistence issues. |
 | A task did not run or failed | The Runs view or `tasks.getRun`; `hodeco.log` may show spawn or configuration errors. |
-| History disappeared after a restart | [Persistence](Persistence) — message, task, and state history have different rules. |
+| History disappeared after a restart | [Persistence](Persistence) — message, task, state, and Thing history have different rules. |
 
 ## Operational log
 
@@ -87,7 +87,7 @@ the application log.
 
 ## History storage
 
-Message, task, and state history are covered by the `history` section:
+Message, task, state, and Thing history are covered by the `history` section:
 
 ```yaml
 history:
@@ -106,6 +106,9 @@ history:
   states:
     dir: /var/lib/hodeco/states
     segmentSize: 1 MiB
+  things:
+    dir: /var/lib/hodeco/things
+    segmentSize: 1 MiB
 ```
 
 - `messages.memorySize` bounds the live in-memory store.
@@ -115,8 +118,8 @@ history:
 - `onCorrupt` decides whether corrupt segments are skipped/truncated or treated
   as a startup failure.
 
-The message, task, and state history directories are the ones to keep if you
-want history after an upgrade or a move. See [Persistence](Persistence) for the
+The message, task, state, and Thing history directories are the ones to keep if
+you want history and latest snapshots after an upgrade or a move. See [Persistence](Persistence) for the
 segment layout, retention, and crash behavior. The old `messageLog` and
 `taskLog` sections and their `messages.log` / `*.tlog` files are not read.
 
@@ -141,5 +144,6 @@ ownership when the service starts.
 ## Related pages
 
 - [Configuration](Configuration) — the full `log` and `history` sections.
-- [Persistence](Persistence) — message, task, and state history on disk.
+- [Persistence](Persistence) — message, task, state, and Thing history on disk.
+- [Things](Things) — Thing collectors and their optional property logs.
 - [Releases](Releases) — package layout and service management.

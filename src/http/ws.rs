@@ -379,6 +379,11 @@ fn notification(event: Event) -> Notification {
         Event::TaskRunDropped { run_ids } => Notification::TaskRunDropped(
             hodeco_contract::api::notifications::TaskRunDroppedNotification { ids: run_ids },
         ),
+        Event::ThingPropertyChanged(notification) => {
+            Notification::ThingPropertyChanged(notification)
+        }
+        Event::ThingEvent(notification) => Notification::ThingEvent(notification),
+        Event::ThingStatusChanged(notification) => Notification::ThingStatusChanged(notification),
     }
 }
 

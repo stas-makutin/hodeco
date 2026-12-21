@@ -10,11 +10,11 @@
 use eframe::egui::{self, Align, Layout, RichText, Ui, ViewportBuilder};
 use egui_extras::{Column, TableBuilder};
 use hodeco_codec::hex;
-use hodeco_codec::zwave;
 use hodeco_contract::domain::{ParamDef, ParamType, ParamValues, ServiceState};
 use hodeco_ui::theme::{self, UiTheme};
 use hodeco_ui::ui::params::ParamEditor;
 use hodeco_ui::ui::widgets::{self, Toast, Tone};
+use hodeco_zwave::zwave;
 use serde_json::json;
 
 struct Gallery {

@@ -5,14 +5,14 @@ use crate::automation::scheduler;
 use crate::automation::store::{AutomationSnapshot, AutomationStore};
 use crate::config::{ConfigBundle, ConfigStore, ServicesStore, catalog_path};
 use crate::events::{self, Event};
-use crate::history::{MessageHistory, StateHistory, StateRecordKey, TaskHistory};
+use crate::history::{LatestStore, MessageHistory, StateHistory, TaskHistory};
 use crate::http;
 use crate::logging::{error, info, warn};
 use crate::messages::MessageStore;
 use crate::services::StatusEvent;
 use crate::services::discovery::DiscoveryRegistry;
 use crate::services::registry::ServiceRegistry;
-use crate::states::{CompiledStates, PointKey, StateRuntime};
+use crate::states::{CompiledStates, StateRuntime};
 use chrono::{DateTime, Utc};
 use hodeco_contract::config::Config;
 use hodeco_contract::domain::ServiceKey;
@@ -48,7 +48,10 @@ pub struct AppState {
     pub history: Arc<TaskHistory>,
     pub message_history: Arc<MessageHistory>,
     pub state_history: Arc<StateHistory>,
+    pub latest_store: Arc<LatestStore>,
     pub state_runtime: Arc<StateRuntime>,
+    pub thing_runtime: Arc<crate::things::runtime::ThingRuntime>,
+    pub thing_timers: Arc<engine::ThingTriggerTimers>,
     pub run_feed: Arc<RunFeed>,
     pub registry: Arc<ServiceRegistry>,
     pub discovery: Arc<DiscoveryRegistry>,
@@ -97,6 +100,99 @@ fn emit_message_trim(state: &AppState) {
     }
 }
 
+async fn persist_dirty_latest(state: &AppState, context: &'static str) {
+    let dirty = state.state_runtime.drain_dirty_latest();
+    if dirty.is_empty() {
+        return;
+    }
+    let remaining_ids: Vec<String> = dirty.iter().map(|(state_id, _)| state_id.clone()).collect();
+    let store = state.latest_store.clone();
+    let failed = match tokio::task::spawn_blocking(move || {
+        let mut failed = Vec::new();
+        for (state_id, records) in dirty {
+            let result = if records.is_empty() {
+                store.remove(&state_id)
+            } else {
+                store.write(&state_id, &records)
+            };
+            if let Err(error) = result {
+                warn!(state = %state_id, error = %error, context, "unable to persist latest snapshot");
+                failed.push(state_id);
+            }
+        }
+        failed
+    })
+    .await
+    {
+        Ok(failed) => failed,
+        Err(error) => {
+            warn!(error = %error, context, "latest snapshot persistence task failed");
+            remaining_ids
+        }
+    };
+    if !failed.is_empty() {
+        state.state_runtime.mark_dirty_states(failed);
+    }
+}
+
+async fn flush_histories(state: &AppState) {
+    // Sync all three stores in one blocking-pool hop so a slow disk does not
+    // occupy several Tokio tasks at once.
+    let message_history = state.message_history.clone();
+    let task_history = state.history.clone();
+    let state_history = state.state_history.clone();
+    if let Err(error) = tokio::task::spawn_blocking(move || {
+        match message_history.expire_pending(Utc::now()) {
+            Ok(()) => {}
+            Err(error) => warn!(error = %error, "unable to expire pending messages"),
+        }
+        match message_history.flush() {
+            Ok(()) => {}
+            Err(error) => warn!(error = %error, "unable to flush message history"),
+        }
+        task_history.flush();
+        match state_history.flush() {
+            Ok(()) => {}
+            Err(error) => warn!(error = %error, "unable to flush state history"),
+        }
+    })
+    .await
+    {
+        warn!(error = %error, "history flush task failed");
+    }
+    emit_message_trim(state);
+}
+
+async fn latest_persistence_loop(state: AppState, cancel: CancellationToken) {
+    let mut tick = tokio::time::interval(Duration::from_millis(500));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    tick.tick().await;
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = tick.tick() => persist_dirty_latest(&state, "scheduled").await,
+        }
+    }
+}
+
+async fn history_flush_loop(state: AppState, cancel: CancellationToken) {
+    let period = state
+        .config
+        .history
+        .flush_interval
+        .as_std()
+        .max(Duration::from_millis(1));
+    let mut tick = tokio::time::interval(period);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    tick.tick().await;
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = tick.tick() => flush_histories(&state).await,
+        }
+    }
+}
+
 impl Gateway {
     async fn run(self, cancel: CancellationToken) -> Result<(), AppError> {
         let Gateway {
@@ -105,40 +201,10 @@ impl Gateway {
         } = self;
 
         let mut discovery_events = state.discovery.subscribe();
-        let mut flush = tokio::time::interval(state.config.history.flush_interval.as_std());
-        flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        flush.tick().await;
 
         loop {
             tokio::select! {
                 _ = cancel.cancelled() => break,
-                _ = flush.tick() => {
-                    // Sync all three stores in one blocking-pool hop so a slow
-                    // disk does not occupy several Tokio tasks at once.
-                    let message_history = state.message_history.clone();
-                    let task_history = state.history.clone();
-                    let state_history = state.state_history.clone();
-                    if let Err(error) = tokio::task::spawn_blocking(move || {
-                        match message_history.expire_pending(Utc::now()) {
-                            Ok(()) => {}
-                            Err(error) => warn!(error = %error, "unable to expire pending messages"),
-                        }
-                        match message_history.flush() {
-                            Ok(()) => {}
-                            Err(error) => warn!(error = %error, "unable to flush message history"),
-                        }
-                        task_history.flush();
-                        match state_history.flush() {
-                            Ok(()) => {}
-                            Err(error) => warn!(error = %error, "unable to flush state history"),
-                        }
-                    })
-                    .await
-                    {
-                        warn!(error = %error, "history flush task failed");
-                    }
-                    emit_message_trim(&state);
-                }
                 event = state.store.next_event() => {
                     let mut batch = Vec::with_capacity(256);
                     batch.push(event);
@@ -171,9 +237,7 @@ impl Gateway {
                         }
                     };
                     emit_message_trim(&state);
-                    for event in &batch {
-                        engine::handle_store_event(&state, event);
-                    }
+                    engine::handle_store_events(&state, &batch);
                     crate::states::engine::handle_store_events(&state, &batch).await;
                     for event in batch {
                         let _ = state.events.send(Event::from(event));
@@ -204,6 +268,13 @@ impl Gateway {
                                 service,
                                 status,
                             });
+                            for notification in
+                                state.thing_runtime.refresh_statuses(&state, true)
+                            {
+                                let _ = state
+                                    .events
+                                    .send(Event::ThingStatusChanged(notification));
+                            }
                         }
                         Err(broadcast::error::RecvError::Lagged(skipped)) => {
                             warn!(skipped, "service status event stream lagged; requesting client resync");
@@ -234,6 +305,7 @@ pub async fn run(
         schedules,
         commands,
         states,
+        things: things_catalog,
     } = bundle;
     let paths = catalog_path(&config_path, &config);
     let config_store = Arc::new(ConfigStore::new(Some(config_path.clone()), config.clone()));
@@ -262,6 +334,12 @@ pub async fn run(
             .into_iter()
             .map(|state| (state.id.clone(), state))
             .collect::<BTreeMap<_, _>>(),
+        things: things_catalog
+            .valid
+            .into_iter()
+            .map(|thing| (thing.id.clone(), thing))
+            .collect::<BTreeMap<_, _>>(),
+        invalid_things: things_catalog.invalid,
         location: schedules.location,
         timezone: schedules.timezone,
     };
@@ -337,40 +415,61 @@ pub async fn run(
     }
     let history = Arc::new(task_history);
 
-    let state_history_configs: BTreeMap<String, hodeco_contract::domain::StateHistoryConfig> =
-        automation
-            .snapshot()
-            .states
-            .values()
-            .map(|state| (state.id.clone(), state.history.clone()))
-            .collect();
+    let automation_for_history = automation.snapshot();
+    let state_history_configs = automation_for_history.state_history_limits();
+    let mut thing_ids: BTreeSet<String> = automation_for_history.things.keys().cloned().collect();
+    for invalid in &automation_for_history.invalid_things {
+        if let Some(id) = &invalid.id {
+            thing_ids.insert(id.clone());
+        }
+    }
+    let mut known_latest_collectors: BTreeSet<String> =
+        automation_for_history.states.keys().cloned().collect();
+    for id in &thing_ids {
+        known_latest_collectors.insert(crate::things::collector_id(id));
+    }
     let state_root = config.history.states.dir.clone();
+    let things_history_root = config.history.things.dir.clone();
     let state_segment_size = config.history.states.segment_size.as_bytes();
+    let things_segment_size = config.history.things.segment_size.as_bytes();
     let state_on_corrupt = config.history.on_corrupt;
-    let (state_history, state_report, state_orphans) = tokio::task::spawn_blocking(move || {
-        let (history, report) = StateHistory::open(
-            state_root,
-            state_segment_size,
-            file_mode,
-            state_on_corrupt,
-            &state_history_configs,
-        );
-        let orphans = if report.corrupt.is_empty()
-            || state_on_corrupt == hodeco_contract::config::CorruptPolicy::Ignore
-        {
-            history.cleanup_orphans(&state_history_configs)
-        } else {
-            Vec::new()
-        };
-        (history, report, orphans)
-    })
-    .await
-    .map_err(|error| -> AppError { Box::new(error) })?;
+    let (state_history, state_report, state_orphans, thing_orphans) =
+        tokio::task::spawn_blocking(move || {
+            let (history, report) = StateHistory::open_with_things(
+                state_root,
+                things_history_root,
+                state_segment_size,
+                things_segment_size,
+                file_mode,
+                state_on_corrupt,
+                &state_history_configs,
+            );
+            let orphans = if report.corrupt.is_empty()
+                || state_on_corrupt == hodeco_contract::config::CorruptPolicy::Ignore
+            {
+                history.cleanup_orphans(&state_history_configs)
+            } else {
+                Vec::new()
+            };
+            let thing_orphans = if report.corrupt.is_empty()
+                || state_on_corrupt == hodeco_contract::config::CorruptPolicy::Ignore
+            {
+                history.cleanup_thing_orphans(&thing_ids)
+            } else {
+                Vec::new()
+            };
+            (history, report, orphans, thing_orphans)
+        })
+        .await
+        .map_err(|error| -> AppError { Box::new(error) })?;
     if state_report.loaded > 0 {
         info!(states = state_report.loaded, "state history loaded");
     }
     for path in state_orphans {
         warn!(path = %path.display(), "removed orphan state history directory");
+    }
+    for path in thing_orphans {
+        warn!(path = %path.display(), "removed orphan thing history directory");
     }
     for (path, error) in &state_report.corrupt {
         warn!(path = %path.display(), error = %error, "ignored corrupt state history segment");
@@ -434,21 +533,61 @@ pub async fn run(
         .await
         .map_err(|error| -> AppError { Box::new(error) })?,
     );
-    let expected_state_keys: BTreeSet<StateRecordKey> = compiled_states
+    let compiled_collectors: BTreeSet<&str> = compiled_states
         .points
         .keys()
-        .map(PointKey::record_key)
+        .map(|key| key.state_id.as_str())
         .collect();
-    let latest_history = state_history.clone();
-    let state_latest = tokio::task::spawn_blocking(move || {
-        latest_history.latest_records_for(&expected_state_keys)
+    let expected_state_keys: BTreeSet<(&str, &str, &str, &str)> = compiled_states
+        .points
+        .keys()
+        .map(|key| {
+            (
+                key.state_id.as_str(),
+                key.target_id.as_str(),
+                key.probe_id.as_str(),
+                key.device.as_str(),
+            )
+        })
+        .collect();
+    let latest_store = Arc::new(LatestStore::new(
+        config.history.states.dir.clone(),
+        config.history.things.dir.clone(),
+        Some(config.history.file_mode),
+    ));
+    let load_store = latest_store.clone();
+    let on_corrupt = config.history.on_corrupt;
+    let (loaded_latest, latest_corrupt) = tokio::task::spawn_blocking(move || {
+        load_store.cleanup_stale_temps();
+        load_store.load_all()
     })
     .await
-    .map_err(|error| -> AppError { Box::new(error) })?
-    .unwrap_or_else(|error| {
-        warn!(error = %error, "unable to load state latest values");
-        Vec::new()
-    });
+    .map_err(|error| -> AppError { Box::new(error) })?;
+    for (path, error) in &latest_corrupt {
+        warn!(path = %path.display(), error = %error, "ignored corrupt latest snapshot");
+    }
+    if !latest_corrupt.is_empty() && on_corrupt == hodeco_contract::config::CorruptPolicy::Fail {
+        return Err("state latest snapshot is corrupt and history.onCorrupt is fail".into());
+    }
+    let state_latest: Vec<_> = loaded_latest
+        .into_iter()
+        .filter(|record| {
+            if !known_latest_collectors.contains(&record.state_id) {
+                return false;
+            }
+            // Keep only compiled points for collectors that compiled, but keep
+            // whole snapshots for configured collectors that have no compiled
+            // points yet (for example an unresolved service) so they revive
+            // when the service returns.
+            !compiled_collectors.contains(record.state_id.as_str())
+                || expected_state_keys.contains(&(
+                    record.state_id.as_str(),
+                    record.target_id.as_str(),
+                    record.probe_id.as_str(),
+                    record.device.as_str(),
+                ))
+        })
+        .collect();
     let state_runtime = Arc::new(StateRuntime::new(
         config.state_engine.clone(),
         compiled_states,
@@ -463,7 +602,10 @@ pub async fn run(
         history,
         message_history,
         state_history,
+        latest_store,
         state_runtime,
+        thing_runtime: Arc::new(crate::things::runtime::ThingRuntime::new()),
+        thing_timers: Arc::new(engine::ThingTriggerTimers::default()),
         run_feed,
         registry: registry.clone(),
         discovery: discovery.clone(),
@@ -476,6 +618,8 @@ pub async fn run(
         started_at: Utc::now(),
         system_timezone,
     };
+    state.thing_runtime.seed_values(&state);
+    state.thing_runtime.seed_statuses(&state);
 
     let gateway_cancel = cancel_token.child_token();
     let mut gateway = tokio::spawn(
@@ -498,10 +642,21 @@ pub async fn run(
     let http_cancel = cancel_token.child_token();
     let mut http = tokio::spawn(http::serve(state.clone(), http_cancel.clone()));
 
+    let persistence_cancel = cancel_token.child_token();
+    let mut persistence = tokio::spawn(latest_persistence_loop(
+        state.clone(),
+        persistence_cancel.clone(),
+    ));
+
+    let flush_cancel = cancel_token.child_token();
+    let mut flush = tokio::spawn(history_flush_loop(state.clone(), flush_cancel.clone()));
+
     let mut gateway_done = false;
     let mut http_done = false;
     let mut scheduler_done = false;
     let mut state_scheduler_done = false;
+    let mut persistence_done = false;
+    let mut flush_done = false;
     let mut early_error = None;
 
     tokio::select! {
@@ -516,17 +671,19 @@ pub async fn run(
         }
         result = &mut scheduler => {
             scheduler_done = true;
-            early_error = Some(match result {
-                Ok(()) => "scheduler stopped unexpectedly".to_string().into(),
-                Err(error) => Box::new(error),
-            });
+            early_error = Some(background_error("scheduler", result));
         }
         result = &mut state_scheduler => {
             state_scheduler_done = true;
-            early_error = Some(match result {
-                Ok(()) => "state scheduler stopped unexpectedly".to_string().into(),
-                Err(error) => Box::new(error),
-            });
+            early_error = Some(background_error("state scheduler", result));
+        }
+        result = &mut persistence => {
+            persistence_done = true;
+            early_error = Some(background_error("latest persistence", result));
+        }
+        result = &mut flush => {
+            flush_done = true;
+            early_error = Some(background_error("history flush", result));
         }
     }
 
@@ -539,6 +696,8 @@ pub async fn run(
     gateway_cancel.cancel();
     scheduler_cancel.cancel();
     state_scheduler_cancel.cancel();
+    persistence_cancel.cancel();
+    flush_cancel.cancel();
 
     if !http_done {
         shutdown_task("http server", &mut http).await;
@@ -547,26 +706,16 @@ pub async fn run(
         shutdown_task("gateway", &mut gateway).await;
     }
     if !scheduler_done {
-        match tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut scheduler).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => warn!(error = %error, "scheduler task failed during shutdown"),
-            Err(_) => {
-                warn!("scheduler shutdown timed out");
-                scheduler.abort();
-                let _ = scheduler.await;
-            }
-        }
+        stop_background("scheduler", &mut scheduler).await;
     }
     if !state_scheduler_done {
-        match tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut state_scheduler).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => warn!(error = %error, "state scheduler task failed during shutdown"),
-            Err(_) => {
-                warn!("state scheduler shutdown timed out");
-                state_scheduler.abort();
-                let _ = state_scheduler.await;
-            }
-        }
+        stop_background("state scheduler", &mut state_scheduler).await;
+    }
+    if !persistence_done {
+        stop_background("latest persistence", &mut persistence).await;
+    }
+    if !flush_done {
+        stop_background("history flush", &mut flush).await;
     }
 
     state.registry.shutdown().await;
@@ -586,6 +735,8 @@ pub async fn run(
         Ok(()) => {}
         Err(error) => warn!(error = %error, "final message history task failed during shutdown"),
     }
+    // Flush dirty latest snapshots before closing state history.
+    persist_dirty_latest(&state, "shutdown").await;
     let message_history = state.message_history.clone();
     let task_history = state.history.clone();
     let state_history = state.state_history.clone();
@@ -625,6 +776,25 @@ fn task_error(
         Ok(Ok(())) => format!("{name} stopped unexpectedly").into(),
         Ok(Err(error)) => error,
         Err(error) => Box::new(error),
+    }
+}
+
+fn background_error(name: &str, result: Result<(), tokio::task::JoinError>) -> AppError {
+    match result {
+        Ok(()) => format!("{name} stopped unexpectedly").into(),
+        Err(error) => Box::new(error),
+    }
+}
+
+async fn stop_background(name: &str, task: &mut JoinHandle<()>) {
+    match tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut *task).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => warn!(error = %error, "{name} task failed during shutdown"),
+        Err(_) => {
+            warn!("{name} shutdown timed out");
+            task.abort();
+            let _ = task.await;
+        }
     }
 }
 

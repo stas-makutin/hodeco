@@ -1,9 +1,12 @@
 //! Command catalog list and modal editor.
 
 use super::super::App;
+use crate::ui::fields;
+use crate::ui::list::{EnterAction, ListControls, ListControlsRequest, RowClick, TableList};
 use crate::ui::widgets;
+
 use egui::{RichText, Ui};
-use egui_extras::{Column, TableBuilder};
+use egui_extras::Column;
 use hodeco_contract::domain::{CommandDefinition, CommandInfo};
 use hodeco_contract::utils::{HumanDuration, id_from_name};
 use std::path::PathBuf;
@@ -43,12 +46,17 @@ impl CommandsUi {
 #[derive(Debug)]
 pub(crate) struct CommandEditor {
     pub draft: CommandDefinition,
+    pub initial: CommandDefinition,
     pub is_new: bool,
     pub id_auto: bool,
     pub executable: String,
+    pub initial_executable: String,
     pub working_dir: String,
+    pub initial_working_dir: String,
     pub args: String,
+    pub initial_args: String,
     pub timeout: String,
+    pub initial_timeout: String,
     pub error: Option<String>,
     pub saving: bool,
     pub confirm_delete: bool,
@@ -65,13 +73,19 @@ impl CommandEditor {
             .unwrap_or_default();
         let timeout = command.timeout.to_string();
         let args = command.args.join("\n");
+        let initial = command.clone();
         Self {
             draft: command,
+            initial,
             is_new,
             id_auto: is_new,
+            initial_executable: executable.clone(),
             executable,
+            initial_working_dir: working_dir.clone(),
             working_dir,
+            initial_args: args.clone(),
             args,
+            initial_timeout: timeout.clone(),
             timeout,
             error: None,
             saving: false,
@@ -123,7 +137,7 @@ fn list_ui(app: &mut App, ui: &mut Ui) {
     let live = app.gateway.phase().is_live();
     let commands: Vec<CommandInfo> = app.commands.filtered().into_iter().cloned().collect();
     let total = app.commands.commands.len();
-    let mut selected = app
+    let selected = app
         .commands
         .selected
         .filter(|index| *index < commands.len());
@@ -145,12 +159,16 @@ fn list_ui(app: &mut App, ui: &mut Ui) {
             }
         },
     );
+    let list_id = widgets::list_focus_id(ui, "commands-list");
+    let mut search_id = None;
     ui.horizontal(|ui| {
-        ui.add(
+        let response = ui.add(
             egui::TextEdit::singleline(&mut app.commands.search)
                 .hint_text("Search commands…")
                 .desired_width(360.0),
         );
+        search_id = Some(response.id);
+        widgets::search_tab_to_list(ui, response.id, list_id);
         if app.commands.loading {
             ui.spinner();
         }
@@ -162,137 +180,131 @@ fn list_ui(app: &mut App, ui: &mut Ui) {
     ui.label(RichText::new(format!("{total} commands")).color(palette.muted));
     ui.add_space(4.0);
 
-    let nav = if app.dialog.is_none() && !commands.is_empty() && app.commands.editor.is_none() {
-        widgets::list_nav_global(ui)
+    let page = widgets::visible_page_rows(ui, 42.0, 28.0);
+    let mut controls = ListControls::begin(
+        ui,
+        theme,
+        ListControlsRequest {
+            salt: "commands-list",
+            selected,
+            len: commands.len(),
+            fallback: 0,
+            page_step: page,
+            keyboard_enabled: app.dialog.is_none() && app.commands.editor.is_none(),
+            row_action_tab: true,
+            enter: EnterAction::Activate,
+        },
+    );
+    if let Some(search_id) = search_id {
+        widgets::list_shift_tab_to_search(ui, controls.id, search_id);
+    }
+    let action_row = controls.action_row;
+    let mut action_focus_id = None;
+    let activate = if controls.activate {
+        controls
+            .selected
+            .and_then(|index| commands.get(index))
+            .map(|info| info.command.clone())
     } else {
         None
     };
-    let list_focus = widgets::list_focus(ui, theme, "commands-list", nav.is_some(), false);
-    let focus_row_actions = widgets::list_tab_pressed(ui, list_focus.id);
-    let action_row = selected.unwrap_or(0);
-    if focus_row_actions {
-        selected = Some(action_row);
-    }
-    let mut action_focus_id = None;
-    let mut activate = None;
-    if let Some(nav) = nav {
-        let page = widgets::visible_page_rows(ui, 42.0, 28.0);
-        let next = nav.apply(selected, commands.len(), page);
-        selected = Some(next);
-        if nav == widgets::ListNav::Activate {
-            activate = commands.get(next).map(|info| info.command.clone());
-        }
-    }
-    if list_focus.focused
-        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
-    {
-        activate = commands
-            .get(selected.unwrap_or(0))
-            .map(|info| info.command.clone());
-    }
-    let mut clicked_selection = None;
-    let scroll_to = nav
-        .map(|_| selected.unwrap_or(0))
-        .or_else(|| focus_row_actions.then_some(action_row));
-
-    egui::ScrollArea::horizontal()
-        .id_salt("commands-horizontal")
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            ui.set_min_width(900.0);
-            let mut table = TableBuilder::new(ui)
-                .id_salt("commands-table")
-                .striped(true)
-                .resizable(true)
-                .sense(egui::Sense::CLICK)
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+    let clicked = TableList::new(
+        "commands-table",
+        "commands-horizontal",
+        900.0,
+        commands.len(),
+        42.0,
+        28.0,
+        controls.selected,
+    )
+    .scroll_to(controls.scroll_to)
+    .row_click(RowClick::ResponseOrRaw)
+    .show(
+        ui,
+        |table| {
+            table
                 .column(Column::initial(200.0).at_least(150.0))
                 .column(Column::initial(320.0).at_least(200.0))
                 .column(Column::initial(100.0).at_least(80.0))
                 .column(Column::initial(180.0).at_least(130.0))
-                .column(Column::remainder().at_least(170.0));
-            if let Some(index) = scroll_to {
-                table = table.scroll_to_row(index, Some(egui::Align::Center));
-            }
-            table
-                .header(28.0, |mut header| {
-                    for title in ["Name / ID", "Executable", "Timeout", "Used by", "Actions"] {
-                        header.col(|ui| {
-                            ui.label(RichText::new(title).strong());
-                        });
-                    }
-                })
-                .body(|body| {
-                    body.rows(42.0, commands.len(), |mut row| {
-                        let index = row.index();
-                        let info = &commands[index];
-                        let command = &info.command;
-                        row.set_selected(selected == Some(index));
-                        row.col(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new(&command.name).strong());
-                                ui.label(RichText::new(&command.id).small().color(palette.muted));
-                            });
-                        });
-                        row.col(|ui| {
-                            ui.label(
-                                RichText::new(command.executable.display().to_string())
-                                    .monospace()
-                                    .small(),
-                            );
-                        });
-                        row.col(|ui| {
-                            ui.label(RichText::new(command.timeout.to_string()).small());
-                        });
-                        row.col(|ui| {
-                            let used = if info.used_by.is_empty() {
-                                "—".to_string()
-                            } else {
-                                info.used_by.join(", ")
-                            };
-                            ui.label(RichText::new(used).small());
-                        });
-                        row.col(|ui| {
-                            ui.horizontal(|ui| {
-                                let edit = ui.add_enabled(ready, egui::Button::new("Edit").small());
-                                if index == action_row {
-                                    action_focus_id = Some(edit.id);
-                                }
-                                if edit.clicked() {
-                                    app.open_command_editor(Some(command.clone()));
-                                }
-                                let blocked = !info.used_by.is_empty();
-                                if ui
-                                    .add_enabled(
-                                        ready && !blocked,
-                                        egui::Button::new("Delete").small(),
-                                    )
-                                    .on_hover_text(if blocked {
-                                        "Remove the command from its tasks first"
-                                    } else {
-                                        "Delete command"
-                                    })
-                                    .clicked()
-                                {
-                                    app.commands.confirm_delete = Some(command.id.clone());
-                                }
-                            });
-                        });
-                        if row.response().clicked() {
-                            clicked_selection = Some(index);
-                        }
-                    });
+                .column(Column::remainder().at_least(170.0))
+        },
+        |header| {
+            for title in ["Name / ID", "Executable", "Timeout", "Used by", "Actions"] {
+                header.col(|ui| {
+                    ui.label(RichText::new(title).strong());
                 });
-        });
+            }
+        },
+        |row| {
+            let index = row.index();
+            let info = &commands[index];
+            let command = &info.command;
+            row.col(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(&command.name).strong());
+                    ui.label(RichText::new(&command.id).small().color(palette.muted));
+                });
+            });
+            row.col(|ui| {
+                ui.label(
+                    RichText::new(command.executable.display().to_string())
+                        .monospace()
+                        .small(),
+                );
+            });
+            row.col(|ui| {
+                ui.label(RichText::new(command.timeout.to_string()).small());
+            });
+            row.col(|ui| {
+                let used = if info.used_by.is_empty() {
+                    "—".to_string()
+                } else {
+                    info.used_by.join(", ")
+                };
+                ui.label(RichText::new(used).small());
+            });
+            row.col(|ui| {
+                ui.horizontal(|ui| {
+                    let edit = ui.add_enabled(ready, egui::Button::new("Edit").small());
+                    if index == action_row {
+                        action_focus_id = Some(edit.id);
+                    }
+                    if edit.clicked() {
+                        app.open_command_editor(Some(command.clone()));
+                    }
+                    let blocked = !info.used_by.is_empty();
+                    if ui
+                        .add_enabled(ready && !blocked, egui::Button::new("Delete").small())
+                        .on_hover_text(if blocked {
+                            "Remove the command from its tasks first"
+                        } else {
+                            "Delete command"
+                        })
+                        .clicked()
+                    {
+                        app.commands.confirm_delete = Some(command.id.clone());
+                    }
+                });
+            });
+        },
+    );
 
-    if let Some(index) = clicked_selection {
-        selected = Some(index);
-        ui.memory_mut(|memory| memory.request_focus(list_focus.id));
+    if let Some(index) = clicked {
+        controls.selected = Some(index);
+        if app.dialog.is_none()
+            && app.commands.editor.is_none()
+            && app.commands.confirm_delete.is_none()
+        {
+            controls.select_clicked(ui, index);
+        }
     }
-    if focus_row_actions && let Some(id) = action_focus_id {
+    if let Some(id) = action_focus_id
+        && controls.focus_row_actions
+    {
         ui.memory_mut(|memory| memory.request_focus(id));
     }
-    app.commands.selected = selected;
+    app.commands.selected = controls.selected;
     if let Some(command) = activate {
         app.open_command_editor(Some(command));
     }
@@ -327,19 +339,17 @@ fn list_ui(app: &mut App, ui: &mut Ui) {
     }
 }
 
-fn args_editor(ui: &mut Ui, value: &mut String) {
+fn args_editor(ui: &mut Ui, theme: crate::theme::UiTheme, value: &mut String, previous: &str) {
     let mut lines: Vec<String> = value.lines().map(ToString::to_string).collect();
+    let previous_lines: Vec<String> = previous.lines().map(ToString::to_string).collect();
     let mut remove = None;
     for (index, line) in lines.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             let remove_width = widgets::small_button_width(ui, "Remove");
             let width = (ui.spacing().text_edit_width - remove_width - ui.spacing().item_spacing.x)
                 .max(120.0);
-            ui.add(
-                egui::TextEdit::singleline(line)
-                    .hint_text("argument")
-                    .desired_width(width),
-            );
+            let previous_line = previous_lines.get(index).map(String::as_str);
+            fields::text_opt(ui, theme, line, previous_line, "argument", width);
             if ui.small_button("Remove").clicked() {
                 remove = Some(index);
             }
@@ -393,9 +403,15 @@ fn editor_modal(app: &mut App, ui: &mut Ui) {
                                 app.theme,
                                 "Display name in the commands list.",
                                 |ui| {
-                                    let response =
-                                        ui.add(egui::TextEdit::singleline(&mut editor.draft.name));
-                                    if response.changed() && editor.is_new && editor.id_auto {
+                                    let changed = fields::text(
+                                        ui,
+                                        theme,
+                                        &mut editor.draft.name,
+                                        &editor.initial.name,
+                                        "",
+                                        ui.spacing().text_edit_width,
+                                    );
+                                    if changed && editor.is_new && editor.id_auto {
                                         editor.draft.id =
                                             id_from_name("command", editor.draft.name.trim());
                                     }
@@ -413,11 +429,16 @@ fn editor_modal(app: &mut App, ui: &mut Ui) {
                                         "Custom ID; it cannot be changed after creation."
                                     },
                                     |ui| {
-                                        let response = ui.add(
-                                            egui::TextEdit::singleline(&mut editor.draft.id)
-                                                .hint_text("generated from the name"),
+                                        let changed = fields::auto_text(
+                                            ui,
+                                            theme,
+                                            &mut editor.draft.id,
+                                            &editor.initial.id,
+                                            "generated from the name",
+                                            120.0,
+                                            ui.spacing().text_edit_width,
                                         );
-                                        if response.changed() {
+                                        if changed {
                                             editor.id_auto = editor.draft.id.trim().is_empty();
                                         }
                                     },
@@ -432,9 +453,13 @@ fn editor_modal(app: &mut App, ui: &mut Ui) {
                                 app.theme,
                                 "Optional notes for operators.",
                                 |ui| {
-                                    ui.add(
-                                        egui::TextEdit::multiline(&mut editor.draft.description)
-                                            .desired_rows(2),
+                                    fields::multiline(
+                                        ui,
+                                        theme,
+                                        &mut editor.draft.description,
+                                        &editor.initial.description,
+                                        2,
+                                        ui.spacing().text_edit_width,
                                     );
                                 },
                             );
@@ -452,9 +477,13 @@ fn editor_modal(app: &mut App, ui: &mut Ui) {
                                 app.theme,
                                 "Absolute path, or a command found on PATH.",
                                 |ui| {
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut editor.executable)
-                                            .hint_text("/usr/local/bin/tool"),
+                                    fields::text(
+                                        ui,
+                                        theme,
+                                        &mut editor.executable,
+                                        &editor.initial_executable,
+                                        "/usr/local/bin/tool",
+                                        ui.spacing().text_edit_width,
                                     );
                                 },
                             );
@@ -465,7 +494,7 @@ fn editor_modal(app: &mut App, ui: &mut Ui) {
                                 app.theme,
                                 "One argv entry per line; task arguments are appended after these.",
                                 |ui| {
-                                    args_editor(ui, &mut editor.args);
+                                    args_editor(ui, theme, &mut editor.args, &editor.initial_args);
                                 },
                             );
                             ui.end_row();
@@ -475,9 +504,13 @@ fn editor_modal(app: &mut App, ui: &mut Ui) {
                                 app.theme,
                                 "Optional; defaults to the service working directory.",
                                 |ui| {
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut editor.working_dir)
-                                            .hint_text("service working directory"),
+                                    fields::text(
+                                        ui,
+                                        theme,
+                                        &mut editor.working_dir,
+                                        &editor.initial_working_dir,
+                                        "service working directory",
+                                        ui.spacing().text_edit_width,
                                     );
                                 },
                             );
@@ -488,10 +521,13 @@ fn editor_modal(app: &mut App, ui: &mut Ui) {
                                 app.theme,
                                 "Maximum process runtime.",
                                 |ui| {
-                                    widgets::duration_editor(
+                                    fields::duration(
                                         ui,
+                                        theme,
                                         &mut editor.timeout,
+                                        &editor.initial_timeout,
                                         std::time::Duration::from_secs(1),
+                                        false,
                                     );
                                 },
                             );

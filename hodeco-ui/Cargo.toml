@@ -4,7 +4,7 @@ default-members = ["."]
 resolver = "3"
 
 [workspace.package]
-version = "0.7.8"
+version = "0.8.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.95"
@@ -12,6 +12,8 @@ rust-version = "1.95"
 [workspace.dependencies]
 hodeco-codec = { path = "../hodeco-codec" }
 hodeco-contract = { path = "../hodeco-contract" }
+hodeco-zwave = { path = "../hodeco-zwave" }
+hodeco-zigbee = { path = "../hodeco-zigbee" }
 hodeco-schedule = { path = "../hodeco-schedule" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std", "wasmbind"] }
 chrono-tz = "0.10"
@@ -43,6 +45,8 @@ crate-type = ["cdylib", "rlib"]
 hodeco-codec.workspace = true
 hodeco-contract.workspace = true
 hodeco-schedule.workspace = true
+hodeco-zwave = { workspace = true, features = ["ui"] }
+hodeco-zigbee = { workspace = true, features = ["ui"] }
 chrono.workspace = true
 chrono-tz.workspace = true
 egui.workspace = true
@@ -81,7 +85,6 @@ web-sys = { version = "0.3", features = [
     "Location",
     "Node",
     "Window",
-    "Response",
 ] }
 
 [profile.release]

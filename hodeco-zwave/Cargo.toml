@@ -1,0 +1,18 @@
+[package]
+name = "hodeco-zwave"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Z-Wave protocol definitions, framing, and Thing codecs"
+publish = false
+
+[features]
+default = []
+ui = ["dep:hodeco-codec"]
+
+[dependencies]
+hodeco-codec = { path = "../hodeco-codec", optional = true }
+hodeco-contract = { path = "../hodeco-contract" }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

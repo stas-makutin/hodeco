@@ -13,9 +13,9 @@ The project uses one version for the root workspace and one for the separate
 - `hodeco-ui/Cargo.toml` → `[workspace.package] version`
 
 All crates in the root workspace inherit the root version (`hodeco`,
-`hodeco-contract`, `hodeco-codec`, and `hodeco-schedule`), and `hodeco-ui`
-inherits its workspace version. Tags use a `v` prefix: `v<version>`, or
-`v<version>-rc.1` for a pre-release.
+`hodeco-contract`, `hodeco-codec`, `hodeco-schedule`, `hodeco-zwave`, and
+`hodeco-zigbee`), and `hodeco-ui` inherits its workspace version. Tags use a
+`v` prefix: `v<version>`, or `v<version>-rc.1` for a pre-release.
 
 The release workflow refuses to build or publish when the tag, root workspace,
 and UI versions do not agree.
@@ -66,8 +66,12 @@ UI. It runs on pushes to `master` or `main`; update the branch filter in
    cargo fmt --all --check
    cargo fmt --manifest-path hodeco-ui/Cargo.toml --all --check
    cargo clippy --workspace --all-targets -- -D warnings
+   cargo clippy -p hodeco-zwave --features ui --all-targets -- -D warnings
+   cargo clippy -p hodeco-zigbee --features ui --all-targets -- -D warnings
    cargo clippy --manifest-path hodeco-ui/Cargo.toml --all-targets -- -D warnings
    cargo test --workspace
+   cargo test -p hodeco-zwave --features ui
+   cargo test -p hodeco-zigbee --features ui
    cargo test --manifest-path hodeco-ui/Cargo.toml --all-targets
    ```
 
@@ -83,8 +87,9 @@ UI. It runs on pushes to `master` or `main`; update the branch filter in
    release workflow.
 
 6. Watch the **Release** workflow. It validates the versions, runs formatting for
-   both workspaces, backend clippy and tests, and the wasm contract check, builds
-   the web UI once, and then builds every target in parallel. The final job takes
+   both workspaces, backend and protocol-UI clippy and tests, and the wasm
+   contract check, builds the web UI once, and then builds every target in
+   parallel. The final job takes
    the `CHANGELOG.md` section whose heading matches the tag version (for example
    `## <version> - <date>` for `v<version>`), uses it as the GitHub release notes,
    and attaches all archives, packages, and `SHA256SUMS`. The workflow fails if
@@ -153,16 +158,9 @@ Packages install the same files under:
 Package documentation includes both `THIRD-PARTY-LICENSES.md` (backend) and
 `THIRD-PARTY-LICENSES-UI.md` (frontend). `/etc/hodeco/config.yaml` is installed
 as a configuration file, so local edits are preserved on upgrade.
-`/usr/share/hodeco/site/entities.json` is also installed as a configuration
-file: Debian records it as a conffile and RPM uses `%config(noreplace)`, so
-local device-label edits survive upgrades. The release workflow stages that
-file outside the `site/` tree because nFPM rejects duplicate destinations in
-the package contents. This is intentionally outside `/etc` because the web UI
-fetches it from the site root and it is presentation data; the path trips
-Debian's `conffile-outside-etc` lintian check, which is acceptable for the
-self-hosted packages but not for a Debian archive upload. The package's new
-default may be left beside the user copy as `entities.json.dpkg-dist` or
-`entities.json.rpmnew`.
+Runtime data lives under `/var/lib/hodeco/{messages,tasks,states,things}`.
+`entities.json` is no longer packaged; device and thing labels belong in
+`things.yaml`. The package creates the four data directories in `postinstall`.
 
 Package filenames follow the normal conventions, for example:
 
@@ -211,7 +209,8 @@ sudo dnf install ./hodeco-<version>-1.x86_64.rpm
 ```
 
 The package creates or repairs the `hodeco` system user and group, prepares
-`/etc/hodeco`, `/var/lib/hodeco`, and `/var/log/hodeco` with the correct
+`/etc/hodeco`, `/var/log/hodeco`, and the four runtime data directories under
+`/var/lib/hodeco` (`messages`, `tasks`, `states`, `things`) with the correct
 ownership, enables `hodeco.service`, and starts it on a fresh install. On an
 upgrade it stops the running service before replacing files and starts it again
 only if it had been running. Manage it with `systemctl`:

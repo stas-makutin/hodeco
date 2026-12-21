@@ -1,5 +1,8 @@
 use crate::messages::StoreEvent;
 use crate::services::discovery::DiscoveryEvent;
+use hodeco_contract::api::notifications::{
+    ThingEventNotification, ThingPropertyChangedNotification, ThingStatusChangedNotification,
+};
 use hodeco_contract::api::payloads::{TaskRunFinishedNotification, TaskRunStartedNotification};
 use hodeco_contract::domain::{DiscoveryInfo, Message, ServiceKey, ServiceStatus, StateRecord};
 use uuid::Uuid;
@@ -11,9 +14,10 @@ pub enum Topic {
     Services,
     Tasks,
     States,
+    Things,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     DiscoveryStarted(DiscoveryInfo),
     DiscoveryFinished(DiscoveryInfo),
@@ -38,6 +42,9 @@ pub enum Event {
     TaskRunDropped {
         run_ids: Vec<Uuid>,
     },
+    ThingPropertyChanged(ThingPropertyChangedNotification),
+    ThingEvent(ThingEventNotification),
+    ThingStatusChanged(ThingStatusChangedNotification),
 }
 
 impl Event {
@@ -51,6 +58,9 @@ impl Event {
             Self::ServiceStateChanged { .. } => Topic::Services,
             Self::TaskRunStarted(_) | Self::TaskRunFinished(_) | Self::TaskRunDropped { .. } => {
                 Topic::Tasks
+            }
+            Self::ThingPropertyChanged(_) | Self::ThingEvent(_) | Self::ThingStatusChanged(_) => {
+                Topic::Things
             }
         }
     }

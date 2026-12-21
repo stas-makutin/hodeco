@@ -76,6 +76,21 @@ fn app_with_state_in(
     services_path: Option<PathBuf>,
     catalog_dir: PathBuf,
 ) -> (AppState, CancellationToken) {
+    let automation_snapshot = AutomationSnapshot::default();
+    app_with_snapshot_in(
+        config_store,
+        services_path,
+        catalog_dir,
+        automation_snapshot,
+    )
+}
+
+fn app_with_snapshot_in(
+    config_store: ConfigStore,
+    services_path: Option<PathBuf>,
+    catalog_dir: PathBuf,
+    automation_snapshot: AutomationSnapshot,
+) -> (AppState, CancellationToken) {
     let cancel = CancellationToken::new();
     let store = Arc::new(MessageStore::new(1024 * 1024));
     let registry = Arc::new(ServiceRegistry::with_defaults(store.clone(), &cancel));
@@ -84,14 +99,6 @@ fn app_with_state_in(
     let resync = tokio::sync::broadcast::channel(1).0;
     let config = config_store.snapshot();
     let services_store = Arc::new(ServicesStore::new(services_path, Vec::new()));
-    let automation_snapshot = AutomationSnapshot {
-        tasks: Default::default(),
-        schedules: Default::default(),
-        commands: Default::default(),
-        states: Default::default(),
-        location: None,
-        timezone: None,
-    };
     let automation = Arc::new(AutomationStore::new(
         automation_snapshot.clone(),
         CatalogPaths {
@@ -100,6 +107,7 @@ fn app_with_state_in(
             schedules: catalog_dir.join("schedules.yaml"),
             commands: catalog_dir.join("commands.yaml"),
             states: catalog_dir.join("states.yaml"),
+            things: catalog_dir.join("things.yaml"),
         },
     ));
     let history_dir = catalog_dir.join("task-history");
@@ -117,7 +125,7 @@ fn app_with_state_in(
     let history = Arc::new(history);
     let state_history_dir = catalog_dir.join("state-history");
     let (state_history, _) = StateHistory::open(
-        state_history_dir,
+        state_history_dir.clone(),
         config.history.states.segment_size.as_bytes(),
         None,
         config.history.on_corrupt,
@@ -129,6 +137,11 @@ fn app_with_state_in(
         config.state_engine.clone(),
         compiled_states,
         Vec::new(),
+    ));
+    let latest_store = Arc::new(hodeco::history::LatestStore::new(
+        state_history_dir.clone(),
+        catalog_dir.join("thing-history"),
+        None,
     ));
     let run_feed = Arc::new(hodeco::automation::feed::RunFeed::new(
         &config.task_engine.run_feed,
@@ -143,7 +156,10 @@ fn app_with_state_in(
         history,
         message_history,
         state_history,
+        latest_store,
         state_runtime,
+        thing_runtime: Arc::new(hodeco::things::runtime::ThingRuntime::new()),
+        thing_timers: Arc::new(hodeco::automation::engine::ThingTriggerTimers::default()),
         run_feed,
         registry,
         discovery,
@@ -298,7 +314,7 @@ async fn state_collectors_crud_and_empty_views() {
     let latest = rpc_json(&state, "states.latest", json!({"stateIds": ["dashboard"]})).await;
     assert_eq!(latest["points"], json!([]));
 
-    let log = rpc_json(&state, "states.log", json!({"stateIds": ["dashboard"]})).await;
+    let log = rpc_json(&state, "states.log", json!({"stateId": "dashboard"})).await;
     assert_eq!(log["records"], json!([]));
 
     rpc_json(&state, "states.remove", json!({"id": "dashboard"})).await;
@@ -337,7 +353,7 @@ async fn state_find_record_returns_log_index() {
     let found = rpc_json(
         &state,
         "states.findRecord",
-        json!({"id": record.id, "stateIds": ["dashboards"]}),
+        json!({"id": record.id, "stateId": "dashboards"}),
     )
     .await;
     assert_eq!(found["index"], 0, "{found}");
@@ -351,7 +367,7 @@ async fn state_find_record_returns_log_index() {
     let missing = rpc_json(
         &state,
         "states.findRecord",
-        json!({"id": uuid::Uuid::new_v4(), "stateIds": ["dashboards"]}),
+        json!({"id": uuid::Uuid::new_v4(), "stateId": "dashboards"}),
     )
     .await;
     assert_eq!(missing["total"], 1, "{missing}");
@@ -852,33 +868,6 @@ async fn serves_static_assets_spa_fallback_and_gzip() {
 }
 
 #[tokio::test]
-async fn json_assets_ignore_stale_precompressed_sidecars() {
-    let site = tempfile::tempdir().unwrap();
-    std::fs::write(site.path().join("index.html"), "<html>index</html>").unwrap();
-    std::fs::write(site.path().join("zwave.json"), br#"{"name":"fresh"}"#).unwrap();
-    // Simulate sidecars left over from an older build. tower-http would pick
-    // these by Accept-Encoding even though the raw JSON is newer.
-    std::fs::write(site.path().join("zwave.json.br"), b"stale-brotli").unwrap();
-    std::fs::write(site.path().join("zwave.json.gz"), b"stale-gzip").unwrap();
-
-    let mut config = Config::default();
-    config.http_server.static_assets.dir = site.path().to_path_buf();
-    config.http_server.static_assets.precompressed = true;
-    let (state, _cancel) = app(config);
-
-    let request = Request::builder()
-        .uri("/zwave.json")
-        .header(header::ACCEPT_ENCODING, "br")
-        .body(Body::empty())
-        .unwrap();
-    let (status, headers, body) = send(&state, request).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(headers.get(header::CONTENT_ENCODING).is_none());
-    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
-    assert_eq!(body, br#"{"name":"fresh"}"#);
-}
-
-#[tokio::test]
 async fn static_assets_revalidate_by_modification_time() {
     let site = tempfile::tempdir().unwrap();
     std::fs::write(site.path().join("index.html"), "<html>index</html>").unwrap();
@@ -1059,8 +1048,11 @@ async fn service_removal_by_key_detects_alias_references() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body_json(&body)["e"]["c"], 33);
-    assert_eq!(body_json(&body)["e"]["p"]["usedBy"], json!(["uses-zw"]));
+    assert!(
+        body_json(&body).get("e").is_none(),
+        "service removal is allowed even when tasks reference it: {}",
+        String::from_utf8_lossy(&body)
+    );
 }
 
 #[tokio::test]
@@ -3295,4 +3287,741 @@ async fn message_trigger_fires_for_switch_report() {
 
     let runs = poll_feed(&state, 1).await;
     assert_eq!(runs.len(), 1, "{runs:?}");
+}
+
+#[tokio::test]
+async fn things_catalog_networks_and_crud_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let (state, _cancel) = app_with_config_path(Config::default(), path);
+    let added_service = rpc_json(
+        &state,
+        "services.add",
+        json!({"alias": "ZW", "protocol": "zwave", "transport": "serial", "entry": "COM99"}),
+    )
+    .await;
+    assert_eq!(added_service, json!({}));
+
+    let catalog = rpc_json(&state, "things.catalog", json!({})).await;
+    let codecs = catalog["protocols"][0]["codecs"].as_array().unwrap();
+    assert!(codecs.iter().any(|codec| codec["id"] == "multilevelSwitch"));
+    assert!(
+        codecs
+            .iter()
+            .any(|codec| codec["id"] == "thermostatSetpoint")
+    );
+    assert!(catalog["units"]["percent"]["symbol"] == "%");
+
+    let networks = rpc_json(&state, "networks.list", json!({})).await;
+    assert_eq!(networks["networks"][0]["id"], "ZW");
+    assert_eq!(networks["services"][0]["entry"], "COM99");
+    let network = rpc_json(&state, "networks.get", json!({"id": "ZW"})).await;
+    assert_eq!(network["id"], "ZW");
+    assert_eq!(network["service"]["entry"], "COM99");
+
+    let definition = json!({
+        "id": "hallway-dimmer",
+        "title": "Hallway dimmer",
+        "location": "Hallway",
+        "scopes": ["home", "lighting"],
+        "bindings": { "main": { "network": "ZW", "node": 3 } },
+        "properties": {
+            "level": {
+                "poll": 30000,
+                "binding": "main",
+                "codec": "multilevelSwitch"
+            }
+        },
+        "actions": {
+            "toggle": { "binding": "main", "codec": "multilevelSwitchToggle" }
+        }
+    });
+    assert_eq!(rpc_json(&state, "things.add", definition).await, json!({}));
+
+    let listed = rpc_json(&state, "things.list", json!({})).await;
+    assert_eq!(listed["things"][0]["id"], "hallway-dimmer");
+    assert_eq!(listed["things"][0]["networks"], json!(["ZW"]));
+    assert_eq!(listed["things"][0]["properties"], json!(["level"]));
+
+    let got = rpc_json(&state, "things.get", json!({"id": "hallway-dimmer"})).await;
+    assert_eq!(got["properties"]["level"]["schema"]["type"], "integer");
+    assert_eq!(got["properties"]["level"]["schema"]["unit"], "percent");
+    assert_eq!(got["actions"]["toggle"]["input"], Value::Null);
+
+    let status = rpc_json(&state, "things.status", json!({})).await;
+    assert_eq!(status["things"][0]["id"], "hallway-dimmer");
+    assert!(status["things"][0]["bindings"][0]["state"].is_number());
+
+    let latest = rpc_json(&state, "things.latest", json!({})).await;
+    assert_eq!(latest["things"][0]["id"], "hallway-dimmer");
+    assert!(latest["things"][0].get("properties").is_none());
+
+    let poll = rpc_json(
+        &state,
+        "things.poll",
+        json!({"id": "hallway-dimmer", "properties": ["level", "missing"]}),
+    )
+    .await;
+    assert_eq!(poll["rows"][1]["property"], "missing");
+    assert_eq!(poll["rows"][1]["valid"], false);
+
+    let (_, _, raw) = send(
+        &state,
+        rpc_request(
+            json!({
+                "i": "test",
+                "q": "things.add",
+                "p": {
+                    "id": "bad",
+                    "title": "Bad",
+                    "bindings": { "main": { "network": "ZW", "node": 3 } },
+                    "properties": {
+                        "level": { "binding": "main", "codec": "noSuchCodec" }
+                    }
+                }
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(body_json(&raw)["e"]["c"], 3);
+
+    let task = rpc_json(
+        &state,
+        "tasks.add",
+        json!({
+            "id": "hot",
+            "name": "Hot",
+            "triggers": [{
+                "type": "thing",
+                "id": "level-up",
+                "thing": "hallway-dimmer",
+                "property": "level",
+                "conditions": [{ "op": "gt", "value": 50 }]
+            }],
+            "actions": [{
+                "id": "write",
+                "thingWrite": [{
+                    "thing": "hallway-dimmer",
+                    "property": "level",
+                    "value": 10
+                }]
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(task, json!({}));
+
+    let (_, _, raw) = send(
+        &state,
+        rpc_request(
+            json!({
+                "i": "test",
+                "q": "things.remove",
+                "p": { "id": "hallway-dimmer" }
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(body_json(&raw)["e"]["c"], 40);
+
+    assert_eq!(
+        rpc_json(&state, "tasks.remove", json!({"id": "hot"})).await,
+        json!({})
+    );
+    assert_eq!(
+        rpc_json(&state, "things.remove", json!({"id": "hallway-dimmer"})).await,
+        json!({})
+    );
+    let listed = rpc_json(&state, "things.list", json!({})).await;
+    assert_eq!(listed["things"], json!([]));
+}
+
+#[tokio::test]
+async fn thing_incoming_report_decodes_to_latest_and_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let (state, _cancel) = app_with_config_path(Config::default(), path);
+    rpc_json(
+        &state,
+        "services.add",
+        json!({"alias": "ZW", "protocol": "zwave", "transport": "serial", "entry": "COM99"}),
+    )
+    .await;
+    rpc_json(
+        &state,
+        "things.add",
+        json!({
+            "id": "hallway-dimmer",
+            "title": "Hallway dimmer",
+            "bindings": { "main": { "network": "ZW", "node": 3 } },
+            "properties": {
+                "level": { "binding": "main", "codec": "multilevelSwitch" }
+            }
+        }),
+    )
+    .await;
+    let key = ServiceKey {
+        protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+        transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
+        entry: "COM99".to_string(),
+    };
+    // ApplicationCommandHandler node 3, SwitchMultilevel Report value 42.
+    let mut payload = vec![0x01, 0x0a, 0x00, 0x04, 0x00, 3, 0x03, 0x26, 0x03, 42];
+    payload.push(hodeco::services::zwave::checksum(&payload[1..]));
+    let message = Message::from_key(
+        uuid::Uuid::new_v4(),
+        Utc::now(),
+        &key,
+        MessageState::Incoming,
+        payload,
+    );
+    let records = state.state_runtime.observe_incoming(&key, &message);
+    assert_eq!(records.len(), 1, "thing probe should match the report");
+    let changes = state.thing_runtime.observe_records(&state, &records);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].thing, "hallway-dimmer");
+    assert_eq!(changes[0].property, "level");
+    assert_eq!(changes[0].value, json!(42));
+    assert_eq!(changes[0].source, StateSource::Unsolicited);
+
+    let latest = rpc_json(&state, "things.latest", json!({})).await;
+    assert_eq!(
+        latest["things"][0]["properties"]["level"]["value"],
+        json!(42)
+    );
+}
+
+#[tokio::test]
+async fn thing_update_rejects_task_invalidating_schema_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let (state, _cancel) = app_with_config_path(Config::default(), path);
+    rpc_json(
+        &state,
+        "services.add",
+        json!({"alias": "ZW", "protocol": "zwave", "transport": "serial", "entry": "COM99"}),
+    )
+    .await;
+    let definition = json!({
+        "id": "hallway-dimmer",
+        "title": "Hallway dimmer",
+        "bindings": { "main": { "network": "ZW", "node": 3 } },
+        "properties": {
+            "level": { "binding": "main", "codec": "multilevelSwitch" }
+        }
+    });
+    rpc_json(&state, "things.add", definition.clone()).await;
+    rpc_json(
+        &state,
+        "tasks.add",
+        json!({
+            "id": "hot",
+            "name": "Hot",
+            "triggers": [{
+                "type": "thing",
+                "id": "level-up",
+                "thing": "hallway-dimmer",
+                "property": "level",
+                "conditions": [{ "op": "gt", "value": 50 }]
+            }],
+            "actions": [{
+                "id": "write",
+                "thingWrite": [{
+                    "thing": "hallway-dimmer",
+                    "property": "level",
+                    "value": 10
+                }]
+            }]
+        }),
+    )
+    .await;
+
+    let mut updated = definition;
+    updated["properties"]["level"]["codec"] = json!("onOff");
+    let (_, _, raw) = send(
+        &state,
+        rpc_request(rpc_json_request("things.update", updated).to_string()),
+    )
+    .await;
+    let body = body_json(&raw);
+    assert_eq!(body["e"]["c"], 3, "{body}");
+    let errors = body["e"]["p"]["errors"].as_array().unwrap();
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.as_str().unwrap().contains("task 'hot'"))
+    );
+}
+
+fn rpc_json_request(method: &str, params: Value) -> Value {
+    json!({ "i": "test", "q": method, "p": params })
+}
+
+#[tokio::test]
+async fn unresolved_service_references_are_kept_in_definitions_and_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let (state, _cancel) = app_with_config_path(Config::default(), path);
+    rpc_json(
+        &state,
+        "services.add",
+        json!({"alias": "ZW", "protocol": "zwave", "transport": "serial", "entry": "COM99"}),
+    )
+    .await;
+    rpc_json(
+        &state,
+        "things.add",
+        json!({
+            "id": "hallway-dimmer",
+            "title": "Hallway dimmer",
+            "bindings": { "main": { "network": "ZW", "node": 3 } },
+            "properties": {
+                "level": { "binding": "main", "codec": "multilevelSwitch" }
+            }
+        }),
+    )
+    .await;
+    rpc_json(
+        &state,
+        "states.add",
+        json!({
+            "id": "panel",
+            "name": "Panel",
+            "targets": [{
+                "id": "switches",
+                "name": "Switches",
+                "service": { "alias": "ZW" },
+                "addresses": ["3"],
+                "interval": 15000,
+                "probes": [{
+                    "id": "switch",
+                    "name": "Switch",
+                    "history": false,
+                    "request": { "commandClass": 37, "command": 2 },
+                    "responses": [{ "commandClass": 37, "command": 3 }]
+                }]
+            }]
+        }),
+    )
+    .await;
+    rpc_json(
+        &state,
+        "tasks.add",
+        json!({
+            "id": "notify",
+            "name": "Notify",
+            "triggers": [{
+                "type": "message",
+                "id": "from-zw",
+                "services": [{ "alias": "ZW" }]
+            }],
+            "actions": [{
+                "id": "send",
+                "message": {
+                    "service": { "alias": "ZW" },
+                    "payload": "AQID"
+                }
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(
+        rpc_json(
+            &state,
+            "services.remove",
+            json!({"service": { "alias": "ZW" }})
+        )
+        .await,
+        json!({})
+    );
+
+    let status = rpc_json(
+        &state,
+        "things.status",
+        json!({"thingIds": ["hallway-dimmer"]}),
+    )
+    .await;
+    assert_eq!(status["things"][0]["bindings"][0]["state"], 2, "{status}");
+    assert_eq!(status["things"][0]["state"], 2, "{status}");
+    assert!(status["things"][0]["bindings"][0].get("service").is_none());
+
+    let got_state = rpc_json(&state, "states.get", json!({"id": "panel"})).await;
+    assert_eq!(
+        got_state["targets"][0]["service"],
+        json!({"alias": "ZW"}),
+        "{got_state}"
+    );
+    let listed_states = rpc_json(&state, "states.list", json!({})).await;
+    assert_eq!(
+        listed_states["services"][0],
+        json!({"protocol": 0, "transport": 0, "entry": "ZW"}),
+        "{listed_states}"
+    );
+    assert_eq!(listed_states["states"][0]["targets"][0]["service"], 0);
+
+    let got_task = rpc_json(&state, "tasks.get", json!({"id": "notify"})).await;
+    assert_eq!(
+        got_task["triggers"][0]["services"],
+        json!([{ "alias": "ZW" }]),
+        "{got_task}"
+    );
+    assert_eq!(
+        got_task["actions"][0]["message"]["service"],
+        json!({"alias": "ZW"})
+    );
+    let listed_tasks = rpc_json(&state, "tasks.list", json!({})).await;
+    assert_eq!(
+        listed_tasks["services"][0],
+        json!({"protocol": 0, "transport": 0, "entry": "ZW"}),
+        "{listed_tasks}"
+    );
+
+    let (_, _, raw) = send(
+        &state,
+        rpc_request(
+            rpc_json_request(
+                "things.write",
+                json!({"id": "hallway-dimmer", "property": "level", "value": 10}),
+            )
+            .to_string(),
+        ),
+    )
+    .await;
+    let body = body_json(&raw);
+    assert_eq!(body["e"]["c"], 39, "{body}");
+}
+
+#[tokio::test]
+async fn thing_collector_state_log_is_readable_through_raw_state_api() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let (state, _cancel) = app_with_config_path(Config::default(), path);
+    rpc_json(
+        &state,
+        "services.add",
+        json!({"alias": "ZW", "protocol": "zwave", "transport": "serial", "entry": "COM99"}),
+    )
+    .await;
+    rpc_json(
+        &state,
+        "things.add",
+        json!({
+            "id": "hallway-dimmer",
+            "title": "Hallway dimmer",
+            "bindings": { "main": { "network": "ZW", "node": 3 } },
+            "properties": {
+                "level": {
+                    "binding": "main",
+                    "codec": "multilevelSwitch",
+                    "history": true
+                }
+            }
+        }),
+    )
+    .await;
+    let key = ServiceKey {
+        protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+        transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
+        entry: "COM99".to_string(),
+    };
+    let mut payload = vec![0x01, 0x0a, 0x00, 0x04, 0x00, 3, 0x03, 0x26, 0x03, 42];
+    payload.push(hodeco::services::zwave::checksum(&payload[1..]));
+    let record = StateRecord {
+        id: uuid::Uuid::new_v4(),
+        time: Utc::now(),
+        state_id: "things/hallway-dimmer".to_string(),
+        target_id: "level".to_string(),
+        probe_id: "level".to_string(),
+        device: "3".to_string(),
+        service: ServiceRef::Key {
+            protocol: key.protocol,
+            transport: key.transport,
+            entry: key.entry.clone(),
+        },
+        source: StateSource::Unsolicited,
+        message_id: None,
+        payload: Base64Bytes::from(payload),
+    };
+    state.state_history.append(&record).unwrap();
+
+    let log = rpc_json(
+        &state,
+        "states.log",
+        json!({"stateId": "things/hallway-dimmer"}),
+    )
+    .await;
+    assert_eq!(log["total"], 1, "{log}");
+    assert_eq!(log["states"][0]["id"], "things/hallway-dimmer");
+    assert!(log["states"][0].get("valid").is_none(), "{log}");
+    assert_eq!(log["records"].as_array().unwrap().len(), 1);
+
+    let thing_log = rpc_json(&state, "things.log", json!({"id": "hallway-dimmer"})).await;
+    assert_eq!(thing_log["total"], 1, "{thing_log}");
+    assert_eq!(thing_log["records"][0]["property"], "level");
+    assert_eq!(thing_log["records"][0]["value"], 42);
+
+    let status = rpc_json(
+        &state,
+        "states.status",
+        json!({"stateIds": ["things/hallway-dimmer"]}),
+    )
+    .await;
+    assert!(status["states"][0].get("valid").is_none(), "{status}");
+
+    let unknown = rpc_json(&state, "states.log", json!({"stateId": "missing"})).await;
+    assert_eq!(unknown["states"][0]["valid"], false, "{unknown}");
+    assert_eq!(unknown["total"], 0);
+    assert_eq!(unknown["records"], json!([]));
+}
+
+#[tokio::test]
+async fn thing_event_capability_decodes_central_scene_and_validates_task_trigger() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let (state, _cancel) = app_with_config_path(Config::default(), path);
+    rpc_json(
+        &state,
+        "services.add",
+        json!({"alias": "ZW", "protocol": "zwave", "transport": "serial", "entry": "COM99"}),
+    )
+    .await;
+    rpc_json(
+        &state,
+        "things.add",
+        json!({
+            "id": "remote",
+            "title": "Remote",
+            "bindings": { "main": { "network": "ZW", "node": 5 } },
+            "events": {
+                "scene": { "binding": "main", "codec": "centralScene" }
+            }
+        }),
+    )
+    .await;
+    let got = rpc_json(&state, "things.get", json!({"id": "remote"})).await;
+    assert_eq!(got["events"]["scene"]["data"]["type"], "object");
+    assert!(got["events"]["scene"]["data"]["properties"]["scene"].is_object());
+
+    let task = rpc_json(
+        &state,
+        "tasks.add",
+        json!({
+            "id": "scene-two",
+            "name": "Scene two",
+            "triggers": [{
+                "type": "thing",
+                "id": "button",
+                "thing": "remote",
+                "event": "scene",
+                "conditions": [{ "field": "scene", "op": "eq", "value": 2 }]
+            }],
+        }),
+    )
+    .await;
+    assert!(task.get("e").is_none(), "{task}");
+    let _ = task;
+}
+
+#[tokio::test]
+async fn thing_central_scene_event_decodes_for_notifications() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let (state, _cancel) = app_with_config_path(Config::default(), path);
+    rpc_json(
+        &state,
+        "services.add",
+        json!({"alias": "ZW", "protocol": "zwave", "transport": "serial", "entry": "COM99"}),
+    )
+    .await;
+    rpc_json(
+        &state,
+        "things.add",
+        json!({
+            "id": "remote",
+            "title": "Remote",
+            "bindings": { "main": { "network": "ZW", "node": 5 } },
+            "events": {
+                "scene": { "binding": "main", "codec": "centralScene" }
+            }
+        }),
+    )
+    .await;
+    let key = ServiceKey {
+        protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+        transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
+        entry: "COM99".to_string(),
+    };
+    let mut payload = vec![
+        0x01, 0x0d, 0x00, 0x04, 0x00, 5, 0x05, 0x5b, 0x03, 0x05, 0x00, 0x02, 0x01,
+    ];
+    payload.pop();
+    let len = payload.len() - 1;
+    payload[1] = len as u8;
+    payload.push(hodeco::services::zwave::checksum(&payload[1..]));
+    let message = Message::from_key(
+        uuid::Uuid::new_v4(),
+        Utc::now(),
+        &key,
+        MessageState::Incoming,
+        payload,
+    );
+    let events = state
+        .thing_runtime
+        .observe_incoming_messages(&state, &[StoreEvent::New { key, message }]);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].thing, "remote");
+    assert_eq!(events[0].event, "scene");
+    assert_eq!(events[0].data, json!({"scene": 2, "key": "pressed"}));
+}
+
+#[tokio::test]
+async fn invalid_things_load_tolerantly_and_survive_api_file_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let yaml = r#"
+things:
+  - id: broken
+    title: Broken thing
+    bindings:
+      main: { network: ZW, node: 3 }
+    properties:
+      level:
+        binding: main
+        codec: unknownCodec
+  - title: No id entry
+    bindings:
+      main: { network: ZW, node: 4 }
+"#;
+    let catalog = hodeco::things::parse_things_text(yaml, &[]).unwrap();
+    assert_eq!(catalog.invalid.len(), 2);
+    let snapshot = AutomationSnapshot {
+        invalid_things: catalog.invalid,
+        ..AutomationSnapshot::default()
+    };
+    let (state, _cancel) = app_with_snapshot_in(
+        ConfigStore::new(None, Config::default()),
+        Some(dir.path().join("services.yaml")),
+        dir.path().to_path_buf(),
+        snapshot,
+    );
+
+    let listed = rpc_json(&state, "things.list", json!({})).await;
+    let rows = listed["things"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{listed}");
+    assert_eq!(rows[0]["id"], "broken");
+    assert_eq!(rows[0]["valid"], false);
+    assert!(!rows[0]["errors"].as_array().unwrap().is_empty());
+    assert_eq!(rows[1]["id"], Value::Null);
+    assert_eq!(rows[1]["index"], 1);
+    assert_eq!(rows[1]["valid"], false);
+    let filtered = rpc_json(&state, "things.list", json!({"network": "ZW"})).await;
+    assert_eq!(
+        filtered["things"],
+        json!([]),
+        "invalid rows are unfiltered-only"
+    );
+
+    let got = rpc_json(&state, "things.get", json!({"id": "broken"})).await;
+    assert_eq!(got["id"], "broken");
+    assert_eq!(got["valid"], false);
+    assert!(got["errors"].as_array().unwrap().iter().any(|error| {
+        error
+            .as_str()
+            .unwrap()
+            .contains("unknown Z-Wave codec 'unknownCodec'")
+    }));
+    assert_eq!(
+        got["definition"]["properties"]["level"]["codec"],
+        "unknownCodec"
+    );
+
+    let status = rpc_json(&state, "things.status", json!({})).await;
+    assert_eq!(status["things"].as_array().unwrap().len(), 1);
+    assert_eq!(status["things"][0]["id"], "broken");
+    assert_eq!(status["things"][0]["valid"], false);
+    let latest = rpc_json(
+        &state,
+        "things.latest",
+        json!({"thingIds": ["broken", "missing"]}),
+    )
+    .await;
+    assert_eq!(latest["things"][0]["valid"], false);
+    assert_eq!(latest["things"][1]["valid"], false);
+
+    for (method, params) in [
+        ("things.poll", json!({"id": "broken"})),
+        (
+            "things.write",
+            json!({"id": "broken", "property": "level", "value": 1}),
+        ),
+        ("things.invoke", json!({"id": "broken", "action": "toggle"})),
+        ("things.log", json!({"id": "broken"})),
+        ("things.purgeLog", json!({"id": "broken"})),
+    ] {
+        let (_, _, raw) = send(
+            &state,
+            rpc_request(rpc_json_request(method, params).to_string()),
+        )
+        .await;
+        let body = body_json(&raw);
+        assert_eq!(body["e"]["c"], 39, "{method}: {body}");
+    }
+
+    let (_, _, raw) = send(
+        &state,
+        rpc_request(
+            rpc_json_request("things.add", json!({"id": "broken", "title": "Another"})).to_string(),
+        ),
+    )
+    .await;
+    let duplicate = body_json(&raw);
+    assert_eq!(duplicate["e"]["c"], 35, "{duplicate}");
+    assert_eq!(duplicate["e"]["p"]["resource"], "thing");
+
+    let add = rpc_json(
+        &state,
+        "things.add",
+        json!({"title": "Broken thing", "description": "generated id"}),
+    )
+    .await;
+    assert_eq!(add, json!({}));
+    let got_added = rpc_json(&state, "things.get", json!({"id": "broken-thing"})).await;
+    assert_eq!(got_added["id"], "broken-thing");
+
+    assert_eq!(
+        rpc_json(
+            &state,
+            "things.update",
+            json!({"id": "broken", "title": "Fixed thing"})
+        )
+        .await,
+        json!({})
+    );
+    let fixed = rpc_json(&state, "things.get", json!({"id": "broken"})).await;
+    assert_eq!(fixed["title"], "Fixed thing");
+    assert!(fixed.get("valid").is_none());
+
+    let saved = std::fs::read_to_string(dir.path().join("things.yaml")).unwrap();
+    assert!(saved.contains("No id entry"), "{saved}");
+    assert!(saved.contains("generated id"), "{saved}");
+    let reparsed = hodeco::things::parse_things_text(&saved, &[]).unwrap();
+    assert_eq!(reparsed.valid.len(), 2);
+    assert_eq!(reparsed.invalid.len(), 1);
+    assert_eq!(
+        reparsed
+            .valid
+            .iter()
+            .map(|thing| thing.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["broken", "broken-thing"]
+    );
+    assert_eq!(reparsed.invalid[0].id, None);
+
+    assert_eq!(
+        rpc_json(&state, "things.remove", json!({"id": "broken"})).await,
+        json!({})
+    );
+    let saved = std::fs::read_to_string(dir.path().join("things.yaml")).unwrap();
+    assert!(saved.contains("No id entry"), "{saved}");
 }

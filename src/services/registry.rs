@@ -1,7 +1,7 @@
 use super::catalog;
 use super::serial::{PortOpener, SystemPortOpener};
 use super::zigbee::ZigBeeHandle;
-use super::zwave::{TrackedSend, ZWaveHandle};
+use super::zwave::{ControllerProfile, TrackedSend, ZWaveHandle};
 use super::{ServiceError, StatusEvent};
 use crate::logging::warn;
 use crate::messages::MessageStore;
@@ -38,13 +38,13 @@ impl ProtocolHandle {
         }
     }
 
-    async fn send_tracked_poll(
+    async fn send_tracked(
         &self,
         payload: Vec<u8>,
         ttl: Option<Duration>,
     ) -> Result<TrackedSend, ServiceError> {
         match self {
-            Self::ZWave(handle) => handle.send_tracked_poll(payload, ttl).await,
+            Self::ZWave(handle) => handle.send_tracked(payload, ttl).await,
             Self::ZigBee(_) => Err(ServiceError::SendFailed),
         }
     }
@@ -53,6 +53,13 @@ impl ProtocolHandle {
         match self {
             Self::ZWave(handle) => handle.stop().await,
             Self::ZigBee(handle) => handle.stop().await,
+        }
+    }
+
+    fn controller_profile(&self) -> Option<ControllerProfile> {
+        match self {
+            Self::ZWave(handle) => handle.controller_profile(),
+            Self::ZigBee(_) => None,
         }
     }
 }
@@ -337,6 +344,16 @@ impl ServiceRegistry {
         self.handle(service).map(|handle| handle.status())
     }
 
+    /// Cached controller capability for the internal bulk planner. `None`
+    /// means unknown/offline/unsupported and selects the conservative fallback.
+    pub fn controller_profile(&self, service: &ServiceRef) -> Option<ControllerProfile> {
+        let handle = self.handle(service).ok()?;
+        if handle.status().state != hodeco_contract::domain::ServiceState::Running {
+            return None;
+        }
+        handle.controller_profile()
+    }
+
     pub async fn send(
         &self,
         service: &ServiceRef,
@@ -346,14 +363,14 @@ impl ServiceRegistry {
         self.handle(service)?.send(payload, ttl).await
     }
 
-    /// Enqueues a state-poll frame whose callback ID is supplied by the caller.
-    pub async fn send_tracked_poll(
+    /// Enqueues a SendData frame whose callback ID is supplied by the caller.
+    pub async fn send_tracked(
         &self,
         service: &ServiceRef,
         payload: Vec<u8>,
         ttl: Option<Duration>,
     ) -> Result<TrackedSend, ServiceError> {
-        self.handle(service)?.send_tracked_poll(payload, ttl).await
+        self.handle(service)?.send_tracked(payload, ttl).await
     }
 
     fn handle(&self, service: &ServiceRef) -> Result<ProtocolHandle, ServiceError> {

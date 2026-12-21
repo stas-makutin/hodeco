@@ -71,7 +71,7 @@ Here is what happens:
    (none here), and captures its stdout.
 4. The `notify` action sends the Base64 payload to service `ZW`.
 5. The run finishes with an outcome. It appears in the **Runs** view and in the
-   `tasks.runFeed` feed; if the task enables history, the same encoded run is
+   `tasks.runFeed` feed; if the task enables the history log, the same encoded run is
    also written to the task's history partition.
 
 To try it:
@@ -160,7 +160,7 @@ triggers:
 ```
 
 `maxRuns` is an optional cap on actual starts for this trigger. It is counted in
-memory and resets on gateway restart, task re-enable, and history purge. See
+memory and resets on gateway restart, task re-enable, and history log purge. See
 [Schedules](Schedules) for the schedule itself.
 
 ### Message trigger
@@ -210,6 +210,56 @@ frame types or command fields cannot appear. Multiple byte ranges in one
 condition are ANDed and must all fit the same frame; separate OR conditions are
 recognized independently.
 
+### Thing trigger
+
+A Thing trigger watches one Thing property change or one decoded Thing event:
+
+```yaml
+triggers:
+  - id: cold
+    type: thing
+    thing: hallway-thermostat
+    property: temperature
+    conditions:
+      - op: lt
+        value: 18
+    mode: enter        # enter | match (default enter, only with conditions)
+    for: 30s           # optional positive settle duration
+  - id: scene
+    type: thing
+    thing: hallway-dimmer
+    event: scene
+    conditions:
+      - field: scene
+        op: eq
+        value: 2
+```
+
+Property triggers fire on decoded Thing property changes, including optimistic
+writes (source `2`). Unchanged polls or reports do not fire. Without conditions
+the trigger fires on every changed value; with conditions they are ANDed, `eq`
+/ `ne` apply to scalar schemas, and `gt` / `gte` / `lt` / `lte` require numeric
+schemas. `mode: enter` (the default with conditions) fires once on each
+false-to-true transition, seeded from restored latest values on
+startup/recompile; `mode: match` fires on every matching new value. `for`
+delays firing until the
+condition/value stays stable for that duration (enter/unconditional only;
+disallowed with `match`); pending timers are memory-only and dropped on restart
+or config reload.
+
+Event triggers fire only for incoming decoded device events, with conditions
+ANDed over top-level fields (omit `field` for scalar event data); `mode` and
+`for` are not allowed on event triggers. Trigger context (Thing, capability,
+current value or event data, time, source/messageId where applicable) is stored
+in run history and in command stdin as `run.trigger`. In the task editor,
+Thing condition values use schema-typed controls with units and validation:
+enum and boolean values are dropdowns, numeric values use bounded inputs, and
+array/object values use structured controls, all with the standard previous
+value (`was:`) and Reset behavior. Object event data field pickers list the
+event codec's schema fields with their types. When an event data schema is
+unavailable, conditions cannot be added and the editor explains why instead of
+offering a free-form field.
+
 ### HTTP trigger
 
 ```yaml
@@ -242,8 +292,9 @@ metadata/history.
 
 ## Actions
 
-Actions run sequentially. There are four kinds: command, message, delay, and
-task enabled.
+Actions run sequentially. There are six kinds: command, message, delay,
+task enabled, Thing write, and Thing invoke. The first four are unchanged; the
+Thing actions are described below.
 
 ### Run a command
 
@@ -257,7 +308,9 @@ actions:
 
 The command must exist in `commands.yaml`. hodeco runs it as the service
 account. The catalog arguments come first, then the task arguments, each as a
-separate argv entry. One JSON document is written to stdin.
+separate argv entry. One JSON document is written to stdin; for Thing triggers
+it includes the full serialized trigger under `run.trigger` plus the existing
+`payload`, `metadata`, and `actions` fields.
 
 With `output: capture`, stdout is captured up to 8 KiB per run. Captured stdout
 is raw bytes; the JSON API represents it as a Base64 string. `stderr` is not
@@ -323,6 +376,45 @@ This changes the target task's `enabled` flag and saves `tasks.yaml`. It is a
 no-op when the target is already in the requested state. Disabling a task does
 not cancel an already active run. A task may enable or disable itself; only next
 rules reject direct self-targets.
+
+### Write Thing properties
+
+```yaml
+actions:
+  - id: warm
+    thingWrite:
+      - thing: hallway-thermostat
+        property: setpoint
+        value: 22.0
+      - thing: hallway-dimmer
+        property: level
+        value: 80
+```
+
+`thingWrite` accepts 1..256 explicit targets `{thing, property, value}`; multiple
+properties per Thing are allowed, duplicate `(thing, property)` pairs are
+rejected, and values are validated against the effective codec schema. One
+entry uses unicast; multiple entries use the bulk planner (`SendDataMulti` where
+valid, split into chunks). Accepted/enqueued writes succeed immediately with
+optimistic property updates; any rejection fails the action while accepted
+writes stay optimistic and are not rolled back. Per-target results and batches
+are recorded in the run.
+
+### Invoke a Thing action
+
+```yaml
+actions:
+  - id: toggle
+    thingInvoke:
+      thing: hallway-dimmer
+      action: toggle
+      input: null
+```
+
+`thingInvoke` targets one Thing capability and validates optional `input` against
+the action input schema. It succeeds on enqueue acceptance, has no output, and
+does not apply a synchronous optimistic property update (state-engine outgoing
+match rules may update property probes later).
 
 ### Failure and cancellation
 
@@ -396,7 +488,7 @@ There are two places to see completed runs, and they answer different questions.
 | Default | Always on. | Off. |
 | Limits | 1,000 runs and 4 MiB. | `history.maxRows` and `history.maxSize` per task. |
 | API | `tasks.runFeed` | `tasks.history` |
-| UI | **Runs** view | **History** action on a task |
+| UI | **Runs** view | **History log** action on a task |
 
 The feed holds the most recent completed runs up to 1,000 runs and 4 MiB. The
 oldest run is evicted when either limit is exceeded. Feed rows are full run
@@ -442,7 +534,7 @@ complete `next` bound pair. It has no manual page count. By contrast,
 instead of a `next` cursor. It supports task, trigger, trigger type, outcome,
 time, and order filters. With `includeFeed: true`, matching rows from the live
 feed are merged in and deduplicated by run ID before paging. The full-page
-history view sets this flag and exposes trigger type, outcome, and period filters
+history log view sets this flag and exposes trigger type, outcome, and period filters
 through these request fields rather than filtering a local copy of the file.
 
 `tasks.get` returns one task definition. `tasks.status` reports runtime status,
@@ -505,15 +597,21 @@ limits.
 
 The **Tasks** tab contains Tasks, Schedules, Commands, and Runs.
 
-The task list uses text actions (`Edit`, `Run`, `Cancel`, `History`, `Delete`),
+The task list uses text actions (`Edit`, `Run`, `Cancel`, `History log`, `Delete`),
 keeps its status row visible, and renders empty/filter states inside the table
 area. Cancel is enabled only while the task is running. The header shows the
 last and next run plus suppressed counts. **Run now** is disabled while the task
 is disabled or already running.
 
 The task editor is a full-page view with **General**, **Triggers**, **Actions**,
-**Next**, and **Limits & History** sections. All sections use structured
-controls rather than JSON textareas. **Limits & History** can reset defaults.
+**Next**, and **Limits & History log** sections. All sections use structured
+controls rather than JSON textareas. Thing trigger and action editors provide
+Thing/property/event/action pickers, schema-typed condition values, enter/match
+mode, settle-for durations with visible inline help, thingWrite target rows
+with schema-typed value controls and units, and thingInvoke schema-typed action
+inputs; actions with no input schema say so and offer no input control. Run
+details render Thing triggers, writes, invoke errors, and batches. **Limits &
+History log** can reset defaults.
 
 The **Runs** view is a windowed chronological feed: oldest first, newest last.
 It shows 200 rows at a time and keeps at most 1,000 local rows. Scrolling to the
@@ -528,7 +626,7 @@ rows share one selection model: click a row to toggle the bottom detail pane,
 and **Esc** or **Close** clears it. With a running row selected, Tab moves focus
 to that row's **Cancel** action. Running detail also offers **Cancel run**.
 
-The task row's **History** action opens a full-page per-task history backed by
+The task row's **History log** action opens a full-page per-task history log backed by
 `tasks.history` with `includeFeed: true`, so recent in-memory runs are visible
 even when the task has no persistent history. It uses a 500-row window with an
 absolute row cursor, the same chronology, keyboard navigation, selection, and
@@ -550,18 +648,24 @@ and Raw JSON sections; all sections are collapsible.
 - `tasks.fire` starts a manual run.
 - `tasks.cancelRun` stops an active run.
 - `tasks.runFeed`, `tasks.history`, and `tasks.getRun` read runs.
-- `tasks.purgeHistory` clears a task's history and feed rows.
+- `tasks.purgeHistory` clears a task's history log and feed rows.
 
 ### References and deletion
 
 Commands and schedules are shared catalogs. Deleting a schedule or command that
 is still referenced by a task is rejected with `scheduleInUse` or
-`commandInUse`; the error includes the task IDs. Disabled tasks still count as
-users. Remove the references first, then delete the catalog entry.
+`commandInUse`; the error includes the task IDs. Things referenced by task
+triggers or Thing actions participate in `thingInUse` (40) and block removal or
+capability renames; updating a Thing in a way that invalidates an existing
+task's condition or action value is also rejected. Disabled tasks still count as
+users. Services are different: removing a service or changing/clearing its
+alias is allowed, and affected Thing/state/task references become unresolved and
+editable until fixed.
 
 ## Related pages
 
 - [Schedules](Schedules) — the "when" side in detail.
+- [Things](Things) — Thing property/event triggers and Thing actions in detail.
 - [Configuration](Configuration) — `tasks.yaml`, `commands.yaml`, and the task
   engine limits.
 - [HTTP API](HTTP-API) — `tasks.*` methods and HTTP hooks.

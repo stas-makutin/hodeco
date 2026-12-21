@@ -11,6 +11,7 @@ pub(crate) mod console;
 pub(crate) mod dialogs;
 pub(crate) mod discovery;
 pub(crate) mod messages;
+pub(crate) mod networks;
 pub(crate) mod recognize;
 pub(crate) mod runs;
 pub(crate) mod schedules;
@@ -19,26 +20,31 @@ pub(crate) mod services;
 pub(crate) mod states;
 pub(crate) mod task_history;
 pub(crate) mod tasks;
+pub(crate) mod things;
 
 impl App {
-    pub(super) fn ui_services_area(&mut self, ui: &mut Ui) {
+    pub(super) fn ui_networks_area(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            for tab in super::ServicesTab::ALL {
+            for tab in super::NetworksTab::ALL {
                 if ui
                     .add(egui::Button::selectable(
-                        self.services_tab == tab,
+                        self.networks_tab == tab,
                         tab.label(),
                     ))
                     .clicked()
                 {
-                    self.services_tab = tab;
+                    self.networks_tab = tab;
+                    if tab == super::NetworksTab::Networks {
+                        self.ensure_networks_loaded();
+                    }
                 }
             }
         });
         ui.separator();
-        match self.services_tab {
-            super::ServicesTab::Services => services::ui(self, ui),
-            super::ServicesTab::Discovery => discovery::ui(self, ui),
+        match self.networks_tab {
+            super::NetworksTab::Networks => networks::ui(self, ui),
+            super::NetworksTab::Services => services::ui(self, ui),
+            super::NetworksTab::Discovery => discovery::ui(self, ui),
         }
     }
 
@@ -59,6 +65,27 @@ impl App {
             super::TasksTab::Schedules => schedules::ui(self, ui),
             super::TasksTab::Commands => commands::ui(self, ui),
             super::TasksTab::Runs => runs::ui(self, ui),
+        }
+    }
+
+    pub(super) fn ui_things_area(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            for tab in super::ThingsTab::ALL {
+                if ui
+                    .add(egui::Button::selectable(
+                        self.things_tab == tab,
+                        tab.label(),
+                    ))
+                    .clicked()
+                {
+                    self.request_things_tab(tab);
+                }
+            }
+        });
+        ui.separator();
+        match self.things_tab {
+            super::ThingsTab::Things => things::ui(self, ui),
+            super::ThingsTab::Events => things::ui_events(self, ui),
         }
     }
 

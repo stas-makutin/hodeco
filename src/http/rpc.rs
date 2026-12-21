@@ -9,6 +9,7 @@ use crate::logging::warn;
 use crate::messages::MessageFilter;
 use crate::paging::page_limit;
 use crate::services::{ServiceError, catalog};
+use crate::states::PointKey;
 use hodeco_contract::api::envelope::empty_object;
 use hodeco_contract::api::models::{
     CommandDefinition as ApiCommandDefinition, MessageActionListRow, MessageTriggerListRow,
@@ -40,12 +41,20 @@ use hodeco_contract::api::rows::{
     CommandStatusRow, InvalidFilters, MessageFilters, MessageRow, ProbeRow, ScheduleDefaults,
     ScheduleStatusRow, StateLatestPointRow, StateLogRow, StateRow, StateStatusRow, TaskStatusRow,
 };
+use hodeco_contract::api::things::{
+    InvalidThingInfo, InvalidThingRow, NetworkRow, NetworksGetParams, NetworksGetResult,
+    NetworksListResult, ProtocolCodecs, ThingGetResult, ThingListRow, ThingLogRecord, ThingPollRow,
+    ThingsCatalogResult, ThingsGetParams, ThingsInvokeParams, ThingsLatestParams,
+    ThingsLatestResult, ThingsListParams, ThingsListResult, ThingsLogParams, ThingsLogResult,
+    ThingsPollParams, ThingsPollResult, ThingsPurgeLogParams, ThingsRemoveParams,
+    ThingsStatusParams, ThingsWriteManyParams, ThingsWriteManyResult, ThingsWriteParams,
+};
 use hodeco_contract::api::{ApiError, ErrorCode, Method};
 use hodeco_contract::catalog::{PROTOCOL_ZIGBEE, PROTOCOL_ZWAVE, TRANSPORT_SERIAL};
 use hodeco_contract::config::{SchedulesFile, ServiceConfig};
 use hodeco_contract::domain::{
     CommandDefinition, Message, MessageOrder, ParamDef, ParamValues, ServiceKey, ServiceRef,
-    StateDefinition, StateRecord, TaskDefinition, TaskInfo,
+    ServiceState, StateDefinition, StateRecord, TaskDefinition, TaskInfo,
 };
 use hodeco_contract::utils::{generated_id, id_from_name};
 use hodeco_schedule::{self as schedule, ScheduleContext};
@@ -97,18 +106,18 @@ struct ErrorReply {
 pub fn encode_reply(reply: &Reply) -> Result<Vec<u8>, serde_json::Error> {
     match &reply.result {
         Ok(result) => {
-            // Serialize the payload once; avoid building a temporary JSON tree
-            // just to decide whether the empty-object `p` can be omitted.
-            let mut payload = Vec::new();
-            serde_json::to_writer(&mut payload, &Erased(result.as_ref()))?;
-            let mut out = Vec::with_capacity(48 + payload.len());
+            // Serialize directly into the response buffer; if the payload is
+            // the empty object, drop the staged `,"p":{}` suffix in place.
+            let mut out = Vec::with_capacity(128);
             out.extend_from_slice(b"{\"i\":");
             serde_json::to_writer(&mut out, &reply.id)?;
             out.extend_from_slice(b",\"q\":");
             serde_json::to_writer(&mut out, &reply.query)?;
-            if payload != b"{}" {
-                out.extend_from_slice(b",\"p\":");
-                out.extend_from_slice(&payload);
+            let payload_start = out.len();
+            out.extend_from_slice(b",\"p\":");
+            serde_json::to_writer(&mut out, &Erased(result.as_ref()))?;
+            if &out[payload_start + 5..] == b"{}" {
+                out.truncate(payload_start);
             }
             out.push(b'}');
             Ok(out)
@@ -258,6 +267,638 @@ async fn dispatch(
             let params: ProtocolsCatalogParams = parse_params(method, params)?;
             ok(protocols_catalog(params))
         }
+        Method::NetworksList => {
+            let services = state.services_store.snapshot();
+            let mut table = Vec::new();
+            let mut networks = Vec::new();
+            for service in &services {
+                let key = ServiceKey {
+                    protocol: service.protocol,
+                    transport: service.transport,
+                    entry: service.entry.clone(),
+                };
+                let index = if let Some(index) = table
+                    .iter()
+                    .position(|existing: &ServiceKey| existing == &key)
+                {
+                    index
+                } else {
+                    table.push(key.clone());
+                    table.len() - 1
+                };
+                let service_state = state
+                    .registry
+                    .status(&ServiceRef::from(&key))
+                    .map(|status| status.state)
+                    .unwrap_or(ServiceState::Stopped);
+                networks.push(NetworkRow {
+                    id: crate::things::network_id(service),
+                    service: index,
+                    state: service_state,
+                });
+            }
+            ok(NetworksListResult {
+                services: table,
+                networks,
+            })
+        }
+        Method::NetworksGet => {
+            let params: NetworksGetParams = parse_params(method, params)?;
+            let services = state.services_store.snapshot();
+            let Some(service) = crate::things::network_service(&services, &params.id) else {
+                return Err(ApiError::new(
+                    ErrorCode::NetworkNotFound,
+                    format!("network '{}' was not found", params.id),
+                )
+                .with_details(json!({ "id": params.id })));
+            };
+            let key = ServiceKey {
+                protocol: service.protocol,
+                transport: service.transport,
+                entry: service.entry.clone(),
+            };
+            let service_state = state
+                .registry
+                .status(&ServiceRef::from(&key))
+                .map(|status| status.state)
+                .unwrap_or(ServiceState::Stopped);
+            ok(NetworksGetResult {
+                id: params.id,
+                service: key,
+                state: service_state,
+            })
+        }
+        Method::ThingsCatalog => {
+            let mut protocols = Vec::new();
+            let zwave = hodeco_zwave::codec_defs();
+            if !zwave.is_empty() {
+                protocols.push(ProtocolCodecs {
+                    protocol: PROTOCOL_ZWAVE,
+                    codecs: zwave.to_vec(),
+                });
+            }
+            let zigbee = hodeco_zigbee::thing_codec_defs();
+            if !zigbee.is_empty() {
+                protocols.push(ProtocolCodecs {
+                    protocol: PROTOCOL_ZIGBEE,
+                    codecs: zigbee,
+                });
+            }
+            ok(ThingsCatalogResult {
+                units: hodeco_contract::domain::unit_defs(),
+                protocols,
+            })
+        }
+        Method::ThingsList => {
+            let params: ThingsListParams = parse_params(method, params)?;
+            let snapshot = state.automation.snapshot();
+            let filtered = !params.scopes.is_empty() || params.network.is_some();
+            let mut rows = Vec::new();
+            for (id, definition) in &snapshot.things {
+                if !params.scopes.is_empty()
+                    && !definition
+                        .scopes
+                        .iter()
+                        .any(|scope| params.scopes.contains(scope))
+                {
+                    continue;
+                }
+                if let Some(network) = &params.network
+                    && !definition
+                        .bindings
+                        .values()
+                        .any(|binding| &binding.network == network)
+                {
+                    continue;
+                }
+                rows.push(ThingListRow::Valid(hodeco_zwave::thing_summary(
+                    id, definition,
+                )));
+            }
+            if !filtered {
+                for invalid in &snapshot.invalid_things {
+                    rows.push(ThingListRow::Invalid(InvalidThingRow {
+                        id: invalid.id.clone(),
+                        title: invalid.title.clone(),
+                        valid: false,
+                        errors: invalid.errors.clone(),
+                        index: invalid.id.is_none().then_some(invalid.index as u32),
+                    }));
+                }
+            }
+            ok(ThingsListResult { things: rows })
+        }
+        Method::ThingsGet => {
+            let params: ThingsGetParams = parse_params(method, params)?;
+            ok(thing_get_result(state, &params.id)?)
+        }
+        Method::ThingsAdd => {
+            let params: hodeco_contract::api::things::ThingDefinition =
+                parse_params(method, params)?;
+            let _guard = state.automation.lock().await;
+            let previous = state.automation.snapshot();
+            let mut definition = params.into_domain();
+            if definition.id.is_empty() && !definition.title.trim().is_empty() {
+                let existing_ids: Vec<String> = previous
+                    .things
+                    .keys()
+                    .cloned()
+                    .chain(
+                        previous
+                            .invalid_things
+                            .iter()
+                            .filter_map(|invalid| invalid.id.clone()),
+                    )
+                    .collect();
+                definition.id = unique_id("thing", &definition.title, existing_ids.iter());
+            }
+            let services = state.services_store.snapshot();
+            let errors = crate::things::validate_thing_definition(&definition, &services, false);
+            if !errors.is_empty() {
+                return Err(invalid_params(errors));
+            }
+            if previous.things.contains_key(&definition.id)
+                || previous
+                    .invalid_things
+                    .iter()
+                    .any(|invalid| invalid.id.as_deref() == Some(definition.id.as_str()))
+            {
+                return Err(already_exists("thing", &definition.id));
+            }
+            let mut snapshot = (*previous).clone();
+            snapshot
+                .things
+                .insert(definition.id.clone(), definition.clone());
+            state.automation.replace_snapshot(Arc::new(snapshot));
+            if let Err(error) = state.automation.save_things().await {
+                state.automation.replace_snapshot(previous);
+                return Err(config_write_error(error));
+            }
+            drop(_guard);
+            reconfigure_states(state).await;
+            ok(Empty::default())
+        }
+        Method::ThingsUpdate => {
+            let params: hodeco_contract::api::things::ThingDefinition =
+                parse_params(method, params)?;
+            let definition = params.into_domain();
+            if definition.id.trim().is_empty() {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidParams,
+                    "a thing ID is required",
+                ));
+            }
+            let services = state.services_store.snapshot();
+            let errors = crate::things::validate_thing_definition(&definition, &services, false);
+            if !errors.is_empty() {
+                return Err(invalid_params(errors));
+            }
+            let _guard = state.automation.lock().await;
+            let previous = state.automation.snapshot();
+            if !previous.things.contains_key(&definition.id)
+                && !previous
+                    .invalid_things
+                    .iter()
+                    .any(|invalid| invalid.id.as_deref() == Some(definition.id.as_str()))
+            {
+                return Err(thing_not_found(&definition.id));
+            }
+            if let Some(existing) = previous.things.get(&definition.id) {
+                let mut used_by = Vec::new();
+                for key in existing.properties.keys() {
+                    if !definition.properties.contains_key(key) {
+                        used_by.extend(previous.tasks_using_thing_capability(
+                            &definition.id,
+                            crate::automation::store::CapabilityKind::Property,
+                            key,
+                        ));
+                    }
+                }
+                for key in existing.actions.keys() {
+                    if !definition.actions.contains_key(key) {
+                        used_by.extend(previous.tasks_using_thing_capability(
+                            &definition.id,
+                            crate::automation::store::CapabilityKind::Action,
+                            key,
+                        ));
+                    }
+                }
+                for key in existing.events.keys() {
+                    if !definition.events.contains_key(key) {
+                        used_by.extend(previous.tasks_using_thing_capability(
+                            &definition.id,
+                            crate::automation::store::CapabilityKind::Event,
+                            key,
+                        ));
+                    }
+                }
+                used_by.sort();
+                used_by.dedup();
+                if !used_by.is_empty() {
+                    return Err(ApiError::new(
+                        ErrorCode::ThingInUse,
+                        "thing capabilities are referenced by tasks",
+                    )
+                    .with_details(json!({ "id": definition.id, "usedBy": used_by })));
+                }
+            }
+            let mut snapshot = (*previous).clone();
+            snapshot
+                .invalid_things
+                .retain(|invalid| invalid.id.as_deref() != Some(definition.id.as_str()));
+            snapshot
+                .things
+                .insert(definition.id.clone(), definition.clone());
+            // A schema change may invalidate existing task conditions or action
+            // values that reference this thing. Reject the update before
+            // touching the saved catalog.
+            let services_set = service_refs(state);
+            let schedules = snapshot.schedule_ids();
+            let commands = snapshot.command_ids();
+            let all_tasks: Vec<&hodeco_contract::domain::TaskDefinition> =
+                snapshot.tasks.values().collect();
+            let mut task_errors = Vec::new();
+            let used_tasks = snapshot.tasks_using_thing(&definition.id);
+            for task in snapshot.tasks.values() {
+                if used_tasks.contains(&task.id)
+                    && let Err(error) = validate_task(
+                        task,
+                        &all_tasks,
+                        &schedules,
+                        &commands,
+                        &services_set,
+                        &snapshot.things,
+                    )
+                {
+                    task_errors.push(format!("task '{}': {error}", task.id));
+                }
+            }
+            if !task_errors.is_empty() {
+                return Err(invalid_params(task_errors));
+            }
+            state.automation.replace_snapshot(Arc::new(snapshot));
+            if let Err(error) = state.automation.save_things().await {
+                state.automation.replace_snapshot(previous);
+                return Err(config_write_error(error));
+            }
+            drop(_guard);
+            reconfigure_states(state).await;
+            ok(Empty::default())
+        }
+        Method::ThingsRemove => {
+            let params: ThingsRemoveParams = parse_params(method, params)?;
+            let _guard = state.automation.lock().await;
+            let previous = state.automation.snapshot();
+            let exists_valid = previous.things.contains_key(&params.id);
+            let exists_invalid = previous
+                .invalid_things
+                .iter()
+                .any(|invalid| invalid.id.as_deref() == Some(params.id.as_str()));
+            if !exists_valid && !exists_invalid {
+                return Err(thing_not_found(&params.id));
+            }
+            let used_by = previous.tasks_using_thing(&params.id);
+            if !used_by.is_empty() {
+                return Err(ApiError::new(
+                    ErrorCode::ThingInUse,
+                    "the thing is referenced by tasks",
+                )
+                .with_details(json!({ "id": params.id, "usedBy": used_by })));
+            }
+            let mut snapshot = (*previous).clone();
+            snapshot.things.remove(&params.id);
+            snapshot
+                .invalid_things
+                .retain(|invalid| invalid.id.as_deref() != Some(params.id.as_str()));
+            state.automation.replace_snapshot(Arc::new(snapshot));
+            if let Err(error) = state.automation.save_things().await {
+                state.automation.replace_snapshot(previous);
+                return Err(config_write_error(error));
+            }
+            drop(_guard);
+            let state_id = crate::things::collector_id(&params.id);
+            remove_state_data(state, &state_id).await;
+            state.state_runtime.purge(&state_id);
+            reconfigure_states(state).await;
+            ok(Empty::default())
+        }
+        Method::ThingsStatus => {
+            let params: ThingsStatusParams = parse_params(method, params)?;
+            ok(crate::things::runtime::things_status_result(
+                state,
+                &params.thing_ids,
+            ))
+        }
+        Method::ThingsLatest => {
+            let params: ThingsLatestParams = parse_params(method, params)?;
+            let snapshot = state.automation.snapshot();
+            let ids = if params.thing_ids.is_empty() {
+                snapshot.things.keys().cloned().collect::<Vec<_>>()
+            } else {
+                params.thing_ids.clone()
+            };
+            let mut rows = Vec::with_capacity(ids.len());
+            for id in ids {
+                if snapshot
+                    .invalid_things
+                    .iter()
+                    .any(|invalid| invalid.id.as_deref() == Some(id.as_str()))
+                {
+                    rows.push(hodeco_contract::api::things::ThingLatestRow {
+                        id,
+                        valid: Some(false),
+                        properties: BTreeMap::new(),
+                    });
+                } else {
+                    rows.push(crate::things::runtime::latest_row(
+                        state,
+                        &id,
+                        &params.properties,
+                        &params.sources,
+                    ));
+                }
+            }
+            ok(ThingsLatestResult { things: rows })
+        }
+        Method::ThingsPoll => {
+            let params: ThingsPollParams = parse_params(method, params)?;
+            let compiled = state.state_runtime.compiled();
+            let snapshot = state.automation.snapshot();
+            let Some(thing) = compiled.things.get(&params.id) else {
+                if snapshot
+                    .invalid_things
+                    .iter()
+                    .any(|invalid| invalid.id.as_deref() == Some(params.id.as_str()))
+                {
+                    return Err(thing_unavailable_api(
+                        &params.id,
+                        "thing definition is invalid",
+                    ));
+                }
+                return Err(thing_not_found(&params.id));
+            };
+            let properties: Vec<String> = if params.properties.is_empty() {
+                thing.definition.properties.keys().cloned().collect()
+            } else {
+                params.properties.clone()
+            };
+            let mut rows = Vec::new();
+            let mut availability: HashMap<String, bool> = HashMap::new();
+            let mut poll_targets: Vec<(usize, PointKey)> = Vec::new();
+            for property in properties {
+                if !thing.definition.properties.contains_key(&property) {
+                    rows.push(ThingPollRow {
+                        property,
+                        queued: None,
+                        valid: Some(false),
+                        e: None,
+                    });
+                    continue;
+                }
+                let Some(meta) = thing.properties.get(&property) else {
+                    rows.push(ThingPollRow {
+                        property: property.clone(),
+                        queued: None,
+                        valid: None,
+                        e: Some(
+                            thing_unavailable_api(&params.id, "thing property is not compiled")
+                                .with_details(json!({
+                                    "id": params.id,
+                                    "property": property,
+                                })),
+                        ),
+                    });
+                    continue;
+                };
+                if !meta.ops.contains(&hodeco_contract::domain::CodecOp::Read) {
+                    rows.push(ThingPollRow {
+                        property: property.clone(),
+                        queued: None,
+                        valid: None,
+                        e: Some(
+                            ApiError::new(
+                                ErrorCode::ThingOperationUnsupported,
+                                "property is not readable",
+                            )
+                            .with_details(json!({
+                                "id": params.id,
+                                "property": property,
+                            })),
+                        ),
+                    });
+                    continue;
+                }
+                let available = *availability.entry(meta.binding.clone()).or_insert_with(|| {
+                    thing
+                        .bindings
+                        .get(&meta.binding)
+                        .and_then(|binding| binding.service.as_ref())
+                        .is_some_and(|service| {
+                            state
+                                .registry
+                                .status(&ServiceRef::from(service))
+                                .is_ok_and(|status| status.state == ServiceState::Running)
+                        })
+                });
+                if !available {
+                    rows.push(ThingPollRow {
+                        property: property.clone(),
+                        queued: None,
+                        valid: None,
+                        e: Some(
+                            thing_unavailable_api(&params.id, "thing binding is unavailable")
+                                .with_details(json!({
+                                    "id": params.id,
+                                    "property": property,
+                                })),
+                        ),
+                    });
+                    continue;
+                }
+                poll_targets.push((
+                    rows.len(),
+                    crate::things::property_point_key(&params.id, meta),
+                ));
+                rows.push(ThingPollRow {
+                    property,
+                    queued: None,
+                    valid: None,
+                    e: None,
+                });
+            }
+            let keys: Vec<PointKey> = poll_targets.iter().map(|(_, key)| key.clone()).collect();
+            let queued = state.state_runtime.poll_keys(&keys);
+            for ((row_index, _), accepted) in poll_targets.into_iter().zip(queued) {
+                let row = &mut rows[row_index];
+                row.queued = accepted.then_some(true);
+                if !accepted {
+                    row.e = Some(
+                        thing_unavailable_api(&params.id, "no property poll could be queued")
+                            .with_details(json!({
+                                "id": params.id,
+                                "property": row.property,
+                            })),
+                    );
+                }
+            }
+            ok(ThingsPollResult { rows })
+        }
+        Method::ThingsWrite => {
+            let params: ThingsWriteParams = parse_params(method, params)?;
+            ok(crate::things::service::execute_write(
+                state,
+                &params.id,
+                &params.property,
+                params.value,
+                params.wait,
+            )
+            .await?)
+        }
+        Method::ThingsWriteMany => {
+            let params: ThingsWriteManyParams = parse_params(method, params)?;
+            if params.writes.is_empty()
+                || params.writes.len() > hodeco_contract::domain::MAX_THING_WRITES
+            {
+                let message = format!(
+                    "writes must contain 1..{} entries",
+                    hodeco_contract::domain::MAX_THING_WRITES
+                );
+                return Err(ApiError::new(ErrorCode::InvalidParams, message.clone())
+                    .with_details(json!({ "errors": [message] })));
+            }
+            let mut seen = BTreeSet::new();
+            for write in &params.writes {
+                if !seen.insert((write.id.clone(), write.property.clone())) {
+                    return Err(ApiError::new(
+                        ErrorCode::InvalidParams,
+                        "duplicate thing/property pair in writes",
+                    )
+                    .with_details(json!({ "errors": ["duplicate thing/property pair"] })));
+                }
+            }
+            let requests: Vec<crate::things::service::ThingWriteRequest> = params
+                .writes
+                .iter()
+                .map(|write| crate::things::service::ThingWriteRequest {
+                    thing: write.id.clone(),
+                    property: write.property.clone(),
+                    value: write.value.clone(),
+                })
+                .collect();
+            let (batches, results) = crate::things::service::execute_writes(state, &requests).await;
+            ok(ThingsWriteManyResult { batches, results })
+        }
+        Method::ThingsInvoke => {
+            let params: ThingsInvokeParams = parse_params(method, params)?;
+            ok(crate::things::service::execute_invoke(
+                state,
+                &params.id,
+                &params.action,
+                params.input,
+                params.wait,
+            )
+            .await?)
+        }
+        Method::ThingsLog => {
+            let params: ThingsLogParams = parse_params(method, params)?;
+            let compiled = state.state_runtime.compiled();
+            let snapshot = state.automation.snapshot();
+            let Some(thing) = compiled.things.get(&params.id) else {
+                if snapshot
+                    .invalid_things
+                    .iter()
+                    .any(|invalid| invalid.id.as_deref() == Some(params.id.as_str()))
+                {
+                    return Err(thing_unavailable_api(
+                        &params.id,
+                        "thing definition is invalid",
+                    ));
+                }
+                return Err(thing_not_found(&params.id));
+            };
+            let log_params = StatesLogParams {
+                state_id: crate::things::collector_id(&params.id),
+                target_ids: Vec::new(),
+                probe_ids: params.properties.clone(),
+                devices: Vec::new(),
+                sources: params.sources.clone(),
+                from: params.from,
+                until: params.until,
+                order: params.order.unwrap_or_default(),
+                limit: params.limit,
+                offset: params.offset.unwrap_or(0),
+                payload: None,
+            };
+            let filter = crate::history::StateRecordFilter {
+                state_ids: vec![log_params.state_id.clone()],
+                target_ids: Vec::new(),
+                probe_ids: params.properties.clone(),
+                devices: Vec::new(),
+                sources: params.sources.clone(),
+                payload: None,
+            };
+            let history = state.state_history.clone();
+            let page = tokio::task::spawn_blocking(move || history.list(&log_params, &filter))
+                .await
+                .map_err(|error| {
+                    ApiError::new(
+                        ErrorCode::InternalError,
+                        format!("thing log task failed: {error}"),
+                    )
+                })?
+                .map_err(state_history_error)?;
+            let mut records = Vec::new();
+            for record in page.records {
+                let Some(property) = thing.properties.get(&record.target_id) else {
+                    continue;
+                };
+                let Some(value) = crate::things::runtime::decode_property(property, &record) else {
+                    continue;
+                };
+                records.push(ThingLogRecord {
+                    id: record.id,
+                    time: record.time,
+                    thing: params.id.clone(),
+                    property: property.name.clone(),
+                    value,
+                    source: record.source,
+                    message_id: record.message_id,
+                });
+            }
+            ok(ThingsLogResult {
+                total: page.total,
+                records,
+            })
+        }
+        Method::ThingsPurgeLog => {
+            let params: ThingsPurgeLogParams = parse_params(method, params)?;
+            let snapshot = state.automation.snapshot();
+            if snapshot
+                .invalid_things
+                .iter()
+                .any(|invalid| invalid.id.as_deref() == Some(params.id.as_str()))
+            {
+                return Err(thing_unavailable_api(
+                    &params.id,
+                    "thing definition is invalid",
+                ));
+            }
+            if !snapshot.things.contains_key(&params.id) {
+                return Err(thing_not_found(&params.id));
+            }
+            let history = state.state_history.clone();
+            let state_id = crate::things::collector_id(&params.id);
+            tokio::task::spawn_blocking(move || history.purge_log_only(&state_id))
+                .await
+                .map_err(|error| {
+                    ApiError::new(
+                        ErrorCode::InternalError,
+                        format!("thing purge task failed: {error}"),
+                    )
+                })?
+                .map_err(state_history_error)?;
+            ok(Empty::default())
+        }
         Method::DiscoveryStart => {
             let params: DiscoveryStartParams = parse_params(method, params)?;
             let values = ParamValues::from(params.params);
@@ -305,6 +946,21 @@ async fn dispatch(
             let alias = params.alias;
             let _guard = state.services_store.lock().await;
             let previous = state.services_store.snapshot();
+            if let Some(alias) = &alias
+                && previous
+                    .iter()
+                    .any(|service| service.alias.as_deref() == Some(alias.as_str()))
+            {
+                return Err(service_error(ServiceError::AliasConflict));
+            }
+            let candidate = ServiceConfig {
+                alias: alias.clone(),
+                protocol: key.protocol,
+                transport: key.transport,
+                entry: key.entry.clone(),
+                params: values.clone(),
+            };
+            validate_effective_network_ids(&previous, Some(candidate))?;
             state
                 .registry
                 .add(key.clone(), &values, alias.clone())
@@ -336,14 +992,6 @@ async fn dispatch(
                 .registry
                 .resolve(&params.service)
                 .map_err(|error| service_ref_error(error, &params.service))?;
-            let used_by = catalog_usage(state, &key);
-            if !used_by.is_empty() {
-                return Err(ApiError::new(
-                    ErrorCode::ServiceInUse,
-                    "the service is referenced by tasks or states",
-                )
-                .with_details(json!({"usedBy": used_by})));
-            }
             let service_info = state.registry.info(&params.service).ok();
             let previous = state.services_store.snapshot();
             state
@@ -379,22 +1027,16 @@ async fn dispatch(
                 .info(&params.service)
                 .ok()
                 .and_then(|info| info.alias);
-            let used_by_old_alias = old_alias
-                .as_deref()
-                .map(|old_alias| catalog_alias_usage(state, old_alias));
-            if let Some(old_alias) = &old_alias
-                && params.alias.as_deref() != Some(old_alias.as_str())
-                && used_by_old_alias
-                    .as_ref()
-                    .is_some_and(|used_by| !used_by.is_empty())
-            {
-                return Err(ApiError::new(
-                    ErrorCode::InvalidParams,
-                    "the service alias is referenced by tasks or states",
-                )
-                .with_details(json!({"usedBy": used_by_old_alias.unwrap_or_default()})));
-            }
             let previous = state.services_store.snapshot();
+            if let Some(alias) = &params.alias
+                && previous.iter().any(|service| {
+                    !service_config_matches(service, &key)
+                        && service.alias.as_deref() == Some(alias.as_str())
+                })
+            {
+                return Err(service_error(ServiceError::AliasConflict));
+            }
+            validate_effective_network_ids_for_alias(&previous, &key, params.alias.as_deref())?;
             let service = state
                 .registry
                 .alias(&params.service, params.alias)
@@ -685,17 +1327,7 @@ async fn dispatch(
                 return Err(config_write_error(error));
             }
             drop(_guard);
-            let history = state.state_history.clone();
-            let state_id = params.id.clone();
-            match tokio::task::spawn_blocking(move || history.remove(&state_id)).await {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    warn!(error = %error, state = %params.id, "unable to remove state history");
-                }
-                Err(error) => {
-                    warn!(error = %error, state = %params.id, "state history removal task failed");
-                }
-            }
+            remove_state_data(state, &params.id).await;
             state.state_runtime.purge(&params.id);
             reconfigure_states(state).await;
             ok(Empty::default())
@@ -710,7 +1342,16 @@ async fn dispatch(
             };
             let mut rows = Vec::with_capacity(ids.len());
             for id in ids {
-                let Some(definition) = snapshot.states.get(&id) else {
+                let definition = if let Some(definition) = snapshot.states.get(&id) {
+                    definition.clone()
+                } else if let Some(thing_id) = id.strip_prefix("things/")
+                    && snapshot.things.contains_key(thing_id)
+                {
+                    StateDefinition {
+                        id: crate::things::collector_id(thing_id),
+                        ..StateDefinition::default()
+                    }
+                } else {
                     rows.push(StateStatusRow {
                         id,
                         valid: Some(false),
@@ -721,7 +1362,7 @@ async fn dispatch(
                     });
                     continue;
                 };
-                let info = state.state_runtime.state_info(definition);
+                let info = state.state_runtime.state_info(&definition);
                 rows.push(StateStatusRow {
                     id,
                     valid: None,
@@ -736,13 +1377,11 @@ async fn dispatch(
         Method::StatesLatest => {
             let params: StatesLatestParams = parse_params(method, params)?;
             let points = state.state_runtime.latest(&params);
-            let known = state
-                .automation
-                .snapshot()
-                .states
-                .keys()
-                .cloned()
-                .collect::<Vec<_>>();
+            let known = if params.state_ids.is_empty() {
+                BTreeSet::new()
+            } else {
+                state_collector_ids(state)
+            };
             let mut tables = StateTableBuilder::new(&params.state_ids, &known);
             let mut rows = Vec::with_capacity(points.len());
             for point in &points {
@@ -804,16 +1443,8 @@ async fn dispatch(
                     )
                 })?
                 .map_err(state_history_error)?;
-            let mut tables = StateTableBuilder::new(
-                &params.state_ids,
-                &state
-                    .automation
-                    .snapshot()
-                    .states
-                    .keys()
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            );
+            let known = state_collector_ids(state);
+            let mut tables = StateTableBuilder::new(std::slice::from_ref(&params.state_id), &known);
             let mut rows = Vec::with_capacity(page.records.len());
             for record in &page.records {
                 let probe = tables.probe(
@@ -858,16 +1489,9 @@ async fn dispatch(
                 )
             })?
             .map_err(state_history_error)?;
-            let mut tables = StateTableBuilder::new(
-                &params.filters.state_ids,
-                &state
-                    .automation
-                    .snapshot()
-                    .states
-                    .keys()
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            );
+            let known = state_collector_ids(state);
+            let mut tables =
+                StateTableBuilder::new(std::slice::from_ref(&params.filters.state_id), &known);
             let row = if let Some(record) = &found.record {
                 let probe = tables.probe(
                     state,
@@ -929,15 +1553,20 @@ async fn dispatch(
             }
             let history = state.state_history.clone();
             let state_id = params.id.clone();
-            tokio::task::spawn_blocking(move || history.purge(&state_id))
-                .await
-                .map_err(|error| {
-                    ApiError::new(
-                        ErrorCode::InternalError,
-                        format!("state purge task failed: {error}"),
-                    )
-                })?
-                .map_err(state_history_error)?;
+            let store = state.latest_store.clone();
+            let latest_state_id = params.id.clone();
+            tokio::task::spawn_blocking(move || {
+                history.purge(&state_id)?;
+                store.remove(&latest_state_id)
+            })
+            .await
+            .map_err(|error| {
+                ApiError::new(
+                    ErrorCode::InternalError,
+                    format!("state purge task failed: {error}"),
+                )
+            })?
+            .map_err(state_history_error)?;
             state.state_runtime.purge(&params.id);
             ok(Empty::default())
         }
@@ -1002,6 +1631,7 @@ async fn dispatch(
                 &snapshot.schedule_ids(),
                 &snapshot.command_ids(),
                 &services,
+                &snapshot.things,
             )
             .map_err(validation_error)?;
             state.automation.update_tasks(|tasks| {
@@ -1050,6 +1680,7 @@ async fn dispatch(
                 &snapshot.schedule_ids(),
                 &snapshot.command_ids(),
                 &services,
+                &snapshot.things,
             )
             .map_err(validation_error)?;
             let was_enabled = previous.enabled;
@@ -1675,6 +2306,7 @@ fn topic_from_name(topic: &str) -> Option<Topic> {
         "services" => Some(Topic::Services),
         "tasks" => Some(Topic::Tasks),
         "states" => Some(Topic::States),
+        "things" => Some(Topic::Things),
         _ => None,
     }
 }
@@ -1691,33 +2323,6 @@ fn drop_feed_runs(state: &AppState, task_id: &str) {
 fn service_refs(state: &AppState) -> BTreeSet<ServiceRef> {
     let services = state.services_store.snapshot();
     crate::config::validate::service_references(&services).0
-}
-
-fn catalog_usage(state: &AppState, key: &ServiceKey) -> Vec<String> {
-    let snapshot = state.automation.snapshot();
-    // Resolve every stored reference so an alias that names this service is
-    // detected even when the caller used the composite key.
-    let matches = |service: &ServiceRef| {
-        state
-            .registry
-            .resolve(service)
-            .is_ok_and(|resolved| &resolved == key)
-    };
-    let mut used_by = snapshot.tasks_using_service(matches);
-    used_by.extend(snapshot.states_using_service(matches));
-    used_by.sort();
-    used_by.dedup();
-    used_by
-}
-
-fn catalog_alias_usage(state: &AppState, alias: &str) -> Vec<String> {
-    let snapshot = state.automation.snapshot();
-    let matches = |service: &ServiceRef| matches!(service, ServiceRef::Alias { alias: used } if used == alias);
-    let mut used_by = snapshot.tasks_using_service(matches);
-    used_by.extend(snapshot.states_using_service(matches));
-    used_by.sort();
-    used_by.dedup();
-    used_by
 }
 
 fn schedule_defaults(snapshot: &crate::automation::AutomationSnapshot) -> SchedulesFile {
@@ -1833,7 +2438,7 @@ fn validate_task_actions(task: &ApiTaskDefinition) -> Result<(), ApiError> {
             return Err(ApiError::new(
                 ErrorCode::InvalidParams,
                 format!(
-                    "tasks.actions[{index}] must contain exactly one of command, message, delay, or taskEnabled"
+                    "tasks.actions[{index}] must contain exactly one of command, message, delay, taskEnabled, thingWrite, or thingInvoke"
                 ),
             ));
         }
@@ -1862,20 +2467,80 @@ fn action_kind_count(action: &ApiTaskActionDefinition) -> usize {
         action.message.is_some(),
         action.delay.is_some(),
         action.task_enabled.is_some(),
+        action.thing_write.is_some(),
+        action.thing_invoke.is_some(),
     ]
     .into_iter()
     .filter(|present| *present)
     .count()
 }
 
+fn invalid_params(errors: Vec<String>) -> ApiError {
+    ApiError::new(ErrorCode::InvalidParams, "invalid parameters")
+        .with_details(json!({ "errors": errors }))
+}
+
+fn thing_not_found(id: &str) -> ApiError {
+    ApiError::new(
+        ErrorCode::ThingNotFound,
+        format!("thing '{id}' was not found"),
+    )
+    .with_details(json!({ "id": id }))
+}
+
+fn thing_unavailable_api(id: &str, message: impl Into<String>) -> ApiError {
+    ApiError::new(ErrorCode::ThingUnavailable, message).with_details(json!({ "id": id }))
+}
+
+fn thing_get_result(state: &AppState, id: &str) -> Result<ThingGetResult, ApiError> {
+    let snapshot = state.automation.snapshot();
+    if let Some(invalid) = snapshot
+        .invalid_things
+        .iter()
+        .find(|invalid| invalid.id.as_deref() == Some(id))
+    {
+        return Ok(ThingGetResult::Invalid(InvalidThingInfo {
+            id: id.to_string(),
+            valid: false,
+            errors: invalid.errors.clone(),
+            definition: invalid.raw_json.clone(),
+        }));
+    }
+    let compiled = state.state_runtime.compiled();
+    let Some(thing) = compiled.things.get(id) else {
+        return Err(thing_not_found(id));
+    };
+    Ok(ThingGetResult::Valid(hodeco_zwave::thing_info(
+        id,
+        &thing.definition,
+    )))
+}
+
+async fn remove_state_data(state: &AppState, state_id: &str) {
+    let history = state.state_history.clone();
+    let store = state.latest_store.clone();
+    let history_state_id = state_id.to_string();
+    let latest_state_id = state_id.to_string();
+    match tokio::task::spawn_blocking(move || {
+        history.remove(&history_state_id)?;
+        store.remove(&latest_state_id)
+    })
+    .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            warn!(error = %error, state = state_id, "unable to remove state history");
+        }
+        Err(error) => {
+            warn!(error = %error, state = state_id, "state history removal task failed");
+        }
+    }
+}
+
 async fn reconfigure_states(state: &AppState) {
     let _guard = state.state_runtime.begin_reconfigure().await;
     let snapshot = state.automation.snapshot();
-    let limits = snapshot
-        .states
-        .values()
-        .map(|definition| (definition.id.clone(), definition.history.clone()))
-        .collect();
+    let limits = snapshot.state_history_limits();
     let registry = state.registry.clone();
     let compiled = match tokio::task::spawn_blocking(move || {
         crate::states::CompiledStates::compile(&snapshot, &registry)
@@ -1896,12 +2561,22 @@ async fn reconfigure_states(state: &AppState) {
         return;
     }
     state.state_history.set_limits(limits);
+    state.thing_timers.clear();
+    state.thing_runtime.seed_values(state);
+    for notification in state.thing_runtime.refresh_statuses(state, true) {
+        let _ = state
+            .events
+            .send(crate::events::Event::ThingStatusChanged(notification));
+    }
 }
 
 fn validate_state_filters(
     definition: &StateDefinition,
     params: &StatesPollParams,
 ) -> InvalidFilters {
+    if params.target_ids.is_empty() && params.probe_ids.is_empty() && params.devices.is_empty() {
+        return InvalidFilters::default();
+    }
     let target_ids: BTreeSet<&str> = definition
         .targets
         .iter()
@@ -1945,32 +2620,52 @@ fn invalid_state_filters(
     probe_ids: &[String],
     devices: &[String],
 ) -> Option<InvalidFilters> {
+    if target_ids.is_empty() && probe_ids.is_empty() && devices.is_empty() {
+        return None;
+    }
     let snapshot = state.automation.snapshot();
-    let targets: BTreeSet<&str> = snapshot
+    let mut targets: BTreeSet<String> = snapshot
         .states
         .values()
-        .flat_map(|state| state.targets.iter().map(|target| target.id.as_str()))
+        .flat_map(|state| state.targets.iter().map(|target| target.id.clone()))
         .collect();
-    let probes: BTreeSet<&str> = snapshot
-        .states
-        .values()
-        .flat_map(|state| {
-            state
-                .targets
-                .iter()
-                .flat_map(|target| target.probes.iter().map(|probe| probe.id.as_str()))
-        })
-        .collect();
-    let known_devices: BTreeSet<&str> = snapshot
+    let mut probes: BTreeSet<String> = snapshot
         .states
         .values()
         .flat_map(|state| {
             state
                 .targets
                 .iter()
-                .flat_map(|target| target.addresses.iter().map(String::as_str))
+                .flat_map(|target| target.probes.iter().map(|probe| probe.id.clone()))
         })
         .collect();
+    let mut known_devices: BTreeSet<String> = snapshot
+        .states
+        .values()
+        .flat_map(|state| {
+            state
+                .targets
+                .iter()
+                .flat_map(|target| target.addresses.iter().cloned())
+        })
+        .collect();
+    // Raw state APIs accept thing collector IDs (`things/<thing-id>`); their
+    // property/target/probe IDs are the property keys and their devices are
+    // the bound node IDs or EUI-64 addresses.
+    for thing in snapshot.things.values() {
+        for (name, property) in &thing.properties {
+            targets.insert(name.clone());
+            probes.insert(name.clone());
+            if let Some(binding) = thing.bindings.get(&property.binding) {
+                if let Some(node) = binding.node {
+                    known_devices.insert(node.to_string());
+                }
+                if let Some(eui64) = &binding.eui64 {
+                    known_devices.insert(eui64.clone());
+                }
+            }
+        }
+    }
     let invalid = InvalidFilters {
         target_ids: target_ids
             .iter()
@@ -1993,7 +2688,7 @@ fn invalid_state_filters(
 
 fn state_record_filter(params: &StatesLogParams) -> crate::history::StateRecordFilter {
     crate::history::StateRecordFilter {
-        state_ids: params.state_ids.clone(),
+        state_ids: vec![params.state_id.clone()],
         target_ids: params.target_ids.clone(),
         probe_ids: params.probe_ids.clone(),
         devices: params.devices.clone(),
@@ -2121,6 +2816,52 @@ fn service_error(error: ServiceError) -> ApiError {
             ApiError::new(ErrorCode::DiscoveryBusy, "discovery service is busy")
         }
     }
+}
+
+fn validate_effective_network_ids(
+    services: &[ServiceConfig],
+    candidate: Option<ServiceConfig>,
+) -> Result<(), ApiError> {
+    let mut seen = std::collections::BTreeSet::new();
+    let all = services.iter().cloned().chain(candidate);
+    for service in all {
+        let id = crate::things::network_id(&service);
+        if !seen.insert(id.clone()) {
+            return Err(invalid_params(vec![format!(
+                "duplicate effective network id '{id}'"
+            )]));
+        }
+    }
+    Ok(())
+}
+
+fn validate_effective_network_ids_for_alias(
+    services: &[ServiceConfig],
+    key: &ServiceKey,
+    alias: Option<&str>,
+) -> Result<(), ApiError> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut found = false;
+    for service in services {
+        let mut service = service.clone();
+        if service_config_matches(&service, key) {
+            found = true;
+            service.alias = alias.map(str::to_string);
+        }
+        let id = crate::things::network_id(&service);
+        if !seen.insert(id.clone()) {
+            return Err(invalid_params(vec![format!(
+                "duplicate effective network id '{id}'"
+            )]));
+        }
+    }
+    if !found {
+        return Err(service_ref_error(
+            ServiceError::NotFound,
+            &ServiceRef::from(key.clone()),
+        ));
+    }
+    Ok(())
 }
 
 fn service_config_matches(service: &ServiceConfig, key: &ServiceKey) -> bool {
@@ -2375,10 +3116,10 @@ impl ServiceTable {
                 transport: *transport,
                 entry: entry.clone(),
             },
-            ServiceRef::Alias { .. } => state
-                .registry
-                .resolve(reference)
-                .map_err(|error| service_ref_error(error, reference))?,
+            ServiceRef::Alias { .. } => match state.registry.resolve(reference) {
+                Ok(key) => key,
+                Err(_) => unresolved_alias_key(reference),
+            },
         };
         if let Some(index) = self.index.get(&key) {
             return Ok(*index);
@@ -2390,14 +3131,39 @@ impl ServiceTable {
     }
 }
 
+/// Preserves an unresolved alias in response service tables using a synthetic
+/// key with a zero protocol/transport and the alias as the entry. Definitions
+/// (`states.get`, `tasks.get`) keep the original alias reference so it can be
+/// fixed later.
+fn unresolved_alias_key(reference: &ServiceRef) -> ServiceKey {
+    let entry = match reference {
+        ServiceRef::Alias { alias } => alias.clone(),
+        ServiceRef::Key {
+            protocol,
+            transport,
+            entry,
+        } => {
+            return ServiceKey {
+                protocol: *protocol,
+                transport: *transport,
+                entry: entry.clone(),
+            };
+        }
+    };
+    ServiceKey {
+        protocol: 0,
+        transport: 0,
+        entry,
+    }
+}
+
 fn canonical_service_ref(state: &AppState, reference: &ServiceRef) -> Result<ServiceRef, ApiError> {
     match reference {
         ServiceRef::Key { .. } => Ok(reference.clone()),
-        ServiceRef::Alias { .. } => state
-            .registry
-            .resolve(reference)
-            .map(ServiceRef::from)
-            .map_err(|error| service_ref_error(error, reference)),
+        ServiceRef::Alias { .. } => Ok(match state.registry.resolve(reference) {
+            Ok(key) => ServiceRef::from(key),
+            Err(_) => reference.clone(),
+        }),
     }
 }
 
@@ -2522,6 +3288,9 @@ fn task_list_row(
             hodeco_contract::domain::TaskTrigger::Http(trigger) => {
                 TaskTriggerListRow::Http(trigger.clone())
             }
+            hodeco_contract::domain::TaskTrigger::Thing(trigger) => {
+                TaskTriggerListRow::Thing(trigger.into())
+            }
         });
     }
     let mut actions = Vec::with_capacity(definition.actions.len());
@@ -2535,6 +3304,8 @@ fn task_list_row(
             delay: None,
             jitter: None,
             task_enabled: None,
+            thing_write: None,
+            thing_invoke: None,
         };
         match &action.kind {
             hodeco_contract::domain::ActionKind::Command(command) => {
@@ -2560,6 +3331,12 @@ fn task_list_row(
             }
             hodeco_contract::domain::ActionKind::TaskEnabled(task) => {
                 row.task_enabled = Some(task.clone());
+            }
+            hodeco_contract::domain::ActionKind::ThingWrite(writes) => {
+                row.thing_write = Some(writes.clone());
+            }
+            hodeco_contract::domain::ActionKind::ThingInvoke(action) => {
+                row.thing_invoke = Some(action.clone());
             }
         }
         actions.push(row);
@@ -2619,6 +3396,20 @@ fn task_status_row(info: TaskInfo) -> TaskStatusRow {
 // State tables
 // ---------------------------------------------------------------------------
 
+/// Public state collector IDs: user collectors and valid thing collectors
+/// (`things/<thing-id>`).
+fn state_collector_ids(state: &AppState) -> BTreeSet<String> {
+    let snapshot = state.automation.snapshot();
+    let mut ids: BTreeSet<String> = snapshot.states.keys().cloned().collect();
+    ids.extend(
+        snapshot
+            .things
+            .keys()
+            .map(|thing_id| crate::things::collector_id(thing_id)),
+    );
+    ids
+}
+
 struct StateTableBuilder {
     state_index: HashMap<String, usize>,
     states: Vec<StateRow>,
@@ -2628,7 +3419,7 @@ struct StateTableBuilder {
 }
 
 impl StateTableBuilder {
-    fn new(requested: &[String], known: &[String]) -> Self {
+    fn new(requested: &[String], known: &BTreeSet<String>) -> Self {
         let mut builder = Self {
             state_index: HashMap::new(),
             states: Vec::new(),
@@ -2637,7 +3428,7 @@ impl StateTableBuilder {
             probes: Vec::new(),
         };
         for id in requested {
-            builder.state(id, known.iter().any(|known| known == id));
+            builder.state(id, known.contains(id));
         }
         builder
     }
@@ -2737,6 +3528,8 @@ mod tests {
             delay: None,
             jitter: None,
             task_enabled: None,
+            thing_write: None,
+            thing_invoke: None,
         }
     }
 

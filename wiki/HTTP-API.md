@@ -39,7 +39,7 @@ A successful response looks like:
   "i": "1",
   "q": "server.info",
   "p": {
-    "version": "0.7.8",
+    "version": "0.8.0",
     "apiVersion": "1.0",
     "startedAt": "2026-01-01T12:00:00Z"
   }
@@ -73,8 +73,12 @@ An error response looks like this:
 }
 ```
 
-Error codes are contiguous numeric values from `1` to `35`; `0` is reserved.
-Always check for `e` before reading `p`.
+Error codes are contiguous numeric values from `1` to `41`; `0` is reserved.
+The Thing/network additions are `36` `thingNotFound`, `37`
+`thingCapabilityNotFound`, `38` `thingOperationUnsupported`, `39`
+`thingUnavailable`, `40` `thingInUse`, and `41` `networkNotFound`. `33`
+`serviceInUse` remains reserved but is no longer returned by `services.remove`
+or alias changes. Always check for `e` before reading `p`.
 
 ## Method map
 
@@ -85,10 +89,12 @@ UI and the documentation are organized.
 | --- | --- | --- |
 | System and server | `system.restart`, `server.info` | [Configuration](Configuration) |
 | Configuration | `config.get`, `config.update` | [Configuration](Configuration) |
-| Metadata | `protocols.catalog` | [Configuration](Configuration) |
+| Metadata | `protocols.catalog`, `things.catalog` | [Configuration](Configuration), [Things](Things) |
+| Networks | `networks.list`, `networks.get` | [Things](Things), [Configuration](Configuration) |
+| Things | `things.list`, `things.get`, `things.add`, `things.update`, `things.remove`, `things.status`, `things.latest`, `things.poll`, `things.write`, `things.writeMany`, `things.invoke`, `things.log`, `things.purgeLog` | [Things](Things) |
 | Discovery | `discovery.start`, `discovery.get`, `discovery.cancel` | [Getting Started](Getting-Started) |
 | Services | `services.list`, `services.add`, `services.remove`, `services.alias`, `services.status`, `services.params`, `services.send` | [Configuration](Configuration) |
-| Messages | `messages.get`, `messages.list`, `messages.find` | [Logging](Logging), [Data-Files](Data-Files) |
+| Messages | `messages.get`, `messages.list`, `messages.find` | [Logging](Logging), [Protocol Metadata](Data-Files) |
 | States | `states.list`, `states.get`, `states.add`, `states.update`, `states.remove`, `states.status`, `states.latest`, `states.log`, `states.findRecord`, `states.poll`, `states.purgeLog` | [States](States) |
 | Tasks | `tasks.list`, `tasks.get`, `tasks.getRun`, `tasks.add`, `tasks.update`, `tasks.remove`, `tasks.fire`, `tasks.cancelRun`, `tasks.status`, `tasks.runFeed`, `tasks.history`, `tasks.purgeHistory` | [Tasks](Tasks) |
 | Schedules | `schedules.list`, `schedules.get`, `schedules.add`, `schedules.update`, `schedules.remove`, `schedules.status`, `schedules.preview`, `schedules.setDefaults`, `schedules.solarPreview` | [Schedules](Schedules) |
@@ -130,7 +136,8 @@ The result contains a `services` array of definitions: alias, numeric protocol
 and transport, entry, and explicit parameter overrides. Use `services.status`
 with a service reference for runtime state. The status includes an optional
 `detail` string; ZigBee services use it for the negotiated EZSP version, for
-example `EZSP v4 · stack 0x5410`.
+example `EZSP v4 · stack 0x5410`, and Z-Wave services use it for the probed
+controller version when available, for example `Z-Wave 800`.
 
 ### Read the recent messages
 
@@ -196,12 +203,92 @@ Source codes are `0` polled, `1` unsolicited, `2` optimistic. There is no `now`,
 response deadlines.
 
 `states.status` reports collector runtime state (`probes`, `errorCount`,
-`lastObserved`, `nextPoll`) without log rows. `states.findRecord` locates one
+`lastObserved`, `nextPoll`) without log rows. `states.status`, `states.latest`,
+`states.log`, and `states.findRecord` accept Thing collector IDs
+(`things/<thing-id>`), while `states.poll` remains for user collectors. `states.log`
+and `states.findRecord` require a single `stateId`; unknown IDs return a
+`{id, valid:false}` state row and empty results. `states.findRecord` locates one
 record by UUID with the same tables as `states.log` and returns `record`,
 `index`, and `total` when found.
 
 Use `states.log` for paged history and `states.poll` to queue an immediate
 refresh.
+
+### Read and control Things
+
+`networks.list` returns a response-local `services` table plus rows
+`{ id, service, state }` in configured order. The network ID is the service
+alias, or `protocol/transport/entry` for an unaliased service. `networks.get`
+takes `{ id }` and returns `{ id, service, state }` with an inline service key,
+or `41` `networkNotFound`. Network state is the live numeric service state.
+`networks.*` never probes the controller and has no CRUD or identity/node
+inventory.
+
+`things.catalog` returns `{ units, protocols: [{ protocol, codecs }] }` with the
+static codec catalog (Z-Wave codecs in 0.8.0), effective schemas/params, and
+canonical units. Device labels are no longer stored in an entity catalog; use
+Thing titles/locations or raw addresses.
+
+```json
+{
+  "i": "1",
+  "q": "things.latest",
+  "p": { "thingIds": ["hallway-dimmer", "office-sensor"], "sources": [1, 2] }
+}
+```
+
+`things.latest` returns rows shaped as
+`{ things: [{ id, valid?, properties: { name: { value, time, source } } }] }`
+and is optimized for sub-second integration reads. `things.status` reports overall
+`state` (0 ready, 1 partial, 2 unavailable), bindings (`0` ready, `1` unavailable,
+`2` unresolved), and property runtime status including `lastObserved`,
+`nextPoll`, and `lastError`. `things.list` filters by `scopes` (any match) and
+`network`; unfiltered lists append invalid entries
+`{ id?, title?, valid:false, errors, index? }`.
+
+```json
+{
+  "i": "1",
+  "q": "things.writeMany",
+  "p": {
+    "writes": [
+      { "id": "hallway-dimmer", "property": "level", "value": 40 },
+      { "id": "hallway-dimmer", "property": "level", "value": 60 }
+    ]
+  }
+}
+```
+
+The second duplicate entry is rejected as invalid params; use unique
+`(id, property)` pairs. `things.writeMany` accepts 1..256 flat writes and returns
+`{ batches?, results }` in request order. Accepted rows carry
+`{ id, property, value, batch }` and batches carry
+`{ network, protocol, mode, count, messageId, time, state }` where `mode: 0` is
+unicast and `mode: 1` is Z-Wave
+`SendDataMulti`; matching same-network Z-Wave payloads are chunked by the cached
+controller profile, and single/non-eligible targets remain unicast. Optimistic
+values apply synchronously before the response and are never rolled back on
+post-enqueue failure. Unknown selectors return per-row `valid:false`; operational
+failures (including queue-full at depth 16) return per-row `e`.
+
+`things.write` takes a single `{ id, property, value, wait? }`; `wait` is optional
+milliseconds to wait for the send transaction state. Expiry returns the normal
+result with the current numeric `state` (`MessageState`, e.g. `2` pending, `1`
+outgoing, `3` failed, `5` timed out). `things.invoke` takes
+`{ id, action, input?, wait? }` and returns `{ id, action, messageId, time, state }`
+(no output-bearing actions in 0.8.0). `things.poll` takes single `id` plus
+optional `properties` and returns per-property rows with `queued:true`,
+`valid:false`, or `e`. `things.log` takes single `id` plus filters (`properties`,
+`sources`, `from`, `until`, `order`, `offset`, `limit`) and returns
+`{ total, records }`. `things.purgeLog` removes only the Thing's `.hseg` log
+files and leaves `latest.bin` untouched.
+
+Task Thing integration uses `type: "thing"` triggers with `thing` plus either
+`property` (optional `conditions`, `mode`, `for` in milliseconds) or `event`
+(optional field conditions), and flattened `thingWrite` / `thingInvoke` action
+fields. Validation returns `invalidParams` for missing Thing/capability
+references, invalid conditions/values, duplicate `(thing, property)` writes, or
+empty/too-large write lists. See [Things](Things) and [Tasks](Tasks).
 
 ### Send a message
 
@@ -298,7 +385,7 @@ present. The body is stored as trigger payload bytes.
 
 ## Paging
 
-`messages.list`, `states.log`, and `tasks.history` use offset windows:
+`messages.list`, `states.log`, `things.log`, and `tasks.history` use offset windows:
 
 - `from` is an inclusive time filter;
 - `until` is an exclusive time filter;
@@ -328,11 +415,9 @@ Static assets are served from `httpServer.static.dir` with:
 - SPA fallback for extensionless navigation paths when `spaFallback: true`;
 - `404` for missing asset files such as `.wasm`, `.js`, and `.css`.
 
-JSON definition files are read from the raw file rather than a precompressed
-sidecar, so runtime edits are not masked by stale sidecars; the outer compression
-layer may still compress the response on the fly. Release builds include raw
-assets plus `.br` and `.gz` sidecars; clients that accept neither encoding still
-receive the raw file.
+Release builds include raw assets plus `.br` and `.gz` sidecars; clients that
+accept neither encoding still receive the raw file. Refresh sidecars after
+changing a bundled asset, because a stale sidecar can shadow the newer raw file.
 
 ## Health and readiness
 

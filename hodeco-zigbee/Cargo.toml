@@ -1,0 +1,16 @@
+[package]
+name = "hodeco-zigbee"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "ZigBee/EZSP framing and static protocol definitions"
+publish = false
+
+[features]
+default = []
+ui = ["dep:hodeco-codec"]
+
+[dependencies]
+hodeco-codec = { path = "../hodeco-codec", optional = true }
+hodeco-contract = { path = "../hodeco-contract" }

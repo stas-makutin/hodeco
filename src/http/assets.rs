@@ -80,31 +80,15 @@ fn serve_dir(config: &StaticAssetsConfig) -> ServeDir {
     }
 }
 
-async fn static_headers(state: AssetsState, mut request: Request, next: Next) -> Response {
+async fn static_headers(state: AssetsState, request: Request, next: Next) -> Response {
     let navigation = is_navigation(&request);
     let uri_path = request.uri().path().to_owned();
-
-    // JSON assets (notably the Z-Wave and entity definitions) are meant to be
-    // edited in place next to the WASM binary. tower-http's precompressed
-    // variants are selected by `Accept-Encoding` and never compare the raw
-    // file's mtime, so a stale `.gz`/`.br` sidecar would keep shadowing an
-    // edited JSON file. Read JSON from the raw file instead; the outer
-    // compression layer still compresses the response on the fly.
-    if is_json_path(&uri_path) {
-        request.headers_mut().remove(header::ACCEPT_ENCODING);
-    }
 
     let mut response = next.run(request).await;
 
     response.headers_mut().insert(
         header::CACHE_CONTROL,
-        if is_json_path(&uri_path) {
-            // Runtime-editable definitions must be re-read whenever the app is
-            // reloaded, even when the browser has a copy from an earlier run.
-            HeaderValue::from_static("no-store")
-        } else {
-            HeaderValue::from_static("public, max-age=0, must-revalidate")
-        },
+        HeaderValue::from_static("public, max-age=0, must-revalidate"),
     );
     if state.precompressed && !response.headers().contains_key(header::VARY) {
         response
@@ -178,12 +162,6 @@ fn is_navigation(request: &Request) -> bool {
     }
     let last_segment = path.rsplit('/').next().unwrap_or_default();
     !last_segment.contains('.')
-}
-
-fn is_json_path(uri_path: &str) -> bool {
-    Path::new(uri_path)
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
 }
 
 fn http_date(time: SystemTime) -> Option<String> {

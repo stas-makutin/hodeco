@@ -1,11 +1,15 @@
 //! Schedules list and full-page schedule editor.
 
 use super::super::App;
+use crate::ui::fields;
+use crate::ui::list::{EnterAction, ListControls, ListControlsRequest, RowClick, TableList};
 use crate::ui::widgets;
+use crate::ui::widgets::ScrollAreaFocusExt as _;
+
 use chrono::{Datelike, Local, NaiveDate, NaiveTime, TimeZone, Timelike, Weekday};
 use chrono_tz::{TZ_VARIANTS, Tz};
 use egui::{LayerId, Order, RichText, Ui};
-use egui_extras::{Column, DatePickerButton, TableBuilder};
+use egui_extras::{Column, DatePickerButton};
 use hodeco_contract::api::payloads::SchedulesSolarPreviewResult;
 use hodeco_contract::domain::{
     AtSpec, AtStructured, DateRange, DayMatch, DaySpec, Location, Month, OccurrenceKind, OneOrMany,
@@ -106,6 +110,9 @@ pub(crate) struct LocationDialog {
     pub latitude: f64,
     pub longitude: f64,
     pub elevation: Option<f64>,
+    pub initial_latitude: f64,
+    pub initial_longitude: f64,
+    pub initial_elevation: Option<f64>,
     pub date: CivilDate,
     pub date_picker_generation: u64,
     pub timezone: String,
@@ -127,6 +134,9 @@ impl LocationDialog {
             latitude,
             longitude,
             elevation,
+            initial_latitude: latitude,
+            initial_longitude: longitude,
+            initial_elevation: elevation,
             date: today_date(),
             date_picker_generation: 0,
             timezone,
@@ -540,6 +550,60 @@ fn offset_parts(seconds: i64) -> (i64, OffsetUnit) {
         (seconds / 60, OffsetUnit::Minutes)
     } else {
         (seconds, OffsetUnit::Seconds)
+    }
+}
+
+fn at_row_equal(left: &AtRow, right: &AtRow) -> bool {
+    left.kind == right.kind
+        && left.hour == right.hour
+        && left.minute == right.minute
+        && left.second == right.second
+        && left.solar == right.solar
+        && left.offset_amount == right.offset_amount
+        && left.offset_unit == right.offset_unit
+}
+
+fn at_row_text(row: &AtRow) -> String {
+    match row.kind {
+        AtRowKind::Time => format!("{:02}:{:02}:{:02}", row.hour, row.minute, row.second),
+        AtRowKind::HourlyMinute => format!(":{:02}", row.minute),
+        AtRowKind::Solar => format!(
+            "{} {:+} {}",
+            row.solar.label(),
+            row.offset_amount,
+            row.offset_unit.suffix()
+        ),
+    }
+}
+
+fn time_window_text(row: &TimeWindowRow) -> String {
+    format!(
+        "{:02}:{:02}:{:02} - {:02}:{:02}:{:02}",
+        row.from_hour, row.from_minute, row.from_second, row.to_hour, row.to_minute, row.to_second
+    )
+}
+
+fn months_text(months: &[Month]) -> String {
+    if months.is_empty() {
+        "Every month".to_string()
+    } else {
+        let mut months = months.to_vec();
+        months.sort_by_key(|month| month.number());
+        months
+            .iter()
+            .map(|month| month_label(*month))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+fn date_display(date: &str, time_enabled: bool, hour: u32, minute: u32, second: u32) -> String {
+    if date.trim().is_empty() && !time_enabled {
+        "(empty)".to_string()
+    } else if time_enabled {
+        format!("{} {:02}:{:02}:{:02}", date.trim(), hour, minute, second)
+    } else {
+        date.to_string()
     }
 }
 
@@ -1094,44 +1158,65 @@ fn every_parts(value: &str) -> Option<(u32, EveryUnit)> {
     }
 }
 
-fn every_editor(ui: &mut Ui, every: &mut String) {
-    let mut enabled = !every.trim().is_empty();
-    if ui.checkbox(&mut enabled, "Use every interval").changed() {
-        if enabled {
-            *every = "1d".to_string();
-        } else {
-            every.clear();
-        }
-    }
-    let (mut amount, mut unit) = every_parts(every).unwrap_or((1, EveryUnit::Days));
-    let mut changed = false;
-    ui.add_enabled_ui(enabled, |ui| {
-        ui.horizontal(|ui| {
-            changed |= ui
-                .add(
-                    egui::DragValue::new(&mut amount)
-                        .range(1..=u32::MAX)
-                        .speed(1.0),
-                )
-                .changed();
-            egui::ComboBox::from_id_salt("schedule-every-unit")
-                .selected_text(unit.suffix())
-                .width(64.0)
-                .show_ui(ui, |ui| {
-                    for candidate in EveryUnit::ALL {
-                        if ui
-                            .selectable_value(&mut unit, candidate, candidate.suffix())
-                            .changed()
-                        {
-                            changed = true;
-                        }
-                    }
+fn every_editor(
+    ui: &mut Ui,
+    theme: crate::theme::UiTheme,
+    every: &mut String,
+    previous: Option<&str>,
+) {
+    let previous = previous.map(str::to_string);
+    fields::with_reset(
+        ui,
+        theme,
+        every,
+        previous.as_ref(),
+        |value| {
+            if value.trim().is_empty() {
+                "Off".to_string()
+            } else {
+                value.clone()
+            }
+        },
+        |ui, every| {
+            let mut enabled = !every.trim().is_empty();
+            if ui.checkbox(&mut enabled, "Use every interval").changed() {
+                if enabled {
+                    *every = "1d".to_string();
+                } else {
+                    every.clear();
+                }
+            }
+            let (mut amount, mut unit) = every_parts(every).unwrap_or((1, EveryUnit::Days));
+            let mut changed = false;
+            ui.add_enabled_ui(enabled, |ui| {
+                ui.horizontal(|ui| {
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut amount)
+                                .range(1..=u32::MAX)
+                                .speed(1.0),
+                        )
+                        .changed();
+                    egui::ComboBox::from_id_salt("schedule-every-unit")
+                        .selected_text(unit.suffix())
+                        .width(64.0)
+                        .show_ui(ui, |ui| {
+                            for candidate in EveryUnit::ALL {
+                                if ui
+                                    .selectable_value(&mut unit, candidate, candidate.suffix())
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            }
+                        });
                 });
-        });
-    });
-    if changed {
-        *every = format!("{amount}{}", unit.suffix());
-    }
+            });
+            if changed {
+                *every = format!("{amount}{}", unit.suffix());
+            }
+        },
+    );
 }
 
 fn parse_days(value: &str) -> Result<Vec<DaySpec>, String> {
@@ -1199,7 +1284,7 @@ fn list_ui(app: &mut App, ui: &mut Ui) {
     let live = app.gateway.phase().is_live();
     let schedules: Vec<ScheduleInfo> = app.schedules.filtered().into_iter().cloned().collect();
     let total = app.schedules.schedules.len();
-    let mut selected = app
+    let selected = app
         .schedules
         .selected
         .filter(|index| *index < schedules.len());
@@ -1228,12 +1313,16 @@ fn list_ui(app: &mut App, ui: &mut Ui) {
             }
         },
     );
+    let list_id = widgets::list_focus_id(ui, "schedules-list");
+    let mut search_id = None;
     ui.horizontal(|ui| {
-        ui.add(
+        let response = ui.add(
             egui::TextEdit::singleline(&mut app.schedules.search)
                 .hint_text("Search schedules…")
                 .desired_width(360.0),
         );
+        search_id = Some(response.id);
+        widgets::search_tab_to_list(ui, response.id, list_id);
         if app.schedules.loading {
             ui.spinner();
         }
@@ -1245,137 +1334,131 @@ fn list_ui(app: &mut App, ui: &mut Ui) {
     ui.label(RichText::new(format!("{total} schedules")).color(palette.muted));
     ui.add_space(4.0);
 
-    let nav = if app.dialog.is_none() && !schedules.is_empty() && app.schedules.editor.is_none() {
-        widgets::list_nav_global(ui)
+    let page = widgets::visible_page_rows(ui, 42.0, 28.0);
+    let mut controls = ListControls::begin(
+        ui,
+        theme,
+        ListControlsRequest {
+            salt: "schedules-list",
+            selected,
+            len: schedules.len(),
+            fallback: 0,
+            page_step: page,
+            keyboard_enabled: app.dialog.is_none() && app.schedules.editor.is_none(),
+            row_action_tab: true,
+            enter: EnterAction::Activate,
+        },
+    );
+    if let Some(search_id) = search_id {
+        widgets::list_shift_tab_to_search(ui, controls.id, search_id);
+    }
+    let action_row = controls.action_row;
+    let mut action_focus_id = None;
+    let activate = if controls.activate {
+        controls
+            .selected
+            .and_then(|index| schedules.get(index))
+            .map(|info| info.schedule.clone())
     } else {
         None
     };
-    let list_focus = widgets::list_focus(ui, theme, "schedules-list", nav.is_some(), false);
-    let focus_row_actions = widgets::list_tab_pressed(ui, list_focus.id);
-    let action_row = selected.unwrap_or(0);
-    if focus_row_actions {
-        selected = Some(action_row);
-    }
-    let mut action_focus_id = None;
-    let mut activate = None;
-    if let Some(nav) = nav {
-        let page = widgets::visible_page_rows(ui, 42.0, 28.0);
-        let next = nav.apply(selected, schedules.len(), page);
-        selected = Some(next);
-        if nav == widgets::ListNav::Activate {
-            activate = schedules.get(next).map(|info| info.schedule.clone());
-        }
-    }
-    if list_focus.focused
-        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
-    {
-        activate = schedules
-            .get(selected.unwrap_or(0))
-            .map(|info| info.schedule.clone());
-    }
-    let mut clicked_selection = None;
-    let scroll_to = nav
-        .map(|_| selected.unwrap_or(0))
-        .or_else(|| focus_row_actions.then_some(action_row));
-
-    egui::ScrollArea::horizontal()
-        .id_salt("schedules-horizontal")
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            ui.set_min_width(900.0);
-            let mut table = TableBuilder::new(ui)
-                .id_salt("schedules-table")
-                .striped(true)
-                .resizable(true)
-                .sense(egui::Sense::CLICK)
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+    let clicked = TableList::new(
+        "schedules-table",
+        "schedules-horizontal",
+        900.0,
+        schedules.len(),
+        42.0,
+        28.0,
+        controls.selected,
+    )
+    .scroll_to(controls.scroll_to)
+    .row_click(RowClick::ResponseOrRaw)
+    .show(
+        ui,
+        |table| {
+            table
                 .column(Column::initial(200.0).at_least(150.0))
                 .column(Column::initial(280.0).at_least(180.0))
                 .column(Column::initial(170.0).at_least(130.0))
                 .column(Column::initial(180.0).at_least(130.0))
-                .column(Column::remainder().at_least(170.0));
-            if let Some(index) = scroll_to {
-                table = table.scroll_to_row(index, Some(egui::Align::Center));
-            }
-            table
-                .header(28.0, |mut header| {
-                    for title in ["Name / ID", "Rule", "Next", "Used by", "Actions"] {
-                        header.col(|ui| {
-                            ui.label(RichText::new(title).strong());
-                        });
-                    }
-                })
-                .body(|body| {
-                    body.rows(42.0, schedules.len(), |mut row| {
-                        let index = row.index();
-                        let info = &schedules[index];
-                        let schedule = &info.schedule;
-                        row.set_selected(selected == Some(index));
-                        row.col(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new(&schedule.name).strong());
-                                ui.label(RichText::new(&schedule.id).small().color(palette.muted));
-                            });
-                        });
-                        row.col(|ui| {
-                            ui.label(RichText::new(summary(schedule)).small());
-                        });
-                        row.col(|ui| {
-                            if let Some(next) = &info.next {
-                                ui.label(RichText::new(&next.local).small());
-                            } else {
-                                ui.label(RichText::new("—").color(palette.muted));
-                            }
-                        });
-                        row.col(|ui| {
-                            let used = if info.used_by.is_empty() {
-                                "—".to_string()
-                            } else {
-                                info.used_by.join(", ")
-                            };
-                            ui.label(RichText::new(used).small());
-                        });
-                        row.col(|ui| {
-                            ui.horizontal(|ui| {
-                                let edit = ui.add_enabled(ready, egui::Button::new("Edit").small());
-                                if index == action_row {
-                                    action_focus_id = Some(edit.id);
-                                }
-                                if edit.clicked() {
-                                    app.open_schedule_editor(Some(schedule.clone()));
-                                }
-                                let blocked = !info.used_by.is_empty();
-                                if ui
-                                    .add_enabled(
-                                        ready && !blocked,
-                                        egui::Button::new("Delete").small(),
-                                    )
-                                    .on_hover_text(if blocked {
-                                        "Remove the schedule from its tasks first"
-                                    } else {
-                                        "Delete schedule"
-                                    })
-                                    .clicked()
-                                {
-                                    app.schedules.confirm_delete = Some(schedule.id.clone());
-                                }
-                            });
-                        });
-                        if row.response().clicked() {
-                            clicked_selection = Some(index);
-                        }
-                    });
+                .column(Column::remainder().at_least(170.0))
+        },
+        |header| {
+            for title in ["Name / ID", "Rule", "Next", "Used by", "Actions"] {
+                header.col(|ui| {
+                    ui.label(RichText::new(title).strong());
                 });
-        });
+            }
+        },
+        |row| {
+            let index = row.index();
+            let info = &schedules[index];
+            let schedule = &info.schedule;
+            row.col(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(&schedule.name).strong());
+                    ui.label(RichText::new(&schedule.id).small().color(palette.muted));
+                });
+            });
+            row.col(|ui| {
+                ui.label(RichText::new(summary(schedule)).small());
+            });
+            row.col(|ui| {
+                if let Some(next) = &info.next {
+                    ui.label(RichText::new(&next.local).small());
+                } else {
+                    ui.label(RichText::new("—").color(palette.muted));
+                }
+            });
+            row.col(|ui| {
+                let used = if info.used_by.is_empty() {
+                    "—".to_string()
+                } else {
+                    info.used_by.join(", ")
+                };
+                ui.label(RichText::new(used).small());
+            });
+            row.col(|ui| {
+                ui.horizontal(|ui| {
+                    let edit = ui.add_enabled(ready, egui::Button::new("Edit").small());
+                    if index == action_row {
+                        action_focus_id = Some(edit.id);
+                    }
+                    if edit.clicked() {
+                        app.open_schedule_editor(Some(schedule.clone()));
+                    }
+                    let blocked = !info.used_by.is_empty();
+                    if ui
+                        .add_enabled(ready && !blocked, egui::Button::new("Delete").small())
+                        .on_hover_text(if blocked {
+                            "Remove the schedule from its tasks first"
+                        } else {
+                            "Delete schedule"
+                        })
+                        .clicked()
+                    {
+                        app.schedules.confirm_delete = Some(schedule.id.clone());
+                    }
+                });
+            });
+        },
+    );
 
-    if let Some(index) = clicked_selection {
-        selected = Some(index);
-        ui.memory_mut(|memory| memory.request_focus(list_focus.id));
+    if let Some(index) = clicked {
+        controls.selected = Some(index);
+        if app.dialog.is_none()
+            && app.schedules.editor.is_none()
+            && app.schedules.confirm_delete.is_none()
+        {
+            controls.select_clicked(ui, index);
+        }
     }
-    if focus_row_actions && let Some(id) = action_focus_id {
+    if let Some(id) = action_focus_id
+        && controls.focus_row_actions
+    {
         ui.memory_mut(|memory| memory.request_focus(id));
     }
-    app.schedules.selected = selected;
+    app.schedules.selected = controls.selected;
     if let Some(schedule) = activate {
         app.open_schedule_editor(Some(schedule));
     }
@@ -1446,12 +1529,34 @@ fn defaults_modal(app: &mut App, ui: &mut Ui) {
                                 theme,
                                 "Default uses the server host timezone; Custom pins an IANA zone.",
                                 |ui| {
-                                    timezone_control(
+                                    let mut changed = timezone_control(
                                         ui,
                                         "schedule-defaults-timezone",
                                         &mut editor.timezone,
                                         &mut editor.timezone_custom,
                                     );
+                                    let previous_timezone = editor.initial_timezone.clone();
+                                    let previous_custom = previous_timezone.is_some();
+                                    let previous_text = previous_timezone.unwrap_or_default();
+                                    let timezone_changed = editor.timezone_custom
+                                        != previous_custom
+                                        || (editor.timezone_custom
+                                            && editor.timezone.trim() != previous_text.trim());
+                                    if fields::previous_hint(
+                                        ui,
+                                        theme,
+                                        timezone_changed,
+                                        if previous_custom {
+                                            previous_text.clone()
+                                        } else {
+                                            "Default".to_string()
+                                        },
+                                    ) {
+                                        editor.timezone = previous_text;
+                                        editor.timezone_custom = previous_custom;
+                                        changed = true;
+                                    }
+                                    let _ = changed;
                                 },
                             );
                             ui.end_row();
@@ -1496,6 +1601,29 @@ fn defaults_modal(app: &mut App, ui: &mut Ui) {
                                                     );
                                                 }
                                             }
+                                        }
+                                        let previous_location = editor.initial_location;
+                                        let previous_custom = previous_location.is_some();
+                                        let previous_text = previous_location
+                                            .map(format_location)
+                                            .unwrap_or_default();
+                                        let location_changed = editor.location_custom
+                                            != previous_custom
+                                            || (editor.location_custom
+                                                && editor.location.trim()
+                                                    != previous_text.trim());
+                                        if fields::previous_hint(
+                                            ui,
+                                            theme,
+                                            location_changed,
+                                            if previous_custom {
+                                                previous_text.clone()
+                                            } else {
+                                                "None".to_string()
+                                            },
+                                        ) {
+                                            editor.location = previous_text;
+                                            editor.location_custom = previous_custom;
                                         }
                                     });
                                 },
@@ -1621,17 +1749,31 @@ fn location_dialog(app: &mut App, ui: &mut Ui) {
                             widgets::field_with_note(
                                 ui,
                                 theme,
-                                "−90 to 90; south is negative.",
+                                "?90 to 90; south is negative.",
                                 |ui| {
-                                    dirty |= ui
-                                        .add_sized(
-                                            [field_width, 22.0],
-                                            egui::DragValue::new(&mut dialog.latitude)
-                                                .range(-90.0..=90.0)
-                                                .speed(0.01)
-                                                .fixed_decimals(4),
-                                        )
-                                        .changed();
+                                    let previous = dialog.initial_latitude;
+                                    let mut value = dialog.latitude;
+                                    let changed = fields::with_reset(
+                                        ui,
+                                        theme,
+                                        &mut value,
+                                        Some(&previous),
+                                        |value| format!("{value:.4}"),
+                                        |ui, value| {
+                                            ui.add_sized(
+                                                [field_width, 22.0],
+                                                egui::DragValue::new(value)
+                                                    .range(-90.0..=90.0)
+                                                    .speed(0.01)
+                                                    .fixed_decimals(4)
+                                                    .suffix("\u{00b0}"),
+                                            );
+                                        },
+                                    );
+                                    if changed {
+                                        dialog.latitude = value;
+                                        dirty = true;
+                                    }
                                 },
                             );
                             ui.end_row();
@@ -1639,17 +1781,31 @@ fn location_dialog(app: &mut App, ui: &mut Ui) {
                             widgets::field_with_note(
                                 ui,
                                 theme,
-                                "−180 to 180; west is negative.",
+                                "?180 to 180; west is negative.",
                                 |ui| {
-                                    dirty |= ui
-                                        .add_sized(
-                                            [field_width, 22.0],
-                                            egui::DragValue::new(&mut dialog.longitude)
-                                                .range(-180.0..=180.0)
-                                                .speed(0.01)
-                                                .fixed_decimals(4),
-                                        )
-                                        .changed();
+                                    let previous = dialog.initial_longitude;
+                                    let mut value = dialog.longitude;
+                                    let changed = fields::with_reset(
+                                        ui,
+                                        theme,
+                                        &mut value,
+                                        Some(&previous),
+                                        |value| format!("{value:.4}"),
+                                        |ui, value| {
+                                            ui.add_sized(
+                                                [field_width, 22.0],
+                                                egui::DragValue::new(value)
+                                                    .range(-180.0..=180.0)
+                                                    .speed(0.01)
+                                                    .fixed_decimals(4)
+                                                    .suffix("\u{00b0}"),
+                                            );
+                                        },
+                                    );
+                                    if changed {
+                                        dialog.longitude = value;
+                                        dirty = true;
+                                    }
                                 },
                             );
                             ui.end_row();
@@ -1659,24 +1815,42 @@ fn location_dialog(app: &mut App, ui: &mut Ui) {
                                 theme,
                                 "Optional horizon-dip correction.",
                                 |ui| {
-                                    let mut has_elevation = dialog.elevation.is_some();
-                                    if ui
-                                        .checkbox(&mut has_elevation, "Include elevation")
-                                        .changed()
-                                    {
-                                        dialog.elevation = has_elevation.then_some(0.0);
+                                    let previous_state = (
+                                        dialog.initial_elevation.is_some(),
+                                        dialog.initial_elevation.unwrap_or(0.0),
+                                    );
+                                    let mut state = (
+                                        dialog.elevation.is_some(),
+                                        dialog.elevation.unwrap_or(0.0),
+                                    );
+                                    let changed = fields::with_reset(
+                                        ui,
+                                        theme,
+                                        &mut state,
+                                        Some(&previous_state),
+                                        |(enabled, value)| {
+                                            if *enabled {
+                                                format!("{value:.1} m")
+                                            } else {
+                                                "Not set".to_string()
+                                            }
+                                        },
+                                        |ui, state| {
+                                            ui.checkbox(&mut state.0, "Include elevation");
+                                            if state.0 {
+                                                ui.add_sized(
+                                                    [field_width, 22.0],
+                                                    egui::DragValue::new(&mut state.1)
+                                                        .range(-500.0..=10_000.0)
+                                                        .speed(1.0)
+                                                        .suffix(" m"),
+                                                );
+                                            }
+                                        },
+                                    );
+                                    if changed {
+                                        dialog.elevation = state.0.then_some(state.1);
                                         dirty = true;
-                                    }
-                                    if let Some(elevation) = &mut dialog.elevation {
-                                        dirty |= ui
-                                            .add_sized(
-                                                [field_width, 22.0],
-                                                egui::DragValue::new(elevation)
-                                                    .range(-500.0..=10_000.0)
-                                                    .speed(1.0)
-                                                    .suffix(" m"),
-                                            )
-                                            .changed();
                                     }
                                 },
                             );
@@ -1898,6 +2072,70 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
     let Some(mut editor) = app.schedules.editor.take() else {
         return;
     };
+    let previous_schedule = editor
+        .original
+        .clone()
+        .unwrap_or_else(|| editor.initial.clone());
+    let previous_timezone_custom = previous_schedule.timezone.is_some();
+    let previous_timezone = previous_schedule.timezone.clone().unwrap_or_default();
+    let previous_tz = previous_schedule
+        .timezone
+        .as_deref()
+        .or(editor.fallback_timezone.as_deref())
+        .and_then(|timezone| timezone.parse::<Tz>().ok());
+    let (
+        previous_from_date,
+        previous_from_time_enabled,
+        previous_from_hour,
+        previous_from_minute,
+        previous_from_second,
+    ) = split_date_value(previous_schedule.from, previous_tz);
+    let (
+        previous_until_date,
+        previous_until_time_enabled,
+        previous_until_hour,
+        previous_until_minute,
+        previous_until_second,
+    ) = split_date_value(previous_schedule.until, previous_tz);
+    let previous_location_custom = previous_schedule.location.is_some();
+    let previous_location = previous_schedule
+        .location
+        .map(format_location)
+        .unwrap_or_default();
+    let previous_every = previous_schedule.every.map(every_text).unwrap_or_default();
+    let previous_at_rows: Vec<AtRow> = previous_schedule.at.iter().map(AtRow::from_spec).collect();
+    let previous_days = previous_schedule
+        .days
+        .iter()
+        .map(DaySpec::display)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let previous_months = previous_schedule.months.clone();
+    let previous_years = previous_schedule.years.clone();
+    let previous_jitter = previous_schedule.jitter;
+    let previous_repeat_at: Vec<String> = previous_schedule
+        .repeat_at
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let previous_allow: Vec<TimeWindowRow> = previous_schedule
+        .allow
+        .iter()
+        .cloned()
+        .map(TimeWindowRow::from_window)
+        .collect();
+    let previous_deny: Vec<TimeWindowRow> = previous_schedule
+        .deny
+        .iter()
+        .cloned()
+        .map(TimeWindowRow::from_window)
+        .collect();
+    let previous_except: Vec<DateRangeRow> = previous_schedule
+        .except
+        .iter()
+        .cloned()
+        .map(DateRangeRow::from_range)
+        .collect();
     let mut keep = true;
     let mut close = false;
     let mut save = false;
@@ -2025,7 +2263,7 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
             egui::ScrollArea::vertical()
                 .id_salt("schedule-form-scroll")
                 .auto_shrink([false, false])
-                .show(ui, |ui| {
+                .show_focus_scroll(ui, |ui| {
                     widgets::control_group_fill(ui, "Identity", |ui| {
                         egui::Grid::new("schedule-identity")
                             .num_columns(2)
@@ -2037,10 +2275,15 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
                                     theme,
                                     "Display name in the schedules list.",
                                     |ui| {
-                                        let response = ui.add(egui::TextEdit::singleline(
+                                        let changed = fields::text(
+                                            ui,
+                                            theme,
                                             &mut editor.draft.name,
-                                        ));
-                                        if response.changed() && editor.is_new && editor.id_auto {
+                                            &previous_schedule.name,
+                                            "",
+                                            ui.spacing().text_edit_width,
+                                        );
+                                        if changed && editor.is_new && editor.id_auto {
                                             editor.draft.id =
                                                 id_from_name("schedule", editor.draft.name.trim());
                                         }
@@ -2058,14 +2301,16 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
                                             "Custom ID; it cannot be changed after creation."
                                         },
                                         |ui| {
-                                            let response = widgets::auto_width_text_edit(
+                                            let changed = fields::auto_text(
                                                 ui,
+                                                theme,
                                                 &mut editor.draft.id,
+                                                &previous_schedule.id,
                                                 "generated from the name",
                                                 180.0,
                                                 360.0,
                                             );
-                                            if response.changed() {
+                                            if changed {
                                                 editor.id_auto =
                                                     editor.draft.id.trim().is_empty();
                                             }
@@ -2081,11 +2326,13 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
                                     theme,
                                     "Optional notes for operators.",
                                     |ui| {
-                                        ui.add(
-                                            egui::TextEdit::multiline(
-                                                &mut editor.draft.description,
-                                            )
-                                            .desired_rows(2),
+                                        fields::multiline(
+                                            ui,
+                                            theme,
+                                            &mut editor.draft.description,
+                                            &previous_schedule.description,
+                                            2,
+                                            ui.spacing().text_edit_width,
                                         );
                                     },
                                 );
@@ -2103,12 +2350,32 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
                                     theme,
                                     &timezone_note,
                                     |ui| {
-                                        if timezone_control(
+                                        let mut changed = timezone_control(
                                             ui,
                                             "schedule-editor-timezone",
                                             &mut editor.timezone,
                                             &mut editor.timezone_custom,
+                                        );
+                                        let timezone_changed = editor.timezone_custom
+                                            != previous_timezone_custom
+                                            || (editor.timezone_custom
+                                                && editor.timezone.trim()
+                                                    != previous_timezone.trim());
+                                        if fields::previous_hint(
+                                            ui,
+                                            theme,
+                                            timezone_changed,
+                                            if previous_timezone_custom {
+                                                previous_timezone.clone()
+                                            } else {
+                                                "Default".to_string()
+                                            },
                                         ) {
+                                            editor.timezone = previous_timezone.clone();
+                                            editor.timezone_custom = previous_timezone_custom;
+                                            changed = true;
+                                        }
+                                        if changed {
                                             editor.preview.clear();
                                             editor.preview_error = None;
                                             editor.previewing = false;
@@ -2137,16 +2404,16 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
                                                 "Custom",
                                             );
                                             let location_action = if editor.location_custom {
-                                                (LocationTarget::Schedule, "Set location…")
+                                                (LocationTarget::Schedule, "Set location?")
                                             } else if defaults_location.is_some() {
                                                 (
                                                     LocationTarget::ScheduleDefault,
-                                                    "Edit default location…",
+                                                    "Edit default location?",
                                                 )
                                             } else {
                                                 (
                                                     LocationTarget::ScheduleDefault,
-                                                    "Set default location…",
+                                                    "Set default location?",
                                                 )
                                             };
                                             if ui
@@ -2198,6 +2465,24 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
                                                         );
                                                     }
                                                 }
+                                            }
+                                            let location_changed = editor.location_custom
+                                                != previous_location_custom
+                                                || (editor.location_custom
+                                                    && editor.location.trim()
+                                                        != previous_location.trim());
+                                            if fields::previous_hint(
+                                                ui,
+                                                theme,
+                                                location_changed,
+                                                if previous_location_custom {
+                                                    previous_location.clone()
+                                                } else {
+                                                    "Default".to_string()
+                                                },
+                                            ) {
+                                                editor.location_custom = previous_location_custom;
+                                                editor.location = previous_location.clone();
                                             }
                                         });
                                     },
@@ -2259,6 +2544,37 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
                                                     });
                                                 },
                                             );
+                                            let changed = editor.from_date.trim()
+                                                != previous_from_date.trim()
+                                                || editor.from_time_enabled
+                                                    != previous_from_time_enabled
+                                                || (editor.from_time_enabled
+                                                    && (editor.from_hour != previous_from_hour
+                                                        || editor.from_minute
+                                                            != previous_from_minute
+                                                        || editor.from_second
+                                                            != previous_from_second));
+                                            if fields::previous_hint(
+                                                ui,
+                                                theme,
+                                                changed,
+                                                date_display(
+                                                    &previous_from_date,
+                                                    previous_from_time_enabled,
+                                                    previous_from_hour,
+                                                    previous_from_minute,
+                                                    previous_from_second,
+                                                ),
+                                            ) {
+                                                editor.from_date = previous_from_date.clone();
+                                                editor.from_date_valid =
+                                                    previous_from_date.clone();
+                                                editor.from_time_enabled =
+                                                    previous_from_time_enabled;
+                                                editor.from_hour = previous_from_hour;
+                                                editor.from_minute = previous_from_minute;
+                                                editor.from_second = previous_from_second;
+                                            }
                                         });
                                     },
                                 );
@@ -2320,6 +2636,37 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
                                                     });
                                                 },
                                             );
+                                            let changed = editor.until_date.trim()
+                                                != previous_until_date.trim()
+                                                || editor.until_time_enabled
+                                                    != previous_until_time_enabled
+                                                || (editor.until_time_enabled
+                                                    && (editor.until_hour != previous_until_hour
+                                                        || editor.until_minute
+                                                            != previous_until_minute
+                                                        || editor.until_second
+                                                            != previous_until_second));
+                                            if fields::previous_hint(
+                                                ui,
+                                                theme,
+                                                changed,
+                                                date_display(
+                                                    &previous_until_date,
+                                                    previous_until_time_enabled,
+                                                    previous_until_hour,
+                                                    previous_until_minute,
+                                                    previous_until_second,
+                                                ),
+                                            ) {
+                                                editor.until_date = previous_until_date.clone();
+                                                editor.until_date_valid =
+                                                    previous_until_date.clone();
+                                                editor.until_time_enabled =
+                                                    previous_until_time_enabled;
+                                                editor.until_hour = previous_until_hour;
+                                                editor.until_minute = previous_until_minute;
+                                                editor.until_second = previous_until_second;
+                                            }
                                         });
                                     },
                                 );
@@ -2416,6 +2763,20 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
 
                                         }
                                     }
+                                    let previous_at = previous_at_rows.get(index);
+                                    let at_changed = previous_at
+                                        .is_some_and(|previous| !at_row_equal(at, previous));
+                                    if fields::previous_hint(
+                                        ui,
+                                        theme,
+                                        at_changed,
+                                        previous_at
+                                            .map(at_row_text)
+                                            .unwrap_or_default(),
+                                    ) && let Some(previous) = previous_at
+                                    {
+                                        *at = previous.clone();
+                                    }
                                     if ui.small_button("Remove").clicked() {
                                         remove = Some(index);
                                     }
@@ -2429,7 +2790,12 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
                             }
                             ui.add_space(6.0);
                             widgets::field_label(ui, theme, "Every");
-                            every_editor(ui, &mut editor.every);
+                            every_editor(
+                                ui,
+                                theme,
+                                &mut editor.every,
+                                Some(previous_every.as_str()),
+                            );
                             ui.label(
                                 RichText::new(
                                     "Elapsed-time every (s/m/h) cannot be combined with At entries; use Repeat for intervals after At. Every requires From.",
@@ -2449,10 +2815,20 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
                             let mut remove_repeat = None;
                             for (index, offset) in editor.repeat_at.iter_mut().enumerate() {
                                 ui.horizontal(|ui| {
-                                    widgets::duration_editor(
+                                    let previous_offset = previous_repeat_at.get(index);
+                                    fields::with_reset(
                                         ui,
+                                        theme,
                                         offset,
-                                        std::time::Duration::from_secs(1),
+                                        previous_offset,
+                                        |offset| offset.clone(),
+                                        |ui, offset| {
+                                            widgets::duration_editor(
+                                                ui,
+                                                offset,
+                                                std::time::Duration::from_secs(1),
+                                            );
+                                        },
                                     );
                                     if ui.small_button("Remove").clicked() {
                                         remove_repeat = Some(index);
@@ -2518,6 +2894,19 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
                                     }
                                 }
                             });
+                            let days_changed = editor.days.trim() != previous_days.trim();
+                            if fields::previous_hint(
+                                ui,
+                                theme,
+                                days_changed,
+                                if previous_days.trim().is_empty() {
+                                    "Every day".to_string()
+                                } else {
+                                    previous_days.clone()
+                                },
+                            ) {
+                                editor.days = previous_days.clone();
+                            }
                             ui.label(RichText::new("Special day rules").strong());
                             ui.label(
                                 RichText::new(
@@ -2643,24 +3032,36 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
                             });
                             ui.horizontal(|ui| {
                                 widgets::field_label(ui, theme, "Match");
-                                egui::ComboBox::from_id_salt("schedule-day-match")
-                                    .selected_text(match editor.day_match {
-                                        DayMatch::Any => "Any",
-                                        DayMatch::All => "All",
-                                    })
-                                    .width(80.0)
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(
-                                            &mut editor.day_match,
-                                            DayMatch::Any,
-                                            "Any",
-                                        );
-                                        ui.selectable_value(
-                                            &mut editor.day_match,
-                                            DayMatch::All,
-                                            "All",
-                                        );
-                                    });
+                                fields::with_reset(
+                                    ui,
+                                    theme,
+                                    &mut editor.day_match,
+                                    Some(&previous_schedule.day_match),
+                                    |day_match| match day_match {
+                                        DayMatch::Any => "Any".to_string(),
+                                        DayMatch::All => "All".to_string(),
+                                    },
+                                    |ui, day_match| {
+                                        egui::ComboBox::from_id_salt("schedule-day-match")
+                                            .selected_text(match day_match {
+                                                DayMatch::Any => "Any",
+                                                DayMatch::All => "All",
+                                            })
+                                            .width(80.0)
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(
+                                                    day_match,
+                                                    DayMatch::Any,
+                                                    "Any",
+                                                );
+                                                ui.selectable_value(
+                                                    day_match,
+                                                    DayMatch::All,
+                                                    "All",
+                                                );
+                                            });
+                                    },
+                                );
                                 ui.label(
                                     RichText::new(
                                         "Any: match any selected day rule. All: satisfy every rule.",
@@ -2686,6 +3087,18 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
                                     }
                                 }
                             });
+                            let mut current_months = editor.months.clone();
+                            current_months.sort_by_key(|month| month.number());
+                            let mut loaded_months = previous_months.clone();
+                            loaded_months.sort_by_key(|month| month.number());
+                            if fields::previous_hint(
+                                ui,
+                                theme,
+                                current_months != loaded_months,
+                                months_text(&previous_months),
+                            ) {
+                                editor.months = previous_months.clone();
+                            }
                             ui.label(
                                 RichText::new("No selection means every month.")
                                     .small()
@@ -2701,10 +3114,20 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
                             let mut remove_year = None;
                             for (index, year) in editor.years.iter_mut().enumerate() {
                                 ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::DragValue::new(year)
-                                            .range(1..=9999)
-                                            .speed(1.0),
+                                    let previous_year = previous_years.get(index);
+                                    fields::with_reset(
+                                        ui,
+                                        theme,
+                                        year,
+                                        previous_year,
+                                        |year| year.to_string(),
+                                        |ui, year| {
+                                            ui.add(
+                                                egui::DragValue::new(year)
+                                                    .range(1..=9999)
+                                                    .speed(1.0),
+                                            );
+                                        },
                                     );
                                     if ui.small_button("Remove").clicked() {
                                         remove_year = Some(index);
@@ -2718,26 +3141,24 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
                                 editor.years.push(Local::now().year());
                             }
                             ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                let jitter_toggle =
-                                    ui.checkbox(&mut editor.jitter_enabled, "Add jitter");
-                                if jitter_toggle.changed()
-                                    && editor.jitter_enabled
-                                    && editor.jitter.trim().is_empty()
-                                {
-                                    editor.jitter = "30s".to_string();
-                                }
-                                ui.add_enabled_ui(editor.jitter_enabled, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new("±").monospace());
-                                        widgets::duration_editor(
-                                            ui,
-                                            &mut editor.jitter,
-                                            std::time::Duration::from_secs(1),
-                                        );
-                                    });
-                                });
-                            });
+                            let previous_jitter_text =
+                                previous_jitter.map(|jitter| jitter.to_string());
+                            if fields::optional_duration(
+                                ui,
+                                theme,
+                                &mut editor.jitter_enabled,
+                                &mut editor.jitter,
+                                previous_jitter_text.as_deref(),
+                                "Add jitter",
+                                "30 s",
+                                std::time::Duration::from_secs(1),
+                                false,
+                                None,
+                            ) && editor.jitter_enabled
+                                && editor.jitter.trim().is_empty()
+                            {
+                                editor.jitter = "30s".to_string();
+                            }
                             ui.label(
                                 RichText::new(
                                     "Positive magnitude; offsets range from −jitter to +jitter, clamped to From/Until.",
@@ -2771,6 +3192,20 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
                                     &mut window.to_minute,
                                     &mut window.to_second,
                                 );
+                                let previous_window = previous_allow.get(index);
+                                let changed = previous_window
+                                    .is_some_and(|previous| previous != window);
+                                if fields::previous_hint(
+                                    ui,
+                                    theme,
+                                    changed,
+                                    previous_window
+                                        .map(time_window_text)
+                                        .unwrap_or_default(),
+                                ) && let Some(previous) = previous_window
+                                {
+                                    *window = *previous;
+                                }
                                 if ui.small_button("Remove").clicked() {
                                     remove = Some(index);
                                 }
@@ -2811,6 +3246,20 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
                                     &mut window.to_minute,
                                     &mut window.to_second,
                                 );
+                                let previous_window = previous_deny.get(index);
+                                let changed = previous_window
+                                    .is_some_and(|previous| previous != window);
+                                if fields::previous_hint(
+                                    ui,
+                                    theme,
+                                    changed,
+                                    previous_window
+                                        .map(time_window_text)
+                                        .unwrap_or_default(),
+                                ) && let Some(previous) = previous_window
+                                {
+                                    *window = *previous;
+                                }
                                 if ui.small_button("Remove").clicked() {
                                     remove = Some(index);
                                 }
@@ -2853,6 +3302,30 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
                                     &mut range.to_date_valid,
                                     &mut range.to_picker_generation,
                                 );
+                                let previous_range = previous_except.get(index);
+                                let changed = previous_range.is_some_and(|previous| {
+                                    range.from_date.trim() != previous.from_date.trim()
+                                        || range.to_date.trim() != previous.to_date.trim()
+                                });
+                                if fields::previous_hint(
+                                    ui,
+                                    theme,
+                                    changed,
+                                    previous_range
+                                        .map(|previous| {
+                                            format!(
+                                                "{} - {}",
+                                                previous.from_date, previous.to_date
+                                            )
+                                        })
+                                        .unwrap_or_default(),
+                                ) && let Some(previous) = previous_range
+                                {
+                                    range.from_date = previous.from_date.clone();
+                                    range.from_date_valid = previous.from_date_valid.clone();
+                                    range.to_date = previous.to_date.clone();
+                                    range.to_date_valid = previous.to_date_valid.clone();
+                                }
                                 if ui.small_button("Remove").clicked() {
                                     remove = Some(index);
                                 }
@@ -2875,7 +3348,7 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
             egui::ScrollArea::vertical()
                 .id_salt("schedule-rail-scroll")
                 .auto_shrink([false, true])
-                .show(ui, |ui| {
+                .show_focus_scroll(ui, |ui| {
                     ui.set_width(rail_width);
                     let demo_solar = app.gateway.is_demo()
                         && editor.draft.at.iter().any(|at| {

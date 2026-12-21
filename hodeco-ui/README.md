@@ -3,8 +3,9 @@
 `hodeco-ui` is the egui-based admin and diagnostics frontend for the
 [`hodeco`](../README.md) gateway. It is a separate Cargo workspace under
 `hodeco-ui/` and uses `hodeco-contract` for the wire protocol,
-`hodeco-codec` for decoding and frame building, and `hodeco-schedule` for
-schedule previews and demo fixtures.
+`hodeco-codec` for UI-side codec primitives, `hodeco-zwave` and
+`hodeco-zigbee` (with the `ui` feature) for protocol definitions, decoding, and
+builder metadata, and `hodeco-schedule` for schedule previews and demo fixtures.
 
 You usually do not need to build it. Release archives and packages include the
 compiled web UI, and the gateway serves it at the same address as the API.
@@ -13,8 +14,8 @@ compiled web UI, and the gateway serves it at the same address as the API.
   the [wiki home](../wiki/Home.md).
 - Working on the UI? Jump to [Run natively](#run-natively) and
   [Build the web bundle](#build-the-web-bundle).
-- Looking for the protocol definitions? See
-  [Codec Data Files](../wiki/Data-Files.md).
+- Looking for protocol metadata? It lives in the `hodeco-zwave` and
+  `hodeco-zigbee` crates; runtime JSON overrides were removed.
 
 ## What is in the UI
 
@@ -23,19 +24,32 @@ the gateway over one WebSocket and covers:
 
 **Operate**
 
-- Services and discovery, with parameter editors that use the same `ParamDef`
-  metadata as the gateway.
+- Networks, services, and discovery, with a read-only network list and
+  selected-network details (Info and clickable Things tabs, including technical
+  info where available), full service management, and parameter editors that
+  use the same `ParamDef` metadata as the gateway.
 - Message history with a virtualized, gateway-filtered table and offset-window
   paging over the full retained history.
-- A Send message builder driven by the protocol JSON definitions.
-- Tasks, schedules, commands, and runs, including command, message, delay, and
-  task-toggle actions, labels, filtering, collapsible run details, skipped-next
+- A Send message builder driven by the static protocol crate definitions.
+- Things with a compact searchable/grouped list (including Collapse all/Expand
+  all location groups) and status view, formatted latest values, keyboard
+  property table with Tab/Shift+Tab handoff between the list and the typed
+  Write value control, schema-typed writes and action inputs with unit/range
+  hints and separate unit labels, property log, navigation-tree form editor
+  with typed codec parameters and labeled enum codes,
+  editable shared-location dropdown, scope picker, capability ordering,
+  protocol-aware binding fields, Edit JSON toggle, invalid raw fallback, and a
+  live Events ring buffer for property, event, and status notifications. Demo
+  mode includes a large catalog for paging and scrolling.
+- Tasks, schedules, commands, and runs, including command, message, delay,
+  task-toggle, thing-write, and thing-invoke actions, labels, filtering, collapsible run details, skipped-next
   reasons, the run feed, per-task history with trigger ID/type/outcome/period
   filters, and a navigation tree for triggers, actions, and next rules.
-- State collectors with target/probe editors, a navigation tree for large
-  collectors, optimistic-update matching driven by per-field checkboxes from the
-  Z-Wave layout, a fast latest-values view with per-point polls, and a
-  per-collector raw record log with device, source, and time-window filters.
+- State collectors with target/probe editors (including the probe **Save to
+  history log** checkbox), a navigation tree for large collectors,
+  optimistic-update matching driven by per-field checkboxes from the Z-Wave
+  layout, a fast latest-values view with per-point polls, and a per-collector
+  raw record log with device, source, and time-window filters.
 - Message links from run actions and message triggers back into the Messages
   list.
 - Configuration, server details, and a console.
@@ -122,9 +136,6 @@ hodeco-ui.js.gz
 hodeco-ui_bg.wasm
 hodeco-ui_bg.wasm.br
 hodeco-ui_bg.wasm.gz
-zwave.json
-zigbee.json
-entities.json
 ```
 
 `.gz` sidecars are generated with the native gzip implementation. `.br`
@@ -194,16 +205,17 @@ not introduce a UI web server.
 | `src/app/views/` | tab views and modal dialogs |
 | `src/client/` | WebSocket transport, endpoint parsing, connection state machine |
 | `src/demo.rs` | in-process fixture gateway |
-| `src/runtime.rs` | loads external `zwave.json`, `zigbee.json`, and `entities.json` overrides |
 | `src/startup.rs` | native CLI and browser-query startup |
 | `src/visibility.rs` | browser tab visibility, instant reconnect, and reload fallback |
 | `src/model.rs` | pure display helpers and message-buffer logic |
 | `src/theme.rs`, `src/ui/` | theme, widgets, structured parameter editors |
-| `../hodeco-codec/` | pure Z-Wave and ZigBee EZSP/ZCL decoding, hex, bundled definitions, builders, entity catalog |
+| `../hodeco-codec/` | UI-side hex, decode result types, and descriptor schema primitives |
+| `../hodeco-zwave/`, `../hodeco-zigbee/` | shared protocol framing/Thing codecs, plus static definitions, decoders, UI message-builder presets/helpers, and UI metadata behind the `ui` feature |
 | `../hodeco-schedule/` | shared calendar, solar, repeat, and jitter computation |
 
-The UI owns colours and rendering; `hodeco-codec` owns protocol decoding and
-frame construction. The UI never interprets Z-Wave or ZigBee bytes itself.
+The UI owns colours and rendering; the protocol crates own protocol decoding,
+frame construction, and display metadata. The UI links them with the `ui`
+feature and never interprets Z-Wave or ZigBee bytes itself.
 
 ## Implementation notes
 
@@ -223,9 +235,31 @@ becomes visible again it replaces the socket immediately, clears volatile
 state, and reloads the current data through the normal bootstrap and refresh
 path. The reconnect banner includes a full page reload fallback.
 
-### Services and parameters
+### Networks, services, and parameters
 
-Service and discovery parameter editors use the same `ParamDef` metadata as the
+The top-level **Networks** tab has three sub-tabs: **Networks** (default),
+**Services**, and **Discovery**. The **Networks** sub-tab lists the networks
+derived by `networks.list` with protocol, transport, service entry, live state,
+and a Things count. Selecting a row opens a resizable bottom context pane with
+**Info** and **Things** tabs. Info shows the network ID, underlying service
+key/alias/protocol/transport/entry, live service state/error, and technical
+info where available: controller detail from the existing service status
+(e.g. EZSP or probed Z-Wave version) and the distinct node count derived from
+Things bindings. The Things tab lists the Things using that
+network with their binding names; clicking a Thing opens it in the Things tab.
+Selection follows the underlying service key across alias renames. No network
+action controls are offered in 0.8.0; the pane notes that network actions are
+deferred. **Services** keeps the service list and actions, and **Discovery**
+keeps the port-scan flow.
+
+Selectable list views share `ui/list.rs`: Networks, Services, Discovery,
+Commands, Tasks, and Schedules use the shared table/controls wrapper, while
+windowed State and Thing logs use the shared keyboard-selection helper. Scroll
+requests are one-shot navigation events and use minimal alignment, so selecting
+a row (including the last row) does not repeatedly request scroll animations or
+jitter.
+
+Network and service parameter editors use the same `ParamDef` metadata as the
 gateway and send explicit overrides only. The editor shows every effective
 value, keeps Save disabled until the override set changes, writes only values
 that differ from the definition default, and shows server-fixed fields read-only
@@ -252,7 +286,10 @@ Filters are a separate OR-of-AND payload condition list plus state, protocol,
 transport, and service metadata. **Options...** adds ANDed search-only
 conditions without hiding rows. Filters are evaluated by the gateway over the
 retained history plus pending outgoing messages; the UI sends protocol-neutral
-`PayloadExpr` trees of masked byte leaves.
+`PayloadExpr` trees of masked byte leaves. Changing filters keeps the selected
+message selected whenever it still matches the filtered result (loading a
+window around it if needed); the selection is cleared only when the message is
+hidden by the new filters or no longer exists.
 
 Payload condition cards in the Filters and Options dialogs have an enabled
 checkbox. Disabled cards stay in the dialog (so they can be edited or
@@ -271,11 +308,11 @@ condition at offset 0.
 
 - Z-Wave frame conditions are prepared by the UI and emitted as OR-of-AND
   conditions: one frame kind per condition, coalesced contiguous leaves, and no
-  wildcard padding. Frame layouts derive from `zwave.json` serial command
-  fields; command-class payloads support typed fixed-width fields with
+  wildcard padding. Frame layouts derive from compiled Z-Wave serial command
+  fields defined in `hodeco-zwave`; command-class payloads support typed fixed-width fields with
   kind-specific enum, flag, boolean, and numeric editors, with raw command data
   as the extra tail. Only checked fields participate in the match. The node field
-  offers known nodes from `entities.json`, and classes without named commands use
+  offers known nodes derived from gateway Things, and classes without named commands use
   a numeric command ID plus raw parameters. The frame picker also lists Serial
   API commands by name; `ZW_GET_VERSION` matches requests and responses by
   default, and every command is listed once.
@@ -295,10 +332,10 @@ condition at offset 0.
 
 The Send message builder selects a service first; its protocol determines the
 editor. Every protocol gets a universal `Raw message` operation. Z-Wave adds
-`Raw Serial API frame` and `ZW_SEND_DATA (broadcast)` from `hodeco-codec`, plus
-the command catalog from `zwave.json`. Command classes and their commands are
-JSON-driven. The command-class picker is filterable; the command picker is a
-normal dropdown.
+`Raw Serial API frame` and `ZW_SEND_DATA (broadcast)`, plus the static command
+catalog from `hodeco-zwave`. Command classes and their commands use static
+compiled definitions. The command-class picker is filterable; the command picker
+is a normal dropdown.
 
 Send again reopens the stored payload in this builder. Serial API commands
 restore their typed request fields, responses map back to the same command
@@ -326,7 +363,7 @@ source node.
   integer-and-unit editor as service parameters; unchecked inherits the
   service's `outgoingMaxTTL` (30 s by default); `0 s` disables expiry.
 
-ZigBee adds EZSP operations from `zigbee.json`: `version`, `networkInit`,
+ZigBee adds EZSP operations from `hodeco-zigbee`: `version`, `networkInit`,
 `networkState`, `getNetworkParameters`, `formNetwork`, `permitJoining`,
 `leaveNetwork`, `getEui64`, `getNodeId`, `getChildData`, `sendUnicast`,
 `sendBroadcast`, `sendMulticast`, configuration/security commands, and
@@ -334,23 +371,26 @@ decode-only callbacks. Fields use typed controls with little-endian EZSP
 encoding; the gateway adds ASH framing and ACK handling. Send commands also
 compose a ZCL frame: cluster/command pickers, general ZCL commands,
 direction-aware request/response fields, frame-control direction and
-manufacturer options, typed payload fields, and raw bytes. A known-device picker
-resolves NWK addresses and endpoints through `entities.json`. Fielded requests
-can also be restored from a decoded frame.
+manufacturer options, typed payload fields, and raw bytes. ZigBee destination
+addresses are entered as raw hex; labels resolve from gateway Things. Fielded
+requests can also be restored from a decoded frame.
 
 ### Parsed views
 
-- Z-Wave decoding is driven by bundled JSON definitions: request, response, and
+- Z-Wave decoding is driven by compiled static definitions in `hodeco-zwave`: request, response, and
   callback layouts; nested command classes; enums and flags; length/count-driven
-  fields; and explicit truncation issues.
+  fields; and explicit truncation issues. Notification Command Class (0x71)
+  reports decode notification status, notification type, and type-specific event
+  names (for example Water alarm / Water leak detected) and include them in the
+  frame summary.
 - ZigBee decoding covers canonical EZSP frames, raw ASH link frames, and nested
-  ZCL clusters/attributes. Known sender/destination NWK addresses are labelled
-  from `entities.json`.
+  ZCL clusters/attributes. Known sender/destination addresses are labelled from
+  gateway Things when bound, otherwise shown as raw addresses.
 - A ZigBee payload condition can match the command, network address, group,
   cluster, endpoint, other fixed EZSP fields, ZCL frame control, general or
   cluster ZCL commands, direction-aware typed ZCL fields, raw EZSP parameters,
   and raw ZCL payloads. Field availability, labels, and offsets come from
-  semantic `filterSlot`/`role` metadata in `zigbee.json`; a Request/Response
+  semantic `filterSlot`/`role` metadata in `hodeco-zigbee`; a Request/Response
   switch selects the EZSP field layout, and the selected command description is
   shown beneath the picker. Group ID matching covers multicast and
   group-addressed incoming frames. Fields that the selected EZSP command does
@@ -361,16 +401,15 @@ can also be restored from a decoded frame.
 Configuration and service parameters are editable. `config.update` validates
 and atomically writes the core config, persists only, and never restarts the
 gateway automatically. Restart-scoped config sections are reported until the
-gateway is restarted. Services, tasks, schedules, commands, and states are
-managed separately: their RPC methods apply immediately and write the relevant
-catalog file without a restart. `services.params` stores explicit overrides and
-restarts only the affected service.
+gateway is restarted. Services, tasks, schedules, commands, states, and things
+are managed separately: their RPC methods apply immediately and write the
+relevant catalog file without a restart. `services.params` stores explicit
+overrides and restarts only the affected service.
 
-Codec data is bundled and can be overridden at runtime: `zwave.json`,
-`zigbee.json`, and `entities.json` are read next to the native executable or web
-bundle when present. Invalid files fall back to the embedded copies. Linux
-packages treat the installed `site/entities.json` as a conffile, so device-label
-edits survive upgrades; `zwave.json` and `zigbee.json` remain package data.
+Protocol definitions and display metadata are compiled into the protocol
+crates; the UI no longer reads `zwave.json`, `zigbee.json`, or `entities.json`
+at runtime. Device and thing labels come from gateway Things, with raw device
+addresses when unbound.
 
 Deferred:
 
@@ -382,7 +421,7 @@ Deferred:
 
 ```powershell
 cd ..
-cargo test -p hodeco-codec
+cargo test -p hodeco-codec -p hodeco-zwave -p hodeco-zigbee --all-features
 cd hodeco-ui
 cargo test --all-targets
 cargo run --example gallery

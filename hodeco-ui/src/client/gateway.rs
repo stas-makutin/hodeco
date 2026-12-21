@@ -14,7 +14,14 @@ use web_time::Instant;
 
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const BOOTSTRAP_REQUESTS: usize = 8;
-const SUBSCRIBED_TOPICS: [&str; 5] = ["messages", "discovery", "services", "tasks", "states"];
+const SUBSCRIBED_TOPICS: [&str; 6] = [
+    "messages",
+    "discovery",
+    "services",
+    "tasks",
+    "states",
+    "things",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -77,6 +84,7 @@ pub enum RequestTag {
         list_generation: u64,
         search_generation: u64,
         hit: uuid::Uuid,
+        preserve_selection: bool,
     },
     MessageGet {
         id: uuid::Uuid,
@@ -84,6 +92,37 @@ pub enum RequestTag {
     MessageLocateFind {
         id: uuid::Uuid,
         retried: bool,
+    },
+    NetworksList,
+    ThingsCatalog,
+    ThingsList,
+    ThingsGet {
+        id: String,
+    },
+    ThingsAdd,
+    ThingsUpdate,
+    ThingsRemove {
+        id: String,
+    },
+    ThingsStatus,
+    ThingsLatest {
+        generation: u64,
+    },
+    ThingsPoll,
+    ThingsWrite {
+        id: String,
+        property: String,
+    },
+    ThingsInvoke {
+        id: String,
+        action: String,
+    },
+    ThingsLog {
+        generation: u64,
+        kind: ThingLogPageKind,
+    },
+    ThingsPurgeLog {
+        id: String,
     },
     StatesList,
     StateStatus,
@@ -207,6 +246,13 @@ pub enum StateLogPageKind {
     Window(u64),
 }
 
+/// The reason a `things.log` window is being requested.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThingLogPageKind {
+    Refresh,
+    Window(u64),
+}
+
 impl RequestTag {
     /// The RPC method this tag is associated with, used for diagnostics labels.
     /// Like `RawConsole` (send path) and `Subscribe` (setup path), tags that do
@@ -225,6 +271,20 @@ impl RequestTag {
             Self::MessageFind { .. } => Method::MessagesFind,
             Self::MessageGet { .. } => Method::MessagesGet,
             Self::MessageLocateFind { .. } => Method::MessagesFind,
+            Self::NetworksList => Method::NetworksList,
+            Self::ThingsCatalog => Method::ThingsCatalog,
+            Self::ThingsList => Method::ThingsList,
+            Self::ThingsGet { .. } => Method::ThingsGet,
+            Self::ThingsAdd => Method::ThingsAdd,
+            Self::ThingsUpdate => Method::ThingsUpdate,
+            Self::ThingsRemove { .. } => Method::ThingsRemove,
+            Self::ThingsStatus => Method::ThingsStatus,
+            Self::ThingsLatest { .. } => Method::ThingsLatest,
+            Self::ThingsPoll => Method::ThingsPoll,
+            Self::ThingsWrite { .. } => Method::ThingsWrite,
+            Self::ThingsInvoke { .. } => Method::ThingsInvoke,
+            Self::ThingsLog { .. } => Method::ThingsLog,
+            Self::ThingsPurgeLog { .. } => Method::ThingsPurgeLog,
             Self::StatesList => Method::StatesList,
             Self::StateStatus => Method::StatesStatus,
             Self::StateAdd => Method::StatesAdd,
@@ -301,6 +361,13 @@ impl RequestTag {
                 | Self::TaskAdd
                 | Self::TaskUpdate
                 | Self::TaskRemove { .. }
+                | Self::ThingsAdd
+                | Self::ThingsUpdate
+                | Self::ThingsRemove { .. }
+                | Self::ThingsPoll
+                | Self::ThingsWrite { .. }
+                | Self::ThingsInvoke { .. }
+                | Self::ThingsPurgeLog { .. }
                 | Self::TaskFire
                 | Self::TaskCancel { .. }
                 | Self::TaskPurgeHistory { .. }

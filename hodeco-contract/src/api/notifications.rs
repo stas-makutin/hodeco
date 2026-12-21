@@ -1,7 +1,11 @@
 use crate::api::payloads::{TaskRunFinishedNotification, TaskRunStartedNotification};
-use crate::domain::{DiscoveryInfo, Message, ServiceKey, ServiceStatus, StateRecord};
+use crate::domain::{
+    BindingState, DiscoveryInfo, Message, ServiceKey, ServiceStatus, StateRecord, StateSource,
+    ThingState,
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -28,10 +32,16 @@ pub enum NotificationMethod {
     TaskRunFinished,
     #[serde(rename = "events.taskRunDropped")]
     TaskRunDropped,
+    #[serde(rename = "events.thingPropertyChanged")]
+    ThingPropertyChanged,
+    #[serde(rename = "events.thingEvent")]
+    ThingEvent,
+    #[serde(rename = "events.thingStatusChanged")]
+    ThingStatusChanged,
 }
 
 impl NotificationMethod {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 14] = [
         Self::DiscoveryStarted,
         Self::DiscoveryFinished,
         Self::MessageNew,
@@ -43,6 +53,9 @@ impl NotificationMethod {
         Self::TaskRunStarted,
         Self::TaskRunFinished,
         Self::TaskRunDropped,
+        Self::ThingPropertyChanged,
+        Self::ThingEvent,
+        Self::ThingStatusChanged,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -58,6 +71,9 @@ impl NotificationMethod {
             Self::TaskRunStarted => "events.taskRunStarted",
             Self::TaskRunFinished => "events.taskRunFinished",
             Self::TaskRunDropped => "events.taskRunDropped",
+            Self::ThingPropertyChanged => "events.thingPropertyChanged",
+            Self::ThingEvent => "events.thingEvent",
+            Self::ThingStatusChanged => "events.thingStatusChanged",
         }
     }
 }
@@ -87,6 +103,12 @@ pub enum Notification {
     TaskRunFinished(TaskRunFinishedNotification),
     #[serde(rename = "events.taskRunDropped")]
     TaskRunDropped(TaskRunDroppedNotification),
+    #[serde(rename = "events.thingPropertyChanged")]
+    ThingPropertyChanged(ThingPropertyChangedNotification),
+    #[serde(rename = "events.thingEvent")]
+    ThingEvent(ThingEventNotification),
+    #[serde(rename = "events.thingStatusChanged")]
+    ThingStatusChanged(ThingStatusChangedNotification),
 }
 
 impl Notification {
@@ -103,6 +125,9 @@ impl Notification {
             Self::TaskRunStarted(_) => NotificationMethod::TaskRunStarted,
             Self::TaskRunFinished(_) => NotificationMethod::TaskRunFinished,
             Self::TaskRunDropped(_) => NotificationMethod::TaskRunDropped,
+            Self::ThingPropertyChanged(_) => NotificationMethod::ThingPropertyChanged,
+            Self::ThingEvent(_) => NotificationMethod::ThingEvent,
+            Self::ThingStatusChanged(_) => NotificationMethod::ThingStatusChanged,
         }
     }
 }
@@ -144,6 +169,43 @@ pub struct ServiceStateChangedNotification {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct TaskRunDroppedNotification {
     pub ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ThingPropertyChangedNotification {
+    pub thing: String,
+    pub property: String,
+    pub value: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<Value>,
+    pub source: StateSource,
+    pub time: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ThingEventNotification {
+    pub thing: String,
+    pub event: String,
+    pub data: Value,
+    pub time: DateTime<Utc>,
+    pub message_id: Uuid,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ThingStatusBindingNotification {
+    pub name: String,
+    pub state: BindingState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ThingStatusChangedNotification {
+    pub thing: String,
+    pub state: ThingState,
+    pub bindings: Vec<ThingStatusBindingNotification>,
 }
 
 #[cfg(test)]

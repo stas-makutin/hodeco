@@ -286,20 +286,15 @@ pub fn field(name: &'static str, value: String) -> (&'static str, String) {
 
 /// Formats one record and queues it for the background writer. Never blocks a
 /// request, service, or Tokio worker: when the writer is not running or cannot
-/// keep up, the record is dropped and the service stays responsive.
-pub fn emit(
+/// keep up, the record is dropped and the service stays responsive. The log
+/// macros check the level before calling this function.
+#[doc(hidden)]
+pub fn emit_checked(
     level: Level,
     target: &'static str,
     message: fmt::Arguments<'_>,
     fields: &[(&'static str, String)],
 ) {
-    if !FILTER
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .enabled(level, target)
-    {
-        return;
-    }
     let sender = LOGGING
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

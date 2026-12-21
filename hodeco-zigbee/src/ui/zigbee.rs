@@ -12,150 +12,57 @@
 //! ZCL payloads carried by the messaging commands are decoded on top of the
 //! EZSP layout. Unknown commands and clusters fall back to raw bytes.
 
-use crate::definitions::{
-    Endian, FieldDef, FieldFormat, FieldRole, FieldType, FilterSlot, LayoutField,
+pub use crate::definitions::{
+    CombineSource, Endian, EnumValue, FieldDef, FieldFormat, FieldRole, FieldType, FilterSlot,
+    LayoutField, PackedGroupDef,
 };
-use crate::hex::spaced_hex;
-use crate::parsed::{DecodeResult, DecodedField, DecodedFrame, FieldKind, FrameAddress, FrameKind};
-use serde::Deserialize;
+pub use crate::definitions::{
+    EzspCommandDef, FieldDefExt, ZclAttributeDef, ZclClusterDef, ZclCommandDef, ZclDirection,
+    ZclFrameDef, ZclGeneralCommandDef, ZclType, ZigbeeDefinitions, bundled, range_hint,
+};
+pub use crate::framing::{
+    ASH_CANCEL, ASH_CONTROL_ASYNC_CALLBACK, ASH_CONTROL_RESPONSE, ASH_CONTROL_SYNC_CALLBACK,
+    ASH_ESCAPE, ASH_FLAG, ASH_SUBSTITUTE, ASH_XOFF, ASH_XON, EZSP_FRAME_FORMAT_1, EZSP_GET_EUI64,
+    EZSP_HEADER_LEN, EZSP_INCOMING_MESSAGE_HANDLER, EZSP_MESSAGE_SENT_HANDLER, EZSP_NETWORK_STATE,
+    EZSP_PERMIT_JOINING, EZSP_SEND_BROADCAST, EZSP_SEND_MULTICAST, EZSP_SEND_UNICAST, EZSP_VERSION,
+    build_request, crc16, encode_control_frame, stuff, unstuff,
+};
+use hodeco_codec::hex::spaced_hex;
+use hodeco_codec::parsed::{
+    DecodeResult, DecodedField, DecodedFrame, FieldKind, FrameAddress, FrameKind,
+};
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::sync::{Arc, OnceLock};
-
-pub const ASH_FLAG: u8 = 0x7e;
-pub const ASH_ESCAPE: u8 = 0x7d;
-pub const ASH_XON: u8 = 0x11;
-pub const ASH_XOFF: u8 = 0x13;
-pub const ASH_SUBSTITUTE: u8 = 0x18;
-pub const ASH_CANCEL: u8 = 0x1a;
-
-pub const ASH_CONTROL_RESPONSE: u8 = 0x80;
-pub const ASH_CONTROL_ASYNC_CALLBACK: u8 = 0x10;
-pub const ASH_CONTROL_SYNC_CALLBACK: u8 = 0x08;
-
-pub const EZSP_FRAME_FORMAT_1: u8 = 0x01;
-pub const EZSP_HEADER_LEN: usize = 5;
-
-pub const EZSP_VERSION: u16 = 0x0000;
-pub const EZSP_NETWORK_STATE: u16 = 0x0018;
-pub const EZSP_PERMIT_JOINING: u16 = 0x0022;
-pub const EZSP_GET_EUI64: u16 = 0x0026;
-pub const EZSP_SEND_UNICAST: u16 = 0x0034;
-pub const EZSP_SEND_BROADCAST: u16 = 0x0036;
-pub const EZSP_SEND_MULTICAST: u16 = 0x0038;
-pub const EZSP_MESSAGE_SENT_HANDLER: u16 = 0x003f;
-pub const EZSP_INCOMING_MESSAGE_HANDLER: u16 = 0x0045;
-
-/// CRC-16/CCITT (XMODEM): polynomial 0x1021, initial value 0xffff.
-pub fn crc16(bytes: &[u8]) -> u16 {
-    let mut crc = 0xffffu16;
-    for byte in bytes {
-        crc ^= u16::from(*byte) << 8;
-        for _ in 0..8 {
-            crc = if crc & 0x8000 != 0 {
-                (crc << 1) ^ 0x1021
-            } else {
-                crc << 1
-            };
-        }
-    }
-    crc
-}
-
-#[cfg(test)]
-fn stuff(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len() + 4);
-    for byte in bytes {
-        if matches!(
-            *byte,
-            ASH_FLAG | ASH_ESCAPE | ASH_XON | ASH_XOFF | ASH_SUBSTITUTE | ASH_CANCEL
-        ) {
-            out.push(ASH_ESCAPE);
-            out.push(*byte ^ 0x20);
-        } else {
-            out.push(*byte);
-        }
-    }
-    out
-}
-
-fn unstuff(bytes: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut escaped = false;
-    for byte in bytes {
-        if escaped {
-            let value = *byte ^ 0x20;
-            if !matches!(
-                value,
-                ASH_FLAG | ASH_ESCAPE | ASH_XON | ASH_XOFF | ASH_SUBSTITUTE | ASH_CANCEL
-            ) {
-                return None;
-            }
-            out.push(value);
-            escaped = false;
-        } else if *byte == ASH_ESCAPE {
-            escaped = true;
-        } else {
-            out.push(*byte);
-        }
-    }
-    if escaped { None } else { Some(out) }
-}
-
-/// Builds a control-only ASH frame (ACK, NAK, RST, RSTACK, ERROR).
-#[cfg(test)]
-fn encode_control_frame(control: u8, data: &[u8]) -> Vec<u8> {
-    let mut body = Vec::with_capacity(data.len() + 3);
-    body.push(control);
-    body.extend_from_slice(data);
-    let crc = crc16(&body);
-    body.extend_from_slice(&crc.to_be_bytes());
-    let mut out = stuff(&body);
-    out.push(ASH_FLAG);
-    out
-}
-
-/// Builds a canonical EZSP request frame.
-pub fn build_request(seq: u8, command: u16, params: &[u8]) -> Vec<u8> {
-    let mut frame = Vec::with_capacity(EZSP_HEADER_LEN + params.len());
-    frame.push(seq);
-    frame.push(0x00);
-    frame.push(EZSP_FRAME_FORMAT_1);
-    frame.extend_from_slice(&command.to_le_bytes());
-    frame.extend_from_slice(params);
-    frame
-}
 
 /// Name of a general ZCL command, for example `Report attributes`.
 pub fn zcl_general_command_name(id: u8) -> Option<String> {
-    current()
+    bundled()
         .general_command(id)
-        .map(|command| command.name.clone())
+        .map(|command| command.name.to_string())
 }
 
 /// Byte offset of a named field in a canonical EZSP frame, when the command
 /// has a fixed-width layout before it. Both request and response layouts are
 /// considered. Returns `None` for unknown commands or variable-width prefixes.
 pub fn field_offset(command_id: u16, field_name: &str) -> Option<usize> {
-    current().field_offset(command_id, field_name)
+    bundled().field_offset(command_id, field_name)
 }
 
 /// Byte offset of the ZCL payload field in a canonical EZSP frame.
-#[cfg(test)]
 pub fn message_contents_offset(command_id: u16) -> Option<usize> {
-    current().field_offset_by_role(command_id, FieldRole::Payload)
+    bundled().field_offset_by_role(command_id, FieldRole::Payload)
 }
 
 /// Raw parameter bytes for each field in the command's request layout (or
 /// response layout for incoming-only callbacks). Used by the builder to
 /// restore structured fields from a decoded frame.
 pub fn parameter_field_bytes(command_id: u16, params: &[u8]) -> Option<BTreeMap<String, Vec<u8>>> {
-    let definitions = current();
+    let definitions = bundled();
     let command = definitions.command(command_id)?;
     let layout = if command.incoming_only {
-        &command.response_fields
+        command.response_fields
     } else {
-        &command.fields
+        command.fields
     };
     let decoded = decode_layout(params, layout, EZSP_HEADER_LEN);
     let mut fields = BTreeMap::new();
@@ -173,52 +80,11 @@ pub fn parameter_field_bytes(command_id: u16, params: &[u8]) -> Option<BTreeMap<
     Some(fields)
 }
 
-fn layout_field_layout(
-    layout: &[LayoutField],
-    matches: impl Fn(&FieldDef) -> bool,
-) -> Option<(usize, &FieldDef)> {
-    let mut cursor = 0;
-    for item in layout {
-        if let LayoutField::Group(group) = item {
-            cursor += group.length;
-            continue;
-        }
-        let LayoutField::Field(field) = item else {
-            return None;
-        };
-        if matches(field) {
-            return Some((cursor, field));
-        }
-        if field.derived {
-            continue;
-        }
-        if field.length_from.is_some() || field.count_from.is_some() || field.remaining {
-            return None;
-        }
-        cursor += field.length.or_else(|| field.kind.fixed_width())?;
-    }
-    None
-}
-
-fn layout_field_offset(
-    layout: &[LayoutField],
-    matches: impl Fn(&FieldDef) -> bool,
-) -> Option<usize> {
-    layout_field_layout(layout, matches).map(|(offset, _)| offset)
-}
-
 fn layout_field_by_role(layout: &[LayoutField], role: FieldRole) -> Option<&FieldDef> {
     layout
         .iter()
         .filter_map(LayoutField::field)
         .find(|field| field.role == role)
-}
-
-fn layout_has_role(layout: &[LayoutField], role: FieldRole) -> bool {
-    layout
-        .iter()
-        .filter_map(LayoutField::field)
-        .any(|field| field.role == role)
 }
 
 /// Decodes either a raw ASH link frame or a canonical EZSP frame.
@@ -400,7 +266,7 @@ fn decode_ezsp(payload: &[u8]) -> DecodeResult {
         return result;
     }
 
-    let definitions = current();
+    let definitions = bundled();
     let seq = payload[0];
     let control = payload[1];
     let high = payload[2];
@@ -427,9 +293,9 @@ fn decode_ezsp(payload: &[u8]) -> DecodeResult {
     let layout = definition
         .map(|definition| {
             if response || callback || definition.incoming_only {
-                definition.response_fields.as_slice()
+                definition.response_fields
             } else {
-                definition.fields.as_slice()
+                definition.fields
             }
         })
         .unwrap_or(&[]);
@@ -469,15 +335,15 @@ fn decode_ezsp(payload: &[u8]) -> DecodeResult {
 
     let mut nested_summary = None;
     if let Some(payload_field) = layout_field_by_role(layout, FieldRole::Payload)
-        && let Some(range) = decoded.ranges.get(&payload_field.name).cloned()
+        && let Some(range) = decoded.ranges.get(payload_field.name).cloned()
         && range.start >= EZSP_HEADER_LEN
         && range.end <= payload.len()
     {
         let cluster = layout_field_by_role(layout, FieldRole::Cluster)
-            .and_then(|field| decoded.values.get(&field.name))
+            .and_then(|field| decoded.values.get(field.name))
             .and_then(|value| value.number)
             .map(|value| value as u16);
-        let zcl = decode_zcl(&payload[range.clone()], range.start, cluster, &definitions);
+        let zcl = decode_zcl(&payload[range.clone()], range.start, cluster, definitions);
         fields.extend(zcl.fields);
         if !zcl.summary.is_empty() {
             nested_summary = Some(zcl.summary);
@@ -488,13 +354,13 @@ fn decode_ezsp(payload: &[u8]) -> DecodeResult {
     result.issues.extend(decoded.issues);
 
     let name = definition
-        .map(|definition| definition.name.as_str())
+        .map(|definition| definition.name)
         .unwrap_or("EZSP");
     let template = definition.and_then(|definition| {
         if response || callback {
-            definition.response_summary.as_deref()
+            definition.response_summary
         } else {
-            definition.request_summary.as_deref()
+            definition.request_summary
         }
     });
     let mut summary = template
@@ -582,7 +448,7 @@ fn decode_layout(data: &[u8], layout: &[LayoutField], base: usize) -> LayoutResu
             }
             let bytes = &data[cursor..cursor + width];
             result.fields.push(DecodedField {
-                label: group.group.clone(),
+                label: group.group.to_string(),
                 value: spaced_hex(bytes),
                 kind: FieldKind::Value,
                 range: base + cursor..base + cursor + width,
@@ -617,16 +483,16 @@ fn decode_layout(data: &[u8], layout: &[LayoutField], base: usize) -> LayoutResu
         let bytes = &data[cursor..cursor + width];
         let value = decode_field_value(field, bytes);
         result.fields.push(DecodedField {
-            label: field.label.clone(),
+            label: field.label.to_string(),
             value: value.text.clone(),
             kind: field_kind(field),
             range: base + cursor..base + cursor + width,
         });
         if !field.name.is_empty() {
-            result.values.insert(field.name.clone(), value);
+            result.values.insert(field.name.to_string(), value);
             result
                 .ranges
-                .insert(field.name.clone(), base + cursor..base + cursor + width);
+                .insert(field.name.to_string(), base + cursor..base + cursor + width);
         }
         cursor += width;
     }
@@ -646,13 +512,13 @@ fn field_width(
     if let Some(length) = field.length {
         return Some(length);
     }
-    if let Some(source) = &field.length_from {
+    if let Some(source) = field.length_from {
         return values
             .get(source)
             .and_then(|value| value.number)
             .and_then(|value| usize::try_from(value).ok());
     }
-    if let Some(source) = &field.count_from
+    if let Some(source) = field.count_from
         && let Some(count) = values.get(source).and_then(|value| value.number)
     {
         return usize::try_from(count).ok();
@@ -747,14 +613,13 @@ fn decode_field_value(field: &FieldDef, bytes: &[u8]) -> FieldValue {
                         .values
                         .iter()
                         .find(|candidate| u64::from(candidate.value) == masked)
-                        .map(|candidate| candidate.name.as_str());
+                        .map(|candidate| candidate.name);
                     let text = match (known, field.raw_suffix) {
                         (Some(name), true) => format!("{name} (0x{value:02x})"),
                         (Some(name), false) => name.to_string(),
-                        (None, _) => format!(
-                            "{} (0x{value:02x})",
-                            field.unknown.as_deref().unwrap_or("Unknown")
-                        ),
+                        (None, _) => {
+                            format!("{} (0x{value:02x})", field.unknown.unwrap_or("Unknown"))
+                        }
                     };
                     FieldValue {
                         text,
@@ -769,7 +634,7 @@ fn decode_field_value(field: &FieldDef, bytes: &[u8]) -> FieldValue {
                 .values
                 .iter()
                 .filter(|candidate| value & candidate.value != 0)
-                .map(|candidate| candidate.name.as_str())
+                .map(|candidate| candidate.name)
                 .collect::<Vec<_>>();
             let text = if names.is_empty() {
                 format!("0x{value:02x}")
@@ -916,9 +781,7 @@ fn decode_zcl(
     });
 
     let cluster = cluster_id.and_then(|id| definitions.cluster(id));
-    let cluster_name = cluster
-        .map(|cluster| cluster.name.as_str())
-        .unwrap_or("ZCL");
+    let cluster_name = cluster.map(|cluster| cluster.name).unwrap_or("ZCL");
     let cluster_command = (frame_type == definitions.zcl_frame.cluster_frame_type)
         .then(|| {
             cluster.and_then(|cluster| {
@@ -930,11 +793,11 @@ fn decode_zcl(
         })
         .flatten();
     let command_name = if frame_type == definitions.zcl_frame.cluster_frame_type {
-        cluster_command.map(|command| command.name.as_str())
+        cluster_command.map(|command| command.name)
     } else {
         definitions
             .general_command(command_id)
-            .map(|command| command.name.as_str())
+            .map(|command| command.name)
     };
 
     result.fields.push(DecodedField {
@@ -999,9 +862,7 @@ fn zcl_note(label: &str, value: &str, base: usize, _cursor: usize) -> DecodedFie
 }
 
 fn general_command_name(id: u8, definitions: &ZigbeeDefinitions) -> Option<&str> {
-    definitions
-        .general_command(id)
-        .map(|command| command.name.as_str())
+    definitions.general_command(id).map(|command| command.name)
 }
 
 fn decode_general_zcl(
@@ -1189,12 +1050,9 @@ fn decode_cluster_zcl(
         .definition
         .map(|definition| {
             if command.direction {
-                (
-                    definition.response_fields.as_slice(),
-                    definition.response_summary.as_deref(),
-                )
+                (definition.response_fields, definition.response_summary)
             } else {
-                (definition.fields.as_slice(), definition.summary.as_deref())
+                (definition.fields, definition.summary)
             }
         })
         .unwrap_or((&[], None));
@@ -1292,7 +1150,7 @@ fn attribute_label(cluster: Option<&ZclClusterDef>, id: u16) -> String {
                 .iter()
                 .find(|attribute| attribute.id == id)
         })
-        .map(|attribute| attribute.name.clone())
+        .map(|attribute| attribute.name.to_string())
         .unwrap_or_else(|| format!("0x{id:04x}"))
 }
 
@@ -1347,28 +1205,6 @@ fn zcl_status_name(status: u8) -> String {
         0x95 => "unsupported cluster command".to_string(),
         _ => format!("status 0x{status:02x}"),
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ZclType {
-    Bool,
-    Uint8,
-    Uint16,
-    Uint24,
-    Uint32,
-    Int8,
-    Int16,
-    Int24,
-    Int32,
-    Enum8,
-    Enum16,
-    Bitmap8,
-    Bitmap16,
-    String,
-    Hex,
-    #[serde(other)]
-    Unknown,
 }
 
 impl ZclType {
@@ -1481,323 +1317,6 @@ fn decode_zcl_value(kind: ZclType, data: &[u8]) -> Option<(String, usize)> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Definitions
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ZigbeeDefinitions {
-    pub version: u32,
-    pub protocol: String,
-    pub stack: String,
-    #[serde(default)]
-    pub commands: Vec<EzspCommandDef>,
-    #[serde(default)]
-    pub general_commands: Vec<ZclGeneralCommandDef>,
-    #[serde(default)]
-    pub zcl_frame: ZclFrameDef,
-    #[serde(default)]
-    pub clusters: Vec<ZclClusterDef>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EzspCommandDef {
-    pub id: u16,
-    pub name: String,
-    #[serde(default)]
-    pub description: Option<String>,
-    #[serde(default = "default_priority")]
-    pub priority: i32,
-    /// Selected when the Send message dialog opens for this protocol.
-    #[serde(default)]
-    pub default_operation: bool,
-    /// Highlight the operation in the Operation picker.
-    #[serde(default)]
-    pub emphasize: bool,
-    #[serde(default)]
-    pub incoming_only: bool,
-    #[serde(default)]
-    pub no_request_parameters: bool,
-    #[serde(default)]
-    pub fields: Vec<LayoutField>,
-    #[serde(default)]
-    pub request_summary: Option<String>,
-    #[serde(default)]
-    pub response_fields: Vec<LayoutField>,
-    #[serde(default)]
-    pub response_summary: Option<String>,
-}
-
-fn default_priority() -> i32 {
-    1000
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ZclDirection {
-    ClientToServer,
-    ServerToClient,
-    #[default]
-    Both,
-}
-
-impl ZclDirection {
-    pub fn matches(self, to_client: bool) -> bool {
-        match self {
-            Self::ClientToServer => !to_client,
-            Self::ServerToClient => to_client,
-            Self::Both => true,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ZclGeneralCommandDef {
-    pub id: u8,
-    pub name: String,
-    #[serde(default)]
-    pub description: Option<String>,
-    #[serde(default)]
-    pub direction: ZclDirection,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ZclFrameDef {
-    #[serde(default = "default_zcl_frame_type_mask")]
-    pub frame_type_mask: u8,
-    #[serde(default = "default_zcl_general_frame_type")]
-    pub general_frame_type: u8,
-    #[serde(default = "default_zcl_cluster_frame_type")]
-    pub cluster_frame_type: u8,
-    #[serde(default = "default_zcl_direction_bit")]
-    pub direction_to_client_bit: u8,
-    #[serde(default = "default_zcl_disable_default_response_bit")]
-    pub disable_default_response_bit: u8,
-    #[serde(default = "default_zcl_manufacturer_bit")]
-    pub manufacturer_specific_bit: u8,
-    #[serde(default = "default_zcl_frame_control_mask")]
-    pub frame_control_mask: u8,
-    #[serde(default = "default_zcl_manufacturer_code_length")]
-    pub manufacturer_code_length: usize,
-    #[serde(default = "default_zcl_manufacturer_code_endian")]
-    pub manufacturer_code_endian: Endian,
-}
-
-impl Default for ZclFrameDef {
-    fn default() -> Self {
-        Self {
-            frame_type_mask: default_zcl_frame_type_mask(),
-            general_frame_type: default_zcl_general_frame_type(),
-            cluster_frame_type: default_zcl_cluster_frame_type(),
-            direction_to_client_bit: default_zcl_direction_bit(),
-            disable_default_response_bit: default_zcl_disable_default_response_bit(),
-            manufacturer_specific_bit: default_zcl_manufacturer_bit(),
-            frame_control_mask: default_zcl_frame_control_mask(),
-            manufacturer_code_length: default_zcl_manufacturer_code_length(),
-            manufacturer_code_endian: default_zcl_manufacturer_code_endian(),
-        }
-    }
-}
-
-fn default_zcl_frame_type_mask() -> u8 {
-    0x03
-}
-
-fn default_zcl_general_frame_type() -> u8 {
-    0
-}
-
-fn default_zcl_cluster_frame_type() -> u8 {
-    1
-}
-
-fn default_zcl_direction_bit() -> u8 {
-    0x08
-}
-
-fn default_zcl_disable_default_response_bit() -> u8 {
-    0x10
-}
-
-fn default_zcl_manufacturer_bit() -> u8 {
-    0x04
-}
-
-fn default_zcl_frame_control_mask() -> u8 {
-    0x1f
-}
-
-fn default_zcl_manufacturer_code_length() -> usize {
-    2
-}
-
-fn default_zcl_manufacturer_code_endian() -> Endian {
-    Endian::Little
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ZclClusterDef {
-    pub id: u16,
-    pub name: String,
-    #[serde(default)]
-    pub description: Option<String>,
-    #[serde(default)]
-    pub commands: Vec<ZclCommandDef>,
-    #[serde(default)]
-    pub attributes: Vec<ZclAttributeDef>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ZclCommandDef {
-    pub id: u8,
-    pub name: String,
-    #[serde(default)]
-    pub description: Option<String>,
-    /// Command payload fields for client-to-server frames.
-    #[serde(default)]
-    pub fields: Vec<LayoutField>,
-    /// Optional one-line detail template rendered from the decoded fields.
-    #[serde(default)]
-    pub summary: Option<String>,
-    /// Command payload fields for server-to-client frames.
-    #[serde(default)]
-    pub response_fields: Vec<LayoutField>,
-    #[serde(default)]
-    pub response_summary: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ZclAttributeDef {
-    pub id: u16,
-    pub name: String,
-    #[serde(rename = "type")]
-    pub kind: ZclType,
-    #[serde(default)]
-    pub description: Option<String>,
-}
-
-impl ZigbeeDefinitions {
-    pub fn command(&self, id: u16) -> Option<&EzspCommandDef> {
-        self.commands.iter().find(|command| command.id == id)
-    }
-
-    pub fn general_command(&self, id: u8) -> Option<&ZclGeneralCommandDef> {
-        self.general_commands
-            .iter()
-            .find(|command| command.id == id)
-    }
-
-    pub fn cluster(&self, id: u16) -> Option<&ZclClusterDef> {
-        self.clusters.iter().find(|cluster| cluster.id == id)
-    }
-
-    /// Byte offset of a named field in a canonical EZSP frame.
-    pub fn field_offset(&self, command_id: u16, field_name: &str) -> Option<usize> {
-        let command = self.command(command_id)?;
-        for layout in [&command.fields, &command.response_fields] {
-            if let Some(offset) = layout_field_offset(layout, |field| field.name == field_name) {
-                return Some(EZSP_HEADER_LEN + offset);
-            }
-        }
-        None
-    }
-
-    /// Byte offset and definition of a semantic role in a canonical EZSP frame.
-    pub fn field_layout_by_role(
-        &self,
-        command_id: u16,
-        role: FieldRole,
-    ) -> Option<(usize, &FieldDef)> {
-        let command = self.command(command_id)?;
-        for layout in [&command.fields, &command.response_fields] {
-            if let Some((offset, field)) = layout_field_layout(layout, |field| field.role == role) {
-                return Some((EZSP_HEADER_LEN + offset, field));
-            }
-        }
-        None
-    }
-
-    /// Byte offset and definition of a filter slot in a canonical EZSP frame.
-    pub fn field_layout_by_filter_slot(
-        &self,
-        command_id: u16,
-        slot: FilterSlot,
-    ) -> Option<(usize, &FieldDef)> {
-        let command = self.command(command_id)?;
-        for layout in [&command.fields, &command.response_fields] {
-            if let Some((offset, field)) =
-                layout_field_layout(layout, |field| field.filter_slot == Some(slot))
-            {
-                return Some((EZSP_HEADER_LEN + offset, field));
-            }
-        }
-        None
-    }
-
-    /// Byte offset of a semantic role in a canonical EZSP frame.
-    pub fn field_offset_by_role(&self, command_id: u16, role: FieldRole) -> Option<usize> {
-        self.field_layout_by_role(command_id, role)
-            .map(|(offset, _)| offset)
-    }
-
-    /// First request field with a semantic role. Builder fields come from the
-    /// request layout, never from a response layout.
-    pub fn request_field_by_role(&self, command_id: u16, role: FieldRole) -> Option<&FieldDef> {
-        let command = self.command(command_id)?;
-        layout_field_by_role(&command.fields, role)
-    }
-
-    pub fn request_field_name_by_role(&self, command_id: u16, role: FieldRole) -> Option<&str> {
-        self.request_field_by_role(command_id, role)
-            .map(|field| field.name.as_str())
-    }
-
-    pub fn request_has_role(&self, command_id: u16, role: FieldRole) -> bool {
-        self.command(command_id)
-            .is_some_and(|command| layout_has_role(&command.fields, role))
-    }
-}
-
-static INSTALLED: crate::slot::Installed<ZigbeeDefinitions> = crate::slot::Installed::new();
-
-pub fn bundled() -> &'static ZigbeeDefinitions {
-    static DEFINITIONS: OnceLock<ZigbeeDefinitions> = OnceLock::new();
-    DEFINITIONS.get_or_init(|| {
-        serde_json::from_str(include_str!("../data/zigbee.json"))
-            .expect("bundled zigbee.json must be valid")
-    })
-}
-
-pub fn install(json: &str) -> Result<(), String> {
-    let definitions: ZigbeeDefinitions = serde_json::from_str(json)
-        .map_err(|error| format!("invalid ZigBee definitions: {error}"))?;
-    if definitions.protocol != "zigbee" {
-        return Err(format!(
-            "invalid ZigBee definitions: expected protocol 'zigbee', found '{}'",
-            definitions.protocol
-        ));
-    }
-    if definitions.stack != "ezsp" {
-        return Err(format!(
-            "invalid ZigBee definitions: expected stack 'ezsp', found '{}'",
-            definitions.stack
-        ));
-    }
-    INSTALLED.install(definitions);
-    Ok(())
-}
-
-pub fn current() -> Arc<ZigbeeDefinitions> {
-    INSTALLED.current(|| bundled().clone())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1844,7 +1363,7 @@ mod tests {
         assert_eq!(
             definitions
                 .general_command(0x0a)
-                .map(|command| command.name.as_str()),
+                .map(|command| command.name),
             Some("Report attributes")
         );
         assert_eq!(
@@ -1865,19 +1384,19 @@ mod tests {
         assert_eq!(
             definitions
                 .field_layout_by_filter_slot(EZSP_SEND_UNICAST, FilterSlot::Network)
-                .map(|(offset, field)| (offset, field.name.as_str())),
+                .map(|(offset, field)| (offset, field.name)),
             Some((6, "indexOrDestination"))
         );
         assert_eq!(
             definitions
                 .field_layout_by_filter_slot(EZSP_SEND_BROADCAST, FilterSlot::Network)
-                .map(|(offset, field)| (offset, field.name.as_str())),
+                .map(|(offset, field)| (offset, field.name)),
             Some((5, "destination"))
         );
         assert_eq!(
             definitions
                 .field_layout_by_filter_slot(EZSP_INCOMING_MESSAGE_HANDLER, FilterSlot::Endpoint)
-                .map(|(offset, field)| (offset, field.name.as_str())),
+                .map(|(offset, field)| (offset, field.name)),
             Some((10, "sourceEndpoint"))
         );
         assert_eq!(

@@ -327,11 +327,12 @@ pub struct StatesLatestResult {
     pub invalid: Option<InvalidFilters>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct StatesLogParams {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub state_ids: Vec<String>,
+    pub state_id: String,
+    // NOTE: serde requires stateId (no default); the manual Default below is
+    // only for internal construction convenience.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub target_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -352,6 +353,24 @@ pub struct StatesLogParams {
     pub offset: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload: Option<PayloadExpr>,
+}
+
+impl Default for StatesLogParams {
+    fn default() -> Self {
+        Self {
+            state_id: String::new(),
+            target_ids: Vec::new(),
+            probe_ids: Vec::new(),
+            devices: Vec::new(),
+            sources: Vec::new(),
+            from: None,
+            until: None,
+            order: MessageOrder::NewestFirst,
+            limit: None,
+            offset: 0,
+            payload: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

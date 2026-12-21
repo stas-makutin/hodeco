@@ -39,6 +39,7 @@ database, no cloud account.
 | Understand the terms first | [How hodeco works](wiki/Concepts.md) |
 | Automate something | [Tasks](wiki/Tasks.md) and [Schedules](wiki/Schedules.md) |
 | Display current device state | [States](wiki/States.md) |
+| Model devices and control them in bulk | [Things](wiki/Things.md) |
 | Call hodeco from a script | [HTTP API](wiki/HTTP-API.md) and [WebSocket](wiki/WebSocket.md) |
 | Build it from source or contribute | [Build and test](#build-and-test) and [Development](wiki/Development.md) |
 
@@ -56,20 +57,30 @@ per controller; every client sees the same state and history.
 
 **It keeps a real message history.** Incoming and outgoing frames are stored in
 a bounded, segmented history. You can page through it, filter by time, metadata,
-IDs, Serial API commands, or masked payload expressions, and inspect parsed
-Z-Wave frames and ZigBee EZSP/ZCL frames. The message builder can also compose
-outgoing frames with typed fields, packed bit groups, integer widths, TX
-options, and a per-send TTL. Send again reopens a stored frame in the builder,
-restoring its command fields when the payload is recognized.
+IDs, direction, protocol, transport, service, state, or masked payload
+expressions, and inspect parsed Z-Wave frames and ZigBee EZSP/ZCL frames. The
+message builder can also compose outgoing frames with typed fields, packed bit
+groups, integer widths, TX options, and a per-send TTL. Send again reopens a
+stored frame in the builder, restoring its command fields when the payload is
+recognized.
 
 **It collects device state in the background.** Named collectors poll Z-Wave
 targets at a controlled pace, keep a fast in-memory latest value, and keep
-per-state records by default (10,000 rows / 10 MiB; `maxRows: 0` disables).
+per-state log records by default (10,000 rows / 10 MiB; `maxRows: 0` disables
+the log while latest values still update).
 Successful outgoing commands matched by a probe's `updates` rules can update the
-value as `optimistic` until a report replaces it.
+value as `optimistic` until a report replaces it. State collectors are the
+low-level layer behind Things.
+
+**It models devices as Things.** `things.yaml` describes devices with typed
+properties, actions, events, scopes, and protocol bindings. Things compile onto
+the state collector and task engine, expose write/writeMany/invoke APIs (with
+Z-Wave SendDataMulti batching and optimistic updates), and keep per-thing latest
+snapshots and opt-in property logs under the fourth `things` data root.
 
 **It streams events.** The UI and your own clients can subscribe over a
-WebSocket to messages, discovery, service state, task runs, and state records. A
+WebSocket to messages, discovery, service state, task runs, state records, and
+thing property/event/status notifications. A
 slow consumer is disconnected with code `1013` rather than silently losing
 events, so clients know when to resynchronize.
 
@@ -80,7 +91,7 @@ runs on disk. Free-form task labels drive the task-list filter, and commands and
 schedules are reusable catalogs.
 
 **It is easy to operate.** Rotating logs with ZIP archives by default, file-backed
-message, task, and state persistence, a Windows service host, and a systemd
+message, task, state, and thing persistence, a Windows service host, and a systemd
 installer are included. Releases cover Windows x64/ARM64 with a static CRT,
 glibc Linux x64/ARM64/ARMv7, and fully static musl builds for Linux
 x64/ARM64/ARMv6.
@@ -128,7 +139,7 @@ Then:
 3. Add your controller in the UI, or put it in `services.yaml` and restart.
 
 The Windows archive works with the platform defaults. The Linux archive includes
-a portable `config.yaml` so the working directory, logs, message/task/state
+a portable `config.yaml` so the working directory, logs, message/task/state/thing
 history, and `site/` assets stay next to the binary. The `.deb`/`.rpm` packages
 install a systemd service and are covered in
 [Running as a service](#running-as-a-service).
@@ -242,11 +253,13 @@ including timeouts, flow control, the open-attempt interval, `outgoingMaxTTL`,
 
 | Crate | What it does |
 | --- | --- |
-| `hodeco` | Backend server: HTTP/WebSocket API, service lifecycle, logging, message store, background state collectors, and the serial services (Z-Wave and ZigBee EZSP). |
+| `hodeco` | Backend server: HTTP/WebSocket API, service lifecycle, logging, message store, background state collectors, Things runtime, thing storage, and the serial services (Z-Wave and ZigBee EZSP). |
 | `hodeco-contract` | Shared wire types, method names, errors, configuration schema, parameter metadata, and the static protocol catalog. No Tokio or transport dependencies; builds for WASM. |
 | `hodeco-schedule` | Pure calendar, solar, repeat, and jitter computation shared by the gateway scheduler and the UI preview/demo paths. |
 | `hodeco-ui` | egui admin and diagnostics frontend. Native and browser/WASM builds from the same code. |
-| `hodeco-codec` | Pure Z-Wave and ZigBee EZSP/ZCL decoding, hex helpers, frame builders, command definitions, and entity catalog shared with the UI. |
+| `hodeco-codec` | UI-side codec primitives: hex helpers, semantic decode result types, and descriptor schema types. Linked only by the frontend and protocol `ui` features, never by the gateway. |
+| `hodeco-zwave` | Pure Z-Wave framing, Thing codecs, codec catalog, and controller profiles; display metadata, descriptor tables, node-info helpers, and UI message-builder/filter/recognition helpers behind the `ui` feature. |
+| `hodeco-zigbee` | Pure ZigBee/EZSP framing and static protocol definitions; display metadata, descriptor tables, and UI builder/filter helpers behind the `ui` feature (Thing codecs are planned). |
 
 ## Use the API
 
@@ -280,7 +293,9 @@ The method surface is grouped by job:
 | Area | Methods |
 | --- | --- |
 | Server and config | `server.info`, `system.restart`, `config.get`, `config.update` |
-| Metadata | `protocols.catalog` |
+| Metadata | `protocols.catalog`, `things.catalog` |
+| Networks | `networks.list`, `networks.get` |
+| Things | `things.list`, `things.get`, `things.add`, `things.update`, `things.remove`, `things.status`, `things.latest`, `things.poll`, `things.write`, `things.writeMany`, `things.invoke`, `things.log`, `things.purgeLog` |
 | Discovery | `discovery.start`, `discovery.get`, `discovery.cancel` |
 | Services | `services.list`, `services.add`, `services.remove`, `services.alias`, `services.status`, `services.params`, `services.send` |
 | Messages | `messages.list`, `messages.get`, `messages.find` |
@@ -293,6 +308,13 @@ The method surface is grouped by job:
 `system.restart` tears down and rebuilds the gateway runtime in the same
 process. It reloads configuration and catalogs and resets `server.info.startedAt`;
 the process ID does not change.
+
+`networks.list` and `networks.get` are read-only views derived from configured
+services: a network ID is the service alias, or the canonical
+`protocol/transport/entry` key when unaliased. `things.*` manages the
+protocol-agnostic Things catalog, exposes the typed codec catalog, bulk
+`things.writeMany` with Z-Wave SendDataMulti batching, per-thing logs, and
+optimistic writes. See [Things](wiki/Things.md) for the model and recipes.
 
 `messages.list` is the workhorse: a filtered, time-bounded window selected by
 `order`, `offset`, and `limit`, with metadata and ID filters and
@@ -308,7 +330,7 @@ On the WebSocket, no events are delivered until the client subscribes:
 {"i":"1","q":"events.subscribe","p":{"topics":["messages","services"]}}
 ```
 
-Topics are `messages`, `discovery`, `services`, `tasks`, and `states`. Unknown
+Topics are `messages`, `discovery`, `services`, `tasks`, `states`, and `things`. Unknown
 topics are returned in `p.invalid`; the valid ones are still applied. Each
 connection has a bounded outgoing queue; a slow consumer, or a lagging
 server-side event stream, closes the connection with `1013`. Reconnect,
@@ -319,10 +341,11 @@ Protocol and transport IDs are numeric in the API (`1` = Z-Wave, `2` = ZigBee;
 prefers names when it writes files. User-defined catalog IDs remain strings,
 and runtime IDs remain UUIDs.
 
-The included UI is an egui app compiled to WASM. It covers services, discovery,
-message history, state collectors and latest values, tasks, schedules, commands,
-runs, configuration, server details, and a console, plus a protocol builder and
-a demo/fixture mode that works without a gateway. The browser connects to
+The included UI is an egui app compiled to WASM. It covers Networks (with
+Services and Discovery sub-tabs), message history, Things (values, writes,
+actions, logs, and live events), state collectors and latest values, tasks,
+schedules, commands, runs, configuration, server details, and a console, plus a
+protocol builder and a demo/fixture mode that works without a gateway. The browser connects to
 `ws(s)://<page-host><page-directory>/api/ws` by default; use `?gateway_url=`
 for a remote gateway or a different reverse-proxy prefix.
 
@@ -332,9 +355,9 @@ for the event stream and reconnect sequence.
 ## Send and inspect messages
 
 The **Messages** view shows the history and a decoded view for each frame. The
-**Send message** builder is driven by
-[`hodeco-codec/data/zwave.json`](hodeco-codec/data/zwave.json) and
-[`hodeco-codec/data/zigbee.json`](hodeco-codec/data/zigbee.json).
+**Send message** builder reads static protocol definitions compiled into
+`hodeco-zwave` and `hodeco-zigbee`; there are no runtime protocol JSON files.
+Device and thing labels resolve from gateway Things (or raw device addresses).
 
 - Operations are searchable. Every protocol gets a universal raw message; Z-Wave
   also has a raw Serial API frame and a broadcast shortcut, and both protocols
@@ -354,14 +377,14 @@ The **Messages** view shows the history and a decoded view for each frame. The
   gating.
 - The per-send TTL overrides the service's `outgoingMaxTTL` for one message
   without changing the service configuration.
-- ZigBee operations cover the EZSP coordinator commands in `zigbee.json`. The
+- ZigBee operations cover the static EZSP coordinator command set. The
   gateway adds ASH framing, CRC, escaping, and ACK handling; the builder shows
   the canonical EZSP frame and the decoded ZCL payload where applicable.
 - Commands without a documented layout still accept optional raw parameter
   bytes, so the builder never blocks you on a missing definition.
 
-If you need to extend the builder or label devices, see
-[Codec Data Files](wiki/Data-Files.md) for the JSON schema.
+Protocol metadata lives in the protocol crates (`hodeco-zwave`, `hodeco-zigbee`);
+UI-only display strings and helpers are compiled only with the `ui` feature.
 
 ## Collect device state in the background
 
@@ -416,19 +439,21 @@ defaults. These are the paths to know:
 | Message history | `<working_dir>\messages` | `/var/lib/hodeco/messages` |
 | Task history | `<working_dir>\tasks` | `/var/lib/hodeco/tasks` |
 | State history | `<working_dir>\states` | `/var/lib/hodeco/states` |
+| Thing history | `<working_dir>\things` | `/var/lib/hodeco/things` |
 | Static assets | `<working_dir>\site` | `/usr/share/hodeco/site` |
 
-The configuration is one core `config.yaml` plus five sibling catalogs.
+The configuration is one core `config.yaml` plus six sibling catalogs.
 `config.yaml` holds the core settings and points at the catalogs.
 
 | File | Purpose |
 | --- | --- |
-| `config.yaml` | Server, logging, message/task/state history, file paths, task-engine and state-engine limits. |
+| `config.yaml` | Server, logging, message/task/state/thing history, file paths, task-engine and state-engine limits. |
 | `services.yaml` | One entry per controller. |
 | `commands.yaml` | External programs that tasks can run. |
 | `schedules.yaml` | Shared timezone/location and reusable schedules. |
 | `tasks.yaml` | Triggers, actions, next rules, and history settings. |
 | `states.yaml` | Background state collectors, target groups, probes, and per-state history. |
+| `things.yaml` | Protocol-agnostic Things with typed properties, actions, events, scopes, bindings, and history limits. |
 
 A minimal `services.yaml` is enough to get started:
 
@@ -465,15 +490,15 @@ sudo dnf install ./hodeco-<version>-1.x86_64.rpm
 
 Installation creates the `hodeco` system user and group, adds the account to
 `dialout`, `uucp`, and `plugdev` when those groups exist, and creates
-`/etc/hodeco`, `/var/lib/hodeco`, and `/var/log/hodeco`. The package enables
+`/etc/hodeco`, `/var/log/hodeco`, and the four runtime data directories under
+`/var/lib/hodeco` (`messages`, `tasks`, `states`, `things`). The package enables
 `hodeco.service` and starts it on a fresh install. On upgrade it stops the
 running service before replacing files and starts it again only if it had been
 running. `/etc/hodeco/config.yaml` is a package configuration file, and
 `/etc/hodeco` is group-writable by `hodeco` so configuration and catalog
-write-back through the API works. The device-label catalog
-`site/entities.json` is also a configuration file, so local label edits survive
-package upgrades. While the package owns the unit, `hodeco install` and
-`hodeco uninstall` leave it alone; use the package manager instead.
+write-back through the API works. While the package owns the unit,
+`hodeco install` and `hodeco uninstall` leave it alone; use the package manager
+instead.
 
 ```sh
 sudo systemctl status hodeco
@@ -525,6 +550,16 @@ cargo build --workspace
 cargo test --workspace
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
+```
+
+The protocol UI modules are feature-gated, so check and test them with the
+feature enabled as well:
+
+```sh
+cargo clippy -p hodeco-zwave --features ui --all-targets -- -D warnings
+cargo clippy -p hodeco-zigbee --features ui --all-targets -- -D warnings
+cargo test -p hodeco-zwave --features ui
+cargo test -p hodeco-zigbee --features ui
 ```
 
 The UI is a separate workspace, so check it separately as well:
@@ -588,15 +623,16 @@ in [`wiki/`](wiki/) and is published by a workflow.
 
 - [Tasks](wiki/Tasks.md) — triggers, actions, next rules, hooks, and run history.
 - [Schedules](wiki/Schedules.md) — recurrence, solar events, repeats, and previews.
+- [Things](wiki/Things.md) — device models, codecs, bulk writes, and task integration.
 - [States](wiki/States.md) — background polling, latest device values, and state logs.
-- [Persistence](wiki/Persistence.md) — message, task, and state-history storage.
+- [Persistence](wiki/Persistence.md) — message, task, state, and thing history plus latest snapshots.
 - [Logging](wiki/Logging.md) — operational logs and message persistence.
 
 **Integrate**
 
 - [HTTP API](wiki/HTTP-API.md) — endpoints, RPC methods, and recipes.
 - [WebSocket](wiki/WebSocket.md) — subscriptions, notifications, and backpressure.
-- [Codec Data Files](wiki/Data-Files.md) — `zwave.json`, `zigbee.json`, and `entities.json` formats.
+- [Protocol Metadata](wiki/Data-Files.md) — compiled protocol crates and definitions.
 
 **Project**
 

@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 const SERVICE_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 /// Frames a service loop will accept before it starts rejecting sends.
-pub(crate) const SEND_QUEUE_DEPTH: usize = 10;
+pub(crate) const SEND_QUEUE_DEPTH: usize = 16;
 /// Size of one serial read. Both protocol loops use the same buffer size.
 pub(crate) const READ_CHUNK: usize = 4096;
 

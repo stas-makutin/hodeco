@@ -16,6 +16,7 @@ use hodeco_contract::domain::{
 use hodeco_contract::utils::FileMode;
 use parking_lot::{Mutex, RwLock};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,15 +24,6 @@ use uuid::Uuid;
 
 /// Identifies one state runtime point: `(state, target, probe, device)`.
 pub type StateRecordKey = (String, String, String, String);
-
-fn state_record_key(record: &StateRecord) -> StateRecordKey {
-    (
-        record.state_id.clone(),
-        record.target_id.clone(),
-        record.probe_id.clone(),
-        record.device.clone(),
-    )
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateTrim {
@@ -42,7 +34,9 @@ pub struct StateTrim {
 
 pub struct StateHistory {
     root: PathBuf,
+    things_root: PathBuf,
     segment_size: u64,
+    things_segment_size: u64,
     file_mode: Option<FileMode>,
     on_corrupt: hodeco_contract::config::CorruptPolicy,
     partitions: RwLock<BTreeMap<String, Arc<Partition>>>,
@@ -97,10 +91,35 @@ impl StateHistory {
         on_corrupt: hodeco_contract::config::CorruptPolicy,
         states: &BTreeMap<String, StateHistoryConfig>,
     ) -> (Self, HistoryLoadReport) {
+        let things_root = root.clone();
+        Self::open_with_things(
+            root,
+            things_root,
+            segment_size,
+            segment_size,
+            file_mode,
+            on_corrupt,
+            states,
+        )
+    }
+
+    /// Opens user state partitions under `root` and thing-owned partitions
+    /// (`things/<thing-id>`) under `things_root`.
+    pub fn open_with_things(
+        root: PathBuf,
+        things_root: PathBuf,
+        segment_size: u64,
+        things_segment_size: u64,
+        file_mode: Option<FileMode>,
+        on_corrupt: hodeco_contract::config::CorruptPolicy,
+        states: &BTreeMap<String, StateHistoryConfig>,
+    ) -> (Self, HistoryLoadReport) {
         let mut report = HistoryLoadReport::default();
         let history = Self {
             root: root.clone(),
+            things_root,
             segment_size: segment_size.max(1),
+            things_segment_size: things_segment_size.max(1),
             file_mode,
             on_corrupt,
             partitions: RwLock::new(BTreeMap::new()),
@@ -113,9 +132,18 @@ impl StateHistory {
             report.corrupt.push((root, error.to_string()));
             return (history, report);
         }
+        if let Err(error) = std::fs::create_dir_all(&history.things_root) {
+            report
+                .corrupt
+                .push((history.things_root.clone(), error.to_string()));
+            return (history, report);
+        }
 
         for (state_id, limits) in states {
-            if limits.max_rows == 0 || !root.join(state_id).is_dir() {
+            if limits.max_rows == 0
+                || limits.max_size.as_bytes() == 0
+                || !history.partition_path(state_id).is_dir()
+            {
                 continue;
             }
             match history.open_partition(state_id, limits) {
@@ -128,7 +156,7 @@ impl StateHistory {
                 }
                 Err(error) => report
                     .corrupt
-                    .push((root.join(state_id), error.to_string())),
+                    .push((history.partition_path(state_id), error.to_string())),
             }
         }
         (history, report)
@@ -140,6 +168,42 @@ impl StateHistory {
 
     pub fn cleanup_orphans(&self, states: &BTreeMap<String, StateHistoryConfig>) -> Vec<PathBuf> {
         crate::history::cleanup_orphan_directories(&self.root, states, "state")
+    }
+
+    /// Removes `<things_root>/<id>` directories not present in `thing_ids`.
+    pub fn cleanup_thing_orphans(&self, thing_ids: &BTreeSet<String>) -> Vec<PathBuf> {
+        let mut removed = Vec::new();
+        let Ok(entries) = std::fs::read_dir(&self.things_root) else {
+            return removed;
+        };
+        for path in entries.filter_map(Result::ok).map(|entry| entry.path()) {
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(id) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if thing_ids.contains(id) {
+                continue;
+            }
+            match std::fs::remove_dir_all(&path) {
+                Ok(()) => removed.push(path),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => crate::logging::warn!(
+                    path = %path.display(),
+                    error = %error,
+                    "unable to remove orphan thing history directory"
+                ),
+            }
+        }
+        removed
+    }
+
+    fn partition_path(&self, state_id: &str) -> PathBuf {
+        match state_id.strip_prefix("things/") {
+            Some(thing_id) => self.things_root.join(thing_id),
+            None => self.root.join(state_id),
+        }
     }
 
     pub fn append(&self, record: &StateRecord) -> Result<(), HistoryError> {
@@ -159,7 +223,7 @@ impl StateHistory {
         let Some(limits) = self.limits.read().get(&record.state_id).cloned() else {
             return Ok(());
         };
-        if limits.max_rows == 0 {
+        if limits.max_rows == 0 || limits.max_size.as_bytes() == 0 {
             return Ok(());
         }
         let partition = match self.partition(&record.state_id, &limits) {
@@ -208,85 +272,6 @@ impl StateHistory {
         .map_err(|error| HistoryError::Task(error.to_string()))?
     }
 
-    #[cfg(test)]
-    pub fn latest_records(&self) -> Result<Vec<StateRecord>, HistoryError> {
-        Ok(self.latest_records_inner(None)?.0)
-    }
-
-    /// Reconstructs the latest record for each expected point.
-    ///
-    /// Segments are append-ordered, so they are scanned newest-first. Once all
-    /// expected keys for a state are found, older segments for that state are
-    /// skipped. Records whose keys are not in `expected` are ignored.
-    pub fn latest_records_for(
-        &self,
-        expected: &BTreeSet<StateRecordKey>,
-    ) -> Result<Vec<StateRecord>, HistoryError> {
-        Ok(self.latest_records_inner(Some(expected))?.0)
-    }
-
-    fn latest_records_inner(
-        &self,
-        expected: Option<&BTreeSet<StateRecordKey>>,
-    ) -> Result<(Vec<StateRecord>, usize), HistoryError> {
-        let mut latest: BTreeMap<StateRecordKey, StateRecord> = BTreeMap::new();
-        let mut scanned_segments = 0;
-        let expected_by_state = expected.map(|expected| {
-            let mut by_state: BTreeMap<String, HashSet<StateRecordKey>> = BTreeMap::new();
-            for key in expected {
-                by_state
-                    .entry(key.0.clone())
-                    .or_default()
-                    .insert(key.clone());
-            }
-            by_state
-        });
-        let partitions: Vec<(String, Arc<Partition>)> = self
-            .partitions
-            .read()
-            .iter()
-            .map(|(state_id, partition)| (state_id.clone(), partition.clone()))
-            .collect();
-        for (state_id, partition) in partitions {
-            let mut remaining = match &expected_by_state {
-                Some(by_state) => {
-                    let Some(keys) = by_state.get(&state_id) else {
-                        continue;
-                    };
-                    Some(keys.clone())
-                }
-                None => None,
-            };
-            for meta in partition.segment_metas().iter().rev() {
-                scanned_segments += 1;
-                let mut seen_in_segment = HashSet::new();
-                partition.for_each_record_in(meta, None, None, |_, body| {
-                    let record = decode_record(&state_id, body)?;
-                    let key = state_record_key(&record);
-                    if let Some(remaining) = &mut remaining {
-                        if remaining.remove(&key) {
-                            // First match in the newest segment containing
-                            // this point.
-                            latest.insert(key.clone(), record);
-                            seen_in_segment.insert(key);
-                        } else if seen_in_segment.contains(&key) {
-                            // Keep the last record within the same segment.
-                            latest.insert(key, record);
-                        }
-                    } else if !latest.contains_key(&key) || seen_in_segment.contains(&key) {
-                        latest.insert(key.clone(), record);
-                        seen_in_segment.insert(key);
-                    }
-                    Ok(true)
-                })?;
-                if remaining.as_ref().is_some_and(|keys| keys.is_empty()) {
-                    break;
-                }
-            }
-        }
-        Ok((latest.into_values().collect(), scanned_segments))
-    }
-
     pub fn list(
         &self,
         params: &StatesLogParams,
@@ -305,33 +290,24 @@ impl StateHistory {
         let until = params.until;
         let from_nanos = from.and_then(|time| time.timestamp_nanos_opt());
         let until_nanos = until.and_then(|time| time.timestamp_nanos_opt());
-        let state_ids: Vec<String> = if params.state_ids.is_empty() {
-            self.partitions.read().keys().cloned().collect()
-        } else {
-            params.state_ids.clone()
-        };
-
-        let single_state = state_ids.len() == 1;
+        let state_id = params.state_id.as_str();
         let mut records = Vec::new();
+        let Some(partition) = self.partition_for_query(state_id)? else {
+            return Ok(StateLogPage::default());
+        };
         let mut seen = HashSet::new();
-        for state_id in &state_ids {
-            let Some(partition) = self.partition_if_exists(state_id) else {
-                continue;
-            };
-            for meta in partition.segment_metas() {
-                partition.for_each_record_in(&meta, from_nanos, until_nanos, |_, body| {
-                    let record = decode_record(state_id, body)?;
-                    if seen.insert(record.id) && filter.matches(&record) {
-                        records.push(record);
-                    }
-                    Ok(true)
-                })?;
-            }
+        for meta in partition.segment_metas() {
+            partition.for_each_record_in(&meta, from_nanos, until_nanos, |_, body| {
+                let record = decode_record(state_id, body)?;
+                if seen.insert(record.id) && filter.matches(&record) {
+                    records.push(record);
+                }
+                Ok(true)
+            })?;
         }
         let ascending = records.windows(2).all(|pair| pair[0].time <= pair[1].time);
-        let window = if single_state && ascending {
-            // Per-collector logs read one partition, whose records are already
-            // appended in ascending time order.
+        let window = if ascending {
+            // A single collector log is appended in ascending time order.
             window_sorted_by_time(records, params.order, params.offset, limit)
         } else {
             window_by_time(records, params.order, params.offset, limit, |record| {
@@ -387,7 +363,7 @@ impl StateHistory {
         let result = match partition {
             Some(partition) => partition.delete(),
             None => {
-                let path = self.root.join(state_id);
+                let path = self.partition_path(state_id);
                 match std::fs::remove_dir_all(&path) {
                     Ok(()) => Ok(()),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -395,6 +371,47 @@ impl StateHistory {
                 }
             }
         };
+        self.purging.write().remove(state_id);
+        result
+    }
+
+    /// Deletes log segment/index files for a collector while preserving its
+    /// directory and latest snapshot (used by `things.purgeLog`).
+    pub fn purge_log_only(&self, state_id: &str) -> Result<(), HistoryError> {
+        let partition = {
+            let mut partitions = self.partitions.write();
+            self.purging.write().insert(state_id.to_string());
+            partitions.remove(state_id)
+        };
+        drop(partition);
+        let path = self.partition_path(state_id);
+        let result = (|| -> Result<(), HistoryError> {
+            let entries = match std::fs::read_dir(&path) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(HistoryError::Io(error)),
+            };
+            for entry in entries.filter_map(Result::ok) {
+                let file = entry.path();
+                if matches!(
+                    file.extension().and_then(|ext| ext.to_str()),
+                    Some("hseg") | Some("hidx")
+                ) {
+                    match std::fs::remove_file(&file) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(HistoryError::Io(error)),
+                    }
+                }
+            }
+            if std::fs::read_dir(&path)
+                .ok()
+                .is_some_and(|mut entries| entries.next().is_none())
+            {
+                let _ = std::fs::remove_dir(&path);
+            }
+            Ok(())
+        })();
         self.purging.write().remove(state_id);
         result
     }
@@ -437,14 +454,43 @@ impl StateHistory {
         self.partitions.read().get(state_id).cloned()
     }
 
+    /// Returns an already-open partition or opens an existing on-disk
+    /// partition for a collector added after startup. Never creates a new
+    /// directory or segment for an unknown or disabled collector.
+    fn partition_for_query(&self, state_id: &str) -> Result<Option<Arc<Partition>>, HistoryError> {
+        if let Some(partition) = self.partition_if_exists(state_id) {
+            return Ok(Some(partition));
+        }
+        let Some(limits) = self.limits.read().get(state_id).cloned() else {
+            return Ok(None);
+        };
+        if limits.max_rows == 0
+            || limits.max_size.as_bytes() == 0
+            || *self.closed.read()
+            || !self.partition_path(state_id).is_dir()
+        {
+            return Ok(None);
+        }
+        match self.partition(state_id, &limits) {
+            Ok(partition) => Ok(Some(partition)),
+            Err(HistoryError::Closed) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     fn open_partition(
         &self,
         state_id: &str,
         limits: &StateHistoryConfig,
     ) -> Result<Arc<Partition>, HistoryError> {
-        let segment_size = self.segment_size.min(limits.max_size.as_bytes().max(1));
+        let configured_segment_size = if state_id.starts_with("things/") {
+            self.things_segment_size
+        } else {
+            self.segment_size
+        };
+        let segment_size = configured_segment_size.min(limits.max_size.as_bytes().max(1));
         Partition::open(
-            &self.root.join(state_id),
+            &self.partition_path(state_id),
             SegmentKind::States,
             segment_size,
             self.file_mode,
@@ -459,7 +505,7 @@ impl StateHistory {
     }
 }
 
-fn encode_record(record: &StateRecord) -> Result<Vec<u8>, HistoryError> {
+pub(crate) fn encode_record(record: &StateRecord) -> Result<Vec<u8>, HistoryError> {
     let mut body = Vec::new();
     let time = record
         .time
@@ -486,22 +532,31 @@ fn encode_record(record: &StateRecord) -> Result<Vec<u8>, HistoryError> {
     Ok(body)
 }
 
-fn decode_record(state_id: &str, body: &[u8]) -> Result<StateRecord, HistoryError> {
+pub(crate) fn decode_record(state_id: &str, body: &[u8]) -> Result<StateRecord, HistoryError> {
     let mut cursor = Cursor::new(body);
-    let time = read_i64(&mut cursor)?;
+    decode_record_from(&mut cursor, state_id)
+}
+
+/// Decodes one record body from a cursor positioned at its start. Used by both
+/// history segments and sequential `latest.bin` snapshots.
+pub(crate) fn decode_record_from(
+    cursor: &mut Cursor<&[u8]>,
+    state_id: &str,
+) -> Result<StateRecord, HistoryError> {
+    let time = read_i64(cursor)?;
     let mut uuid = [0_u8; 16];
-    std::io::Read::read_exact(&mut cursor, &mut uuid)?;
-    let target_id = read_string(&mut cursor)?;
-    let probe_id = read_string(&mut cursor)?;
-    let device = read_string(&mut cursor)?;
-    let service = read_service(&mut cursor)?;
-    let source = StateSource::from_code(read_u8(&mut cursor)?)
+    std::io::Read::read_exact(cursor, &mut uuid)?;
+    let target_id = read_string(cursor)?;
+    let probe_id = read_string(cursor)?;
+    let device = read_string(cursor)?;
+    let service = read_service(cursor)?;
+    let source = StateSource::from_code(read_u8(cursor)?)
         .ok_or_else(|| HistoryError::Corrupt("invalid state source code".to_string()))?;
-    let message_id = match read_u8(&mut cursor)? {
+    let message_id = match read_u8(cursor)? {
         0 => None,
         1 => {
             let mut uuid = [0_u8; 16];
-            std::io::Read::read_exact(&mut cursor, &mut uuid)?;
+            std::io::Read::read_exact(cursor, &mut uuid)?;
             Some(Uuid::from_bytes(uuid))
         }
         _ => {
@@ -510,15 +565,18 @@ fn decode_record(state_id: &str, body: &[u8]) -> Result<StateRecord, HistoryErro
             ));
         }
     };
-    let length = read_u32(&mut cursor)? as usize;
-    let remaining = body.len().saturating_sub(cursor.position() as usize);
+    let length = read_u32(cursor)? as usize;
+    let remaining = cursor
+        .get_ref()
+        .len()
+        .saturating_sub(cursor.position() as usize);
     if length > remaining {
         return Err(HistoryError::Corrupt(
             "state record payload is truncated".to_string(),
         ));
     }
     let mut payload = vec![0_u8; length];
-    std::io::Read::read_exact(&mut cursor, &mut payload)?;
+    std::io::Read::read_exact(cursor, &mut payload)?;
     let time = timestamp(time)
         .ok_or_else(|| HistoryError::Corrupt("state record time is out of range".to_string()))?;
     Ok(StateRecord {
@@ -616,15 +674,13 @@ mod tests {
         let result = history
             .list(
                 &StatesLogParams {
-                    state_ids: vec![id.clone()],
+                    state_id: id.clone(),
                     ..StatesLogParams::default()
                 },
                 &StateRecordFilter::default(),
             )
             .unwrap();
         assert_eq!(result.records.len(), 2);
-        let latest = history.latest_records().unwrap();
-        assert_eq!(latest.len(), 2);
 
         history.remove(&id).unwrap();
         let _ = std::fs::remove_dir_all(root);
@@ -647,7 +703,7 @@ mod tests {
         let newest = history
             .list(
                 &StatesLogParams {
-                    state_ids: vec![id.clone()],
+                    state_id: id.clone(),
                     limit: Some(50),
                     ..StatesLogParams::default()
                 },
@@ -661,7 +717,7 @@ mod tests {
         let oldest = history
             .list(
                 &StatesLogParams {
-                    state_ids: vec![id.clone()],
+                    state_id: id.clone(),
                     order: MessageOrder::OldestFirst,
                     offset: 100,
                     limit: Some(50),
@@ -677,7 +733,7 @@ mod tests {
         let recent = history
             .list(
                 &StatesLogParams {
-                    state_ids: vec![id.clone()],
+                    state_id: id.clone(),
                     from: Some(base + TimeDelta::milliseconds(100)),
                     limit: Some(500),
                     ..StatesLogParams::default()
@@ -714,7 +770,7 @@ mod tests {
         }
 
         let params = StatesLogParams {
-            state_ids: vec![id.clone()],
+            state_id: id.clone(),
             ..StatesLogParams::default()
         };
         let found = history
@@ -743,7 +799,7 @@ mod tests {
         }
 
         let params = StatesLogParams {
-            state_ids: vec![id.clone()],
+            state_id: id.clone(),
             devices: vec!["5".to_string(), "6".to_string()],
             limit: Some(100),
             ..StatesLogParams::default()
@@ -766,7 +822,7 @@ mod tests {
         );
 
         let params = StatesLogParams {
-            state_ids: vec![id.clone()],
+            state_id: id.clone(),
             devices: vec!["6".to_string()],
             ..StatesLogParams::default()
         };
@@ -781,77 +837,6 @@ mod tests {
             .unwrap();
         assert_eq!(result.total, 1);
         assert_eq!(result.records[0].device, "6");
-
-        history.remove(&id).unwrap();
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    fn key(id: &str, device: &str) -> StateRecordKey {
-        (
-            id.to_string(),
-            "switches".to_string(),
-            "switch".to_string(),
-            device.to_string(),
-        )
-    }
-
-    #[test]
-    fn latest_for_scans_newest_first_and_stops_early() {
-        let root = std::env::temp_dir().join(format!("hodeco-states-{}", Uuid::new_v4()));
-        let id = format!("state-early-{}", Uuid::new_v4());
-        let (history, report) = StateHistory::open(
-            root.clone(),
-            1024,
-            None,
-            hodeco_contract::config::CorruptPolicy::Ignore,
-            &BTreeMap::from([(id.clone(), config(1000))]),
-        );
-        assert!(report.corrupt.is_empty());
-        let base = Utc::now();
-        history.append(&record(&id, base, "old")).unwrap();
-        for index in 0..50 {
-            history
-                .append(&record(&id, base + TimeDelta::seconds(index + 1), "new"))
-                .unwrap();
-        }
-        let total_segments = history
-            .partitions
-            .read()
-            .get(&id)
-            .unwrap()
-            .segment_metas()
-            .len();
-        assert!(total_segments > 1);
-
-        let expected = BTreeSet::from([key(&id, "new")]);
-        let (latest, scanned) = history.latest_records_inner(Some(&expected)).unwrap();
-        assert_eq!(latest.len(), 1);
-        assert_eq!(latest[0].device, "new");
-        assert_eq!(latest[0].time, base + TimeDelta::seconds(50));
-        assert_eq!(scanned, 1);
-        assert!(scanned < total_segments);
-
-        let expected = BTreeSet::from([key(&id, "old"), key(&id, "new")]);
-        let (latest, scanned) = history.latest_records_inner(Some(&expected)).unwrap();
-        assert_eq!(latest.len(), 2);
-        assert_eq!(scanned, total_segments);
-
-        let expected = BTreeSet::from([key("other", "5")]);
-        let (latest, scanned) = history.latest_records_inner(Some(&expected)).unwrap();
-        assert!(latest.is_empty());
-        assert_eq!(scanned, 0);
-
-        let (latest, scanned) = history.latest_records_inner(None).unwrap();
-        assert_eq!(latest.len(), 2);
-        assert_eq!(scanned, total_segments);
-        assert_eq!(
-            latest
-                .iter()
-                .find(|record| record.device == "new")
-                .unwrap()
-                .time,
-            base + TimeDelta::seconds(50)
-        );
 
         history.remove(&id).unwrap();
         let _ = std::fs::remove_dir_all(root);
@@ -885,7 +870,7 @@ mod tests {
         let result = history
             .list(
                 &StatesLogParams {
-                    state_ids: vec![id.clone()],
+                    state_id: id.clone(),
                     order: MessageOrder::OldestFirst,
                     limit: Some(100),
                     ..StatesLogParams::default()
@@ -896,6 +881,82 @@ mod tests {
         assert!(result.records.len() <= 10);
         assert_eq!(result.records.last().unwrap().device, "5");
         history.remove(&id).unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+    #[test]
+    fn list_opens_an_existing_partition_added_after_startup() {
+        let root = std::env::temp_dir().join(format!("hodeco-states-late-{}", Uuid::new_v4()));
+        let limits = config(100);
+        let (writer, report) = StateHistory::open(
+            root.clone(),
+            64 * 1024,
+            None,
+            hodeco_contract::config::CorruptPolicy::Ignore,
+            &BTreeMap::from([("late".to_string(), limits.clone())]),
+        );
+        assert!(report.corrupt.is_empty());
+        writer.append(&record("late", Utc::now(), "5")).unwrap();
+        writer.shutdown();
+
+        let (history, report) = StateHistory::open(
+            root.clone(),
+            64 * 1024,
+            None,
+            hodeco_contract::config::CorruptPolicy::Ignore,
+            &BTreeMap::new(),
+        );
+        assert!(report.corrupt.is_empty());
+        let params = StatesLogParams {
+            state_id: "late".to_string(),
+            ..StatesLogParams::default()
+        };
+        assert!(
+            history
+                .list(&params, &StateRecordFilter::default())
+                .unwrap()
+                .records
+                .is_empty()
+        );
+        history.set_limits(BTreeMap::from([("late".to_string(), limits)]));
+        let page = history
+            .list(&params, &StateRecordFilter::default())
+            .unwrap();
+        assert_eq!(page.records.len(), 1);
+        assert_eq!(page.records[0].device, "5");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn zero_history_limits_disable_logging() {
+        let root = std::env::temp_dir().join(format!("hodeco-states-zero-{}", Uuid::new_v4()));
+        let limits = BTreeMap::from([
+            (
+                "disabled-size".to_string(),
+                StateHistoryConfig {
+                    max_size: Size::from_bytes(0),
+                    max_rows: 100,
+                },
+            ),
+            (
+                "disabled-rows".to_string(),
+                StateHistoryConfig {
+                    max_size: Size::from_bytes(1024 * 1024),
+                    max_rows: 0,
+                },
+            ),
+        ]);
+        let (history, report) = StateHistory::open(
+            root.clone(),
+            64 * 1024,
+            None,
+            hodeco_contract::config::CorruptPolicy::Ignore,
+            &limits,
+        );
+        assert!(report.corrupt.is_empty());
+        for id in ["disabled-size", "disabled-rows"] {
+            history.append(&record(id, Utc::now(), "5")).unwrap();
+            assert!(!root.join(id).exists());
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 }

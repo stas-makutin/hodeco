@@ -1234,16 +1234,14 @@ checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
 name = "hodeco-codec"
-version = "0.7.8"
+version = "0.8.0"
 dependencies = [
- "serde",
- "serde_json",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "hodeco-contract"
-version = "0.7.8"
+version = "0.8.0"
 dependencies = [
  "base64",
  "bytes",
@@ -1257,7 +1255,7 @@ dependencies = [
 
 [[package]]
 name = "hodeco-schedule"
-version = "0.7.8"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -1267,7 +1265,7 @@ dependencies = [
 
 [[package]]
 name = "hodeco-ui"
-version = "0.7.8"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -1279,6 +1277,8 @@ dependencies = [
  "hodeco-codec",
  "hodeco-contract",
  "hodeco-schedule",
+ "hodeco-zigbee",
+ "hodeco-zwave",
  "jiff",
  "log",
  "serde",
@@ -1290,6 +1290,24 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
+]
+
+[[package]]
+name = "hodeco-zigbee"
+version = "0.8.0"
+dependencies = [
+ "hodeco-codec",
+ "hodeco-contract",
+]
+
+[[package]]
+name = "hodeco-zwave"
+version = "0.8.0"
+dependencies = [
+ "hodeco-codec",
+ "hodeco-contract",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

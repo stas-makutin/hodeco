@@ -1,14 +1,16 @@
-//! Minimal Z-Wave frame adapter for state polling.
+//! Minimal Z-Wave frame matcher for state polling.
 //!
-//! This module intentionally does not depend on `hodeco-codec` or a protocol
-//! catalog. It only knows the Serial API and command-class byte layout needed
-//! to build a Get and match a Report. Frame assembly and checksums come from
-//! [`crate::services::zwave`], the gateway's Z-Wave serial layer.
+//! This module only knows the Serial API and command-class byte layout needed
+//! to match a Report or outgoing update; frame assembly comes from the shared
+//! `hodeco-zwave` protocol crate.
 
-use crate::services::zwave::{
-    FRAME_REQUEST, FRAME_SOF, SERIAL_SEND_DATA, SERIAL_SEND_DATA_MULTI, data_request,
-};
 use hodeco_contract::domain::{StateRequest, StateResponse};
+pub use hodeco_zwave::build_send_data;
+use hodeco_zwave::codec::{CC_MULTI_CHANNEL, MULTI_CHANNEL_ENCAPSULATION};
+use hodeco_zwave::framing::{
+    FRAME_REQUEST, FRAME_SOF, SERIAL_APPLICATION_COMMAND_HANDLER, SERIAL_SEND_DATA,
+    SERIAL_SEND_DATA_MULTI,
+};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Callback ID range used by engine-managed state polls.
@@ -29,74 +31,6 @@ pub fn random_callback_id() -> u8 {
     mixed = mixed.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
     mixed ^= mixed >> 33;
     POLL_CALLBACK_MIN + (mixed % u64::from(POLL_CALLBACK_COUNT)) as u8
-}
-
-pub const SERIAL_APPLICATION_COMMAND_HANDLER: u8 = 0x04;
-pub const CC_MULTI_CHANNEL: u8 = 0x60;
-pub const MULTI_CHANNEL_ENCAPSULATION: u8 = 0x0D;
-pub const TX_OPTION_ACK: u8 = 0x01;
-pub const TX_OPTION_AUTO_ROUTE: u8 = 0x04;
-/// ACK with automatic routing. Explorer fallback is deliberately omitted:
-/// explore frames are broadcast-like and can overload a busy controller.
-pub const TX_OPTIONS: u8 = TX_OPTION_ACK | TX_OPTION_AUTO_ROUTE;
-
-const MAX_DATA_LEN: usize = 255;
-
-/// Builds an unsecured `SendData` request with automatic routing and the given
-/// callback ID. Invalid node IDs or oversized data return `None`.
-pub fn build_send_data(
-    node: u8,
-    command_class: u8,
-    command: u8,
-    params: &[u8],
-    endpoint: Option<u8>,
-    callback_id: u8,
-) -> Option<Vec<u8>> {
-    if !(1..=232).contains(&node) {
-        return None;
-    }
-    let data = command_data(command_class, command, params, endpoint)?;
-    if data.len() > MAX_DATA_LEN - 8 {
-        return None;
-    }
-    let mut body = Vec::with_capacity(5 + data.len());
-    body.push(node);
-    body.push(data.len() as u8);
-    body.extend_from_slice(&data);
-    body.push(TX_OPTIONS);
-    body.push(callback_id);
-    build_request(SERIAL_SEND_DATA, &body)
-}
-
-fn command_data(
-    command_class: u8,
-    command: u8,
-    params: &[u8],
-    endpoint: Option<u8>,
-) -> Option<Vec<u8>> {
-    let mut data = Vec::with_capacity(2 + params.len() + 4);
-    if let Some(endpoint) = endpoint {
-        if endpoint > 127 {
-            return None;
-        }
-        data.extend_from_slice(&[CC_MULTI_CHANNEL, MULTI_CHANNEL_ENCAPSULATION, 0, endpoint]);
-    }
-    data.push(command_class);
-    data.push(command);
-    data.extend_from_slice(params);
-    Some(data)
-}
-
-fn build_request(command: u8, params: &[u8]) -> Option<Vec<u8>> {
-    let mut body = Vec::with_capacity(params.len() + 1);
-    body.push(command);
-    body.extend_from_slice(params);
-    // `data_request` requires the length byte to fit; `build_send_data` and the
-    // tests below keep well under that bound.
-    if body.len() + 2 > 255 {
-        return None;
-    }
-    Some(data_request(&body))
 }
 
 fn params_match(data: &[u8], expected: &[u8], mask: Option<&[u8]>) -> bool {
@@ -302,6 +236,7 @@ pub fn response_parts(response: &StateResponse) -> (u8, u8, Option<&[u8]>, Optio
 mod tests {
     use super::*;
     use crate::services::zwave::checksum;
+    use hodeco_zwave::framing::{TX_OPTIONS, build_request};
 
     #[test]
     fn builds_direct_send_data() {

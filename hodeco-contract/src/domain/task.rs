@@ -3,12 +3,13 @@
 //! The same types are used by the YAML catalogs, the JSON API, and the
 //! UI. Optional fields are omitted on the wire so the shapes stay compact.
 
-use crate::domain::{MessageDirection, MessageState, PayloadExpr, ServiceRef};
+use crate::domain::{MessageDirection, MessageState, PayloadExpr, ServiceRef, StateSource};
 use crate::utils::{Base64Bytes, HumanDuration, Size, is_false, is_zero_u64};
 use chrono::{DateTime, Utc};
 use serde::de;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use uuid::Uuid;
@@ -184,6 +185,7 @@ pub enum TriggerType {
     Http = 2,
     Manual = 3,
     Task = 4,
+    Thing = 5,
 }
 
 impl From<TriggerType> for u8 {
@@ -202,18 +204,20 @@ impl TryFrom<u8> for TriggerType {
             2 => Ok(Self::Http),
             3 => Ok(Self::Manual),
             4 => Ok(Self::Task),
+            5 => Ok(Self::Thing),
             other => Err(format!("invalid trigger type code {other}")),
         }
     }
 }
 
 impl TriggerType {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Message,
         Self::Schedule,
         Self::Http,
         Self::Manual,
         Self::Task,
+        Self::Thing,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -223,6 +227,7 @@ impl TriggerType {
             Self::Http => "HTTP",
             Self::Manual => "Manual",
             Self::Task => "Task",
+            Self::Thing => "Thing",
         }
     }
 }
@@ -233,6 +238,7 @@ pub enum TaskTrigger {
     Message(MessageTrigger),
     Schedule(ScheduleTrigger),
     Http(HttpTrigger),
+    Thing(ThingTrigger),
 }
 
 impl TaskTrigger {
@@ -241,6 +247,7 @@ impl TaskTrigger {
             Self::Message(trigger) => &trigger.id,
             Self::Schedule(trigger) => &trigger.id,
             Self::Http(trigger) => &trigger.id,
+            Self::Thing(trigger) => &trigger.id,
         }
     }
 
@@ -249,8 +256,53 @@ impl TaskTrigger {
             Self::Message(_) => TriggerType::Message,
             Self::Schedule(_) => TriggerType::Schedule,
             Self::Http(_) => TriggerType::Http,
+            Self::Thing(_) => TriggerType::Thing,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThingTriggerMode {
+    Enter,
+    Match,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThingConditionOp {
+    Eq,
+    Ne,
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ThingCondition {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    pub op: ThingConditionOp,
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ThingTrigger {
+    pub id: String,
+    pub thing: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conditions: Vec<ThingCondition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ThingTriggerMode>,
+    #[serde(default, rename = "for", skip_serializing_if = "Option::is_none")]
+    pub for_duration: Option<HumanDuration>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -492,6 +544,23 @@ pub struct TaskEnabledAction {
     pub enabled: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ThingWriteEntry {
+    pub thing: String,
+    pub property: String,
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ThingInvokeAction {
+    pub thing: String,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Value>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TaskAction {
     pub id: String,
@@ -504,6 +573,8 @@ pub enum ActionKind {
     Message(MessageAction),
     Delay(DelayAction),
     TaskEnabled(TaskEnabledAction),
+    ThingWrite(Vec<ThingWriteEntry>),
+    ThingInvoke(ThingInvokeAction),
 }
 
 impl TaskAction {
@@ -542,6 +613,12 @@ impl Serialize for TaskAction {
             ActionKind::TaskEnabled(action) => {
                 map.serialize_entry("taskEnabled", action)?;
             }
+            ActionKind::ThingWrite(writes) => {
+                map.serialize_entry("thingWrite", writes)?;
+            }
+            ActionKind::ThingInvoke(action) => {
+                map.serialize_entry("thingInvoke", action)?;
+            }
         }
         map.end()
     }
@@ -565,6 +642,8 @@ impl<'de> Deserialize<'de> for TaskAction {
             delay: Option<HumanDuration>,
             jitter: Option<HumanDuration>,
             task_enabled: Option<TaskEnabledAction>,
+            thing_write: Option<Vec<ThingWriteEntry>>,
+            thing_invoke: Option<ThingInvokeAction>,
         }
 
         let repr = Repr::deserialize(deserializer)?;
@@ -573,10 +652,12 @@ impl<'de> Deserialize<'de> for TaskAction {
             repr.message.is_some(),
             repr.delay.is_some(),
             repr.task_enabled.is_some(),
+            repr.thing_write.is_some(),
+            repr.thing_invoke.is_some(),
         ];
         if kinds.iter().filter(|present| **present).count() != 1 {
             return Err(de::Error::custom(
-                "an action must contain exactly one of 'command', 'message', 'delay', or 'taskEnabled'",
+                "an action must contain exactly one of 'command', 'message', 'delay', 'taskEnabled', 'thingWrite', or 'thingInvoke'",
             ));
         }
         if (!repr.args.is_empty() || repr.output != OutputMode::Ignore) && repr.command.is_none() {
@@ -614,9 +695,19 @@ impl<'de> Deserialize<'de> for TaskAction {
                 id: repr.id,
                 kind: ActionKind::TaskEnabled(task_enabled),
             })
+        } else if let Some(writes) = repr.thing_write {
+            Ok(Self {
+                id: repr.id,
+                kind: ActionKind::ThingWrite(writes),
+            })
+        } else if let Some(action) = repr.thing_invoke {
+            Ok(Self {
+                id: repr.id,
+                kind: ActionKind::ThingInvoke(action),
+            })
         } else {
             Err(de::Error::custom(
-                "an action must contain exactly one of 'command', 'message', 'delay', or 'taskEnabled'",
+                "an action must contain exactly one of 'command', 'message', 'delay', 'taskEnabled', 'thingWrite', or 'thingInvoke'",
             ))
         }
     }
@@ -905,6 +996,8 @@ pub enum RunTrigger {
     Http(HttpRunTrigger),
     Manual(ManualRunTrigger),
     Task(TaskRunTrigger),
+    ThingProperty(ThingPropertyRunTrigger),
+    ThingEvent(ThingEventRunTrigger),
 }
 
 impl Serialize for RunTrigger {
@@ -921,6 +1014,8 @@ impl Serialize for RunTrigger {
             Self::Http(value) => serialize_fields(&mut map, value)?,
             Self::Manual(value) => serialize_fields(&mut map, value)?,
             Self::Task(value) => serialize_fields(&mut map, value)?,
+            Self::ThingProperty(value) => serialize_fields(&mut map, value)?,
+            Self::ThingEvent(value) => serialize_fields(&mut map, value)?,
         }
         map.end()
     }
@@ -969,6 +1064,17 @@ impl<'de> Deserialize<'de> for RunTrigger {
             TriggerType::Task => serde_json::from_value(value)
                 .map(Self::Task)
                 .map_err(serde::de::Error::custom),
+            TriggerType::Thing => {
+                if value.get("property").is_some() {
+                    serde_json::from_value(value)
+                        .map(Self::ThingProperty)
+                        .map_err(serde::de::Error::custom)
+                } else {
+                    serde_json::from_value(value)
+                        .map(Self::ThingEvent)
+                        .map_err(serde::de::Error::custom)
+                }
+            }
         }
     }
 }
@@ -981,6 +1087,8 @@ impl RunTrigger {
             Self::Http(trigger) => &trigger.id,
             Self::Manual(trigger) => &trigger.id,
             Self::Task(trigger) => &trigger.id,
+            Self::ThingProperty(trigger) => &trigger.id,
+            Self::ThingEvent(trigger) => &trigger.id,
         }
     }
 
@@ -991,6 +1099,7 @@ impl RunTrigger {
             Self::Http(_) => TriggerType::Http,
             Self::Manual(_) => TriggerType::Manual,
             Self::Task(_) => TriggerType::Task,
+            Self::ThingProperty(_) | Self::ThingEvent(_) => TriggerType::Thing,
         }
     }
 
@@ -1000,7 +1109,7 @@ impl RunTrigger {
             Self::Http(trigger) => trigger.payload.as_ref(),
             Self::Manual(trigger) => trigger.payload.as_ref(),
             Self::Task(trigger) => trigger.payload.as_ref(),
-            Self::Schedule(_) => None,
+            Self::Schedule(_) | Self::ThingProperty(_) | Self::ThingEvent(_) => None,
         }
     }
 }
@@ -1065,6 +1174,32 @@ pub struct TaskRunTrigger {
     pub payload: Option<Base64Bytes>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ThingPropertyRunTrigger {
+    pub id: String,
+    pub thing: String,
+    pub property: String,
+    pub value: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<Value>,
+    pub source: StateSource,
+    pub time: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ThingEventRunTrigger {
+    pub id: String,
+    pub thing: String,
+    pub event: String,
+    pub data: Value,
+    pub time: DateTime<Utc>,
+    pub message_id: Uuid,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(into = "u8", try_from = "u8")]
 #[repr(u8)]
@@ -1106,6 +1241,10 @@ pub struct RunAction {
     pub delay: Option<RunDelayAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_enabled: Option<RunTaskEnabledAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thing_write: Option<RunThingWriteAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thing_invoke: Option<RunThingInvokeAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -1157,6 +1296,57 @@ pub struct RunTaskEnabledAction {
     pub task_id: String,
     pub enabled: bool,
     pub changed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RunThingWrite {
+    pub thing: String,
+    pub property: String,
+    pub value: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RunThingWriteBatch {
+    pub network: String,
+    pub protocol: u16,
+    pub mode: u8,
+    pub count: u32,
+    pub message_id: Uuid,
+    pub time: DateTime<Utc>,
+    pub state: MessageState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RunThingWriteAction {
+    pub writes: Vec<RunThingWrite>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub batches: Vec<RunThingWriteBatch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RunThingInvokeAction {
+    pub thing: String,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

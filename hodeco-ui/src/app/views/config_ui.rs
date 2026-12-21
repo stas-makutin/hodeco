@@ -93,6 +93,7 @@ pub struct HistoryDraft {
     pub messages: MessageHistoryDraft,
     pub tasks: HistoryTasksDraft,
     pub states: HistoryStatesDraft,
+    pub things: HistoryThingsDraft,
 }
 
 #[derive(Debug, Clone)]
@@ -117,12 +118,19 @@ pub struct HistoryStatesDraft {
 }
 
 #[derive(Debug, Clone)]
+pub struct HistoryThingsDraft {
+    pub dir: String,
+    pub segment_size: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct FilesDraft {
     pub services: String,
     pub tasks: String,
     pub schedules: String,
     pub commands: String,
     pub states: String,
+    pub things: String,
 }
 
 #[derive(Debug, Clone)]
@@ -197,6 +205,10 @@ impl ConfigDraft {
                     dir: config.history.states.dir.display().to_string(),
                     segment_size: config.history.states.segment_size.to_string(),
                 },
+                things: HistoryThingsDraft {
+                    dir: config.history.things.dir.display().to_string(),
+                    segment_size: config.history.things.segment_size.to_string(),
+                },
             },
             files: FilesDraft {
                 services: config.files.services.display().to_string(),
@@ -204,6 +216,7 @@ impl ConfigDraft {
                 schedules: config.files.schedules.display().to_string(),
                 commands: config.files.commands.display().to_string(),
                 states: config.files.states.display().to_string(),
+                things: config.files.things.display().to_string(),
             },
             task_engine: TaskEngineDraft {
                 max_trigger_payload_size: config.task_engine.max_trigger_payload_size.to_string(),
@@ -321,6 +334,13 @@ impl ConfigDraft {
                         "history.states.segmentSize",
                     )?,
                 },
+                things: hodeco_contract::config::HistoryThingsConfig {
+                    dir: PathBuf::from(&self.history.things.dir),
+                    segment_size: parse_size(
+                        &self.history.things.segment_size,
+                        "history.things.segmentSize",
+                    )?,
+                },
             },
             files: FileSetConfig {
                 services: PathBuf::from(&self.files.services),
@@ -328,6 +348,7 @@ impl ConfigDraft {
                 schedules: PathBuf::from(&self.files.schedules),
                 commands: PathBuf::from(&self.files.commands),
                 states: PathBuf::from(&self.files.states),
+                things: PathBuf::from(&self.files.things),
             },
             task_engine: TaskEngineConfig {
                 max_trigger_payload_size: parse_size(

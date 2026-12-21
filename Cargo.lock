@@ -520,7 +520,7 @@ checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 
 [[package]]
 name = "hodeco"
-version = "0.7.8"
+version = "0.8.0"
 dependencies = [
  "axum",
  "chrono",
@@ -530,6 +530,8 @@ dependencies = [
  "futures-util",
  "hodeco-contract",
  "hodeco-schedule",
+ "hodeco-zigbee",
+ "hodeco-zwave",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -554,16 +556,14 @@ dependencies = [
 
 [[package]]
 name = "hodeco-codec"
-version = "0.7.8"
+version = "0.8.0"
 dependencies = [
- "serde",
- "serde_json",
  "thiserror",
 ]
 
 [[package]]
 name = "hodeco-contract"
-version = "0.7.8"
+version = "0.8.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -578,12 +578,30 @@ dependencies = [
 
 [[package]]
 name = "hodeco-schedule"
-version = "0.7.8"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "chrono-tz",
  "hodeco-contract",
  "iana-time-zone",
+]
+
+[[package]]
+name = "hodeco-zigbee"
+version = "0.8.0"
+dependencies = [
+ "hodeco-codec",
+ "hodeco-contract",
+]
+
+[[package]]
+name = "hodeco-zwave"
+version = "0.8.0"
+dependencies = [
+ "hodeco-codec",
+ "hodeco-contract",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

@@ -98,7 +98,7 @@ impl ZwaveFrameKind {
 
     /// Full label used by the filter dialog.
     pub fn label(self) -> String {
-        self.label_with(&definitions::current())
+        self.label_with(definitions::bundled())
     }
 
     /// Full label using an already-loaded definition set, for pickers that
@@ -107,7 +107,7 @@ impl ZwaveFrameKind {
         if let Some(id) = self.control_id() {
             let name = definitions
                 .control_frame(id)
-                .map(|frame| frame.name.clone())
+                .map(|frame| frame.name.to_string())
                 .unwrap_or_else(|| format!("0x{id:02x}"));
             return format!("{name} (0x{id:02x})");
         }
@@ -116,7 +116,7 @@ impl ZwaveFrameKind {
         };
         let name = definitions
             .serial_command(id)
-            .map(|command| command.name.as_str())
+            .map(|command| command.name)
             .unwrap_or("Serial API");
         match self {
             Self::SendData
@@ -132,11 +132,11 @@ impl ZwaveFrameKind {
 
     /// Compact label used by chips and condition previews.
     pub fn short_label(self) -> String {
-        let definitions = definitions::current();
+        let definitions = definitions::bundled();
         if let Some(id) = self.control_id() {
             return definitions
                 .control_frame(id)
-                .map(|frame| frame.name.clone())
+                .map(|frame| frame.name.to_string())
                 .unwrap_or_else(|| format!("0x{id:02x}"));
         }
         let Some(id) = self.serial_command() else {
@@ -144,7 +144,7 @@ impl ZwaveFrameKind {
         };
         let name = definitions
             .serial_command(id)
-            .map(|command| command.name.clone())
+            .map(|command| command.name.to_string())
             .unwrap_or_else(|| format!("0x{id:02x}"));
         match self {
             Self::Broadcast => "Broadcast".to_string(),
@@ -331,7 +331,7 @@ pub fn command_match_mask(
     let field_map: BTreeMap<&str, &FieldDef> = layout
         .iter()
         .flat_map(LayoutField::fields)
-        .map(|field| (field.name.as_str(), field))
+        .map(|field| (field.name, field))
         .collect();
 
     let mut wanted = BTreeSet::new();
@@ -341,8 +341,8 @@ pub fn command_match_mask(
             continue;
         }
         if let Some(field) = field_map.get(name.as_str()) {
-            for source in &field.combine {
-                stack.push(source.field.clone());
+            for source in field.combine {
+                stack.push(source.field.to_string());
             }
         }
     }
@@ -352,7 +352,7 @@ pub fn command_match_mask(
             field_map
                 .get(name.as_str())
                 .filter(|field| field.combine.is_empty())
-                .map(|field| field.name.as_str())
+                .map(|field| field.name)
         })
         .collect();
     if wanted_leaves.is_empty() || params_len == 0 {
@@ -369,9 +369,9 @@ pub fn command_match_mask(
                 if cursor + group.length > params_len {
                     break;
                 }
-                for field in &group.fields {
-                    processed.insert(field.name.as_str());
-                    if wanted.contains(&field.name) {
+                for field in group.fields {
+                    processed.insert(field.name);
+                    if wanted.contains(field.name) {
                         set_field_bits(&mut mask, cursor, group.length, field.mask);
                     }
                 }
@@ -391,8 +391,8 @@ pub fn command_match_mask(
                 if cursor + width > params_len {
                     break;
                 }
-                processed.insert(field.name.as_str());
-                if wanted.contains(&field.name) {
+                processed.insert(field.name);
+                if wanted.contains(field.name) {
                     set_field_bits(&mut mask, cursor, width, field.mask);
                 }
                 cursor += width;
@@ -400,7 +400,7 @@ pub fn command_match_mask(
         }
     }
     if let Some(start) = variable_at
-        && wanted_leaves.iter().any(|name| !processed.contains(name))
+        && wanted_leaves.iter().any(|name| !processed.contains(*name))
     {
         mask[start..].fill(0xFF);
     }
@@ -511,7 +511,7 @@ impl FilterSpec {
         let Some(command_id) = self.command else {
             return Ok(Vec::new());
         };
-        let definitions = definitions::current();
+        let definitions = definitions::bundled();
         let Some(command) = definitions.command(class_id, command_id) else {
             // A class or command without a typed definition still supports raw
             // command bytes; do not turn that into a field error.
@@ -520,7 +520,7 @@ impl FilterSpec {
 
         let mut spans = Vec::new();
         let mut cursor = 0;
-        for item in &command.fields {
+        for item in command.fields {
             let LayoutField::Field(field) = item else {
                 break;
             };
@@ -544,7 +544,7 @@ impl FilterSpec {
                     FilterError::InvalidCommandField(format!("{} has no fixed width", field.label))
                 })?;
             spans.push(CommandFieldSpan {
-                field: field.as_ref().clone(),
+                field: *field,
                 offset: cursor,
                 width,
             });
@@ -575,7 +575,7 @@ impl FilterSpec {
         for span in &spans {
             if self
                 .command_fields
-                .get(&span.field.name)
+                .get(span.field.name)
                 .is_some_and(|field| field.enabled)
             {
                 let end = (span.offset + span.width).min(len);
@@ -593,7 +593,8 @@ impl FilterSpec {
         if self.command_data_hex.trim().is_empty() {
             Ok(self.command_data.clone())
         } else {
-            crate::parse_hex(&self.command_data_hex).map_err(|_| FilterError::InvalidCommandData)
+            hodeco_codec::parse_hex(&self.command_data_hex)
+                .map_err(|_| FilterError::InvalidCommandData)
         }
     }
 
@@ -605,7 +606,8 @@ impl FilterSpec {
         let raw = if self.command_data_hex.trim().is_empty() {
             self.command_data.clone()
         } else {
-            crate::parse_hex(&self.command_data_hex).map_err(|_| FilterError::InvalidCommandData)?
+            hodeco_codec::parse_hex(&self.command_data_hex)
+                .map_err(|_| FilterError::InvalidCommandData)?
         };
         if !typed {
             let mut payload = Vec::with_capacity(2 + raw.len());
@@ -626,7 +628,7 @@ impl FilterSpec {
             .unwrap_or(0);
         let mut typed_payload = vec![0u8; prefix_len];
         for span in &spans {
-            let Some(field_match) = self.command_fields.get(&span.field.name) else {
+            let Some(field_match) = self.command_fields.get(span.field.name) else {
                 continue;
             };
             if !field_match.enabled {
@@ -761,7 +763,7 @@ impl FilterSpec {
         }
         if self.includes.command_data
             && !self.command_data_hex.trim().is_empty()
-            && crate::parse_hex(&self.command_data_hex).is_err()
+            && hodeco_codec::parse_hex(&self.command_data_hex).is_err()
         {
             return Err(FilterError::InvalidCommandData);
         }
@@ -861,8 +863,8 @@ impl FilterSpec {
         nodes_override: Option<&[u8]>,
         payload: &[u8],
     ) -> Result<(), FilterError> {
-        let definitions = definitions::current();
-        let fields = frame_layout_fields(&definitions, frame).ok_or(FilterError::InternalLayout)?;
+        let definitions = definitions::bundled();
+        let fields = frame_layout_fields(definitions, frame).ok_or(FilterError::InternalLayout)?;
         let class = payload.first().copied().unwrap_or(0);
         let command = payload.get(1).copied().unwrap_or(0);
         let command_data = payload.get(2..).unwrap_or(&[]);
@@ -882,7 +884,7 @@ impl FilterSpec {
         for field in fields.iter().filter_map(LayoutField::field) {
             match field.role {
                 FieldRole::Length => {
-                    let value = referenced_length(fields, &field.name, command_len, nodes.len());
+                    let value = referenced_length(fields, field.name, command_len, nodes.len());
                     layout.push(value, self.includes.derived_length);
                 }
                 FieldRole::Target => {
@@ -949,11 +951,11 @@ impl FilterSpec {
         let conditions = self.conditions().unwrap_or_default();
         let exact = !conditions.is_empty() && conditions.iter().all(|condition| condition.exact);
         let label = if self.frame == ZwaveFrameKind::Serial {
-            let definitions = definitions::current();
+            let definitions = definitions::bundled();
             let name = self
                 .serial_command
                 .and_then(|id| definitions.serial_command(id))
-                .map(|command| command.name.clone())
+                .map(|command| command.name.to_string())
                 .unwrap_or_else(|| "Serial command".to_string());
             format!("{name} ({})", self.serial_frame_type.short_label())
         } else {
@@ -1129,9 +1131,8 @@ fn encode_command_field(field: &FieldDef, text: &str) -> Result<Vec<u8>, String>
             }
             Ok(nodes)
         }
-        FieldType::Hex | FieldType::CommandClassData => {
-            crate::parse_hex(text).map_err(|error| format!("invalid {}: {error}", field.label))
-        }
+        FieldType::Hex | FieldType::CommandClassData => hodeco_codec::parse_hex(text)
+            .map_err(|error| format!("invalid {}: {error}", field.label)),
         FieldType::Text => Ok(text.as_bytes().to_vec()),
     }
 }
@@ -1142,19 +1143,19 @@ fn frame_layout_fields(
 ) -> Option<&[LayoutField]> {
     match frame {
         ZwaveFrameKind::SendData | ZwaveFrameKind::Broadcast => {
-            Some(&definitions.serial_command(SERIAL_SEND_DATA)?.fields)
+            Some(definitions.serial_command(SERIAL_SEND_DATA)?.fields)
         }
         ZwaveFrameKind::SendDataMulti => {
-            Some(&definitions.serial_command(SERIAL_SEND_DATA_MULTI)?.fields)
+            Some(definitions.serial_command(SERIAL_SEND_DATA_MULTI)?.fields)
         }
-        ZwaveFrameKind::GetVersion => Some(&definitions.serial_command(SERIAL_GET_VERSION)?.fields),
+        ZwaveFrameKind::GetVersion => Some(definitions.serial_command(SERIAL_GET_VERSION)?.fields),
         ZwaveFrameKind::SendDataCallback => definitions
             .serial_command(SERIAL_SEND_DATA)?
             .callback
             .as_ref()
-            .map(|callback| callback.fields.as_slice()),
+            .map(|callback| callback.fields),
         ZwaveFrameKind::ApplicationCommandHandler => Some(
-            &definitions
+            definitions
                 .serial_command(SERIAL_APPLICATION_COMMAND_HANDLER)?
                 .fields,
         ),
@@ -1172,10 +1173,10 @@ fn referenced_length(
     node_count: usize,
 ) -> u8 {
     for field in fields.iter().filter_map(LayoutField::field) {
-        if field.length_from.as_deref() == Some(name) && field.role == FieldRole::CommandClass {
+        if field.length_from == Some(name) && field.role == FieldRole::CommandClass {
             return command_len.min(usize::from(u8::MAX)) as u8;
         }
-        if field.count_from.as_deref() == Some(name) && field.kind == FieldType::NodeList {
+        if field.count_from == Some(name) && field.kind == FieldType::NodeList {
             return node_count.min(usize::from(u8::MAX)) as u8;
         }
     }
@@ -1281,10 +1282,10 @@ mod tests {
 
     #[test]
     fn command_match_mask_selects_packed_bits_and_combined_sources() {
-        let definitions = definitions::current();
+        let definitions = definitions::bundled();
         let report = definitions.command(0x32, 0x02).unwrap();
         let mask = command_match_mask(
-            &report.fields,
+            report.fields,
             &BTreeSet::from(["meterType".to_string(), "meterScale".to_string()]),
             4,
         );
@@ -1293,9 +1294,9 @@ mod tests {
 
     #[test]
     fn filter_layouts_come_from_serial_command_roles() {
-        let definitions = definitions::current();
+        let definitions = definitions::bundled();
 
-        let send_data = frame_layout_fields(&definitions, ZwaveFrameKind::SendData).unwrap();
+        let send_data = frame_layout_fields(definitions, ZwaveFrameKind::SendData).unwrap();
         let send_fields: Vec<_> = send_data.iter().filter_map(LayoutField::field).collect();
         assert!(
             send_fields
@@ -1323,7 +1324,7 @@ mod tests {
                 .any(|field| field.kind == FieldType::CallbackId)
         );
 
-        let multi = frame_layout_fields(&definitions, ZwaveFrameKind::SendDataMulti).unwrap();
+        let multi = frame_layout_fields(definitions, ZwaveFrameKind::SendDataMulti).unwrap();
         assert!(
             multi
                 .iter()
@@ -1334,7 +1335,7 @@ mod tests {
         assert_eq!(referenced_length(multi, "dataLength", 3, 2), 3);
 
         let ach =
-            frame_layout_fields(&definitions, ZwaveFrameKind::ApplicationCommandHandler).unwrap();
+            frame_layout_fields(definitions, ZwaveFrameKind::ApplicationCommandHandler).unwrap();
         let ach_fields: Vec<_> = ach.iter().filter_map(LayoutField::field).collect();
         assert!(
             ach_fields
@@ -1347,7 +1348,7 @@ mod tests {
                 .any(|field| field.role == FieldRole::CommandClass)
         );
 
-        let callback = frame_layout_fields(&definitions, ZwaveFrameKind::SendDataCallback).unwrap();
+        let callback = frame_layout_fields(definitions, ZwaveFrameKind::SendDataCallback).unwrap();
         let callback_fields: Vec<_> = callback.iter().filter_map(LayoutField::field).collect();
         assert!(
             callback_fields
@@ -1462,10 +1463,7 @@ mod tests {
         };
         let spans = spec.command_field_spans().unwrap();
         assert_eq!(
-            spans
-                .iter()
-                .map(|span| span.field.name.as_str())
-                .collect::<Vec<_>>(),
+            spans.iter().map(|span| span.field.name).collect::<Vec<_>>(),
             vec!["parameterNumber"]
         );
     }

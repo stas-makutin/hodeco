@@ -4,8 +4,8 @@ use crate::services::catalog;
 use chrono::Datelike;
 use hodeco_contract::config::{Config, ServiceConfig, ServicesFile};
 use hodeco_contract::domain::{
-    ActionKind, CommandDefinition, DaySpec, MAX_ACTION_DELAY, NextCondition, ScheduleDate,
-    ScheduleDefinition, ServiceRef, StateDefinition, TaskDefinition, TaskTrigger,
+    ActionKind, CommandDefinition, DaySpec, MAX_ACTION_DELAY, MAX_THING_WRITES, NextCondition,
+    ScheduleDate, ScheduleDefinition, ServiceRef, StateDefinition, TaskDefinition, TaskTrigger,
     validate_task_labels,
 };
 use hodeco_contract::utils::{Size, is_valid_id};
@@ -103,12 +103,19 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
     if config.history.states.segment_size.as_bytes() == 0 {
         errors.push("history.states.segmentSize must be greater than 0".to_string());
     }
+    if config.history.things.dir.as_os_str().is_empty() {
+        errors.push("history.things.dir must not be empty".to_string());
+    }
+    if config.history.things.segment_size.as_bytes() == 0 {
+        errors.push("history.things.segmentSize must be greater than 0".to_string());
+    }
 
     validate_file_path(&config.files.services, "files.services", &mut errors);
     validate_file_path(&config.files.tasks, "files.tasks", &mut errors);
     validate_file_path(&config.files.schedules, "files.schedules", &mut errors);
     validate_file_path(&config.files.commands, "files.commands", &mut errors);
     validate_file_path(&config.files.states, "files.states", &mut errors);
+    validate_file_path(&config.files.things, "files.things", &mut errors);
 
     if config.task_engine.max_trigger_payload_size < MIN_PAYLOAD_SIZE {
         errors.push("taskEngine.maxTriggerPayloadSize must be greater than 0".to_string());
@@ -205,6 +212,12 @@ pub fn validate_bundle(bundle: &ConfigBundle) -> Result<(), ConfigError> {
     for (index, command) in bundle.commands.commands.iter().enumerate() {
         validate_command_at(command, index, &mut errors);
     }
+    let thing_defs: BTreeMap<String, hodeco_contract::domain::ThingDefinition> = bundle
+        .things
+        .valid
+        .iter()
+        .map(|thing| (thing.id.clone(), thing.clone()))
+        .collect();
     let all_tasks: Vec<&TaskDefinition> = bundle.tasks.tasks.iter().collect();
     for (index, task) in bundle.tasks.tasks.iter().enumerate() {
         validate_task_at(
@@ -213,6 +226,7 @@ pub fn validate_bundle(bundle: &ConfigBundle) -> Result<(), ConfigError> {
             &schedule_ids,
             &command_ids,
             &service_keys,
+            &thing_defs,
             index,
             &mut errors,
         );
@@ -241,6 +255,7 @@ pub fn validate_bundle(bundle: &ConfigBundle) -> Result<(), ConfigError> {
 fn validate_services(file: &ServicesFile, errors: &mut Vec<String>) {
     let mut aliases = BTreeSet::new();
     let mut keys = BTreeSet::new();
+    let mut network_ids = BTreeSet::new();
     for (index, service) in file.services.iter().enumerate() {
         if service.entry.trim().is_empty() {
             errors.push(format!("services[{index}].entry must not be empty"));
@@ -263,6 +278,12 @@ fn validate_services(file: &ServicesFile, errors: &mut Vec<String>) {
             catalog::validate_service(service.protocol, service.transport, &service.params)
         {
             errors.push(format!("services[{index}]: {error}"));
+        }
+        let network_id = crate::things::network_id(service);
+        if !network_ids.insert(network_id.clone()) {
+            errors.push(format!(
+                "duplicate effective network id '{network_id}' (services[{index}])"
+            ));
         }
     }
 }
@@ -322,7 +343,10 @@ fn validate_state_at(
     if state.name.trim().is_empty() {
         errors.push(format!("{prefix}.name must not be empty"));
     }
-    if state.history.max_rows > 0 && state.history.max_size < MIN_STATE_HISTORY_SIZE {
+    if state.history.max_rows > 0
+        && state.history.max_size.as_bytes() != 0
+        && state.history.max_size < MIN_STATE_HISTORY_SIZE
+    {
         errors.push(format!(
             "{prefix}.history.maxSize must be at least {MIN_STATE_HISTORY_SIZE}"
         ));
@@ -504,6 +528,7 @@ pub fn validate_task(
     schedules: &BTreeSet<String>,
     commands: &BTreeSet<String>,
     services: &BTreeSet<ServiceRef>,
+    things: &BTreeMap<String, hodeco_contract::domain::ThingDefinition>,
 ) -> Result<(), String> {
     let mut errors = Vec::new();
     validate_task_at(
@@ -512,6 +537,7 @@ pub fn validate_task(
         schedules,
         commands,
         services,
+        things,
         0,
         &mut errors,
     );
@@ -533,12 +559,14 @@ pub fn validate_command(command: &CommandDefinition) -> Result<(), String> {
     finish_inline(errors)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_task_at(
     task: &TaskDefinition,
     other_tasks: &[&TaskDefinition],
     schedule_ids: &BTreeSet<String>,
     command_ids: &BTreeSet<String>,
     service_keys: &BTreeSet<ServiceRef>,
+    things: &BTreeMap<String, hodeco_contract::domain::ThingDefinition>,
     index: usize,
     errors: &mut Vec<String>,
 ) {
@@ -622,6 +650,9 @@ fn validate_task_at(
                 {
                     errors.push(format!("{trigger_prefix}.secret must not be empty"));
                 }
+            }
+            TaskTrigger::Thing(trigger) => {
+                validate_thing_trigger(trigger, things, &trigger_prefix, errors);
             }
         }
     }
@@ -708,6 +739,12 @@ fn validate_task_at(
                     ));
                 }
             }
+            ActionKind::ThingWrite(writes) => {
+                validate_thing_writes(writes, things, &action_prefix, errors);
+            }
+            ActionKind::ThingInvoke(action) => {
+                validate_thing_invoke(action, things, &action_prefix, errors);
+            }
         }
     }
     if total_delay >= task.run_timeout.as_std() {
@@ -790,13 +827,266 @@ fn check_unique<'a>(values: impl Iterator<Item = &'a str>, kind: &str, errors: &
 }
 
 fn validate_service_ref(
-    service: &ServiceRef,
-    services: &BTreeSet<ServiceRef>,
+    _service: &ServiceRef,
+    _services: &BTreeSet<ServiceRef>,
+    _prefix: &str,
+    _errors: &mut Vec<String>,
+) {
+    // Unresolved service references are accepted and become runtime/status
+    // issues that can be fixed later by editing the definition or service.
+}
+
+fn thing_property_schema(
+    thing: &hodeco_contract::domain::ThingDefinition,
+    property: &str,
+) -> Option<hodeco_contract::domain::ValueSchema> {
+    let property_def = thing.properties.get(property)?;
+    hodeco_zwave::resolve_codec(
+        &property_def.codec,
+        &property_def.params,
+        hodeco_contract::domain::CodecKind::Property,
+    )
+    .ok()?
+    .schema
+}
+
+fn validate_thing_condition(
+    condition: &hodeco_contract::domain::ThingCondition,
+    schema: &hodeco_contract::domain::ValueSchema,
+    allow_field: bool,
     prefix: &str,
     errors: &mut Vec<String>,
 ) {
-    if !services.contains(service) {
-        errors.push(format!("{prefix}: service reference does not exist"));
+    if !allow_field && condition.field.is_some() {
+        errors.push(format!(
+            "{prefix}: field is not valid for property triggers"
+        ));
+    }
+    let ordering = matches!(
+        condition.op,
+        hodeco_contract::domain::ThingConditionOp::Gt
+            | hodeco_contract::domain::ThingConditionOp::Gte
+            | hodeco_contract::domain::ThingConditionOp::Lt
+            | hodeco_contract::domain::ThingConditionOp::Lte
+    );
+    if ordering
+        && !matches!(
+            schema.kind,
+            hodeco_contract::domain::SchemaType::Number
+                | hodeco_contract::domain::SchemaType::Integer
+        )
+    {
+        errors.push(format!("{prefix}: operator requires a numeric schema"));
+    }
+    if let Err(error) = hodeco_zwave::validate_value(schema, &condition.value) {
+        errors.push(format!("{prefix}: {error}"));
+    }
+}
+
+fn validate_thing_trigger(
+    trigger: &hodeco_contract::domain::ThingTrigger,
+    things: &BTreeMap<String, hodeco_contract::domain::ThingDefinition>,
+    prefix: &str,
+    errors: &mut Vec<String>,
+) {
+    let Some(thing) = things.get(&trigger.thing) else {
+        errors.push(format!(
+            "{prefix}: thing '{}' does not exist",
+            trigger.thing
+        ));
+        return;
+    };
+    match (&trigger.property, &trigger.event) {
+        (Some(_), Some(_)) | (None, None) => {
+            errors.push(format!(
+                "{prefix}: exactly one of property or event is required"
+            ));
+        }
+        (Some(property), None) => {
+            if !thing.properties.contains_key(property) {
+                errors.push(format!("{prefix}: property '{property}' does not exist"));
+                return;
+            }
+            let Some(schema) = thing_property_schema(thing, property) else {
+                errors.push(format!(
+                    "{prefix}: property '{property}' schema is unavailable"
+                ));
+                return;
+            };
+            if !schema.is_scalar() && !trigger.conditions.is_empty() {
+                errors.push(format!(
+                    "{prefix}: conditions require a scalar property schema"
+                ));
+            }
+            let has_conditions = !trigger.conditions.is_empty();
+            if trigger.mode.is_some() && !has_conditions {
+                errors.push(format!("{prefix}: mode requires at least one condition"));
+            }
+            if matches!(
+                trigger.mode,
+                Some(hodeco_contract::domain::ThingTriggerMode::Match)
+            ) && trigger.for_duration.is_some()
+            {
+                errors.push(format!("{prefix}: 'for' is not valid with mode match"));
+            }
+            if trigger.for_duration.is_some_and(|d| d.as_std().is_zero()) {
+                errors.push(format!("{prefix}: 'for' must be greater than 0"));
+            }
+            if schema.is_scalar() {
+                for (index, condition) in trigger.conditions.iter().enumerate() {
+                    let condition_prefix = format!("{prefix}.conditions[{index}]");
+                    validate_thing_condition(condition, &schema, false, &condition_prefix, errors);
+                }
+            }
+        }
+        (None, Some(event)) => {
+            let Some(event_def) = thing.events.get(event) else {
+                errors.push(format!("{prefix}: event '{event}' does not exist"));
+                return;
+            };
+            if trigger.mode.is_some() || trigger.for_duration.is_some() {
+                errors.push(format!(
+                    "{prefix}: mode and 'for' are not valid for event triggers"
+                ));
+            }
+            let data_schema = hodeco_zwave::resolve_codec(
+                &event_def.codec,
+                &event_def.params,
+                hodeco_contract::domain::CodecKind::Event,
+            )
+            .ok()
+            .and_then(|resolved| resolved.schema);
+            for (index, condition) in trigger.conditions.iter().enumerate() {
+                let condition_prefix = format!("{prefix}.conditions[{index}]");
+                let Some(data_schema) = &data_schema else {
+                    errors.push(format!(
+                        "{condition_prefix}: event data schema is unavailable"
+                    ));
+                    continue;
+                };
+                if data_schema.kind == hodeco_contract::domain::SchemaType::Object {
+                    let Some(field) = condition.field.as_deref() else {
+                        errors.push(format!(
+                            "{condition_prefix}: field is required for object event data"
+                        ));
+                        continue;
+                    };
+                    let Some(field_schema) = data_schema.properties.get(field) else {
+                        errors.push(format!(
+                            "{condition_prefix}: unknown event data field '{field}'"
+                        ));
+                        continue;
+                    };
+                    validate_thing_condition(
+                        condition,
+                        field_schema,
+                        true,
+                        &condition_prefix,
+                        errors,
+                    );
+                } else if !data_schema.is_scalar() {
+                    errors.push(format!(
+                        "{condition_prefix}: conditions require scalar event data"
+                    ));
+                } else {
+                    validate_thing_condition(
+                        condition,
+                        data_schema,
+                        false,
+                        &condition_prefix,
+                        errors,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn validate_thing_writes(
+    writes: &[hodeco_contract::domain::ThingWriteEntry],
+    things: &BTreeMap<String, hodeco_contract::domain::ThingDefinition>,
+    prefix: &str,
+    errors: &mut Vec<String>,
+) {
+    if writes.is_empty() || writes.len() > MAX_THING_WRITES {
+        errors.push(format!(
+            "{prefix}.thingWrite must contain 1..{MAX_THING_WRITES} entries"
+        ));
+        return;
+    }
+    let mut seen = BTreeSet::new();
+    for (index, write) in writes.iter().enumerate() {
+        let write_prefix = format!("{prefix}.thingWrite[{index}]");
+        if !seen.insert((write.thing.clone(), write.property.clone())) {
+            errors.push(format!("{write_prefix}: duplicate thing/property pair"));
+        }
+        let Some(thing) = things.get(&write.thing) else {
+            errors.push(format!(
+                "{write_prefix}: thing '{}' does not exist",
+                write.thing
+            ));
+            continue;
+        };
+        let Some(property_def) = thing.properties.get(&write.property) else {
+            errors.push(format!(
+                "{write_prefix}: property '{}' does not exist",
+                write.property
+            ));
+            continue;
+        };
+        let Ok(resolved) = hodeco_zwave::resolve_codec(
+            &property_def.codec,
+            &property_def.params,
+            hodeco_contract::domain::CodecKind::Property,
+        ) else {
+            continue;
+        };
+        if !resolved
+            .def
+            .ops
+            .contains(&hodeco_contract::domain::CodecOp::Write)
+        {
+            errors.push(format!(
+                "{write_prefix}: property '{}' is not writable",
+                write.property
+            ));
+        }
+        if let Err(error) = hodeco_zwave::validate_property_value(
+            &property_def.codec,
+            &property_def.params,
+            &write.value,
+        ) {
+            errors.push(format!("{write_prefix}: {error}"));
+        }
+    }
+}
+
+fn validate_thing_invoke(
+    action: &hodeco_contract::domain::ThingInvokeAction,
+    things: &BTreeMap<String, hodeco_contract::domain::ThingDefinition>,
+    prefix: &str,
+    errors: &mut Vec<String>,
+) {
+    let Some(thing) = things.get(&action.thing) else {
+        errors.push(format!(
+            "{prefix}.thingInvoke: thing '{}' does not exist",
+            action.thing
+        ));
+        return;
+    };
+    let Some(action_def) = thing.actions.get(&action.action) else {
+        errors.push(format!(
+            "{prefix}.thingInvoke: action '{}' does not exist",
+            action.action
+        ));
+        return;
+    };
+    if let Err(error) = hodeco_zwave::validate_action_input(
+        &action_def.codec,
+        &action_def.params,
+        action.input.as_ref(),
+    ) {
+        errors.push(format!("{prefix}.thingInvoke: {error}"));
     }
 }
 
@@ -1033,6 +1323,7 @@ mod automation_tests {
                 }],
             },
             states: StatesFile::default(),
+            things: crate::things::ThingCatalog::default(),
         }
     }
 
@@ -1477,6 +1768,7 @@ mod automation_tests {
                 probes: vec![StateProbe {
                     id: "switch".to_string(),
                     name: "Switch".to_string(),
+                    history: true,
                     request: Some(StateRequest::ZWave(StateZWaveCommand {
                         endpoint: None,
                         command_class: 0x25,

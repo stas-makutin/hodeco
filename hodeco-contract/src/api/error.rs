@@ -39,6 +39,12 @@ pub enum ErrorCode {
     ServiceInUse = 33,
     TaskRateLimited = 34,
     AlreadyExists = 35,
+    ThingNotFound = 36,
+    ThingCapabilityNotFound = 37,
+    ThingOperationUnsupported = 38,
+    ThingUnavailable = 39,
+    ThingInUse = 40,
+    NetworkNotFound = 41,
 }
 
 impl ErrorCode {
@@ -81,6 +87,12 @@ impl ErrorCode {
             Self::ServiceInUse => "serviceInUse",
             Self::TaskRateLimited => "taskRateLimited",
             Self::AlreadyExists => "alreadyExists",
+            Self::ThingNotFound => "thingNotFound",
+            Self::ThingCapabilityNotFound => "thingCapabilityNotFound",
+            Self::ThingOperationUnsupported => "thingOperationUnsupported",
+            Self::ThingUnavailable => "thingUnavailable",
+            Self::ThingInUse => "thingInUse",
+            Self::NetworkNotFound => "networkNotFound",
         }
     }
 }
@@ -131,6 +143,12 @@ impl TryFrom<u16> for ErrorCode {
             33 => Ok(Self::ServiceInUse),
             34 => Ok(Self::TaskRateLimited),
             35 => Ok(Self::AlreadyExists),
+            36 => Ok(Self::ThingNotFound),
+            37 => Ok(Self::ThingCapabilityNotFound),
+            38 => Ok(Self::ThingOperationUnsupported),
+            39 => Ok(Self::ThingUnavailable),
+            40 => Ok(Self::ThingInUse),
+            41 => Ok(Self::NetworkNotFound),
             other => Err(format!("invalid error code {other}")),
         }
     }
@@ -170,7 +188,7 @@ mod tests {
     #[test]
     fn codes_are_contiguous_and_have_stable_names() {
         let mut names = std::collections::BTreeSet::new();
-        for code in 1..=35 {
+        for code in 1..=41 {
             let error = ErrorCode::try_from(code).expect("contiguous error code");
             assert_eq!(u16::from(error), code);
             assert!(names.insert(error.as_str()), "duplicate error name");

@@ -31,10 +31,6 @@ if ($LASTEXITCODE -ne 0) {
 }
 Get-ChildItem -LiteralPath $dist -Filter "*.d.ts" | Remove-Item -Force
 Copy-Item -LiteralPath (Join-Path $root "index.html") -Destination (Join-Path $dist "index.html")
-$codecData = Join-Path $root "..\hodeco-codec\data"
-Copy-Item -LiteralPath (Join-Path $codecData "zwave.json") -Destination (Join-Path $dist "zwave.json")
-Copy-Item -LiteralPath (Join-Path $codecData "entities.json") -Destination (Join-Path $dist "entities.json")
-Copy-Item -LiteralPath (Join-Path $codecData "zigbee.json") -Destination (Join-Path $dist "zigbee.json")
 
 if (-not $NoOptimize) {
     $wasmOptCommand = $null
@@ -113,8 +109,8 @@ with open(sys.argv[2], 'wb') as target:
     target.write(brotli.compress(data, quality=11))
 '@
 
-    # JSON definitions are runtime-editable and must be served from the raw
-    # file; precompressed sidecars would go stale after an edit.
+    # Protocol definitions are compiled into the UI crate; no runtime JSON
+    # assets are copied or needed beside the static bundle.
     $compressible = @(".html", ".js", ".wasm", ".css", ".svg", ".txt")
     foreach ($file in Get-ChildItem -LiteralPath $dist -File) {
         if ($compressible -notcontains $file.Extension) {

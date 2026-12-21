@@ -9,6 +9,7 @@ pub mod codec;
 pub(crate) mod compact;
 pub mod format;
 mod index;
+pub mod latest;
 pub mod messages;
 pub mod partition;
 pub mod segment;
@@ -16,6 +17,7 @@ pub mod states;
 pub mod tasks;
 mod wire;
 
+pub use latest::LatestStore;
 pub use messages::MessageHistory;
 pub use states::{StateHistory, StateRecordFilter, StateRecordKey};
 pub use tasks::TaskHistory;

@@ -4,6 +4,99 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The API version is listed separately
 because it can stay compatible across releases.
 
+## 0.8.0 - 2026-12-20
+
+### Added
+
+- **Things abstraction.** `things.yaml` plus `things.*` and `networks.*` RPC
+  methods, the `things` WebSocket topic and Thing property/event/status
+  notifications, task Thing triggers/actions, bulk `things.writeMany` with
+  Z-Wave SendDataMulti batching, and optimistic Thing updates.
+- **Networks UI.** The top-level **Networks** tab groups the read-only network
+  list/detail view with the existing Services and Discovery sub-tabs; network
+  pickers and device labels come from gateway networks and Things.
+- **Unified latest snapshots and Thing storage.** All state collectors persist
+  `latest.bin` atomic snapshots; Thing collectors use the fourth data root
+  `history.things.dir` with public state IDs `things/<thing-id>`.
+- **Per-probe history filtering.** State probes and Thing properties can opt out
+  of `.hseg` logging while still updating latest values and events.
+- **Things UI.** Compact master-detail list with collapsible location groups
+  (including Collapse all/Expand all) and text-metric-sized rows, keyboard-navigable
+  property table with natural Tab/Shift+Tab ordering through page buttons to
+  the emphasized Write value control, focused-control scrolling, keyboard
+  dropdown selection, schema-typed writes and action inputs with separate unit
+  labels, a navigation-tree form editor with typed codec parameters and labeled
+  enum codes, an editable shared-location dropdown, a task-label-style scope
+  picker, Up/Down capability ordering, protocol-aware binding fields, a
+  width-fitting chronological Thing events list with stable selection and
+  readable event details, seeded/live demo events, and a large demo catalog
+  with ready, partial, unavailable, and invalid things. Things with no bindings
+  report unavailable rather than ready.
+- **Meter and sensor parameter labels.** The Z-Wave `meter` and
+  `multilevelSensor` codecs now provide human-readable `enumLabels` for meter
+  types, rate types, scales, sensor types, and sensor scales. Meter coverage
+  includes electric/sub-meter pulse counts, power factor, kVar/kVarh extended
+  scales, gas/water pulse counts, and heating/cooling scales without exposing
+  the reserved gas scale 2.
+- **Protocol crates.** `hodeco-zwave` and `hodeco-zigbee` own framing and static
+  protocol definitions; Z-Wave also owns Thing codecs and controller profiles.
+  Display metadata, descriptor tables, node-info helpers, and UI
+  message-builder presets/filter/recognition helpers are gated behind the `ui`
+  feature. The gateway links only the core structural modules; UI-side
+  `hodeco-codec` primitives are not linked into the gateway.
+
+### API
+
+The API stays at `1.0`.
+
+- Added methods `things.catalog`, `things.list`, `things.get`, `things.add`,
+  `things.update`, `things.remove`, `things.status`, `things.latest`,
+  `things.poll`, `things.write`, `things.writeMany`, `things.invoke`,
+  `things.log`, `things.purgeLog`, `networks.list`, and `networks.get`.
+- Added error codes 36–41: `thingNotFound`, `thingCapabilityNotFound`,
+  `thingOperationUnsupported`, `thingUnavailable`, `thingInUse`, and
+  `networkNotFound`. `serviceInUse` (33) remains reserved but is no longer
+  returned by service removal or alias changes.
+- Added WebSocket topic `things` with `events.thingPropertyChanged`,
+  `events.thingEvent`, and `events.thingStatusChanged`.
+- Raw state APIs accept Thing collector IDs `things/<thing-id>`.
+- `states.log` and `states.findRecord` require a single `stateId` (breaking
+  change; protocol stays `1.0`).
+
+### Changed
+
+- Removed runtime `zwave.json`, `zigbee.json`, and `entities.json` assets and
+  overrides; device labels resolve from gateway Things. `hodeco-codec` contains
+  UI-side primitives only and stays out of the gateway binary.
+- Service removal and alias changes are no longer blocked by references; affected
+  Things, states, and tasks become unresolved and remain editable.
+- Invalid Thing entries load per-item and stay visible in the API/UI raw editor.
+- Tab and Shift+Tab focus navigation scrolls the focused control into view in
+  scrollable views and dialogs.
+- The state editor's Enable history checkbox restores the loaded limits on a
+  round trip, leaving the editor clean when nothing changed.
+- Z-Wave controller profiles are probed on connect to size multicast batches;
+  the service send queue depth is 16 with fail-fast admission.
+- State polls generate random callback IDs in `0xE0..=0xEF` again, matching
+  the documented poll range.
+- Latest snapshot persistence and periodic history flushes run in dedicated
+  background tasks instead of stalling gateway event handling, and message ID
+  lookups scan history once per batch.
+- Protocol framing and Thing wire builders are shared through the core protocol
+  crates; UI-only presets and helpers stay out of the gateway binary.
+- Explicit Z-Wave binding endpoint `0` is treated as the root device instead of
+  Multi Channel endpoint `0`.
+
+### Fixed
+
+- Z-Wave connect-time version probes acknowledge the controller response frame
+  and stop promptly when the service is cancelled.
+- Restored `latest.bin` values for configured collectors whose service is
+  unresolved at startup are kept and revived when the service returns. Catalog
+  reloads now rewrite only snapshots whose contents changed.
+- Fixed-point Z-Wave writes reject values with more fractional digits than the
+  codec precision before encoding.
+
 ## 0.7.8 - 2026-12-15
 
 The API stays at `1.0`.

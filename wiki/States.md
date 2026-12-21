@@ -31,6 +31,7 @@ states:
         probes:
           - id: switch
             name: Switch state
+            history: true       # false excludes this probe from the log
             request:
               commandClass: 0x25   # Switch Binary
               command: 0x02        # Get
@@ -63,6 +64,11 @@ Fields:
   required when a request is present, so every poll can complete or time out.
 - `probes[].updates`: outgoing commands that update the state as `optimistic`
   once they reach the successful `Outgoing` message state.
+- `probes[].history`: optional boolean, default `true`. Set `false` to keep
+  updating latest values and events while excluding the probe from the
+  collector's `.hseg` log. Owner `history.maxRows: 0` or `history.maxSize: 0`
+  disables all logging regardless of probe flags while still persisting the
+  latest snapshot. The UI shows this as **Save to history log**.
 - `endpoint`: optional Z-Wave Multi Channel destination/source endpoint.
 - `params`: optional encoded command parameters. API/YAML uses Base64; the UI
   edits hex. Empty parameters match any value; without a `mask`, the bytes are
@@ -158,17 +164,21 @@ recovery. `maxBackoff` defaults to 5 minutes; its effective minimum is
 ## UI
 
 The **States** tab has two sub-tabs, **Collectors** and **Latest**. Each
-collector also has its own full-page **Log** view:
+collector also has its own full-page **History log** view:
 
 - **Collectors** — a table with keyboard selection, collector status, and
-  Edit/Latest/Log/Poll/Delete actions that stay visible in the default layout.
-  The **Log** action opens that collector's log page; it is not a combined
+  Edit/Latest/History log/Poll/Delete actions that stay visible in the default layout.
+  The **History log** action opens that collector's history log page; it is not a combined
   all-states view.
   The full-page editor uses typed command
   class/command pickers, known-node dropdowns, duration and size controls, and
   grouped target/probe cards. **Copy probes…** appends every probe from another
   saved collector target, generating unique names and IDs; existing probes are
   kept. Unsaved edits in another open editor are not visible as copy sources.
+  Each probe has a **Save to history log** checkbox (default enabled); it is
+  disabled with a note when collector history log is disabled, because the collector
+  switch overrides probe flags and no `.hseg` records are written in that
+  state (latest values, events, and `latest.bin` still update).
   Probes can add **Optimistic updates**: choose the command to observe, then
   tick individual fields from the Z-Wave JSON layout.
   No ticks means any value; selected packed fields and combined fields such as
@@ -186,16 +196,16 @@ collector also has its own full-page **Log** view:
   Selecting a row opens a resizable context pane with the same Summary, Hex,
   Parsed, and JSON views as Messages. The pane shows the state record ID and the
   linked message ID separately. In the Latest pane the record ID opens the
-  record in the state log; in the log pane it is plain text because the pane is
+  record in the state history log; in the history log pane it is plain text because the pane is
   already showing that record. The message ID opens the message in the Messages
   list.
-- **Log** — opened from a collector row and scoped to that collector. The page
+- **History log** — opened from a collector row and scoped to that collector. The page
   has a keyboard-selectable table of saved records. The device filter accepts
   multiple addresses, and there are source and fixed time-window filters.
   Records load in offset windows around the visible row in both directions, and
   the same context pane is available. The default window is the last 24 hours;
   All time is available. The Back button returns to the collector list, and
-  clicking the selected row again clears it. **Purge log** deletes the
+  clicking the selected row again clears it. **Purge history log** deletes the
   collector's saved records after confirmation.
 
 ## API
@@ -216,8 +226,10 @@ states.purgeLog
 
 `states.latest` is the fast read path. It returns `states`, `services`, and
 `probes` tables plus a `points` array with one entry per runtime point, and never
-reads the log files. It accepts the same `stateIds`, `targetIds`, `probeIds`,
-`devices`, and `sources` filters. Each point indexes a probe and carries the
+reads the log files. It accepts multiple `stateIds` plus `targetIds`, `probeIds`,
+`devices`, and `sources` filters. Each collector also persists a CRC-protected
+`latest.bin` snapshot; startup restores values from `latest.bin` only and never
+scans `.hseg` logs. Each point indexes a probe and carries the
 latest record fields (`time`, `source`, `messageId`, `payload`), plus `nextPoll`
 and `lastError`. There is no `now`, `ageSeconds`, or `intervalSeconds`; compute
 age from `time`.
@@ -238,14 +250,17 @@ service circuit cooldown.
 
 Optimistic values are assumptions. A later report replaces them.
 
-`states.log` supports `stateIds`, `targetIds`, `probeIds`, `devices`, `sources`,
-`from`, `until`, `order`, `offset`, `limit`, and a raw `payload` expression. It
-returns `states`, `services`, and `probes` tables plus compact
+`states.log` requires one `stateId` (a user collector ID or a Thing-owned
+`things/<thing-id>` collector) and supports `targetIds`, `probeIds`, `devices`,
+`sources`, `from`, `until`, `order`, `offset`, `limit`, and a raw `payload`
+expression. It returns `states`, `services`, and `probes` tables plus compact
 `{i,t,p,d,s,m?,b}` records, the matching `total`, and an optional `invalid`
-filter report. There is no `next` cursor; `offset` selects the window.
-`states.findRecord` takes one record UUID with the same filters and returns the
-same tables plus `record`, `index`, and `total`, or just `total` when the record
-is not found.
+filter report. There is no `next` cursor; `offset` selects the window. Unknown
+`stateId` returns a `{id, valid:false}` state row with empty results.
+`states.findRecord` takes one record UUID plus the same single-`stateId` filters
+and returns the same tables plus `record`, `index`, and `total`, or just `total`
+when the record is not found. `states.status` also accepts `things/<thing-id>`
+IDs; `states.poll` remains single-collector user metadata.
 
 State records are raw frames. Applications parse the payload locally. The UI
 can render a decoded summary for display without changing the stored bytes.
@@ -265,4 +280,5 @@ Topic: `states`.
 - No Z-Wave Long Range polling (node IDs above 232).
 - No broadcast optimistic updates.
 - Multiple collectors may poll the same node; requests are not deduplicated yet.
-- State values remain raw bytes; parsing is a client concern.
+- State values remain raw bytes; parsing is a client concern (Thing collectors decode them into typed values).
+- Latest snapshots restore values, not messages; a retained `.hseg` does not backfill latest on startup.

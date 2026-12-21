@@ -140,6 +140,13 @@ pub trait PortOpener: Send + Sync {
         entry: String,
         settings: SerialSettings,
     ) -> Pin<Box<dyn Future<Output = io::Result<Port>> + Send + 'static>>;
+
+    /// Whether a Z-Wave service should probe the controller version/series
+    /// immediately after opening the port. Test transports opt out so scripted
+    /// frame exchanges start directly with the first user-visible frame.
+    fn probe_on_connect(&self) -> bool {
+        true
+    }
 }
 
 pub struct SystemPortOpener;

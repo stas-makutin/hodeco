@@ -7,7 +7,7 @@ attribution notices of the third-party crates included in the build.
 
 ## Overview
 
-- MIT License (279)
+- MIT License (281)
 - Unicode License v3 (20)
 - Apache License 2.0 (13)
 - ISC License (3)
@@ -4596,10 +4596,12 @@ SOFTWARE.
 
 Used by:
 
-- hodeco-codec 0.7.8
-- hodeco-contract 0.7.8
-- hodeco-schedule 0.7.8
-- hodeco-ui 0.7.8
+- hodeco-codec 0.8.0
+- hodeco-contract 0.8.0
+- hodeco-schedule 0.8.0
+- hodeco-ui 0.8.0
+- hodeco-zigbee 0.8.0
+- hodeco-zwave 0.8.0
 - accesskit 0.25.2 ([source](https://github.com/AccessKit/accesskit))
 - block2 0.5.1 ([source](https://github.com/madsmtm/objc2))
 - block2 0.6.2 ([source](https://github.com/madsmtm/objc2))

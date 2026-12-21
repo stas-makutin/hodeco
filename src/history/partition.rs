@@ -53,6 +53,18 @@ impl Partition {
         on_corrupt: hodeco_contract::config::CorruptPolicy,
     ) -> Result<Self, HistoryError> {
         fs::create_dir_all(dir)?;
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.filter_map(Result::ok) {
+                let path = entry.path();
+                if path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.ends_with(".hseg.tmp"))
+                {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+        }
         let mut files: Vec<(u64, PathBuf)> = fs::read_dir(dir)?
             .filter_map(Result::ok)
             .filter_map(|entry| {

@@ -10,7 +10,7 @@ use serde_json::Value;
 
 pub use gateway::{
     Gateway, GatewayEvent, MessagePageKind, Phase, RequestTag, RunPageKind, StateLogPageKind,
-    TaskHistoryPageKind, backoff,
+    TaskHistoryPageKind, ThingLogPageKind, backoff,
 };
 pub use transport::{LiveTransport, Transport, TransportEvent, Wake};
 

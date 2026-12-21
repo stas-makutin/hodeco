@@ -5,7 +5,7 @@
 //! clients and to display-only codecs.
 
 use crate::domain::ServiceRef;
-use crate::utils::{Base64Bytes, HumanDuration, Size, is_false};
+use crate::utils::{Base64Bytes, HumanDuration, Size, default_true, is_false, is_true};
 use chrono::{DateTime, Utc};
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
@@ -74,17 +74,34 @@ pub struct StateTarget {
     pub probes: Vec<StateProbe>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct StateProbe {
     pub id: String,
     pub name: String,
+    /// Whether records for this probe are appended to the collector log.
+    /// Defaults to true for backward compatibility with existing states.yaml.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub history: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request: Option<StateRequest>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub responses: Vec<StateResponse>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub updates: Vec<StateUpdate>,
+}
+
+impl Default for StateProbe {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            history: true,
+            request: None,
+            responses: Vec::new(),
+            updates: Vec::new(),
+        }
+    }
 }
 
 /// A request sent by the collector. `updates` uses the same shape.
@@ -304,6 +321,7 @@ mod tests {
                 probes: vec![StateProbe {
                     id: "switch".to_string(),
                     name: "Switch".to_string(),
+                    history: true,
                     request: Some(StateRequest::ZWave(StateZWaveCommand {
                         endpoint: None,
                         command_class: 0x25,

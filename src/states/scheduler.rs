@@ -64,6 +64,14 @@ pub async fn run(state: AppState, cancel: CancellationToken) {
     while tasks.join_next().await.is_some() {}
 }
 
+fn send_error_outcome(error: &ServiceError) -> TxAttemptOutcome {
+    if matches!(error, ServiceError::InvalidPayload) {
+        TxAttemptOutcome::Cancelled
+    } else {
+        TxAttemptOutcome::ControllerBusy
+    }
+}
+
 fn next_wait(
     state: &AppState,
     compiled: &crate::states::runtime::CompiledStates,
@@ -156,7 +164,7 @@ async fn send_selection(state: &AppState, selection: StateSelection, cancel: &Ca
         };
         let tracked = state
             .registry
-            .send_tracked_poll(&service_ref, payload, None)
+            .send_tracked(&service_ref, payload, None)
             .await;
         let tracked = match tracked {
             Ok(tracked) => tracked,
@@ -167,12 +175,7 @@ async fn send_selection(state: &AppState, selection: StateSelection, cancel: &Ca
                 // A build or payload error is local to this probe and must not
                 // open the controller circuit; a busy queue or stopped service
                 // is a controller-level condition.
-                outcome = match error {
-                    ServiceError::NotReady | ServiceError::InvalidPayload => {
-                        TxAttemptOutcome::Cancelled
-                    }
-                    _ => TxAttemptOutcome::ControllerBusy,
-                };
+                outcome = send_error_outcome(&error);
                 break;
             }
         };
@@ -235,6 +238,27 @@ async fn send_selection(state: &AppState, selection: StateSelection, cancel: &Ca
             selection.attempt_id,
             outcome,
             Utc::now(),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_send_errors_to_attempt_outcomes() {
+        assert_eq!(
+            send_error_outcome(&ServiceError::InvalidPayload),
+            TxAttemptOutcome::Cancelled
+        );
+        assert_eq!(
+            send_error_outcome(&ServiceError::NotReady),
+            TxAttemptOutcome::ControllerBusy
+        );
+        assert_eq!(
+            send_error_outcome(&ServiceError::SendFailed),
+            TxAttemptOutcome::ControllerBusy
         );
     }
 }

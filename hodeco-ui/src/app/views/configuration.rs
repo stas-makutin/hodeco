@@ -2,9 +2,10 @@
 
 use super::super::{App, Dialog};
 use crate::theme::{UiTheme, palette};
-use crate::ui::size::{self, SizeUnit};
-use crate::ui::time;
+use crate::ui::fields::{self, previous_hint};
+use crate::ui::widgets::ScrollAreaFocusExt as _;
 use crate::ui::widgets::{self, Tone};
+
 use egui::{ComboBox, DragValue, RichText, TextEdit, TextStyle, Ui};
 use hodeco_contract::config::{Archive, CorruptPolicy};
 
@@ -118,7 +119,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             "Catalog files",
             "Log",
             "HTTP server",
-            "History",
+            "History log",
             "Task engine",
             "State engine",
         ] {
@@ -131,7 +132,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     egui::ScrollArea::vertical()
         .id_salt("configuration-scroll")
         .auto_shrink([false, false])
-        .show(ui, |ui| {
+        .show_focus_scroll(ui, |ui| {
             widgets::keyboard_scroll(ui, ui.rect_contains_pointer(ui.max_rect()));
             section(ui, theme, "Paths", jump_to == Some("Paths"), |ui| {
                 widgets::control_group(ui, "Runtime", |ui| {
@@ -201,6 +202,15 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                             &mut changed,
                         );
                         note_row(ui, theme, "Path to states.yaml.");
+                        text_row(
+                            ui,
+                            theme,
+                            "Things",
+                            &mut draft.files.things,
+                            config.files.things.display(),
+                            &mut changed,
+                        );
+                        note_row(ui, theme, "Path to things.yaml.");
                     });
                 });
             });
@@ -456,7 +466,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 });
             });
 
-            section(ui, theme, "History", jump_to == Some("History"), |ui| {
+            section(ui, theme, "History log", jump_to == Some("History log"), |ui| {
                 widgets::control_group(ui, "Storage", |ui| {
                     grid(ui, theme, |ui| {
                         duration_row(
@@ -467,7 +477,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                             config.history.flush_interval,
                             &mut changed,
                         );
-                        note_row(ui, theme, "How often active history segments are synced to disk.");
+                        note_row(ui, theme, "How often active history log segments are synced to disk.");
                         octal_row(
                             ui,
                             theme,
@@ -476,7 +486,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                             config.history.file_mode,
                             &mut changed,
                         );
-                        note_row(ui, theme, "Unix permissions for new history segments.");
+                        note_row(ui, theme, "Unix permissions for new history log segments.");
                         corrupt_row(
                             ui,
                             theme,
@@ -489,7 +499,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                         note_row(ui, theme, "Ignore skips a corrupt segment; Fail refuses startup.");
                     });
                 });
-                widgets::control_group(ui, "Message history", |ui| {
+                widgets::control_group(ui, "Message history log", |ui| {
                     grid(ui, theme, |ui| {
                         text_row(
                             ui,
@@ -502,7 +512,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                         note_row(
                             ui,
                             theme,
-                            "Segmented message history (.hseg). Legacy messages.log files are not read.",
+                            "Segmented message history log (.hseg). Legacy messages.log files are not read.",
                         );
                         size_row(
                             ui,
@@ -520,7 +530,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                         size_row(
                             ui,
                             theme,
-                            "History size",
+                            "History log size",
                             &mut draft.history.messages.history_size,
                             config.history.messages.history_size,
                             &mut changed,
@@ -554,7 +564,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                         );
                     });
                 });
-                widgets::control_group(ui, "Task history", |ui| {
+                widgets::control_group(ui, "Task history log", |ui| {
                     grid(ui, theme, |ui| {
                         text_row(
                             ui,
@@ -576,18 +586,18 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                         note_row(
                             ui,
                             theme,
-                            "Target size before a task segment is rotated.",
+                            "Target size before a task history log segment is rotated.",
                         );
                     });
                 });
                 ui.label(
                     RichText::new(
-                        "Per-task history size and row limits are configured in the task editor.",
+                        "Per-task history log size and row limits are configured in the task editor.",
                     )
                     .size(13.0)
                     .color(palette(theme).muted),
                 );
-                widgets::control_group(ui, "State history", |ui| {
+                widgets::control_group(ui, "State history log", |ui| {
                     grid(ui, theme, |ui| {
                         text_row(
                             ui,
@@ -609,17 +619,39 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                         note_row(
                             ui,
                             theme,
-                            "Target size before a state segment is rotated.",
+                            "Target size before a state history log segment is rotated.",
                         );
                     });
                 });
                 ui.label(
                     RichText::new(
-                        "Per-state history size and row limits are configured in the state editor.",
+                        "Per-state history log size and row limits are configured in the state editor.",
                     )
                     .size(13.0)
                     .color(palette(theme).muted),
                 );
+                widgets::control_group(ui, "Thing history log", |ui| {
+                    grid(ui, theme, |ui| {
+                        text_row(
+                            ui,
+                            theme,
+                            "Directory",
+                            &mut draft.history.things.dir,
+                            config.history.things.dir.display(),
+                            &mut changed,
+                        );
+                        note_row(ui, theme, "One directory per thing (latest snapshot + history log segments).");
+                        size_row(
+                            ui,
+                            theme,
+                            "Segment size",
+                            &mut draft.history.things.segment_size,
+                            config.history.things.segment_size,
+                            &mut changed,
+                        );
+                        note_row(ui, theme, "Target size before a thing history log segment is rotated.");
+                    });
+                });
             });
 
             section(ui, theme, "Task engine", jump_to == Some("Task engine"), |ui| {
@@ -794,53 +826,6 @@ fn field_label(theme: UiTheme, label: &str) -> RichText {
     widgets::field_label_text(theme, label)
 }
 
-/// Shows the previous value while a field differs from the loaded config and
-/// always offers the same small Reset button used by service parameters.
-pub(crate) fn previous_hint(
-    ui: &mut Ui,
-    theme: UiTheme,
-    changed: bool,
-    previous: impl std::fmt::Display,
-) -> bool {
-    let text = previous.to_string();
-    let mut reset = false;
-    ui.horizontal(|ui| {
-        if changed {
-            let chars: Vec<char> = text.chars().collect();
-            let shown = if chars.len() > 56 {
-                format!("{}…", chars.iter().take(56).collect::<String>())
-            } else {
-                text.clone()
-            };
-            ui.add(
-                egui::Label::new(
-                    RichText::new(format!(
-                        "was: {}",
-                        if shown.is_empty() {
-                            "(empty)".to_string()
-                        } else {
-                            shown
-                        }
-                    ))
-                    .size(13.5)
-                    .color(palette(theme).muted),
-                )
-                .truncate(),
-            )
-            .on_hover_text(if text.is_empty() {
-                "empty".to_string()
-            } else {
-                text.clone()
-            });
-        }
-        reset = ui
-            .add_enabled(changed, egui::Button::new("Reset").small())
-            .on_hover_text("Reset to the loaded value")
-            .clicked();
-    });
-    reset
-}
-
 fn text_row(
     ui: &mut Ui,
     theme: UiTheme,
@@ -851,19 +836,7 @@ fn text_row(
 ) {
     let previous = previous.to_string();
     ui.label(field_label(theme, label));
-    ui.horizontal(|ui| {
-        let response = ui.add(
-            TextEdit::singleline(value)
-                .desired_width(420.0)
-                .font(TextStyle::Monospace),
-        );
-        widgets::scroll_on_focus(&response);
-        *changed |= response.changed();
-        if previous_hint(ui, theme, *value != previous, &previous) {
-            *value = previous.clone();
-            *changed = true;
-        }
-    });
+    *changed |= fields::mono_text(ui, theme, value, &previous, "", 420.0);
     ui.end_row();
 }
 
@@ -876,18 +849,7 @@ fn bool_row(
     changed: &mut bool,
 ) {
     ui.label(field_label(theme, label));
-    ui.horizontal(|ui| {
-        *changed |= ui.checkbox(value, "Enabled").changed();
-        if previous_hint(
-            ui,
-            theme,
-            *value != previous,
-            if previous { "Enabled" } else { "Disabled" },
-        ) {
-            *value = previous;
-            *changed = true;
-        }
-    });
+    *changed |= fields::checkbox(ui, theme, value, "Enabled", previous);
     ui.end_row();
 }
 
@@ -901,46 +863,7 @@ fn duration_row(
 ) {
     let previous = previous.to_string();
     ui.label(field_label(theme, label));
-    if let Some(mut parts) = time::parse_parts(value, &time::TimeUnit::ALL) {
-        ui.horizontal(|ui| {
-            let response = ui.add(
-                DragValue::new(&mut parts.amount)
-                    .range(0..=u64::MAX)
-                    .speed(1.0),
-            );
-            let original_unit = parts.unit;
-            let mut unit = parts.unit;
-            ComboBox::from_id_salt(ui.next_auto_id())
-                .selected_text(unit.suffix())
-                .width(64.0)
-                .show_ui(ui, |ui| {
-                    for candidate in time::TimeUnit::ALL {
-                        ui.selectable_value(&mut unit, candidate, candidate.suffix());
-                    }
-                });
-            parts.unit = unit;
-            if response.changed() || unit != original_unit {
-                *value = time::format_parts(parts);
-                *changed = true;
-            }
-            if previous_hint(ui, theme, value.trim() != previous.trim(), &previous) {
-                *value = previous.clone();
-                *changed = true;
-            }
-        });
-    } else {
-        let response = ui.add(
-            TextEdit::singleline(value)
-                .desired_width(420.0)
-                .font(TextStyle::Monospace),
-        );
-        widgets::scroll_on_focus(&response);
-        *changed |= response.changed();
-        if previous_hint(ui, theme, value.trim() != previous.trim(), &previous) {
-            *value = previous.clone();
-            *changed = true;
-        }
-    }
+    *changed |= fields::duration(ui, theme, value, &previous, std::time::Duration::ZERO, true);
     ui.end_row();
 }
 
@@ -954,46 +877,7 @@ fn size_row(
 ) {
     let previous = previous.to_string();
     ui.label(field_label(theme, label));
-    if let Some(mut parts) = size::parse_parts(value) {
-        ui.horizontal(|ui| {
-            let response = ui.add(
-                DragValue::new(&mut parts.amount)
-                    .range(0..=u64::MAX)
-                    .speed(1.0),
-            );
-            let original_unit = parts.unit;
-            let mut unit = parts.unit;
-            ComboBox::from_id_salt(ui.next_auto_id())
-                .selected_text(unit.suffix())
-                .width(64.0)
-                .show_ui(ui, |ui| {
-                    for candidate in SizeUnit::ALL {
-                        ui.selectable_value(&mut unit, candidate, candidate.suffix());
-                    }
-                });
-            parts.unit = unit;
-            if response.changed() || unit != original_unit {
-                *value = size::format(parts);
-                *changed = true;
-            }
-            if previous_hint(ui, theme, value.trim() != previous.trim(), &previous) {
-                *value = previous.clone();
-                *changed = true;
-            }
-        });
-    } else {
-        let response = ui.add(
-            TextEdit::singleline(value)
-                .desired_width(420.0)
-                .font(TextStyle::Monospace),
-        );
-        widgets::scroll_on_focus(&response);
-        *changed |= response.changed();
-        if previous_hint(ui, theme, value.trim() != previous.trim(), &previous) {
-            *value = previous.clone();
-            *changed = true;
-        }
-    }
+    *changed |= fields::size(ui, theme, value, &previous, 0);
     ui.end_row();
 }
 

@@ -3,6 +3,8 @@
 use super::super::{App, MessageView};
 use crate::model;
 use crate::ui::widgets;
+use crate::ui::widgets::ScrollAreaFocusExt as _;
+
 use chrono::{DateTime, Duration, Utc};
 use egui::{RichText, Ui};
 use egui_extras::{Column, TableBuilder};
@@ -358,7 +360,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         .tasks
         .tasks
         .iter()
-        .map(|info| (info.task.id.clone(), info.task.name.clone()))
+        .map(|info| (info.task.id.clone(), info.task.name.to_string()))
         .collect();
     let visible_completed = app
         .runs
@@ -571,15 +573,15 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         app.runs.scroll_to_selected = true;
     }
     let scroll_to = if nav.is_some() {
-        selected.map(|index| (index, egui::Align::Center))
+        selected.map(|index| (index, None))
     } else if app.runs.scroll_to_selected {
-        selected.map(|index| (index, egui::Align::Center))
+        selected.map(|index| (index, None))
     } else if let Some(anchor) = app.runs.scroll_anchor.take() {
         runs.iter()
             .position(|run| run.id == anchor)
-            .map(|index| (index, egui::Align::Center))
+            .map(|index| (index, None))
     } else if app.runs.scroll_to_bottom && total > 0 {
-        Some((total - 1, egui::Align::BOTTOM))
+        Some((total - 1, Some(egui::Align::BOTTOM)))
     } else {
         None
     };
@@ -619,7 +621,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     egui::ScrollArea::horizontal()
         .id_salt("runs-horizontal")
         .auto_shrink([false, false])
-        .show(ui, |ui| {
+        .show_focus_scroll(ui, |ui| {
             ui.set_min_width(1050.0);
             let mut table = TableBuilder::new(ui)
                 .id_salt("runs-table")
@@ -636,7 +638,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 .column(Column::initial(70.0).at_least(50.0))
                 .column(Column::remainder().at_least(160.0));
             if let Some((index, align)) = scroll_to {
-                table = table.scroll_to_row(index, Some(align));
+                table = table.scroll_to_row(index, align);
             }
             table
                 .header(28.0, |mut header| {
@@ -937,7 +939,7 @@ fn run_context(app: &mut App, ui: &mut Ui) {
             egui::ScrollArea::both()
                 .id_salt("run-context-scroll")
                 .auto_shrink([false, false])
-                .show(ui, |ui| {
+                .show_focus_scroll(ui, |ui| {
                     ui.set_max_width(content_width);
                     if let Some(run) = &selected_running {
                         running_detail_ui(ui, run, app);
@@ -1165,6 +1167,50 @@ fn trigger_detail_ui(ui: &mut Ui, trigger: &RunTrigger, app: &App, actions: &mut
                         ui.end_row();
                     }
                 }
+                RunTrigger::ThingProperty(trigger) => {
+                    detail_label(ui, &palette, "Thing");
+                    ui.label(RichText::new(&trigger.thing).monospace());
+                    ui.end_row();
+                    detail_label(ui, &palette, "Property");
+                    ui.label(RichText::new(&trigger.property).monospace());
+                    ui.end_row();
+                    detail_label(ui, &palette, "Value");
+                    ui.label(model::pretty_json(&trigger.value));
+                    ui.end_row();
+                    if let Some(previous) = &trigger.previous {
+                        detail_label(ui, &palette, "Previous");
+                        ui.label(model::pretty_json(previous));
+                        ui.end_row();
+                    }
+                    detail_label(ui, &palette, "Source");
+                    ui.label(format!("{:?}", trigger.source));
+                    ui.end_row();
+                    detail_label(ui, &palette, "Time");
+                    ui.label(model::format_datetime(trigger.time));
+                    ui.end_row();
+                    if let Some(message_id) = trigger.message_id {
+                        detail_label(ui, &palette, "Message ID");
+                        message_id_link(ui, message_id, actions);
+                        ui.end_row();
+                    }
+                }
+                RunTrigger::ThingEvent(trigger) => {
+                    detail_label(ui, &palette, "Thing");
+                    ui.label(RichText::new(&trigger.thing).monospace());
+                    ui.end_row();
+                    detail_label(ui, &palette, "Event");
+                    ui.label(RichText::new(&trigger.event).monospace());
+                    ui.end_row();
+                    detail_label(ui, &palette, "Data");
+                    ui.label(model::pretty_json(&trigger.data));
+                    ui.end_row();
+                    detail_label(ui, &palette, "Time");
+                    ui.label(model::format_datetime(trigger.time));
+                    ui.end_row();
+                    detail_label(ui, &palette, "Message ID");
+                    message_id_link(ui, trigger.message_id, actions);
+                    ui.end_row();
+                }
             }
         });
 
@@ -1197,6 +1243,7 @@ fn trigger_detail_ui(ui: &mut Ui, trigger: &RunTrigger, app: &App, actions: &mut
                     ui,
                     app.theme,
                     &app.services,
+                    &app.things.infos,
                     message,
                     MessageView::Parsed,
                     model::TextEncoding::Ascii,
@@ -1304,6 +1351,10 @@ fn action_kind_text(action: &RunAction) -> &'static str {
         "delay"
     } else if action.task_enabled.is_some() {
         "task enabled"
+    } else if action.thing_write.is_some() {
+        "thing write"
+    } else if action.thing_invoke.is_some() {
+        "thing invoke"
     } else {
         "action"
     }
@@ -1311,45 +1362,59 @@ fn action_kind_text(action: &RunAction) -> &'static str {
 
 fn action_header_text(action: &RunAction, index: usize) -> String {
     let mut text = format!(
-        "#{} {} · {}",
+        "#{} {} - {}",
         index + 1,
         action.id,
         action_kind_text(action)
     );
     if let Some(command) = &action.command {
-        text.push_str(" · ");
+        text.push_str(" - ");
         text.push_str(&command.command_id);
         let args = command_args_label(&command.args);
         if !args.is_empty() {
             text.push(' ');
             text.push_str(&args);
         }
-        text.push_str(" · ");
+        text.push_str(" - ");
         text.push_str(&exit_code_label(command.exit_code));
     } else if let Some(message) = &action.message {
-        text.push_str(" · ");
+        text.push_str(" - ");
         match message.message_id {
             Some(id) => text.push_str(&format!("message {}", model::short_id(id))),
             None => text.push_str("message not queued"),
         }
     } else if let Some(delay) = &action.delay {
-        text.push_str(" · ");
+        text.push_str(" - ");
         text.push_str(&delay.duration.to_string());
         if let Some(jitter) = delay.jitter {
-            text.push_str(&format!(" ± {jitter}"));
+            text.push_str(&format!(" - {jitter}"));
         }
     } else if let Some(task) = &action.task_enabled {
-        text.push_str(" · ");
+        text.push_str(" - ");
         text.push_str(&task.task_id);
-        text.push_str(" → ");
+        text.push_str(" -> ");
         text.push_str(if task.enabled { "enabled" } else { "disabled" });
         if !task.changed {
-            text.push_str(" · already");
+            text.push_str(" - already");
         }
+    } else if let Some(thing_write) = &action.thing_write {
+        text.push_str(" - ");
+        text.push_str(&format!("{} write(s)", thing_write.writes.len()));
+        if let Some(first) = thing_write.writes.first() {
+            text.push_str(" - ");
+            text.push_str(&first.thing);
+            text.push('.');
+            text.push_str(&first.property);
+        }
+    } else if let Some(thing_invoke) = &action.thing_invoke {
+        text.push_str(" - ");
+        text.push_str(&thing_invoke.thing);
+        text.push('.');
+        text.push_str(&thing_invoke.action);
     }
-    text.push_str(" · ");
+    text.push_str(" - ");
     text.push_str(&model::format_duration(action_duration(action)));
-    text.push_str(" · ");
+    text.push_str(" - ");
     text.push_str(action_status_label(action.status));
     text
 }
@@ -1535,6 +1600,86 @@ fn action_detail_ui(
                 detail_label(ui, &palette, "Changed");
                 ui.label(if task.changed { "Yes" } else { "No" });
                 ui.end_row();
+            } else if let Some(thing_write) = &action.thing_write {
+                detail_label(ui, &palette, "Targets");
+                ui.label(format!("{} write(s)", thing_write.writes.len()));
+                ui.end_row();
+                detail_label(ui, &palette, "Batches");
+                ui.label(format!("{} batch(es)", thing_write.batches.len()));
+                ui.end_row();
+                for (write_index, write) in thing_write.writes.iter().enumerate() {
+                    detail_label(ui, &palette, &format!("Write {}", write_index + 1));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!("{}.{}", write.thing, write.property))
+                                .monospace(),
+                        );
+                        ui.label("=");
+                        ui.label(RichText::new(model::pretty_json(&write.value)).monospace());
+                        if let Some(batch) = write.batch {
+                            ui.label(
+                                RichText::new(format!("batch #{batch}"))
+                                    .small()
+                                    .color(palette.muted),
+                            );
+                        }
+                        if let Some(message_id) = write.message_id {
+                            message_id_link(ui, message_id, actions);
+                        }
+                        if let Some(code) = write.error_code {
+                            ui.label(
+                                RichText::new(format!("error {code}"))
+                                    .small()
+                                    .color(palette.red),
+                            );
+                        }
+                    });
+                    ui.end_row();
+                    if let Some(error) = &write.error {
+                        detail_label(ui, &palette, "Write error");
+                        ui.label(RichText::new(error).color(palette.red));
+                        ui.end_row();
+                    }
+                }
+            } else if let Some(thing_invoke) = &action.thing_invoke {
+                detail_label(ui, &palette, "Thing");
+                ui.label(RichText::new(&thing_invoke.thing).monospace());
+                ui.end_row();
+                detail_label(ui, &palette, "Action");
+                ui.label(RichText::new(&thing_invoke.action).monospace());
+                ui.end_row();
+                detail_label(ui, &palette, "Input");
+                ui.label(
+                    thing_invoke
+                        .input
+                        .as_ref()
+                        .map(model::pretty_json)
+                        .unwrap_or_else(|| "(none)".to_string()),
+                );
+                ui.end_row();
+                detail_label(ui, &palette, "Message ID");
+                match thing_invoke.message_id {
+                    Some(id) => message_id_link(ui, id, actions),
+                    None => {
+                        ui.label(RichText::new("not queued").color(palette.muted));
+                    }
+                }
+                ui.end_row();
+                if thing_invoke.error_code.is_some() || thing_invoke.error.is_some() {
+                    detail_label(ui, &palette, "Invoke error");
+                    let code = thing_invoke
+                        .error_code
+                        .map(|code| format!("{code}: "))
+                        .unwrap_or_default();
+                    ui.label(
+                        RichText::new(format!(
+                            "{code}{}",
+                            thing_invoke.error.as_deref().unwrap_or("invoke failed")
+                        ))
+                        .color(palette.red),
+                    );
+                    ui.end_row();
+                }
             }
             if let Some(error) = &action.error {
                 detail_label(ui, &palette, "Error");
@@ -1554,6 +1699,66 @@ fn action_detail_ui(
     }
     if let Some(message) = &action.message {
         output_block(ui, &palette, "Payload", Some(&message.payload), false);
+    }
+    if let Some(thing_write) = &action.thing_write {
+        if !thing_write.batches.is_empty() {
+            egui::CollapsingHeader::new(RichText::new("Batches").strong())
+                .default_open(thing_write.batches.len() <= 4)
+                .show(ui, |ui| {
+                    for (batch_index, batch) in thing_write.batches.iter().enumerate() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "#{batch_index} {} protocol {} mode {} count {}",
+                                    batch.network, batch.protocol, batch.mode, batch.count
+                                ))
+                                .monospace()
+                                .small(),
+                            );
+                            ui.label(
+                                RichText::new(format!("state {:?}", batch.state))
+                                    .small()
+                                    .color(palette.muted),
+                            );
+                            message_id_link(ui, batch.message_id, actions);
+                        });
+                    }
+                });
+        }
+        let failed: Vec<_> = thing_write
+            .writes
+            .iter()
+            .filter(|write| write.error_code.is_some() || write.error.is_some())
+            .collect();
+        if !failed.is_empty() {
+            egui::CollapsingHeader::new(RichText::new("Rejected writes").strong())
+                .default_open(true)
+                .show(ui, |ui| {
+                    for write in failed {
+                        ui.label(
+                            RichText::new(format!(
+                                "{}.{}: {}",
+                                write.thing,
+                                write.property,
+                                write.error.as_deref().unwrap_or("write rejected")
+                            ))
+                            .small()
+                            .color(palette.red),
+                        );
+                    }
+                });
+        }
+    }
+    if let Some(thing_invoke) = &action.thing_invoke
+        && let Some(input) = &thing_invoke.input
+    {
+        output_block(
+            ui,
+            &palette,
+            "Input",
+            Some(&Base64Bytes::from(model::pretty_json(input).into_bytes())),
+            false,
+        );
     }
 }
 
@@ -1846,6 +2051,8 @@ pub(crate) fn run_feed_params(
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use hodeco_contract::domain::{RunThingInvokeAction, RunThingWrite, RunThingWriteAction};
+    use serde_json::Value;
 
     fn run(id: uuid::Uuid, time: i64) -> RunSummary {
         RunSummary {
@@ -1883,6 +2090,64 @@ mod tests {
         assert_eq!(exit_code_label(None), "no exit code");
         assert_eq!(selector_outcome_label(SelectorOutcome::Matched), "matched");
         assert_eq!(run_stage_label(RunStage::Trigger), "trigger");
+    }
+
+    #[test]
+    fn thing_action_headers_and_kinds_render_compact_labels() {
+        let now = Utc.timestamp_opt(10, 0).unwrap();
+        let write = RunAction {
+            id: "warm".to_string(),
+            started_at: now,
+            finished_at: now + chrono::TimeDelta::seconds(2),
+            status: ActionOutcome::Succeeded,
+            command: None,
+            message: None,
+            delay: None,
+            task_enabled: None,
+            thing_write: Some(RunThingWriteAction {
+                writes: vec![RunThingWrite {
+                    thing: "hallway-thermostat".to_string(),
+                    property: "setpoint".to_string(),
+                    value: Value::from(22),
+                    batch: Some(0),
+                    message_id: None,
+                    error_code: None,
+                    error: None,
+                }],
+                batches: Vec::new(),
+            }),
+            thing_invoke: None,
+            error: None,
+        };
+        assert_eq!(action_kind_text(&write), "thing write");
+        let header = action_header_text(&write, 0);
+        assert!(header.contains("thing write"), "{header}");
+        assert!(header.contains("hallway-thermostat.setpoint"), "{header}");
+
+        let invoke = RunAction {
+            id: "toggle".to_string(),
+            started_at: now,
+            finished_at: now + chrono::TimeDelta::seconds(1),
+            status: ActionOutcome::Failed,
+            command: None,
+            message: None,
+            delay: None,
+            task_enabled: None,
+            thing_write: None,
+            thing_invoke: Some(RunThingInvokeAction {
+                thing: "hallway-dimmer".to_string(),
+                action: "toggle".to_string(),
+                input: None,
+                message_id: None,
+                error_code: Some(39),
+                error: Some("thing unavailable".to_string()),
+            }),
+            error: Some("thing unavailable".to_string()),
+        };
+        assert_eq!(action_kind_text(&invoke), "thing invoke");
+        let header = action_header_text(&invoke, 1);
+        assert!(header.contains("hallway-dimmer.toggle"), "{header}");
+        assert!(header.contains("failed"), "{header}");
     }
 
     #[test]

@@ -30,9 +30,11 @@ fn bundle(dir: &Path, port: u16) -> ConfigBundle {
     config.history.messages.dir = dir.join("messages");
     config.history.tasks.dir = dir.join("tasks");
     config.history.states.dir = dir.join("states");
+    config.history.things.dir = dir.join("things");
     config.http_server.static_assets.dir = dir.join("site");
     std::fs::create_dir_all(&config.history.tasks.dir).unwrap();
     std::fs::create_dir_all(&config.history.states.dir).unwrap();
+    std::fs::create_dir_all(&config.history.things.dir).unwrap();
     ConfigBundle {
         config,
         services: ServicesFile::default(),
@@ -40,6 +42,7 @@ fn bundle(dir: &Path, port: u16) -> ConfigBundle {
         schedules: SchedulesFile::default(),
         commands: CommandsFile::default(),
         states: StatesFile::default(),
+        things: hodeco::things::ThingCatalog::default(),
     }
 }
 

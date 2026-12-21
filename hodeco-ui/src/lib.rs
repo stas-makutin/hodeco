@@ -7,8 +7,8 @@
 pub mod app;
 pub mod client;
 pub mod demo;
+pub mod examples;
 pub mod model;
-pub mod runtime;
 pub mod startup;
 pub mod theme;
 pub mod ui;
@@ -150,7 +150,6 @@ pub fn start() -> Result<(), wasm_bindgen::JsValue> {
         })?;
 
     wasm_bindgen_futures::spawn_local(async move {
-        runtime::install_adjacent_web().await;
         let runner = eframe::WebRunner::new();
         // Leave copy/cut default handling to the document-level fallback below;
         // eframe would otherwise prevent the default before the fallback can

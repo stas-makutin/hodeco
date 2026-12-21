@@ -6,12 +6,15 @@ use crate::services::registry::ServiceRegistry;
 use crate::states::zwave;
 use chrono::{DateTime, TimeDelta, Utc};
 use hodeco_contract::config::StateEngineConfig;
-use hodeco_contract::domain::{Message, ServiceKey, ServiceRef};
 use hodeco_contract::domain::{
-    MessageState, StateDefinition, StateInfo, StateLatestPoint, StatePollReason, StateRecord,
-    StateRequest, StateResponse, StateSource, StateTarget, StateUpdate,
+    CodecKind, CodecOp, MessageState, StateDefinition, StateInfo, StateLatestPoint,
+    StatePollReason, StateRecord, StateRequest, StateResponse, StateSource, StateTarget,
+    StateUpdate, ThingDefinition, ValueSchema,
 };
+use hodeco_contract::domain::{Message, ServiceKey, ServiceRef};
+use hodeco_contract::utils::Base64Bytes;
 use parking_lot::{Mutex, RwLock};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -69,6 +72,18 @@ fn target_key_for_point(key: &PointKey) -> TargetKey {
     TargetKey::new(&key.state_id, &key.target_id)
 }
 
+fn latest_for_state<'a>(
+    latest: &'a BTreeMap<PointKey, StateRecord>,
+    state_id: &str,
+) -> impl Iterator<Item = &'a StateRecord> + 'a {
+    let start = PointKey::new(state_id, "", "", "");
+    let state_id = state_id.to_string();
+    latest
+        .range(start..)
+        .take_while(move |(key, _)| key.state_id == state_id)
+        .map(|(_, record)| record)
+}
+
 #[derive(Debug, Clone)]
 pub struct CompiledPoint {
     pub key: PointKey,
@@ -80,6 +95,8 @@ pub struct CompiledPoint {
     pub updates: Vec<StateUpdate>,
     /// Bit masks aligned with `updates`; empty means exact `params` matching.
     pub update_masks: Vec<Vec<u8>>,
+    /// Whether records for this point are appended to the collector log.
+    pub log: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -87,10 +104,56 @@ pub struct CompiledTarget {
     pub key: TargetKey,
     pub service: ServiceKey,
     pub interval: Duration,
+    /// Whether this target participates in scheduled polling. False targets
+    /// are manual-poll-only (for example Thing properties without `poll`).
+    pub scheduled: bool,
     pub deprioritize_on_update: bool,
     /// Configured address order for polling nodes.
     pub addresses: Vec<String>,
 }
+
+#[derive(Debug, Clone)]
+pub struct CompiledThingBinding {
+    pub network: String,
+    pub service: Option<ServiceKey>,
+    pub protocol: Option<u16>,
+    pub node: Option<u8>,
+    pub eui64: Option<String>,
+    pub endpoint: Option<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CompiledThingProperty {
+    pub name: String,
+    pub binding: String,
+    pub codec_id: String,
+    pub params: BTreeMap<String, Value>,
+    pub resolved_params: BTreeMap<String, Value>,
+    pub schema: Option<ValueSchema>,
+    pub ops: Vec<CodecOp>,
+    pub log: bool,
+    pub poll: Option<Duration>,
+    pub target_id: String,
+    pub device: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CompiledThing {
+    pub definition: ThingDefinition,
+    pub bindings: BTreeMap<String, CompiledThingBinding>,
+    pub properties: BTreeMap<String, CompiledThingProperty>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CompiledThingEvent {
+    pub thing_id: String,
+    pub event_name: String,
+    pub codec_id: String,
+    pub resolved_params: BTreeMap<String, Value>,
+}
+
+/// Keyed by service, node, source endpoint, command class, and command.
+pub type ThingEventKey = (ServiceKey, u8, u8, u8, u8);
 
 #[derive(Debug, Clone, Default)]
 pub struct CompiledStates {
@@ -106,6 +169,8 @@ pub struct CompiledStates {
     /// estimates need one node's probes, not every point on the service.
     poll_points: BTreeMap<TargetKey, BTreeMap<String, Vec<PointKey>>>,
     pub state_errors: BTreeMap<String, String>,
+    pub things: BTreeMap<String, CompiledThing>,
+    pub thing_events: BTreeMap<ThingEventKey, Vec<CompiledThingEvent>>,
 }
 
 impl CompiledStates {
@@ -116,6 +181,7 @@ impl CompiledStates {
                 compile_target(&mut compiled, state, target, registry);
             }
         }
+        compile_things(&mut compiled, snapshot, registry);
         compiled
     }
 
@@ -240,6 +306,7 @@ fn compile_target(
                     responses: probe.responses.clone(),
                     updates: probe.updates.clone(),
                     update_masks: probe.updates.iter().map(compile_update_mask).collect(),
+                    log: probe.history,
                 },
             );
         }
@@ -259,10 +326,165 @@ fn compile_target(
                 key: target_key,
                 service,
                 interval,
+                scheduled: target.interval.is_some(),
                 deprioritize_on_update: target.deprioritize_on_update,
                 addresses: pollable_addresses,
             },
         );
+    }
+}
+
+fn compile_things(
+    compiled: &mut CompiledStates,
+    snapshot: &AutomationSnapshot,
+    registry: &ServiceRegistry,
+) {
+    for (thing_id, definition) in &snapshot.things {
+        let state_id = crate::things::collector_id(thing_id);
+        let mut compiled_thing = CompiledThing {
+            definition: definition.clone(),
+            ..CompiledThing::default()
+        };
+        for (name, binding) in &definition.bindings {
+            let service = crate::things::resolve_network(registry, &binding.network);
+            let protocol = service.as_ref().map(|key| key.protocol);
+            compiled_thing.bindings.insert(
+                name.clone(),
+                CompiledThingBinding {
+                    network: binding.network.clone(),
+                    service,
+                    protocol,
+                    node: binding.node,
+                    eui64: binding.eui64.clone(),
+                    // Endpoint 0 is the root device; omit Multi Channel
+                    // encapsulation for it.
+                    endpoint: binding.endpoint.filter(|endpoint| *endpoint != 0),
+                },
+            );
+        }
+        for (property_name, property) in &definition.properties {
+            let Some(binding_def) = definition.bindings.get(&property.binding) else {
+                continue;
+            };
+            let Some(binding) = compiled_thing.bindings.get(&property.binding) else {
+                continue;
+            };
+            let Ok(resolved) =
+                hodeco_zwave::resolve_codec(&property.codec, &property.params, CodecKind::Property)
+            else {
+                continue;
+            };
+            let address = binding_def
+                .node
+                .map(|node| node.to_string())
+                .or_else(|| binding_def.eui64.clone())
+                .unwrap_or_default();
+            let target_id = property_name.clone();
+            let mut plan = None;
+            if binding.service.is_some()
+                && matches!(
+                    binding.protocol,
+                    Some(crate::services::catalog::PROTOCOL_ZWAVE)
+                )
+                && let Ok(mut compiled_plan) =
+                    hodeco_zwave::compile_property(&property.codec, &property.params)
+            {
+                if let Some(endpoint) = binding.endpoint {
+                    if let Some(StateRequest::ZWave(command)) = compiled_plan.request.as_mut() {
+                        command.endpoint = Some(endpoint);
+                    }
+                    for update in &mut compiled_plan.updates {
+                        let StateRequest::ZWave(command) = update;
+                        command.endpoint = Some(endpoint);
+                    }
+                    for response in &mut compiled_plan.responses {
+                        let StateResponse::ZWave(response) = response;
+                        response.endpoint = Some(endpoint);
+                    }
+                }
+                plan = Some(compiled_plan);
+            }
+            if let (Some(plan), Some(service)) = (plan, binding.service.as_ref()) {
+                let target = StateTarget {
+                    id: target_id.clone(),
+                    name: property
+                        .title
+                        .clone()
+                        .unwrap_or_else(|| property_name.clone()),
+                    service: ServiceRef::from(service),
+                    addresses: vec![address.clone()],
+                    interval: property.poll,
+                    deprioritize_on_update: false,
+                    probes: vec![hodeco_contract::domain::StateProbe {
+                        id: property_name.clone(),
+                        name: property
+                            .title
+                            .clone()
+                            .unwrap_or_else(|| property_name.clone()),
+                        history: property.history,
+                        request: plan.request,
+                        responses: plan.responses,
+                        updates: plan.updates,
+                    }],
+                };
+                let synthetic = StateDefinition {
+                    id: state_id.clone(),
+                    name: definition.title.clone(),
+                    description: definition.description.clone(),
+                    enabled: true,
+                    history: hodeco_contract::domain::StateHistoryConfig::default(),
+                    targets: vec![target.clone()],
+                };
+                compile_target(compiled, &synthetic, &target, registry);
+            }
+            compiled_thing.properties.insert(
+                property_name.clone(),
+                CompiledThingProperty {
+                    name: property_name.clone(),
+                    binding: property.binding.clone(),
+                    codec_id: property.codec.clone(),
+                    params: property.params.clone(),
+                    resolved_params: resolved.params.clone(),
+                    schema: resolved.schema.clone(),
+                    ops: resolved.def.ops.clone(),
+                    log: property.history,
+                    poll: property.poll.map(|poll| poll.as_std()),
+                    target_id,
+                    device: address,
+                },
+            );
+        }
+        for (event_name, event) in &definition.events {
+            let Some(binding) = compiled_thing.bindings.get(&event.binding) else {
+                continue;
+            };
+            let Some(service) = binding.service.as_ref() else {
+                continue;
+            };
+            let Some(node) = binding.node else {
+                continue;
+            };
+            let Some((command_class, command)) = hodeco_zwave::event_command(&event.codec) else {
+                continue;
+            };
+            let Ok(resolved) =
+                hodeco_zwave::resolve_codec(&event.codec, &event.params, CodecKind::Event)
+            else {
+                continue;
+            };
+            let endpoint = binding.endpoint.unwrap_or(0);
+            compiled
+                .thing_events
+                .entry((service.clone(), node, endpoint, command_class, command))
+                .or_default()
+                .push(CompiledThingEvent {
+                    thing_id: thing_id.clone(),
+                    event_name: event_name.clone(),
+                    codec_id: event.codec.clone(),
+                    resolved_params: resolved.params,
+                });
+        }
+        compiled.things.insert(thing_id.clone(), compiled_thing);
     }
 }
 
@@ -359,7 +581,9 @@ fn duration_delta(duration: Duration) -> TimeDelta {
 struct RuntimeInner {
     points: BTreeMap<PointKey, PointRuntime>,
     latest: BTreeMap<PointKey, StateRecord>,
+    dirty_states: BTreeSet<String>,
     manual: BTreeSet<PointKey>,
+    manual_optimistic: BTreeMap<PointKey, Uuid>,
     targets: BTreeMap<TargetKey, TargetRuntime>,
     active: BTreeMap<ServiceKey, ActiveNodePoll>,
     service_slots: BTreeMap<ServiceKey, DateTime<Utc>>,
@@ -423,13 +647,15 @@ impl StateRuntime {
                 &record.probe_id,
                 &record.device,
             );
+            inner.last_record_time = inner
+                .last_record_time
+                .max(record.time.timestamp_nanos_opt().unwrap_or_default());
             if let Some(point) = inner.points.get_mut(&key) {
                 point.last_observed = Some(record.time);
-                inner.last_record_time = inner
-                    .last_record_time
-                    .max(record.time.timestamp_nanos_opt().unwrap_or_default());
-                inner.latest.insert(key, record);
             }
+            // Keep restored values for configured collectors whose service is
+            // unresolved at startup so they revive when the service returns.
+            inner.latest.insert(key, record);
         }
         Self {
             engine,
@@ -464,12 +690,36 @@ impl StateRuntime {
         inner
             .points
             .retain(|key, _| compiled.points.contains_key(key));
+        // Only collectors with compiled points are rewritten. Collectors that
+        // are temporarily unresolved or have no points keep their on-disk
+        // latest snapshot and in-memory values untouched, so restoring the
+        // service later revives the last known values until a new report
+        // replaces them.
+        let affected_states: BTreeSet<String> = compiled
+            .points
+            .keys()
+            .map(|key| key.state_id.clone())
+            .collect();
         for key in compiled.points.keys() {
-            inner.points.entry(key.clone()).or_default();
+            let last_observed = inner.latest.get(key).map(|record| record.time);
+            let point = inner.points.entry(key.clone()).or_default();
+            if point.last_observed.is_none() {
+                point.last_observed = last_observed;
+            }
         }
-        inner
-            .latest
-            .retain(|key, _| compiled.points.contains_key(key));
+        let mut removed_latest_states = BTreeSet::new();
+        inner.latest.retain(|key, _| {
+            let keep =
+                compiled.points.contains_key(key) || !affected_states.contains(&key.state_id);
+            if !keep {
+                removed_latest_states.insert(key.state_id.clone());
+            }
+            keep
+        });
+        inner.manual_optimistic.retain(|key, _| {
+            compiled.points.contains_key(key) || !affected_states.contains(&key.state_id)
+        });
+        inner.dirty_states.extend(removed_latest_states);
         inner.manual.retain(|key| {
             compiled.points.contains_key(key)
                 && compiled.targets.contains_key(&target_key_for_point(key))
@@ -670,6 +920,14 @@ impl StateRuntime {
             if !inner.points.contains_key(&point.key) {
                 continue;
             }
+            if inner
+                .manual_optimistic
+                .get(&point.key)
+                .is_some_and(|id| *id == message.id)
+            {
+                inner.manual_optimistic.remove(&point.key);
+                continue;
+            }
             let record = Self::make_record(
                 &mut inner,
                 point,
@@ -698,6 +956,44 @@ impl StateRuntime {
             self.wake();
         }
         records
+    }
+
+    /// Applies a validated optimistic value synchronously for one point.
+    /// Returns the optimistic state record when the point exists.
+    pub fn apply_optimistic(
+        &self,
+        key: &PointKey,
+        payload: Vec<u8>,
+        message_id: Option<Uuid>,
+    ) -> Option<StateRecord> {
+        let compiled = self.compiled.read().clone();
+        let point = compiled.points.get(key)?.clone();
+        let mut inner = self.inner.lock();
+        let now = Utc::now();
+        let base_nanos = now.timestamp_nanos_opt().unwrap_or_default();
+        let time = if base_nanos > inner.last_record_time {
+            base_nanos
+        } else {
+            inner.last_record_time.saturating_add(1)
+        };
+        inner.last_record_time = time;
+        let record = StateRecord {
+            id: Uuid::new_v4(),
+            time: DateTime::from_timestamp_nanos(time),
+            state_id: point.key.state_id.clone(),
+            target_id: point.key.target_id.clone(),
+            probe_id: point.key.probe_id.clone(),
+            device: point.key.device.clone(),
+            service: ServiceRef::from(&point.service),
+            source: StateSource::Optimistic,
+            message_id,
+            payload: Base64Bytes::from(payload),
+        };
+        if let Some(id) = message_id {
+            inner.manual_optimistic.insert(point.key.clone(), id);
+        }
+        Self::observe_point(&mut inner, &point, &record);
+        Some(record)
     }
 
     fn make_record(
@@ -729,6 +1025,7 @@ impl StateRuntime {
     }
 
     fn observe_point(inner: &mut RuntimeInner, point: &CompiledPoint, record: &StateRecord) {
+        inner.dirty_states.insert(record.state_id.clone());
         let state = inner.points.entry(point.key.clone()).or_default();
         state.last_observed = Some(
             state
@@ -973,6 +1270,12 @@ impl StateRuntime {
         if choice.is_none() {
             let mut best: Option<(DateTime<Utc>, TargetKey, String, Vec<PointKey>)> = None;
             for target_key in target_keys {
+                let Some(compiled_target) = compiled.targets.get(target_key) else {
+                    continue;
+                };
+                if !compiled_target.scheduled {
+                    continue;
+                }
                 let Some(target) = inner.targets.get(target_key) else {
                     continue;
                 };
@@ -1060,6 +1363,43 @@ impl StateRuntime {
         self.compiled.read().points.get(key)?.request.clone()
     }
 
+    /// Queues manual polls for explicit points and reports whether each point
+    /// was accepted. Used by the Things API to poll many properties in one call.
+    pub fn poll_keys(&self, keys: &[PointKey]) -> Vec<bool> {
+        if keys.is_empty() {
+            return Vec::new();
+        }
+        let compiled = self.compiled.read().clone();
+        let mut inner = self.inner.lock();
+        let mut queued = false;
+        let results = keys
+            .iter()
+            .map(|key| {
+                let Some(point) = compiled.points.get(key) else {
+                    return false;
+                };
+                let target_key = target_key_for_point(key);
+                if point.request.is_none()
+                    || !compiled.targets.contains_key(&target_key)
+                    || !inner.points.contains_key(key)
+                    || inner.active.get(&point.service).is_some_and(|active| {
+                        active.target == target_key && active.node == key.device
+                    })
+                {
+                    return false;
+                }
+                inner.manual.insert(key.clone());
+                queued = true;
+                true
+            })
+            .collect();
+        drop(inner);
+        if queued {
+            self.wake();
+        }
+        results
+    }
+
     pub fn poll(
         &self,
         state_id: &str,
@@ -1099,9 +1439,79 @@ impl StateRuntime {
         queued
     }
 
+    pub fn record_is_logged(&self, record: &StateRecord) -> bool {
+        let key = PointKey::new(
+            &record.state_id,
+            &record.target_id,
+            &record.probe_id,
+            &record.device,
+        );
+        self.compiled
+            .read()
+            .points
+            .get(&key)
+            .is_some_and(|point| point.log)
+    }
+
+    /// Returns latest records for every collector changed since the last call.
+    pub fn drain_dirty_latest(&self) -> Vec<(String, Vec<StateRecord>)> {
+        let mut inner = self.inner.lock();
+        let ids: Vec<String> = inner.dirty_states.iter().cloned().collect();
+        inner.dirty_states.clear();
+        ids.into_iter()
+            .map(|state_id| {
+                let records = latest_for_state(&inner.latest, &state_id)
+                    .cloned()
+                    .collect();
+                (state_id, records)
+            })
+            .collect()
+    }
+
+    pub fn mark_dirty_states(&self, state_ids: impl IntoIterator<Item = String>) {
+        let mut inner = self.inner.lock();
+        inner.dirty_states.extend(state_ids);
+    }
+
+    pub fn latest_record(&self, key: &PointKey) -> Option<StateRecord> {
+        self.inner.lock().latest.get(key).cloned()
+    }
+
+    pub fn last_observed(&self, key: &PointKey) -> Option<DateTime<Utc>> {
+        self.inner
+            .lock()
+            .points
+            .get(key)
+            .and_then(|point| point.last_observed)
+    }
+
+    pub fn last_error(&self, key: &PointKey) -> Option<String> {
+        self.inner
+            .lock()
+            .points
+            .get(key)
+            .and_then(|point| point.last_error.clone())
+    }
+
+    pub fn next_poll(&self, key: &PointKey) -> Option<DateTime<Utc>> {
+        let compiled = self.compiled.read().clone();
+        let inner = self.inner.lock();
+        let target_key = target_key_for_point(key);
+        compiled
+            .targets
+            .get(&target_key)
+            .zip(inner.targets.get(&target_key))
+            .and_then(|(target, runtime)| next_poll_for(target, runtime, key, &inner, Utc::now()))
+    }
+
     pub fn purge(&self, state_id: &str) {
         let mut inner = self.inner.lock();
         inner.latest.retain(|key, _| key.state_id != state_id);
+        inner.expected.retain(|key, _| key.state_id != state_id);
+        inner
+            .manual_optimistic
+            .retain(|key, _| key.state_id != state_id);
+        inner.dirty_states.remove(state_id);
         inner.manual.retain(|key| key.state_id != state_id);
     }
 
@@ -1110,15 +1520,14 @@ impl StateRuntime {
         params: &hodeco_contract::api::payloads::StatesLatestParams,
     ) -> Vec<StateLatestPoint> {
         let compiled = self.compiled.read().clone();
+        let matching: Vec<&CompiledPoint> = if let [state_id] = params.state_ids.as_slice() {
+            compiled.points_for_state(state_id).collect()
+        } else {
+            compiled.points.values().collect()
+        };
         let inner = self.inner.lock();
         let now = Utc::now();
-        let mut points = Vec::new();
-        let matching: Box<dyn Iterator<Item = &CompiledPoint> + '_> =
-            if let [state_id] = params.state_ids.as_slice() {
-                Box::new(compiled.points_for_state(state_id))
-            } else {
-                Box::new(compiled.points.values())
-            };
+        let mut points = Vec::with_capacity(matching.len());
         for point in matching {
             let key = &point.key;
             if (!params.state_ids.is_empty() && !params.state_ids.contains(&key.state_id))
@@ -1136,8 +1545,16 @@ impl StateRuntime {
             {
                 continue;
             }
-            let runtime = inner.points.get(key);
             let target_key = target_key_for_point(key);
+            let next_poll = compiled
+                .targets
+                .get(&target_key)
+                .zip(inner.targets.get(&target_key))
+                .and_then(|(target, runtime)| next_poll_for(target, runtime, key, &inner, now));
+            let last_error = inner
+                .points
+                .get(key)
+                .and_then(|state| state.last_error.clone());
             points.push(StateLatestPoint {
                 state_id: key.state_id.clone(),
                 target_id: key.target_id.clone(),
@@ -1145,12 +1562,8 @@ impl StateRuntime {
                 device: key.device.clone(),
                 service: ServiceRef::from(&point.service),
                 record,
-                next_poll: compiled
-                    .targets
-                    .get(&target_key)
-                    .zip(inner.targets.get(&target_key))
-                    .and_then(|(target, runtime)| next_poll_for(target, runtime, key, &inner, now)),
-                last_error: runtime.and_then(|state| state.last_error.clone()),
+                next_poll,
+                last_error,
             });
         }
         // `compiled.points` is a BTreeMap keyed by the same fields, so the
@@ -1226,6 +1639,13 @@ fn target_progress_at(
     target_key: &TargetKey,
     now: DateTime<Utc>,
 ) -> Option<DateTime<Utc>> {
+    if !compiled
+        .targets
+        .get(target_key)
+        .is_some_and(|target| target.scheduled)
+    {
+        return None;
+    }
     let target = inner.targets.get(target_key)?;
     if target.order.is_empty() {
         return None;
@@ -1491,6 +1911,9 @@ fn next_poll_for(
     inner: &RuntimeInner,
     now: DateTime<Utc>,
 ) -> Option<DateTime<Utc>> {
+    if !target.scheduled {
+        return None;
+    }
     let position = queue_position(target, runtime, &key.device)?;
     let offset = duration_delta(target.interval).checked_mul(i32::try_from(position).ok()?)?;
     let mut next = runtime.next_slot?.checked_add_signed(offset)?;
@@ -1612,6 +2035,7 @@ mod tests {
                     mask: Base64Bytes::default(),
                 })],
                 update_masks: vec![Vec::new()],
+                log: true,
             };
             let key = point.key.clone();
             keys.push(key.clone());
@@ -1631,6 +2055,7 @@ mod tests {
                     key: target_key.clone(),
                     service: service.clone(),
                     interval: Duration::from_secs(15),
+                    scheduled: true,
                     deprioritize_on_update: deprioritize,
                     addresses: addresses
                         .iter()
@@ -1642,6 +2067,8 @@ mod tests {
             targets_by_service: BTreeMap::from([(service, vec![target_key])]),
             poll_points,
             state_errors: BTreeMap::new(),
+            things: BTreeMap::new(),
+            thing_events: BTreeMap::new(),
         }
     }
 
@@ -1712,6 +2139,78 @@ mod tests {
             .select_node(Utc::now(), &service())
             .expect("new polling point should be due immediately");
         assert_eq!(selection.node, "5");
+    }
+
+    #[test]
+    fn reconfigure_preserves_latest_for_unresolved_collectors() {
+        let runtime = runtime_for(&["5"], false);
+        let records = runtime.observe_incoming(&service(), &incoming(switch_report(5, 0xff)));
+        assert_eq!(records.len(), 1);
+        let key = records[0].target_id.clone();
+        let point = PointKey::new(&records[0].state_id, &key, "switch", "5");
+        assert!(runtime.latest_record(&point).is_some());
+        runtime.drain_dirty_latest();
+
+        // Service removal drops all compiled points for the collector. The
+        // in-memory latest value is kept so restoring the service revives it.
+        runtime.reconfigure(Arc::new(CompiledStates::default()));
+        assert!(runtime.latest_record(&point).is_some());
+        assert!(runtime.drain_dirty_latest().is_empty());
+
+        let mut compiled = compiled_for(&["5"], false);
+        compiled.points.get_mut(&point).unwrap().log = false;
+        runtime.reconfigure(Arc::new(compiled));
+        let record = runtime.latest_record(&point).expect("restored latest");
+        assert_eq!(runtime.last_observed(&point), Some(record.time));
+        assert!(!runtime.record_is_logged(&record));
+        // The snapshot did not change, so no rewrite is scheduled.
+        assert!(runtime.drain_dirty_latest().is_empty());
+    }
+
+    #[test]
+    fn startup_latest_restores_when_unresolved_collector_compiles() {
+        let source = runtime_for(&["5"], false);
+        let records = source.observe_incoming(&service(), &incoming(switch_report(5, 0xff)));
+        let record = records[0].clone();
+        let key = PointKey::new("dashboard", "switches", "switch", "5");
+        let runtime = StateRuntime::new(
+            StateEngineConfig::default(),
+            Arc::new(CompiledStates::default()),
+            records,
+        );
+        assert!(runtime.latest_record(&key).is_some());
+        assert!(runtime.drain_dirty_latest().is_empty());
+
+        runtime.reconfigure(Arc::new(compiled_for(&["5"], false)));
+        assert!(runtime.latest_record(&key).is_some());
+        assert_eq!(runtime.last_observed(&key), Some(record.time));
+        let params = hodeco_contract::api::payloads::StatesLatestParams {
+            state_ids: vec!["dashboard".to_string()],
+            ..hodeco_contract::api::payloads::StatesLatestParams::default()
+        };
+        let latest = runtime.latest(&params);
+        assert_eq!(latest.len(), 1);
+        assert!(latest[0].record.is_some());
+        assert!(runtime.drain_dirty_latest().is_empty());
+    }
+
+    #[test]
+    fn probe_history_flag_filters_logged_records() {
+        let mut compiled = compiled_for(&["5"], false);
+        let point_key = PointKey::new("dashboard", "switches", "switch", "5");
+        compiled.points.get_mut(&point_key).unwrap().log = false;
+        let runtime =
+            StateRuntime::new(StateEngineConfig::default(), Arc::new(compiled), Vec::new());
+        let record = runtime
+            .observe_incoming(&service(), &incoming(switch_report(5, 0xff)))
+            .into_iter()
+            .next()
+            .expect("report record");
+        assert!(!runtime.record_is_logged(&record));
+        let mut compiled = compiled_for(&["5"], false);
+        compiled.points.get_mut(&point_key).unwrap().log = true;
+        runtime.reconfigure(Arc::new(compiled));
+        assert!(runtime.record_is_logged(&record));
     }
 
     #[test]
@@ -1845,6 +2344,38 @@ mod tests {
         let second = latest.iter().find(|point| point.device == "6").unwrap();
         assert!(first.next_poll.is_some() && second.next_poll.is_some());
         assert!(first.next_poll < second.next_poll);
+    }
+
+    #[test]
+    fn unscheduled_targets_report_no_next_poll_but_still_allow_manual_polls() {
+        let mut compiled = compiled_for(&["5"], false);
+        compiled
+            .targets
+            .get_mut(&TargetKey::new("dashboard", "switches"))
+            .unwrap()
+            .scheduled = false;
+        let runtime =
+            StateRuntime::new(StateEngineConfig::default(), Arc::new(compiled), Vec::new());
+        let key = PointKey::new("dashboard", "switches", "switch", "5");
+        assert!(runtime.next_poll(&key).is_none());
+        let params = hodeco_contract::api::payloads::StatesLatestParams {
+            state_ids: vec!["dashboard".to_string()],
+            ..hodeco_contract::api::payloads::StatesLatestParams::default()
+        };
+        assert!(
+            runtime
+                .latest(&params)
+                .iter()
+                .all(|point| point.next_poll.is_none())
+        );
+
+        let queued = runtime.poll("dashboard", &[], &[], &[]);
+        assert_eq!(queued, 1);
+        let selection = runtime
+            .select_node(Utc::now(), &service())
+            .expect("manual poll should still select the unscheduled target");
+        assert!(selection.manual);
+        assert_eq!(selection.node, "5");
     }
 
     #[test]
