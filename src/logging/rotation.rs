@@ -125,7 +125,14 @@ impl WriterState {
         }
 
         let file = self.file.as_mut().expect("log file opened above");
-        match file.write_all(record).await {
+        // `tokio::fs::File` buffers writes and returns before the blocking
+        // write completes. Flush so the record is on disk before a later
+        // rotation renames or archives the active file.
+        let result = match file.write_all(record).await {
+            Ok(()) => file.flush().await,
+            Err(error) => Err(error),
+        };
+        match result {
             Ok(()) => {
                 self.size = self.size.saturating_add(record.len() as u64);
                 Ok(())

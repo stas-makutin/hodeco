@@ -39,6 +39,9 @@ The API stays at `1.0`.
 
 ### Fixed
 
+- **Log rotation race.** Each log record is now flushed before the writer
+  rotates or closes the active file, preventing buffered writes from racing
+  with renames and archiving.
 - **Short Thing event lists.** The Events table no longer re-requests a bottom
   scroll every frame, eliminating last-row blinking when rows fit in the
   viewport.
