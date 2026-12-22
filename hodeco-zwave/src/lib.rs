@@ -1,5 +1,5 @@
-//! Z-Wave protocol core: TS-API framing, Thing codecs/catalog, and controller
-//! profiles.
+//! Z-Wave protocol core: TS-API framing, state frame matching, Thing
+//! codecs/catalog, and controller profiles.
 //!
 //! The crate is pure and WASM-safe. UI-only static descriptor tables, display
 //! metadata, node-info helpers, and builders/filters live behind the optional
@@ -10,6 +10,7 @@ pub mod catalog;
 pub mod codec;
 pub mod controller;
 pub mod framing;
+pub mod state;
 pub use controller::ControllerProfile;
 
 pub use catalog::{codec_defs, find_codec};

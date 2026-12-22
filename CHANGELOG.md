@@ -4,6 +4,45 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The API version is listed separately
 because it can stay compatible across releases.
 
+## 0.8.3 - 2026-12-21
+
+The API stays at `1.0`.
+
+### Added
+
+- **Things scope filter.** The Things list can filter by multiple scopes with a
+  searchable multi-select picker, per-scope counts, removable chips inline with
+  the filter row, case-insensitive OR matching, and AND composition with search
+  and status filters.
+- **Configuration enum options editor.** Z-Wave `configuration` properties can
+  switch between Integer and Enum options in the form editor, with editable
+  integer-value/label rows; node-info filling marks enumerated parameters and
+  hints at adding options.
+- **Property-change message links.** `events.thingPropertyChanged` now carries
+  an optional `messageId` pointing at the originating message (polled,
+  unsolicited, or optimistic write), and the Events list links to it when
+  present.
+
+### Changed
+
+- **Thing editor Save keeps position.** Saving a Thing update keeps the current
+  editor section/property, scroll anchor, expanded navigation sections, and
+  node-info probe state.
+- **Thing event buffer.** The live in-memory ring buffer is larger (3,000
+  entries), uses a deque for constant-time eviction, and is preserved with its
+  viewer state across browser tab visibility reconnects; actual disconnects
+  still clear it.
+- **Protocol boundary.** Z-Wave state-collector frame matching moved into the
+  `hodeco-zwave` core crate (`hodeco_zwave::state`), keeping protocol byte
+  handling out of the gateway; the gateway still builds without UI-only
+  features or `hodeco-codec`.
+
+### Fixed
+
+- **Short Thing event lists.** The Events table no longer re-requests a bottom
+  scroll every frame, eliminating last-row blinking when rows fit in the
+  viewport.
+
 ## 0.8.2 - 2026-12-20
 
 The API stays at `1.0`.

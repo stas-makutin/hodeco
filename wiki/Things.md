@@ -323,8 +323,11 @@ Thing updates that invalidate existing task conditions/values are rejected. See
 The **Things** tab has **Things** and **Events** sections.
 
 - **Things**: compact virtualized searchable list with status badges, filter
-  chips, sorting, collapsible location groups (including `No location`) with a
-  `Collapse all`/`Expand all` toggle, and invalid error rows; a detail
+  chips, a searchable multi-select scope filter (case-insensitive OR across
+  selected scopes, combined with search/status filters using AND, with removable
+  chips inline beside Clear), sorting, collapsible location groups (including
+  `No location`) with a `Collapse all`/`Expand all` toggle, and invalid error
+  rows; a detail
   monitor/control view with filter chips, search, source filter, paged
   keyboard-navigable latest-property table (Up/Down/Home/End, PageUp/PageDown;
   Tab from a selected writable property follows the visible control order:
@@ -334,8 +337,11 @@ The **Things** tab has **Things** and **Events** sections.
   selection and context pane, typed write/poll controls with schema unit/range
   hints (select a property row to open its typed `Write value` control), typed action inputs, actions/events, binding/property runtime
   status, a navigation-tree form editor (General, Bindings, Properties, Actions,
-  Events, History log) with typed schema-parameter editors, a task-label-style scope
-  picker, an editable location dropdown with shared location options,
+  Events, History log) with typed schema-parameter editors (including the
+  configuration Integer/Enum options editor with editable option values and
+  labels), a task-label-style scope picker, node-info filling that marks
+  enumerated parameters and hints at adding options, Save that keeps the current
+  editor position and scroll anchor, an editable location dropdown with shared location options,
   protocol-aware binding address fields, Up/Down capability ordering persisted
   as `propertyOrder`/`actionOrder`/`eventOrder`, property duplication (clones a
   property with a unique key), title-derived IDs, an **Edit JSON** toggle,
@@ -354,7 +360,7 @@ The **Things** tab has **Things** and **Events** sections.
   The demo fixture includes a large catalog with ready,
   partial, unavailable, and invalid things plus a large multi-property
   controller for exercising paging and scrolling.
-- **Events**: a live in-memory ring buffer (up to 500 entries) of
+- **Events**: a live in-memory ring buffer (up to 3,000 entries) of
   `thingPropertyChanged`, `thingEvent`, and `thingStatusChanged` notifications
   shown oldest-to-newest with auto-follow only while the list is at the bottom
   and no event is selected; a selected row stays in place when new events
@@ -362,8 +368,10 @@ The **Things** tab has **Things** and **Events** sections.
   context JSON) rather than a raw JSON string. The table fits the available
   width, keeps Thing/type filters, clear, stable selection, and a context pane,
   and its **Source / Message ID** column shows the complete UUID link without
-  abbreviating it. Events are cleared on reconnect and never persisted or replayed. The
-  demo emits seeded and periodic example notifications for all three kinds.
+  abbreviating it. Events are cleared on an actual connection drop and never
+  persisted or replayed; a browser tab visibility reconnect preserves the
+  existing in-memory buffer. The demo emits seeded and periodic example
+  notifications for all three kinds.
 
 The state **Collectors** editor shows the same **Save to history log** checkbox
 on probes; the States screen does not edit Thing-owned collectors. Network

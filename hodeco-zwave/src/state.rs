@@ -1,16 +1,16 @@
-//! Minimal Z-Wave frame matcher for state polling.
+//! Z-Wave frame matching for state collectors.
 //!
-//! This module only knows the Serial API and command-class byte layout needed
-//! to match a Report or outgoing update; frame assembly comes from the shared
-//! `hodeco-zwave` protocol crate.
+//! This module owns the Serial API and command-class byte layout needed to
+//! match Reports, outgoing updates, and SendDataMulti frames. It stays in the
+//! protocol crate so the gateway contains no protocol byte matching logic.
 
-use hodeco_contract::domain::{StateRequest, StateResponse};
-pub use hodeco_zwave::build_send_data;
-use hodeco_zwave::codec::{CC_MULTI_CHANNEL, MULTI_CHANNEL_ENCAPSULATION};
-use hodeco_zwave::framing::{
+pub use crate::codec::build_send_data;
+use crate::codec::{CC_MULTI_CHANNEL, MULTI_CHANNEL_ENCAPSULATION};
+use crate::framing::{
     FRAME_REQUEST, FRAME_SOF, SERIAL_APPLICATION_COMMAND_HANDLER, SERIAL_SEND_DATA,
     SERIAL_SEND_DATA_MULTI,
 };
+use hodeco_contract::domain::{StateRequest, StateResponse};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Callback ID range used by engine-managed state polls.
@@ -235,8 +235,7 @@ pub fn response_parts(response: &StateResponse) -> (u8, u8, Option<&[u8]>, Optio
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::zwave::checksum;
-    use hodeco_zwave::framing::{TX_OPTIONS, build_request};
+    use crate::framing::{TX_OPTIONS, build_request, checksum};
 
     #[test]
     fn builds_direct_send_data() {

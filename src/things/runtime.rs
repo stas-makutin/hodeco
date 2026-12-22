@@ -153,6 +153,7 @@ impl ThingRuntime {
             previous: change.previous.clone(),
             source: change.source,
             time: change.time,
+            message_id: change.message_id,
         }
     }
 

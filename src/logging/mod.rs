@@ -2,8 +2,8 @@ mod macros;
 mod rotation;
 
 use hodeco_contract::config::LogConfig;
+use parking_lot::RwLock;
 use std::fmt;
-use std::sync::RwLock;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -204,24 +204,15 @@ pub async fn init(config: &LogConfig, logger: ServiceLogger) -> Result<(), Loggi
     let (sender, receiver) = mpsc::channel(LOG_CHANNEL_CAPACITY);
     let join = tokio::spawn(run_writer(writer, receiver));
 
-    *LOGGING
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(LoggingHandle { sender, join });
-    *FILTER
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-        LogFilter::from_env().unwrap_or_default();
+    *LOGGING.write() = Some(LoggingHandle { sender, join });
+    *FILTER.write() = LogFilter::from_env().unwrap_or_default();
 
     Ok(())
 }
 
 /// Waits until every record queued before this call has been written.
 pub async fn flush() {
-    let sender = LOGGING
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-        .map(|handle| handle.sender.clone());
+    let sender = LOGGING.read().as_ref().map(|handle| handle.sender.clone());
     let Some(sender) = sender else {
         return;
     };
@@ -248,10 +239,7 @@ pub async fn shutdown() {
 /// queued records are still written; the writer gets `LOG_STOP_TIMEOUT` and is
 /// detached if it cannot finish.
 async fn stop_writer() {
-    let handle = LOGGING
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .take();
+    let handle = LOGGING.write().take();
     let Some(LoggingHandle { sender, mut join }) = handle else {
         return;
     };
@@ -272,10 +260,7 @@ async fn stop_writer() {
 /// Returns whether a record at `level` from `target` would be written. The log
 /// macros check this before formatting fields or the message.
 pub fn enabled(level: Level, target: &str) -> bool {
-    FILTER
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .enabled(level, target)
+    FILTER.read().enabled(level, target)
 }
 
 /// Constructs one key/value field pair for [`emit`]. Used by the log macros.
@@ -295,11 +280,7 @@ pub fn emit_checked(
     message: fmt::Arguments<'_>,
     fields: &[(&'static str, String)],
 ) {
-    let sender = LOGGING
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-        .map(|handle| handle.sender.clone());
+    let sender = LOGGING.read().as_ref().map(|handle| handle.sender.clone());
     let Some(sender) = sender else {
         return;
     };

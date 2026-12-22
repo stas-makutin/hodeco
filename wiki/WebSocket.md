@@ -68,11 +68,13 @@ retention removes old rows. Use `states.latest` for the current value and
 `states.log` for history (single `stateId` per call).
 
 `events.thingPropertyChanged` carries
-`{ thing, property, value, previous?, source, time }` for decoded value changes.
-`previous` is omitted on the first observation without a restored value; a
-restored latest value that is unchanged does not emit; optimistic source `2` is
-emitted synchronously and a later same-value report is deduped. There is no
-`messageId`. `events.thingEvent` carries
+`{ thing, property, value, previous?, source, time, messageId? }` for decoded
+value changes. `previous` is omitted on the first observation without a restored
+value; a restored latest value that is unchanged does not emit; optimistic
+source `2` is emitted synchronously and a later same-value report is deduped.
+`messageId` is the originating message UUID when the record came from a message
+(polled, unsolicited, or optimistic write); it is omitted when no message
+exists. `events.thingEvent` carries
 `{ thing, event, data, time, messageId }` for decoded incoming device events
 matching a Thing event capability (no outgoing/optimistic events). Decode
 failures are ignored and `data` is always required, possibly `{}`.

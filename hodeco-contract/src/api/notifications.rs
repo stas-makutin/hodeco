@@ -181,6 +181,8 @@ pub struct ThingPropertyChangedNotification {
     pub previous: Option<Value>,
     pub source: StateSource,
     pub time: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -253,6 +255,35 @@ mod tests {
         assert_eq!(value["q"], "events.messageTrimmed");
         assert_eq!(value["p"]["before"], "2026-11-26T12:00:00Z");
         assert_eq!(value["p"]["storeTotal"], 123_456);
+    }
+
+    #[test]
+    fn thing_property_changed_carries_optional_message_id() {
+        let id = Uuid::parse_str("3f1d2c9a-8f7e-4a5b-9c0d-1e2f3a4b5c6d").unwrap();
+        let notification = ThingPropertyChangedNotification {
+            thing: "hallway-dimmer".to_string(),
+            property: "level".to_string(),
+            value: serde_json::json!(25),
+            previous: Some(serde_json::json!(10)),
+            source: StateSource::Unsolicited,
+            time: DateTime::parse_from_rfc3339("2026-11-09T12:34:56.789Z")
+                .unwrap()
+                .with_timezone(&Utc),
+            message_id: Some(id),
+        };
+        let value = serde_json::to_value(&notification).unwrap();
+        assert_eq!(value["messageId"], id.to_string());
+        let roundtrip: ThingPropertyChangedNotification = serde_json::from_value(value).unwrap();
+        assert_eq!(roundtrip.message_id, Some(id));
+
+        let without = ThingPropertyChangedNotification {
+            message_id: None,
+            ..notification
+        };
+        let value = serde_json::to_value(&without).unwrap();
+        assert!(value.get("messageId").is_none());
+        let roundtrip: ThingPropertyChangedNotification = serde_json::from_value(value).unwrap();
+        assert_eq!(roundtrip.message_id, None);
     }
 
     #[test]

@@ -2430,6 +2430,7 @@ impl DemoServer {
                 let params: ThingsWriteParams = parse(&request.params)?;
                 self.validate_thing_write(&params.id, &params.property, &params.value)?;
                 let time = self.next_time(Utc::now());
+                let message_id = Uuid::new_v4();
                 let previous = self.set_thing_value(
                     &params.id,
                     &params.property,
@@ -2445,13 +2446,14 @@ impl DemoServer {
                         previous,
                         source: StateSource::Optimistic,
                         time,
+                        message_id: Some(message_id),
                     },
                 )));
                 to_value(ThingsWriteResult {
                     id: params.id,
                     property: params.property,
                     value: params.value,
-                    message_id: Uuid::new_v4(),
+                    message_id,
                     time,
                     state: MessageState::Outgoing,
                 })
@@ -2488,6 +2490,7 @@ impl DemoServer {
                                     previous,
                                     source: StateSource::Optimistic,
                                     time,
+                                    message_id: Some(message_id),
                                 },
                             )));
                             accepted += 1;
@@ -2729,6 +2732,7 @@ impl DemoServer {
                     previous,
                     source: StateSource::Unsolicited,
                     time,
+                    message_id: Some(Uuid::new_v4()),
                 })
             }
             _ => Notification::ThingStatusChanged(ThingStatusChangedNotification {

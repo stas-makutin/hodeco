@@ -10,7 +10,7 @@ use crate::ui::list;
 use crate::ui::widgets::ScrollAreaFocusExt as _;
 use crate::ui::widgets::{self, ComboOptions, ListNav, Tone};
 
-use egui::{RichText, Ui};
+use egui::{PopupCloseBehavior, RichText, Ui};
 use egui_extras::{Column, TableBuilder};
 use hodeco_contract::api::notifications::{
     ThingEventNotification, ThingPropertyChangedNotification, ThingStatusChangedNotification,
@@ -35,7 +35,7 @@ use std::time::Duration;
 use uuid::Uuid;
 use web_time::Instant;
 
-pub(crate) const THING_EVENT_CAP: usize = 500;
+pub(crate) const THING_EVENT_CAP: usize = 3000;
 pub(crate) const THING_LOG_WINDOW_ROWS: u32 = 500;
 pub(crate) const THING_LATEST_PAGE_SIZE: usize = 20;
 const THING_LATEST_HEADER_HEIGHT: f32 = 26.0;
@@ -53,6 +53,7 @@ const NODE_INFO_TIMEOUT: Duration = Duration::from_secs(10);
 const NODE_QUERY_TIMEOUT: Duration = Duration::from_secs(6);
 const NODE_PROBE_MAX_GROUPS: usize = 16;
 const NODE_PROBE_MAX_PARAMETERS: usize = 32;
+const SCOPE_PICKER_HEIGHT: f32 = 360.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LocationOption {
@@ -430,10 +431,27 @@ impl ThingEditor {
     }
 
     /// Applies a successfully saved update and keeps the editor open with a
-    /// clean baseline, matching the state and task editors.
+    /// clean baseline while preserving the current navigation position, scroll
+    /// anchor, and expanded sections.
     pub fn apply_saved(&mut self, saved: ThingDefinition) {
         let raw_mode = self.raw_mode;
+        let nav = self.nav.clone();
+        let nav_scroll_revision = self.nav_scroll_revision;
+        let expanded_bindings = self.expanded_bindings;
+        let expanded_properties = self.expanded_properties;
+        let expanded_actions = self.expanded_actions;
+        let expanded_events = self.expanded_events;
+        let reveal_nav = self.reveal_nav;
+        let node_probe = self.node_probe.clone();
         let mut next = Self::from_draft(Some(saved.id.clone()), false, saved, raw_mode);
+        next.nav = nav;
+        next.nav_scroll_revision = nav_scroll_revision;
+        next.expanded_bindings = expanded_bindings;
+        next.expanded_properties = expanded_properties;
+        next.expanded_actions = expanded_actions;
+        next.expanded_events = expanded_events;
+        next.reveal_nav = reveal_nav;
+        next.node_probe = node_probe;
         next.error = None;
         *self = next;
     }
@@ -1141,7 +1159,7 @@ impl ThingEventEntry {
             detail,
             data: None,
             source: Some(update.source),
-            message_id: None,
+            message_id: update.message_id,
         }
     }
 
@@ -1266,6 +1284,9 @@ pub(crate) struct ThingsUi {
     pub error: Option<String>,
     pub search: String,
     pub list_filter: ThingListFilter,
+    pub selected_scopes: BTreeSet<String>,
+    pub scope_filter_search: String,
+    pub scope_filter_was_open: bool,
     pub list_sort: ThingListSort,
     pub group_by_location: bool,
     pub collapsed_locations: BTreeSet<String>,
@@ -1314,11 +1335,12 @@ pub(crate) struct ThingsUi {
     pub latest_prev_button_id: Option<egui::Id>,
     pub latest_next_button_id: Option<egui::Id>,
     pub latest_write_control_id: Option<egui::Id>,
-    pub events: Vec<ThingEventEntry>,
+    pub events: VecDeque<ThingEventEntry>,
     pub event_thing_filter: Option<String>,
     pub event_type_filter: Option<ThingEventKind>,
     pub event_selected: Option<usize>,
     pub event_at_bottom: bool,
+    pub event_scroll_to_bottom: bool,
     pub event_list_height: f32,
     pub event_visible_start: u64,
     pub event_visible_rows: usize,
@@ -1330,10 +1352,14 @@ impl ThingsUi {
         self.loading = false;
         self.error = None;
         self.list_filter = ThingListFilter::default();
+        self.selected_scopes.clear();
+        self.scope_filter_search.clear();
+        self.scope_filter_was_open = false;
         self.list_sort = ThingListSort::default();
         self.group_by_location = false;
         self.collapsed_locations.clear();
-        self.selected = None;
+        // Keep the selected key across a reconnect: it is stable and is
+        // reconciled against the reloaded list (and its detail re-fetched).
         self.detail = None;
         self.infos.clear();
         self.detail_loading = false;
@@ -1379,13 +1405,18 @@ impl ThingsUi {
         self.event_type_filter = None;
         self.event_selected = None;
         self.event_at_bottom = true;
+        self.event_scroll_to_bottom = false;
         self.event_list_height = 0.0;
         self.event_visible_start = 0;
         self.event_visible_rows = 0;
     }
 
     pub fn record_event(&mut self, entry: ThingEventEntry) {
-        self.events.push(entry);
+        let matches = self.event_matches(&entry);
+        self.events.push_back(entry);
+        if matches {
+            self.event_scroll_to_bottom = true;
+        }
         if self.events.len() > THING_EVENT_CAP {
             let excess = self.events.len() - THING_EVENT_CAP;
             let removed: Vec<ThingEventEntry> = self.events.drain(0..excess).collect();
@@ -1513,6 +1544,19 @@ impl ThingsUi {
         let mut options: Vec<ScopeOption> = options.into_values().collect();
         options.sort_by_key(|option| option.label.to_lowercase());
         options
+    }
+
+    /// Drops filter selections whose scopes no longer exist on any thing.
+    pub fn prune_selected_scopes(&mut self) {
+        if self.selected_scopes.is_empty() {
+            return;
+        }
+        let available: BTreeSet<String> = self
+            .scope_options()
+            .into_iter()
+            .map(|option| option.key)
+            .collect();
+        self.selected_scopes.retain(|key| available.contains(key));
     }
 
     pub fn current_thing_id(&self) -> Option<String> {
@@ -1661,6 +1705,16 @@ impl ThingsUi {
             .iter()
             .filter(|entry| {
                 if !self.list_filter.matches(entry, self.entry_state(entry)) {
+                    return false;
+                }
+                if !self.selected_scopes.is_empty()
+                    && !entry.summary.as_ref().is_some_and(|summary| {
+                        summary.scopes.iter().any(|scope| {
+                            let key = scope.trim().to_lowercase();
+                            !key.is_empty() && self.selected_scopes.contains(&key)
+                        })
+                    })
+                {
                     return false;
                 }
                 if needle.is_empty() {
@@ -2692,6 +2746,7 @@ fn list_detail_ui(app: &mut App, ui: &mut Ui) {
         );
     }
 
+    app.things.prune_selected_scopes();
     let filtered_before_toolbar = if total == 0 {
         0
     } else {
@@ -2816,6 +2871,10 @@ fn list_detail_ui(app: &mut App, ui: &mut Ui) {
         }
     });
     ui.add_space(4.0);
+    if total > 0 {
+        scope_filter_ui(app, ui);
+        ui.add_space(4.0);
+    }
 
     if total == 0 && app.things.loading {
         widgets::loading_state(ui, theme, "Loading things…");
@@ -3042,6 +3101,109 @@ fn list_detail_ui(app: &mut App, ui: &mut Ui) {
             Some(false) => app.things.confirm_delete = None,
             None => {}
         }
+    }
+}
+
+fn matching_scopes<'a>(options: &'a [ScopeOption], search: &str) -> Vec<&'a ScopeOption> {
+    let needle = search.trim().to_lowercase();
+    options
+        .iter()
+        .filter(|option| needle.is_empty() || option.label.to_lowercase().contains(&needle))
+        .collect()
+}
+
+fn scope_filter_ui(app: &mut App, ui: &mut Ui) {
+    let theme = app.theme;
+    let palette = app.palette();
+    let options = app.things.scope_options();
+    let mut remove = Vec::new();
+
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Scopes:").size(13.5).color(palette.muted));
+        // Match ComboBox's derived popup id so search text resets on close.
+        let popup_id = ui
+            .make_persistent_id(egui::IdSalt::new("thing-scope-filter"))
+            .with("popup");
+        let was_open = app.things.scope_filter_was_open;
+        let search_before = app.things.scope_filter_search.clone();
+        egui::ComboBox::from_id_salt("thing-scope-filter")
+            .selected_text("Filter by scope…")
+            .width(190.0)
+            .height(SCOPE_PICKER_HEIGHT)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .show_ui(ui, |ui| {
+                ui.set_min_width(280.0);
+                ui.set_max_width(320.0);
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                let search = ui.add(
+                    egui::TextEdit::singleline(&mut app.things.scope_filter_search)
+                        .hint_text("Filter scopes…")
+                        .char_limit(THING_SCOPE_MAX_LEN)
+                        .desired_width(ui.available_width()),
+                );
+                if !was_open {
+                    search.request_focus();
+                }
+                ui.separator();
+                let search_changed = app.things.scope_filter_search != search_before;
+                let visible = matching_scopes(&options, &app.things.scope_filter_search);
+                let list = egui::ScrollArea::vertical()
+                    .max_height(widgets::LIST_MAX_HEIGHT)
+                    .min_scrolled_height(widgets::LIST_MAX_HEIGHT)
+                    .auto_shrink([false, false]);
+                let list = if !was_open || search_changed {
+                    list.vertical_scroll_offset(0.0)
+                } else {
+                    list
+                };
+                list.show_focus_scroll(ui, |ui| {
+                    if visible.is_empty() {
+                        ui.label(
+                            RichText::new(if options.is_empty() {
+                                "No scopes yet."
+                            } else {
+                                "No scopes match."
+                            })
+                            .color(palette.muted),
+                        );
+                    } else {
+                        for option in visible {
+                            let mut checked = app.things.selected_scopes.contains(&option.key);
+                            if ui
+                                .checkbox(
+                                    &mut checked,
+                                    format!("{} ({})", option.label, option.count),
+                                )
+                                .changed()
+                            {
+                                if checked {
+                                    app.things.selected_scopes.insert(option.key.clone());
+                                } else {
+                                    app.things.selected_scopes.remove(&option.key);
+                                }
+                            }
+                        }
+                    }
+                });
+            });
+        let is_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+        if was_open && !is_open {
+            app.things.scope_filter_search.clear();
+        }
+        app.things.scope_filter_was_open = is_open;
+        if !app.things.selected_scopes.is_empty() && ui.small_button("Clear").clicked() {
+            app.things.selected_scopes.clear();
+        }
+        for option in &options {
+            if app.things.selected_scopes.contains(&option.key)
+                && widgets::removable_chip_button(ui, theme, &option.label, widgets::Tone::Info)
+            {
+                remove.push(option.key.clone());
+            }
+        }
+    });
+    for key in remove {
+        app.things.selected_scopes.remove(&key);
     }
 }
 
@@ -5272,6 +5434,271 @@ fn param_editor_row(
     ui.add_space(2.0);
 }
 
+fn configuration_value_range(params: &BTreeMap<String, Value>) -> (i64, i64) {
+    let size = params
+        .get("size")
+        .and_then(Value::as_u64)
+        .filter(|size| matches!(size, 1 | 2 | 4))
+        .unwrap_or(1) as u32;
+    let signed = params
+        .get("signed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let bits = size * 8;
+    if signed {
+        let bound = 1i64 << (bits - 1);
+        (-bound, bound - 1)
+    } else {
+        (0, (1i64 << bits) - 1)
+    }
+}
+
+fn parse_configuration_options(value: &Value) -> Option<BTreeMap<i64, String>> {
+    let object = value.as_object()?;
+    let mut options = BTreeMap::new();
+    for (key, label) in object {
+        let key = key.parse::<i64>().ok()?;
+        let label = label.as_str()?;
+        options.insert(key, label.to_string());
+    }
+    Some(options)
+}
+
+fn configuration_options_value(options: &BTreeMap<i64, String>) -> Value {
+    let mut object = serde_json::Map::new();
+    for (key, label) in options {
+        object.insert(key.to_string(), Value::String(label.clone()));
+    }
+    Value::Object(object)
+}
+
+fn format_configuration_options(options: &Option<BTreeMap<i64, String>>) -> String {
+    match options {
+        None => "Integer".to_string(),
+        Some(options) if options.is_empty() => "Enum options (no values)".to_string(),
+        Some(options) => configuration_options_value(options).to_string(),
+    }
+}
+
+fn next_configuration_option_key(existing: &BTreeSet<i64>, min: i64, max: i64) -> Option<i64> {
+    if existing.is_empty() {
+        return Some(0.clamp(min, max));
+    }
+    if let Some(max_key) = existing.iter().next_back().copied()
+        && let Some(candidate) = max_key.checked_add(1)
+        && candidate >= min
+        && candidate <= max
+        && !existing.contains(&candidate)
+    {
+        return Some(candidate);
+    }
+    let mut key = min;
+    loop {
+        if !existing.contains(&key) {
+            return Some(key);
+        }
+        if key == max {
+            return None;
+        }
+        key = key.checked_add(1)?;
+    }
+}
+
+fn configuration_enum_hint(editor: &ThingEditor, property: &ThingPropertyDefinition) -> bool {
+    if property.codec != "configuration" {
+        return false;
+    }
+    let Some(parameter) = property
+        .params
+        .get("parameter")
+        .and_then(Value::as_u64)
+        .and_then(|value| u16::try_from(value).ok())
+    else {
+        return false;
+    };
+    let Some(probe) = editor.node_probe.as_ref() else {
+        return false;
+    };
+    let binding_matches = editor
+        .draft
+        .as_ref()
+        .and_then(|draft| draft.bindings.get(&property.binding))
+        .is_some_and(|binding| probe.matches_binding(&property.binding, binding));
+    binding_matches
+        && probe
+            .config_parameters
+            .get(&parameter)
+            .is_some_and(|info| info.is_enum())
+}
+
+fn configuration_options_editor(
+    ui: &mut Ui,
+    theme: crate::theme::UiTheme,
+    id_prefix: &str,
+    params: &mut BTreeMap<String, Value>,
+    previous_params: &BTreeMap<String, Value>,
+    enum_hint: bool,
+) {
+    let colors = palette(theme);
+    let (min, max) = configuration_value_range(params);
+    let previous_options = previous_params
+        .get("options")
+        .and_then(parse_configuration_options);
+    let raw_options = params.get("options");
+    let invalid_options =
+        raw_options.is_some_and(|value| parse_configuration_options(value).is_none());
+    let mut options =
+        raw_options.map(|value| parse_configuration_options(value).unwrap_or_default());
+    let previous_snapshot = previous_options.clone();
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        widgets::field_label(ui, theme, "Value type");
+        changed |= fields::with_reset(
+            ui,
+            theme,
+            &mut options,
+            Some(&previous_snapshot),
+            format_configuration_options,
+            |ui, options| {
+                let mode = options.is_some();
+                let mut next_mode = mode;
+                egui::ComboBox::from_id_salt(("thing-config-value-type", id_prefix))
+                    .selected_text(if mode { "Enum options" } else { "Integer" })
+                    .width(140.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut next_mode, false, "Integer");
+                        ui.selectable_value(&mut next_mode, true, "Enum options");
+                    });
+                if next_mode != mode {
+                    *options = if next_mode {
+                        let key =
+                            next_configuration_option_key(&BTreeSet::new(), min, max).unwrap_or(0);
+                        Some(BTreeMap::from([(key, format!("Option {key}"))]))
+                    } else {
+                        None
+                    };
+                }
+            },
+        );
+    });
+    let before_rows = options.clone();
+    if let Some(mut map) = options.take() {
+        if invalid_options {
+            ui.label(
+                RichText::new("Options must be a JSON object mapping integer values to labels.")
+                    .small()
+                    .color(colors.red),
+            );
+        }
+        if map.is_empty() {
+            ui.label(
+                RichText::new("No options yet. Add at least one value.")
+                    .small()
+                    .color(colors.muted),
+            );
+        }
+        let mut rows: Vec<(i64, String)> = map
+            .iter()
+            .map(|(key, label)| (*key, label.clone()))
+            .collect();
+        let mut keys: BTreeSet<i64> = rows.iter().map(|(key, _)| *key).collect();
+        let previous_map = previous_options.as_ref();
+        let mut duplicate = false;
+        let mut remove_last = false;
+        let mut index = 0;
+        while index < rows.len() {
+            let original_key = rows[index].0;
+            let mut key = original_key;
+            let mut label = rows[index].1.clone();
+            let previous_key = original_key;
+            let previous_label = previous_map
+                .and_then(|previous| previous.get(&original_key))
+                .map(String::as_str);
+            let mut remove_row = false;
+            ui.horizontal(|ui| {
+                widgets::field_label(ui, theme, "Value");
+                let key_changed = fields::drag_i64(
+                    ui,
+                    theme,
+                    &mut key,
+                    previous_key,
+                    min.min(original_key)..=max.max(original_key),
+                    1.0,
+                );
+                if key_changed && key != original_key {
+                    if keys.contains(&key) {
+                        duplicate = true;
+                        key = original_key;
+                    } else {
+                        keys.remove(&original_key);
+                        keys.insert(key);
+                        rows[index].0 = key;
+                    }
+                }
+                widgets::field_label(ui, theme, "Label");
+                fields::text_opt(ui, theme, &mut label, previous_label, "Label", 180.0);
+                rows[index].1 = label;
+                if ui.small_button("Remove").clicked() {
+                    remove_row = true;
+                }
+            });
+            if remove_row {
+                rows.remove(index);
+                keys.remove(&original_key);
+                if rows.is_empty() {
+                    remove_last = true;
+                }
+                continue;
+            }
+            index += 1;
+        }
+        if duplicate {
+            ui.label(
+                RichText::new("Option values must be unique.")
+                    .small()
+                    .color(colors.red),
+            );
+        }
+        if let Some(next) = next_configuration_option_key(&keys, min, max) {
+            if ui.button("Add option").clicked() {
+                let label = format!("Option {next}");
+                rows.push((next, label));
+                keys.insert(next);
+            }
+        } else {
+            ui.add_enabled(false, egui::Button::new("Add option"))
+                .on_disabled_hover_text("All values in the configured range are listed.");
+        }
+        if !remove_last {
+            map.clear();
+            map.extend(rows);
+            options = Some(map);
+        }
+    }
+    if options != before_rows {
+        changed = true;
+    }
+    if changed {
+        match &options {
+            Some(options) => {
+                params.insert("options".to_string(), configuration_options_value(options));
+            }
+            None => {
+                params.remove("options");
+            }
+        }
+    }
+    if enum_hint && !params.contains_key("options") {
+        ui.label(
+            RichText::new(
+                "Node info reports this configuration parameter as enumerated. Choose Enum options and enter the option labels from the device documentation.",
+            )
+            .small()
+            .color(colors.amber),
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn codec_params_ui(
     ui: &mut Ui,
@@ -5282,6 +5709,7 @@ fn codec_params_ui(
     id_prefix: &str,
     params: &mut BTreeMap<String, Value>,
     previous_params: &BTreeMap<String, Value>,
+    configuration_enum_hint: bool,
 ) {
     let colors = palette(theme);
     let Some(def) = codec_definition(catalog, codec_id, kind) else {
@@ -5305,6 +5733,9 @@ fn codec_params_ui(
             .small()
             .color(colors.muted),
     );
+    let configuration = kind == CodecKind::Property
+        && codec_id == "configuration"
+        && def.params.iter().any(|param| param.name == "options");
     if def.params.is_empty() {
         ui.label(
             RichText::new("This codec has no parameters.")
@@ -5313,7 +5744,20 @@ fn codec_params_ui(
         );
     } else {
         for param in &def.params {
+            if configuration && param.name == "options" {
+                continue;
+            }
             param_editor_row(ui, theme, id_prefix, param, params, previous_params);
+        }
+        if configuration {
+            configuration_options_editor(
+                ui,
+                theme,
+                id_prefix,
+                params,
+                previous_params,
+                configuration_enum_hint,
+            );
         }
     }
     let units = catalog
@@ -6184,7 +6628,18 @@ fn binding_node_info_ui(
                         let parameters = probe
                             .config_names
                             .iter()
-                            .map(|(parameter, name)| format!("{parameter}: {name}"))
+                            .map(|(parameter, name)| {
+                                let suffix = if probe
+                                    .config_parameters
+                                    .get(parameter)
+                                    .is_some_and(|info| info.is_enum())
+                                {
+                                    " (enum)"
+                                } else {
+                                    ""
+                                };
+                                format!("{parameter}: {name}{suffix}")
+                            })
                             .collect::<Vec<_>>()
                             .join(", ");
                         ui.label(
@@ -7354,6 +7809,7 @@ fn thing_property_detail(
         );
     });
 
+    let configuration_enum_hint = configuration_enum_hint(editor, &property);
     widgets::control_group_fill(ui, "Codec & parameters", |ui| {
         codec_params_ui(
             ui,
@@ -7364,6 +7820,7 @@ fn thing_property_detail(
             &item_prefix,
             &mut property.params,
             &previous_params,
+            configuration_enum_hint,
         );
     });
 
@@ -7653,6 +8110,7 @@ fn thing_action_detail(
             &item_prefix,
             &mut action.params,
             &previous_params,
+            false,
         );
     });
 
@@ -7919,6 +8377,7 @@ fn thing_event_detail(
             &item_prefix,
             &mut event.params,
             &previous_params,
+            false,
         );
     });
 
@@ -8862,6 +9321,7 @@ pub(crate) fn ui_events(app: &mut App, ui: &mut Ui) {
         app.things.events.clear();
         app.things.event_selected = None;
         app.things.event_at_bottom = true;
+        app.things.event_scroll_to_bottom = true;
         app.things.event_visible_rows = 0;
         app.things.event_visible_start = 0;
     }
@@ -8928,6 +9388,7 @@ pub(crate) fn ui_events(app: &mut App, ui: &mut Ui) {
     {
         app.things.event_selected = None;
         app.things.event_at_bottom = true;
+        app.things.event_scroll_to_bottom = true;
         app.things.event_visible_rows = 0;
         app.things.event_visible_start = 0;
     }
@@ -8979,9 +9440,17 @@ pub(crate) fn ui_events(app: &mut App, ui: &mut Ui) {
         let mut open_message: Option<Uuid> = None;
         // Like the message and history lists, auto-follow new events only
         // while no event is selected; a selected row must stay put when new
-        // events arrive at the bottom.
+        // events arrive at the bottom. Request the scroll once per new event
+        // and skip it entirely when the rows already fit in the viewport, so a
+        // short list's last row does not get re-scrolled every frame.
         let follow_bottom = app.things.event_selected.is_none()
             && (app.things.event_visible_rows == 0 || app.things.event_at_bottom);
+        let row_stride = 42.0 + ui.spacing().item_spacing.y;
+        let content_fits = events.len() as f32 * row_stride <= table_height;
+        let scroll_to_bottom = follow_bottom
+            && !content_fits
+            && (app.things.event_visible_rows == 0 || app.things.event_scroll_to_bottom);
+        app.things.event_scroll_to_bottom = false;
         app.things.event_list_height = ui.available_height();
 
         let width = ui.available_width().max(320.0);
@@ -9008,7 +9477,7 @@ pub(crate) fn ui_events(app: &mut App, ui: &mut Ui) {
             && let Some(index) = selected
         {
             table = table.scroll_to_row(index, None);
-        } else if follow_bottom && !events.is_empty() {
+        } else if scroll_to_bottom && !events.is_empty() {
             table = table.scroll_to_row(events.len() - 1, Some(egui::Align::BOTTOM));
         }
         table
@@ -9499,11 +9968,21 @@ mod tests {
         let mut editor =
             ThingEditor::from_draft(Some("lamp".to_string()), false, definition.clone(), false);
         assert!(!editor.is_dirty());
+        editor.nav = ThingNav::Binding("main".to_string());
+        editor.nav_scroll_revision = 9;
+        editor.expanded_bindings = false;
+        editor.expanded_actions = false;
+        editor.reveal_nav = true;
         editor.draft.as_mut().unwrap().title = "Changed".to_string();
         assert!(editor.is_dirty());
         editor.apply_saved(definition);
         assert!(!editor.is_dirty());
         assert_eq!(editor.draft.as_ref().unwrap().title, "Lamp");
+        assert_eq!(editor.nav, ThingNav::Binding("main".to_string()));
+        assert_eq!(editor.nav_scroll_revision, 9);
+        assert!(!editor.expanded_bindings);
+        assert!(!editor.expanded_actions);
+        assert!(editor.reveal_nav);
         editor.raw_mode = true;
         editor.text.push_str("\n// edited");
         assert!(editor.is_dirty());
@@ -9882,6 +10361,66 @@ mod tests {
     }
 
     #[test]
+    fn configuration_options_editor_helpers_keep_integer_keys_in_range() {
+        let parsed = parse_configuration_options(&json!({
+            "2": "Economy",
+            "1": "Fast",
+        }))
+        .expect("valid options");
+        assert_eq!(
+            parsed
+                .iter()
+                .map(|(key, label)| (*key, label.clone()))
+                .collect::<Vec<_>>(),
+            vec![(1, "Fast".to_string()), (2, "Economy".to_string())]
+        );
+        assert_eq!(
+            configuration_options_value(&parsed),
+            json!({"1": "Fast", "2": "Economy"})
+        );
+        assert!(
+            parse_configuration_options(&json!({"x": "Bad"})).is_none(),
+            "non-integer keys are invalid"
+        );
+        assert!(
+            parse_configuration_options(&json!({"1": 2})).is_none(),
+            "non-string labels are invalid"
+        );
+        assert_eq!(format_configuration_options(&None), "Integer");
+        assert_eq!(
+            format_configuration_options(&Some(BTreeMap::from([(1, "Fast".to_string())]))),
+            "{\"1\":\"Fast\"}"
+        );
+        assert_eq!(
+            configuration_value_range(&BTreeMap::from([("size".to_string(), json!(2))])),
+            (0, 65_535)
+        );
+        assert_eq!(
+            configuration_value_range(&BTreeMap::from([
+                ("size".to_string(), json!(2)),
+                ("signed".to_string(), json!(true)),
+            ])),
+            (-32_768, 32_767)
+        );
+        assert_eq!(
+            next_configuration_option_key(&BTreeSet::from([0, 1]), 0, 3),
+            Some(2)
+        );
+        assert_eq!(
+            next_configuration_option_key(&BTreeSet::from([0, 1, 3]), 0, 3),
+            Some(2)
+        );
+        assert_eq!(
+            next_configuration_option_key(&BTreeSet::from([0, 1, 2, 3]), 0, 3),
+            None
+        );
+        assert_eq!(
+            next_configuration_option_key(&BTreeSet::from([-128, 127]), -128, 127),
+            Some(-127)
+        );
+    }
+
+    #[test]
     fn configuration_enum_options_show_labels_and_limit_values() {
         let params = BTreeMap::from([
             ("parameter".to_string(), json!(14)),
@@ -10056,6 +10595,92 @@ mod tests {
             Some(ThingListViewRow::Group { key, collapsed: true, .. }) if key.is_empty()
         ));
     }
+    #[test]
+    fn thing_list_filters_by_selected_scopes_and_prunes_stale_scopes() {
+        let summary = |id: &str, title: &str, scopes: &[&str]| {
+            ThingListRow::Valid(ThingSummary {
+                id: id.to_string(),
+                title: title.to_string(),
+                location: None,
+                scopes: scopes.iter().map(|scope| (*scope).to_string()).collect(),
+                networks: vec!["ZW".to_string()],
+                properties: Vec::new(),
+                actions: Vec::new(),
+                events: Vec::new(),
+            })
+        };
+        let status = |id: &str, state: ThingState| ThingStatusRow {
+            id: id.to_string(),
+            valid: Some(true),
+            state: Some(state),
+            bindings: Vec::new(),
+            properties: Vec::new(),
+        };
+        let mut ui = ThingsUi {
+            things: vec![
+                ThingListEntry::from_row(summary("a", "Alpha", &["home", "lighting"])),
+                ThingListEntry::from_row(summary("b", "Bravo", &["Home", "climate"])),
+                ThingListEntry::from_row(summary("c", "Charlie", &["work"])),
+                ThingListEntry::from_row(ThingListRow::Invalid(InvalidThingRow {
+                    id: Some("broken".to_string()),
+                    title: Some("Broken".to_string()),
+                    valid: false,
+                    errors: vec!["bad binding".to_string()],
+                    index: None,
+                })),
+            ],
+            ..Default::default()
+        };
+        ui.statuses
+            .insert("a".to_string(), status("a", ThingState::Ready));
+        ui.statuses
+            .insert("b".to_string(), status("b", ThingState::Partial));
+        ui.statuses
+            .insert("c".to_string(), status("c", ThingState::Ready));
+
+        let keys = |ui: &ThingsUi| {
+            ui.filtered_entries()
+                .iter()
+                .map(|entry| entry.key.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(keys(&ui), vec!["a", "b", "broken", "c"]);
+        ui.selected_scopes.insert("home".to_string());
+        assert_eq!(
+            keys(&ui),
+            vec!["a", "b"],
+            "scope filtering is case-insensitive and hides invalid things"
+        );
+        ui.selected_scopes.insert("work".to_string());
+        assert_eq!(
+            keys(&ui),
+            vec!["a", "b", "c"],
+            "multiple selected scopes use OR semantics"
+        );
+        ui.search = "alpha".to_string();
+        assert_eq!(
+            keys(&ui),
+            vec!["a"],
+            "scope filtering combines with search using AND"
+        );
+        ui.search.clear();
+        ui.list_filter = ThingListFilter::Partial;
+        assert_eq!(
+            keys(&ui),
+            vec!["b"],
+            "scope filtering combines with the state filter using AND"
+        );
+        ui.list_filter = ThingListFilter::All;
+        ui.selected_scopes.insert("missing".to_string());
+        ui.prune_selected_scopes();
+        assert_eq!(
+            ui.selected_scopes,
+            BTreeSet::from(["home".to_string(), "work".to_string()])
+        );
+        ui.selected_scopes.clear();
+        assert_eq!(keys(&ui), vec!["a", "b", "broken", "c"]);
+    }
+
     fn test_binding(node: u8) -> ThingBindingDefinition {
         ThingBindingDefinition {
             network: "ZW".to_string(),

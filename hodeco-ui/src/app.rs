@@ -4825,16 +4825,36 @@ impl App {
 
     /// Background tabs can lose their socket without delivering a close event.
     /// Replace it immediately and clear volatile state so the normal bootstrap
-    /// plus a full refresh cannot silently miss notifications.
+    /// plus a full refresh cannot silently miss notifications. Keep the live
+    /// Thing event ring buffer and its viewer state across this visibility
+    /// reconnect so switching apps does not wipe the events the user is reading.
     fn resume_from_visibility(&mut self, now: Instant) {
         if self.gateway.is_demo() {
             return;
         }
+        let events = std::mem::take(&mut self.things.events);
+        let event_thing_filter = self.things.event_thing_filter.take();
+        let event_type_filter = self.things.event_type_filter.take();
+        let event_selected = self.things.event_selected.take();
+        let event_at_bottom = self.things.event_at_bottom;
+        let event_scroll_to_bottom = self.things.event_scroll_to_bottom;
+        let event_list_height = self.things.event_list_height;
+        let event_visible_start = self.things.event_visible_start;
+        let event_visible_rows = self.things.event_visible_rows;
         self.gateway.reconnect_now(now);
         self.reset_after_disconnect(
             "the browser tab became active again".to_string(),
             Vec::new(),
         );
+        self.things.events = events;
+        self.things.event_thing_filter = event_thing_filter;
+        self.things.event_type_filter = event_type_filter;
+        self.things.event_selected = event_selected;
+        self.things.event_at_bottom = event_at_bottom;
+        self.things.event_scroll_to_bottom = event_scroll_to_bottom;
+        self.things.event_list_height = event_list_height;
+        self.things.event_visible_start = event_visible_start;
+        self.things.event_visible_rows = event_visible_rows;
     }
 
     fn reset_after_disconnect(&mut self, reason: String, unknown_mutations: Vec<RequestTag>) {
@@ -4903,7 +4923,6 @@ impl App {
         match event {
             GatewayEvent::Connected => {
                 self.messages.reset();
-                self.things.events.clear();
             }
             GatewayEvent::Synced => {
                 self.last_loaded = Some(Utc::now());
@@ -8356,6 +8375,18 @@ mod tests {
         app.last_loaded = Some(Utc::now());
         app.messages.messages.push(message(1));
         app.messages.loading = true;
+        app.things.selected = Some("hallway-dimmer".to_string());
+        app.things.record_event(views::things::ThingEventEntry {
+            time: Utc::now(),
+            kind: views::things::ThingEventKind::PropertyChanged,
+            thing: "hallway-dimmer".to_string(),
+            name: "level".to_string(),
+            detail: "25".to_string(),
+            data: None,
+            source: Some(hodeco_contract::domain::StateSource::Unsolicited),
+            message_id: Some(Uuid::new_v4()),
+        });
+        app.things.event_selected = Some(0);
 
         app.resume_from_visibility(Instant::now());
 
@@ -8363,6 +8394,17 @@ mod tests {
         assert_eq!(app.gateway.endpoint(), "ws://127.0.0.1:1/api/ws");
         assert!(app.messages.messages.is_empty());
         assert!(!app.messages.loading);
+        assert_eq!(
+            app.things.selected.as_deref(),
+            Some("hallway-dimmer"),
+            "the selected thing must survive a tab visibility reconnect"
+        );
+        assert_eq!(
+            app.things.events.len(),
+            1,
+            "the live Thing event buffer must survive a tab visibility reconnect"
+        );
+        assert_eq!(app.things.event_selected, Some(0));
         assert!(app.stale);
         assert!(
             app.last_error
@@ -8398,6 +8440,37 @@ mod tests {
         assert!(demo.app.protocol_params.is_empty());
         assert!(demo.app.catalog_params.is_empty());
         assert!(demo.app.pending_tab.is_none());
+    }
+
+    #[test]
+    fn thing_selection_survives_reconnect_and_reloads_detail() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        open_demo_thing(&mut demo, "hallway-dimmer");
+
+        demo.app
+            .reset_after_disconnect("test".to_string(), Vec::new());
+        assert_eq!(demo.app.things.selected.as_deref(), Some("hallway-dimmer"));
+        assert!(demo.app.things.detail.is_none());
+
+        demo.app.refresh_things();
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if matches!(
+                &demo.app.things.detail,
+                Some(views::things::ThingDetail::Valid(info)) if info.id == "hallway-dimmer"
+            ) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(demo.app.things.selected.as_deref(), Some("hallway-dimmer"));
+        assert!(matches!(
+            &demo.app.things.detail,
+            Some(views::things::ThingDetail::Valid(info)) if info.id == "hallway-dimmer"
+        ));
     }
 
     #[test]
@@ -9651,6 +9724,80 @@ mod tests {
     }
 
     #[test]
+    fn demo_things_list_filters_by_scopes() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        for _ in 0..200 {
+            let _ = demo.run(Vec::new());
+            if demo.app.things.things.len() >= 70 && !demo.app.things.loading {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let total = demo.app.things.things.len();
+        let options = demo.app.things.scope_options();
+        assert!(!options.is_empty(), "demo things must expose scopes");
+        let target = options
+            .iter()
+            .find(|option| option.count < total)
+            .cloned()
+            .unwrap_or_else(|| options[0].clone());
+        let option_label = format!("{} ({})", target.label, target.count);
+
+        let output = demo.run(Vec::new());
+        assert!(!text_rects(&output, "Scopes:").is_empty());
+        demo.click(text_rect(&output, "Filter by scope…").center());
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, &option_label).center());
+        let _ = demo.run(Vec::new());
+        assert_eq!(
+            demo.app.things.selected_scopes,
+            std::collections::BTreeSet::from([target.key.clone()])
+        );
+        let filtered = demo.app.things.filtered_entries();
+        assert!(!filtered.is_empty());
+        assert!(filtered.iter().all(|entry| {
+            entry.summary.as_ref().is_some_and(|summary| {
+                summary
+                    .scopes
+                    .iter()
+                    .any(|scope| scope.trim().to_lowercase() == target.key)
+            })
+        }));
+
+        let _ = demo.run(vec![key_event(egui::Key::Escape)]);
+        let _ = demo.run(Vec::new());
+        let output = demo.run(Vec::new());
+        let chip = text_rect(&output, &format!("{}  ×", target.label));
+        let clear = text_rect(&output, "Clear");
+        let filter = text_rect(&output, "Filter by scope…");
+        assert!(
+            chip.bottom() >= clear.top()
+                && chip.top() <= clear.bottom()
+                && chip.bottom() >= filter.top()
+                && chip.top() <= filter.bottom(),
+            "scope chips must share the filter row when there is room: chip={chip:?}, clear={clear:?}, filter={filter:?}"
+        );
+        demo.click(chip.center());
+        let _ = demo.run(Vec::new());
+        assert!(demo.app.things.selected_scopes.is_empty());
+
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "Filter by scope…").center());
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, &option_label).center());
+        let _ = demo.run(Vec::new());
+        let _ = demo.run(vec![key_event(egui::Key::Escape)]);
+        let _ = demo.run(Vec::new());
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "Clear").center());
+        let _ = demo.run(Vec::new());
+        assert!(demo.app.things.selected_scopes.is_empty());
+    }
+
+    #[test]
     fn demo_things_focused_combo_keeps_arrow_keys() {
         let mut demo = DemoUi::new();
         demo.wait_until_ready();
@@ -10366,6 +10513,72 @@ mod tests {
     }
 
     #[test]
+    fn demo_things_events_short_list_keeps_last_row_stable() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Events);
+        let _ = demo.run(Vec::new());
+        demo.app.things.events.clear();
+        demo.app.things.event_selected = None;
+        demo.app.things.event_at_bottom = true;
+        demo.app.things.event_visible_rows = 0;
+        demo.app.things.event_scroll_to_bottom = false;
+        let base = chrono::Utc::now() - chrono::TimeDelta::seconds(10);
+        for index in 0..3usize {
+            demo.app
+                .things
+                .record_event(views::things::ThingEventEntry {
+                    time: base + chrono::TimeDelta::seconds(index as i64),
+                    kind: views::things::ThingEventKind::Event,
+                    thing: "hallway-dimmer".to_string(),
+                    name: "scene".to_string(),
+                    detail: format!("short-marker-{index}"),
+                    data: Some(json!({ "scene": index })),
+                    source: None,
+                    message_id: None,
+                });
+        }
+        let mut previous: Option<egui::Rect> = None;
+        for _ in 0..6 {
+            let output = demo.run(Vec::new());
+            let last = text_rect(&output, "short-marker-2");
+            if let Some(previous) = previous {
+                assert!(
+                    (previous.center().y - last.center().y).abs() < 0.1,
+                    "the last row of a short event list must not move between frames: before={previous:?} after={last:?}"
+                );
+            }
+            previous = Some(last);
+            assert!(!demo.app.things.event_scroll_to_bottom);
+        }
+        demo.app
+            .things
+            .record_event(views::things::ThingEventEntry {
+                time: base + chrono::TimeDelta::seconds(3),
+                kind: views::things::ThingEventKind::Event,
+                thing: "hallway-dimmer".to_string(),
+                name: "scene".to_string(),
+                detail: "short-marker-3".to_string(),
+                data: Some(json!({ "scene": 3 })),
+                source: None,
+                message_id: None,
+            });
+        let mut previous: Option<egui::Rect> = None;
+        for _ in 0..4 {
+            let output = demo.run(Vec::new());
+            let last = text_rect(&output, "short-marker-3");
+            if let Some(previous) = previous {
+                assert!(
+                    (previous.center().y - last.center().y).abs() < 0.1,
+                    "appending to a short event list must not move the last row: before={previous:?} after={last:?}"
+                );
+            }
+            previous = Some(last);
+        }
+    }
+
+    #[test]
     fn demo_things_selected_row_background_matches_text_height() {
         let mut demo = DemoUi::new();
         demo.wait_until_ready();
@@ -10961,6 +11174,14 @@ mod tests {
             Some(&json!(25))
         );
         assert!(!demo.app.things.events.is_empty());
+        assert!(
+            demo.app.things.events.iter().any(|event| {
+                event.thing == "hallway-dimmer"
+                    && event.kind == views::things::ThingEventKind::PropertyChanged
+                    && event.message_id.is_some()
+            }),
+            "property change events from writes must carry the originating message id"
+        );
 
         demo.app.request_things_tab(ThingsTab::Events);
         let output = demo.run(Vec::new());
@@ -11101,6 +11322,59 @@ mod tests {
     }
 
     #[test]
+    fn demo_thing_editor_save_keeps_current_navigation_and_scroll_anchor() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        open_demo_thing(&mut demo, "hallway-dimmer");
+        demo.app.open_thing_editor_current();
+        {
+            let editor = demo.app.things.editor.as_mut().expect("editor");
+            editor.nav = views::things::ThingNav::Property("level".to_string());
+            editor.nav_scroll_revision = 7;
+            let draft = editor.draft.as_mut().expect("draft");
+            draft
+                .properties
+                .get_mut("level")
+                .expect("level property")
+                .description = Some("Saved in place".to_string());
+        }
+        let output = demo.run(Vec::new());
+        assert!(!text_rects(&output, "Property level").is_empty());
+        demo.click(text_rect(&output, "Save").center());
+        for _ in 0..200 {
+            let _ = demo.run(Vec::new());
+            let saved = demo
+                .app
+                .things
+                .editor
+                .as_ref()
+                .is_some_and(|editor| !editor.saving && !editor.is_dirty());
+            if saved {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let editor = demo
+            .app
+            .things
+            .editor
+            .as_ref()
+            .expect("editor must remain open after save");
+        assert_eq!(
+            editor.nav,
+            views::things::ThingNav::Property("level".to_string())
+        );
+        assert_eq!(editor.nav_scroll_revision, 7);
+        let output = demo.run(Vec::new());
+        assert!(
+            !text_rects(&output, "Property level").is_empty(),
+            "saving must keep the current property open"
+        );
+    }
+
+    #[test]
     fn demo_thing_editor_probes_node_info_and_fills_capabilities() {
         let mut demo = DemoUi::new();
         demo.wait_until_ready();
@@ -11151,6 +11425,10 @@ mod tests {
         );
 
         let output = demo.run(Vec::new());
+        assert!(
+            output_text_contains(&output, "3: LED indicator (enum)"),
+            "node info summary must mark enumerated configuration parameters"
+        );
         demo.click(text_rect(&output, "Fill all").center());
         let _ = demo.run(Vec::new());
         let draft = demo
@@ -11184,6 +11462,220 @@ mod tests {
             draft.properties["nodes_1"].title.as_deref(),
             Some("Lifeline")
         );
+    }
+
+    #[test]
+    fn demo_thing_editor_edits_configuration_enum_options() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        open_demo_thing(&mut demo, "hallway-dimmer");
+        demo.app.open_thing_editor_current();
+        demo.app.things.editor.as_mut().expect("editor").nav =
+            views::things::ThingNav::Binding("main".to_string());
+        let _ = demo.run(Vec::new());
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "Request node info").center());
+        let _ = demo.run(Vec::new());
+        for _ in 0..300 {
+            let _ = demo.run(Vec::new());
+            let finished = demo
+                .app
+                .things
+                .editor
+                .as_ref()
+                .and_then(|editor| editor.node_probe.as_ref())
+                .is_some_and(|probe| probe.info.is_some() && !probe.active());
+            if finished {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let probe = demo
+            .app
+            .things
+            .editor
+            .as_ref()
+            .and_then(|editor| editor.node_probe.as_ref())
+            .expect("node probe");
+        assert_eq!(
+            probe.config_parameters.get(&3).map(|info| info.is_enum()),
+            Some(true)
+        );
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "Fill properties").center());
+        let _ = demo.run(Vec::new());
+        let properties = demo
+            .app
+            .things
+            .editor
+            .as_ref()
+            .and_then(|editor| editor.draft.as_ref())
+            .map(|draft| draft.properties.clone())
+            .expect("draft");
+        let led = properties.get("led_indicator").expect("led indicator");
+        assert_eq!(led.codec, "configuration");
+        assert_eq!(led.params.get("parameter"), Some(&json!(3)));
+        assert!(!led.params.contains_key("options"));
+
+        let scroll_to_bottom = |demo: &mut DemoUi| -> egui::FullOutput {
+            let pointer = egui::pos2(900.0, 600.0);
+            let mut output = demo.run(vec![egui::Event::PointerMoved(pointer)]);
+            for _ in 0..30 {
+                output = demo.run(vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -240.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+            output
+        };
+
+        demo.app.things.editor.as_mut().expect("editor").nav =
+            views::things::ThingNav::Property("led_indicator".to_string());
+        let _ = demo.run(Vec::new());
+        let output = scroll_to_bottom(&mut demo);
+        assert!(
+            output_text_contains(&output, "enumerated"),
+            "probe enum metadata must show the enum hint on the filled property"
+        );
+        assert!(
+            text_rects(
+                &output,
+                "This parameter type is editable from the JSON editor."
+            )
+            .is_empty(),
+            "configuration options must no longer use the JSON fallback"
+        );
+        let integer = text_rect(&output, "Integer");
+        demo.click(integer.center());
+        let output = demo.run(Vec::new());
+        let enum_option = text_rect(&output, "Enum options");
+        demo.click(enum_option.center());
+        let _ = demo.run(Vec::new());
+        let _ = demo.run(Vec::new());
+        let params = demo
+            .app
+            .things
+            .editor
+            .as_ref()
+            .and_then(|editor| editor.draft.as_ref())
+            .and_then(|draft| draft.properties.get("led_indicator"))
+            .map(|property| property.params.clone())
+            .expect("led indicator params");
+        assert_eq!(
+            params.get("options"),
+            Some(&json!({"0": "Option 0"})),
+            "switching to enum options must seed an editable option"
+        );
+
+        let output = scroll_to_bottom(&mut demo);
+        assert!(
+            output_text_contains(&output, "one of: 0 = Option 0"),
+            "the resolved schema preview must show the enum labels"
+        );
+        let combo = text_rect(&output, "Enum options");
+        let was = text_rect(&output, "was: Integer");
+        assert!(
+            was.bottom() >= combo.top() && was.top() <= combo.bottom(),
+            "the previous mode hint must share the Value type row: combo={combo:?}, was={was:?}"
+        );
+        demo.click(text_rect(&output, "Add option").center());
+        let _ = demo.run(Vec::new());
+        let _ = demo.run(Vec::new());
+        let options = demo
+            .app
+            .things
+            .editor
+            .as_ref()
+            .and_then(|editor| editor.draft.as_ref())
+            .and_then(|draft| draft.properties.get("led_indicator"))
+            .and_then(|property| property.params.get("options"))
+            .cloned();
+        assert_eq!(options, Some(json!({"0": "Option 0", "1": "Option 1"})));
+
+        let output = scroll_to_bottom(&mut demo);
+        let combo = text_rect(&output, "Enum options");
+        let was = text_rect(&output, "was: Integer");
+        assert!(
+            was.bottom() >= combo.top() && was.top() <= combo.bottom(),
+            "adding option rows must not move the previous mode hint: combo={combo:?}, was={was:?}"
+        );
+        let label = text_rect(&output, "Option 0");
+        demo.click(label.center());
+        let _ = demo.run(vec![key_event(egui::Key::End)]);
+        let _ = demo.run(vec![egui::Event::Text(" Fast".to_string())]);
+        let _ = demo.run(Vec::new());
+        let options = demo
+            .app
+            .things
+            .editor
+            .as_ref()
+            .and_then(|editor| editor.draft.as_ref())
+            .and_then(|draft| draft.properties.get("led_indicator"))
+            .and_then(|property| property.params.get("options"))
+            .cloned();
+        assert_eq!(
+            options,
+            Some(json!({"0": "Option 0 Fast", "1": "Option 1"})),
+            "editing an option label must update params.options"
+        );
+
+        let output = scroll_to_bottom(&mut demo);
+        let label_rect = text_rect(&output, "Option 0 Fast");
+        let remove_rect = text_rects(&output, "Remove")
+            .into_iter()
+            .min_by(|left, right| {
+                (left.center().y - label_rect.center().y)
+                    .abs()
+                    .total_cmp(&(right.center().y - label_rect.center().y).abs())
+            })
+            .expect("option row Remove button");
+        demo.click(remove_rect.center());
+        let _ = demo.run(Vec::new());
+        let _ = demo.run(Vec::new());
+        let options = demo
+            .app
+            .things
+            .editor
+            .as_ref()
+            .and_then(|editor| editor.draft.as_ref())
+            .and_then(|draft| draft.properties.get("led_indicator"))
+            .and_then(|property| property.params.get("options"))
+            .cloned();
+        assert_eq!(options, Some(json!({"1": "Option 1"})));
+
+        let output = scroll_to_bottom(&mut demo);
+        let label_rect = text_rect(&output, "Option 1");
+        let remove_rect = text_rects(&output, "Remove")
+            .into_iter()
+            .min_by(|left, right| {
+                (left.center().y - label_rect.center().y)
+                    .abs()
+                    .total_cmp(&(right.center().y - label_rect.center().y).abs())
+            })
+            .expect("last option Remove button");
+        demo.click(remove_rect.center());
+        let _ = demo.run(Vec::new());
+        let _ = demo.run(Vec::new());
+        let params = demo
+            .app
+            .things
+            .editor
+            .as_ref()
+            .and_then(|editor| editor.draft.as_ref())
+            .and_then(|draft| draft.properties.get("led_indicator"))
+            .map(|property| property.params.clone())
+            .expect("led indicator params");
+        assert!(
+            !params.contains_key("options"),
+            "removing the last option must restore the integer value type"
+        );
+        let output = scroll_to_bottom(&mut demo);
+        assert!(!text_rects(&output, "Integer").is_empty());
     }
 
     #[test]

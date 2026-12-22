@@ -268,24 +268,16 @@ impl Gateway {
                                 service,
                                 status,
                             });
-                            let background_state = state.clone();
-                            let notifications = tokio::task::spawn_blocking(move || {
-                                background_state
-                                    .thing_runtime
-                                    .refresh_statuses(&background_state, true)
-                            })
-                            .await;
-                            match notifications {
-                                Ok(notifications) => {
-                                    for notification in notifications {
-                                        let _ = state
-                                            .events
-                                            .send(Event::ThingStatusChanged(notification));
-                                    }
-                                }
-                                Err(error) => {
-                                    warn!(error = %error, "thing status refresh task failed");
-                                }
+                            // Status refresh only walks in-memory caches and
+                            // short locks, so run it inline instead of paying
+                            // for a blocking-pool hop on every status event.
+                            for notification in state
+                                .thing_runtime
+                                .refresh_statuses(&state, true)
+                            {
+                                let _ = state
+                                    .events
+                                    .send(Event::ThingStatusChanged(notification));
                             }
                         }
                         Err(broadcast::error::RecvError::Lagged(skipped)) => {

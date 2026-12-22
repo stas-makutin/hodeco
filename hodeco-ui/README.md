@@ -32,16 +32,20 @@ the gateway over one WebSocket and covers:
   paging over the full retained history.
 - A Send message builder driven by the static protocol crate definitions.
 - Things with a compact searchable/grouped list (including Collapse all/Expand
-  all location groups) and status view, formatted latest values, keyboard
+  all location groups), searchable multi-select scope filtering with inline
+  removable chips, and status view, formatted latest values, keyboard
   property table with Tab/Shift+Tab handoff between the list and the typed
   Write value control, schema-typed writes (including labeled enum dropdowns)
   and action inputs with unit/range hints and separate unit labels, property
   log, navigation-tree form editor
-  with typed codec parameters and labeled enum codes,
+  with typed codec parameters (including the configuration Integer/Enum
+  options editor) and labeled enum codes, node-info filling with enum hints,
+  Save that keeps the current editor position and scroll anchor,
   editable shared-location dropdown, scope picker, capability ordering,
   protocol-aware binding fields, Edit JSON toggle, invalid raw fallback, and a
-  live Events ring buffer for property, event, and status notifications. Demo
-  mode includes a large catalog for paging and scrolling.
+  live Events ring buffer (up to 3,000 entries) for property, event, and status
+  notifications with message links. Demo mode includes a large catalog for
+  paging and scrolling.
 - Tasks, schedules, commands, and runs, including command, message, delay,
   task-toggle, thing-write, and thing-invoke actions, labels, filtering, collapsible run details, skipped-next
   reasons, the run feed, per-task history with trigger ID/type/outcome/period

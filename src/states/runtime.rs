@@ -3,7 +3,6 @@
 
 use crate::automation::AutomationSnapshot;
 use crate::services::registry::ServiceRegistry;
-use crate::states::zwave;
 use chrono::{DateTime, TimeDelta, Utc};
 use hodeco_contract::config::StateEngineConfig;
 use hodeco_contract::domain::{
@@ -13,6 +12,7 @@ use hodeco_contract::domain::{
 };
 use hodeco_contract::domain::{Message, ServiceKey, ServiceRef};
 use hodeco_contract::utils::Base64Bytes;
+use hodeco_zwave::state as zwave;
 use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -2503,8 +2503,8 @@ mod tests {
     #[test]
     fn optimistic_update_does_not_rotate_when_disabled() {
         let runtime = runtime_for(&["5", "6"], false);
-        let set = crate::states::zwave::build_send_data(5, 0x25, 0x01, &[0xff], None, 1)
-            .expect("send data");
+        let set =
+            hodeco_zwave::build_send_data(5, 0x25, 0x01, &[0xff], None, 1).expect("send data");
         let outgoing = Message::from_key(
             Uuid::new_v4(),
             Utc::now(),
@@ -2521,8 +2521,8 @@ mod tests {
     #[test]
     fn optimistic_update_rotates_when_enabled() {
         let runtime = runtime_for(&["5", "6"], true);
-        let set = crate::states::zwave::build_send_data(5, 0x25, 0x01, &[0xff], None, 1)
-            .expect("send data");
+        let set =
+            hodeco_zwave::build_send_data(5, 0x25, 0x01, &[0xff], None, 1).expect("send data");
         let outgoing = Message::from_key(
             Uuid::new_v4(),
             Utc::now(),
@@ -2899,8 +2899,8 @@ mod tests {
         let records = runtime.observe_incoming(&service(), &incoming(switch_report(5, 0xff)));
         assert_eq!(records[0].source, StateSource::Polled);
 
-        let set = crate::states::zwave::build_send_data(5, 0x25, 0x01, &[0xff], None, 1)
-            .expect("send data");
+        let set =
+            hodeco_zwave::build_send_data(5, 0x25, 0x01, &[0xff], None, 1).expect("send data");
         let outgoing = Message::from_key(
             Uuid::new_v4(),
             Utc::now(),
