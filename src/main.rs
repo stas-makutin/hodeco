@@ -69,7 +69,7 @@ fn execute_action(
 
 fn print_usage() {
     println!(
-        r#"Hodeco - Home devices HTTP gateway.
+        r#"Hodeco - Local gateway for Z-Wave and ZigBee serial controllers.
 
 Usage: [Action] [Options]
 

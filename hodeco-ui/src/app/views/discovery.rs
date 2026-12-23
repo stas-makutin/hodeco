@@ -21,33 +21,38 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     let protocols = app.protocols.clone();
     let transports = app.transports.clone();
 
+    let mut header_focus = Vec::new();
     widgets::page_header(
         ui,
         theme,
         "Discovery",
         Some("Find transport entries and add them as services"),
         |ui| {
-            if ui
-                .add_enabled(
-                    ready && !running,
-                    egui::Button::new(if app.discovery.starting {
-                        "Starting…"
-                    } else {
-                        "Start discovery"
-                    }),
-                )
-                .clicked()
-            {
+            let start = ui.add_enabled(
+                ready && !running,
+                egui::Button::new(if app.discovery.starting {
+                    "Starting…"
+                } else {
+                    "Start discovery"
+                }),
+            );
+            if ready && !running {
+                header_focus.push(start.id);
+            }
+            if start.clicked() {
                 app.start_discovery();
             }
-            if ui
-                .add_enabled(running, egui::Button::new("Cancel"))
-                .clicked()
-            {
+            let cancel = ui.add_enabled(running, egui::Button::new("Cancel"));
+            if running {
+                header_focus.push(cancel.id);
+            }
+            if cancel.clicked() {
                 app.cancel_discovery();
             }
         },
     );
+    header_focus.reverse();
+    widgets::record_focus_ids(ui, header_focus);
 
     ui.horizontal(|ui| {
         ui.label("Protocol");
@@ -62,7 +67,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                     crate::model::protocol_id_label(app.discovery.protocol).to_string()
                 })
         };
-        ComboBox::from_id_salt("discovery-protocol")
+        let protocol_response = ComboBox::from_id_salt("discovery-protocol")
             .selected_text(selected_protocol)
             .show_ui(ui, |ui| {
                 for protocol in &protocols {
@@ -73,6 +78,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                     );
                 }
             });
+        widgets::record_focus_response(ui, &protocol_response.response);
         let supported: Vec<&TransportInfo> =
             crate::model::supported_transports(&protocols, app.discovery.protocol, &transports);
         if !supported
@@ -97,7 +103,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                     crate::model::transport_id_label(app.discovery.transport).to_string()
                 })
         };
-        ComboBox::from_id_salt("discovery-transport")
+        let transport_response = ComboBox::from_id_salt("discovery-transport")
             .selected_text(selected_transport)
             .show_ui(ui, |ui| {
                 for transport in &supported {
@@ -108,6 +114,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                     );
                 }
             });
+        widgets::record_focus_response(ui, &transport_response.response);
     });
     let key = (app.discovery.protocol, app.discovery.transport);
     if app
@@ -136,7 +143,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
 
     if key.0 != 0 && key.1 != 0 {
         ui.add_space(6.0);
-        egui::CollapsingHeader::new("Probe parameters")
+        let probe_response = egui::CollapsingHeader::new("Probe parameters")
             .default_open(false)
             .show(ui, |ui| {
                 ui.label(
@@ -154,7 +161,9 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                                 .color(palette.muted),
                         );
                     } else if let Some(editor) = &mut app.discovery.editor {
+                        widgets::set_auto_focus_recording(ui.ctx(), true);
                         editor.ui(ui, theme);
+                        widgets::set_auto_focus_recording(ui.ctx(), false);
                     }
                 } else if let Some(error) = &definition_error {
                     ui.label(RichText::new(error).size(13.5).color(palette.red));
@@ -169,6 +178,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                     });
                 }
             });
+        widgets::record_focus_response(ui, &probe_response.header_response);
     }
 
     if app.protocols.is_empty() || app.transports.is_empty() {
@@ -244,7 +254,9 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                             .size(14.0)
                             .color(palette.muted),
                     );
-                    if ui.button("Show current").clicked() {
+                    let show_current = ui.button("Show current");
+                    widgets::record_focus_response(ui, &show_current);
+                    if show_current.clicked() {
                         app.discovery.viewing = None;
                     }
                     if current_running {
@@ -298,6 +310,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 }
                 let action_row = controls.action_row;
                 let mut action_focus_id = None;
+                let mut row_focus = Vec::new();
                 let clicked = TableList::new(
                     "discovery-table-v2",
                     "discovery-horizontal",
@@ -358,6 +371,9 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                                     "Wait for the gateway to finish loading."
                                 })
                             };
+                            if enabled {
+                                row_focus.push((index, response.id));
+                            }
                             if index == action_row {
                                 action_focus_id = Some(response.id);
                             }
@@ -383,6 +399,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 if let Some(selected) = controls.selected {
                     ui.data_mut(|data| data.insert_temp(selection_id, selected));
                 }
+                widgets::record_row_focus_controls(ui, controls.selected, &row_focus);
                 if let Some(id) = action_focus_id
                     && controls.focus_row_actions
                 {
@@ -402,55 +419,61 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
 
     if app.discovery.history.len() > 1 {
         ui.add_space(8.0);
-        egui::CollapsingHeader::new(format!("Recent scans ({})", app.discovery.history.len()))
-            .default_open(false)
-            .show(ui, |ui| {
-                let shown_id = app
-                    .discovery
-                    .viewing
-                    .or_else(|| app.discovery.current.as_ref().map(|current| current.id));
-                let mut view = None;
-                for entry in app.discovery.history.iter().rev() {
-                    let discovery = &entry.info;
-                    let is_shown = shown_id == Some(discovery.id);
-                    let (tone, label) = match discovery.state {
-                        DiscoveryState::Running => (Tone::Info, "Running"),
-                        DiscoveryState::Finished => (Tone::Success, "Finished"),
-                        DiscoveryState::Cancelled => (Tone::Neutral, "Cancelled"),
-                        DiscoveryState::Failed => (Tone::Error, "Failed"),
-                    };
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(crate::model::format_datetime(entry.seen_at))
-                                .monospace()
-                                .size(13.5)
-                                .color(palette.muted),
-                        );
-                        ui.label(
-                            RichText::new(format!(
-                                "{} / {}",
-                                crate::model::protocol_id_label(discovery.protocol),
-                                crate::model::transport_id_label(discovery.transport)
-                            ))
-                            .monospace(),
-                        );
-                        widgets::pill(ui, theme, label, tone);
-                        ui.label(
-                            RichText::new(format!("{} entries", discovery.entries.len()))
-                                .size(13.5)
-                                .color(palette.muted),
-                        );
-                        if is_shown {
-                            ui.label(RichText::new("shown").size(14.0).color(palette.green));
-                        } else if ui.small_button("View").clicked() {
-                            view = Some(discovery.id);
-                        }
-                    });
-                }
-                if let Some(id) = view {
-                    let current_id = app.discovery.current.as_ref().map(|current| current.id);
-                    app.discovery.viewing = (current_id != Some(id)).then_some(id);
-                }
-            });
+        let recent_response =
+            egui::CollapsingHeader::new(format!("Recent scans ({})", app.discovery.history.len()))
+                .default_open(false)
+                .show(ui, |ui| {
+                    let shown_id = app
+                        .discovery
+                        .viewing
+                        .or_else(|| app.discovery.current.as_ref().map(|current| current.id));
+                    let mut view = None;
+                    for entry in app.discovery.history.iter().rev() {
+                        let discovery = &entry.info;
+                        let is_shown = shown_id == Some(discovery.id);
+                        let (tone, label) = match discovery.state {
+                            DiscoveryState::Running => (Tone::Info, "Running"),
+                            DiscoveryState::Finished => (Tone::Success, "Finished"),
+                            DiscoveryState::Cancelled => (Tone::Neutral, "Cancelled"),
+                            DiscoveryState::Failed => (Tone::Error, "Failed"),
+                        };
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(crate::model::format_datetime(entry.seen_at))
+                                    .monospace()
+                                    .size(13.5)
+                                    .color(palette.muted),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} / {}",
+                                    crate::model::protocol_id_label(discovery.protocol),
+                                    crate::model::transport_id_label(discovery.transport)
+                                ))
+                                .monospace(),
+                            );
+                            widgets::pill(ui, theme, label, tone);
+                            ui.label(
+                                RichText::new(format!("{} entries", discovery.entries.len()))
+                                    .size(13.5)
+                                    .color(palette.muted),
+                            );
+                            if is_shown {
+                                ui.label(RichText::new("shown").size(14.0).color(palette.green));
+                            } else {
+                                let response = ui.small_button("View");
+                                widgets::record_focus_response(ui, &response);
+                                if response.clicked() {
+                                    view = Some(discovery.id);
+                                }
+                            }
+                        });
+                    }
+                    if let Some(id) = view {
+                        let current_id = app.discovery.current.as_ref().map(|current| current.id);
+                        app.discovery.viewing = (current_id != Some(id)).then_some(id);
+                    }
+                });
+        widgets::record_focus_response(ui, &recent_response.header_response);
     }
 }

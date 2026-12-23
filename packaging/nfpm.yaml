@@ -12,9 +12,9 @@
 #
 # and run, for example:
 #
-#   HODECO_VERSION=0.8.3 HODECO_ARCH=amd64 HODECO_STAGE="$PWD/pkgroot" \
+#   HODECO_VERSION=0.8.4 HODECO_ARCH=amd64 HODECO_STAGE="$PWD/pkgroot" \
 #   HODECO_MAINTAINER="Stas Makutin <33303268+stas-makutin@users.noreply.github.com>" \
-#   HODECO_HOMEPAGE="https://github.com/OWNER/REPO" \
+#   HODECO_HOMEPAGE="https://github.com/stas-makutin/hodeco" \
 #   nfpm package --config packaging/nfpm.yaml --packager deb --target /tmp/hodeco.deb
 #
 # The maintainer scripts create the hodeco service account, prepare /etc,
@@ -30,8 +30,8 @@ section: net
 priority: optional
 maintainer: ${HODECO_MAINTAINER}
 description: |-
-  Home devices HTTP gateway with a compact JSON/WebSocket API and a bundled
-  egui web frontend.
+  Local gateway for Z-Wave and ZigBee serial controllers with a compact
+  JSON/WebSocket API and a bundled egui web UI.
 vendor: hodeco
 homepage: ${HODECO_HOMEPAGE}
 license: MIT OR Apache-2.0

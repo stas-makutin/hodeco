@@ -5,7 +5,7 @@
 
 use super::params::{format_duration_value, format_size_value};
 use super::time::{self, TimeUnit};
-use crate::theme::{UiTheme, palette};
+use crate::theme::{Palette, UiTheme, palette};
 use egui::{
     Align, Align2, Atom, AtomExt as _, Color32, ComboBox, Context, Frame, Id, Label, Layout,
     Margin, Popup, PopupCloseBehavior, Response, RichText, ScrollArea, Stroke, TextEdit, TextStyle,
@@ -49,6 +49,169 @@ pub struct ComboOptions<'a, T> {
 /// Maximum height of the scrollable result list inside a [`searchable_combo`]
 /// popup.
 pub(crate) const LIST_MAX_HEIGHT: f32 = 270.0;
+
+fn focus_chain_key() -> Id {
+    Id::NULL.with("hodeco-focus-chain")
+}
+
+fn focus_chain_enabled_key() -> Id {
+    Id::NULL.with("hodeco-focus-chain-enabled")
+}
+
+/// Starts recording the current frame's visual tab-order chain in egui memory.
+/// Shared widgets can append their response ids without threading a collector
+/// through every helper signature.
+pub(crate) fn begin_focus_chain(ctx: &Context, enabled: bool) {
+    ctx.data_mut(|data| {
+        data.insert_temp(focus_chain_enabled_key(), enabled);
+        data.insert_temp(focus_chain_key(), Vec::<Id>::new());
+        data.insert_temp(deferred_focus_stack_key(), Vec::<Vec<Id>>::new());
+        data.insert_temp(deferred_focus_branches_key(), Vec::<Vec<Id>>::new());
+        data.insert_temp(auto_focus_key(), false);
+    });
+}
+
+/// Returns the visual focus chain recorded during the frame.
+pub(crate) fn finish_focus_chain(ctx: &Context) -> Vec<Id> {
+    ctx.data_mut(|data| {
+        data.insert_temp(focus_chain_enabled_key(), false);
+        data.remove_temp::<Vec<Id>>(focus_chain_key())
+            .unwrap_or_default()
+    })
+}
+
+/// Appends a focusable widget id to the current frame's visual tab chain.
+pub(crate) fn record_focus_id(ctx: &Context, id: Id) {
+    if !ctx.data(|data| {
+        data.get_temp::<bool>(focus_chain_enabled_key())
+            .unwrap_or(false)
+    }) {
+        return;
+    }
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<Vec<Id>>(focus_chain_key())
+            .push(id);
+    });
+}
+
+/// Appends a widget response id to the current frame's visual tab chain.
+pub(crate) fn record_focus_response(ui: &Ui, response: &Response) {
+    record_focus_id(ui.ctx(), response.id);
+}
+
+/// Appends several focusable widget ids to the current frame's visual tab chain.
+pub(crate) fn record_focus_ids(ui: &Ui, ids: impl IntoIterator<Item = Id>) {
+    for id in ids {
+        record_focus_id(ui.ctx(), id);
+    }
+}
+
+/// Appends table row controls so Tab from the list starts in the selected row
+/// and continues down the matrix through the last row, then leaves the list.
+///
+/// `controls` holds `(row_index, widget_id)` pairs in visual discovery order.
+/// Rows before the selected row are not revisited by wrapping; when nothing is
+/// selected the list starts from row 0.
+pub(crate) fn record_row_focus_controls(
+    ui: &Ui,
+    selected_row: Option<usize>,
+    controls: &[(usize, Id)],
+) {
+    let selected = selected_row.unwrap_or(0);
+    let mut ordered: Vec<(usize, Id)> = controls
+        .iter()
+        .filter(|(row, _)| *row >= selected)
+        .copied()
+        .collect();
+    ordered.sort_by_key(|(row, _)| *row);
+    for (_, id) in ordered {
+        record_focus_id(ui.ctx(), id);
+    }
+}
+
+fn deferred_focus_stack_key() -> Id {
+    Id::NULL.with("hodeco-focus-chain-suspended")
+}
+
+fn deferred_focus_branches_key() -> Id {
+    Id::NULL.with("hodeco-focus-chain-deferred")
+}
+
+fn auto_focus_key() -> Id {
+    Id::NULL.with("hodeco-focus-chain-auto")
+}
+
+/// Enables automatic focus-chain recording for shared form-field helpers.
+/// Views with manual chain assembly leave this off.
+pub(crate) fn set_auto_focus_recording(ctx: &Context, enabled: bool) {
+    ctx.data_mut(|data| {
+        data.insert_temp(auto_focus_key(), enabled);
+    });
+}
+
+/// Records a shared form-field control when automatic recording is enabled.
+pub(crate) fn record_auto_focus_response(ui: &Ui, response: &Response) {
+    if ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(auto_focus_key()).unwrap_or(false))
+    {
+        record_focus_response(ui, response);
+    }
+}
+
+fn focus_recording_enabled(ctx: &Context) -> bool {
+    ctx.data(|data| {
+        data.get_temp::<bool>(focus_chain_enabled_key())
+            .unwrap_or(false)
+    })
+}
+
+/// Temporarily records a view branch (for example a bottom panel rendered
+/// before the main list) into its own chain so it can be appended later.
+pub(crate) fn suspend_focus_chain(ctx: &Context) {
+    if !focus_recording_enabled(ctx) {
+        return;
+    }
+    ctx.data_mut(|data| {
+        let current = std::mem::take(data.get_temp_mut_or_default::<Vec<Id>>(focus_chain_key()));
+        data.get_temp_mut_or_default::<Vec<Vec<Id>>>(deferred_focus_stack_key())
+            .push(current);
+    });
+}
+
+/// Restores the chain from [`suspend_focus_chain`] and saves the branch
+/// recorded in the meantime for [`append_deferred_focus_chains`].
+pub(crate) fn resume_focus_chain(ctx: &Context) {
+    if !focus_recording_enabled(ctx) {
+        return;
+    }
+    ctx.data_mut(|data| {
+        let branch = std::mem::take(data.get_temp_mut_or_default::<Vec<Id>>(focus_chain_key()));
+        let previous = data
+            .get_temp_mut_or_default::<Vec<Vec<Id>>>(deferred_focus_stack_key())
+            .pop()
+            .unwrap_or_default();
+        data.get_temp_mut_or_default::<Vec<Vec<Id>>>(deferred_focus_branches_key())
+            .push(branch);
+        *data.get_temp_mut_or_default::<Vec<Id>>(focus_chain_key()) = previous;
+    });
+}
+
+/// Appends branches saved by [`resume_focus_chain`] to the current chain.
+pub(crate) fn append_deferred_focus_chains(ctx: &Context) {
+    if !focus_recording_enabled(ctx) {
+        return;
+    }
+    ctx.data_mut(|data| {
+        let branches = std::mem::take(
+            data.get_temp_mut_or_default::<Vec<Vec<Id>>>(deferred_focus_branches_key()),
+        );
+        let current = data.get_temp_mut_or_default::<Vec<Id>>(focus_chain_key());
+        for branch in branches {
+            current.extend(branch);
+        }
+    });
+}
 
 /// Widest a searchable combo popup may grow to fit long labels. Wider labels
 /// are truncated and reveal their full text in a hover tooltip.
@@ -248,6 +411,7 @@ pub fn searchable_combo<T: Clone + PartialEq>(
                 }
             });
         });
+    record_focus_response(ui, &response.response);
     if let Some(tooltip) = selected_tooltip {
         response.response.on_hover_text(tooltip);
     }
@@ -400,6 +564,7 @@ pub fn searchable_multi_combo<T: Clone + PartialEq + std::fmt::Display>(
                 }
             });
         });
+    record_focus_response(ui, &response.response);
     if let Some(tooltip) = selected_tooltip {
         response.response.on_hover_text(tooltip);
     }
@@ -496,8 +661,19 @@ pub fn list_region(
 ) -> ListFocus {
     let rect = ui.available_rect_before_wrap();
     let id = ui.scope_id().with(("list-region", salt));
-    let response = ui.interact(rect, id, egui::Sense::hover());
-    if highlight {
+    let response = ui.interact(rect, id, egui::Sense::focusable_noninteractive());
+    ui.memory_mut(|memory| {
+        memory.set_focus_lock_filter(
+            id,
+            egui::EventFilter {
+                vertical_arrows: true,
+                tab: false,
+                ..Default::default()
+            },
+        );
+    });
+    record_focus_id(ui.ctx(), id);
+    if highlight || response.has_focus() {
         ui.painter().rect_stroke(
             rect.shrink(1.0),
             4.0,
@@ -939,7 +1115,7 @@ const PERIOD_CHOICES: &[(u32, &str)] = &[
 /// `true` when the selection changed.
 pub fn period_combo(ui: &mut Ui, id_salt: &str, hours: &mut u32) -> bool {
     let previous = *hours;
-    ComboBox::from_id_salt(id_salt)
+    let response = ComboBox::from_id_salt(id_salt)
         .selected_text(match previous {
             0 => "All time".to_string(),
             1 => "Last hour".to_string(),
@@ -955,6 +1131,7 @@ pub fn period_combo(ui: &mut Ui, id_salt: &str, hours: &mut u32) -> bool {
                 }
             }
         });
+    record_focus_response(ui, &response.response);
     *hours != previous
 }
 
@@ -986,6 +1163,7 @@ fn duration_editor_impl(
                 .hint_text(if allow_millis { "150 ms" } else { "5m" })
                 .desired_width(160.0),
         );
+        record_auto_focus_response(ui, &response);
         return response.changed();
     };
     let min_nanos = minimum.as_nanos();
@@ -996,8 +1174,9 @@ fn duration_editor_impl(
                 .range(1..=u64::MAX)
                 .speed(1.0),
         );
+        record_auto_focus_response(ui, &response);
         let original_unit = parts.unit;
-        egui::ComboBox::from_id_salt(ui.next_auto_id())
+        let unit_response = egui::ComboBox::from_id_salt(ui.next_auto_id())
             .selected_text(parts.unit.suffix())
             .width(56.0)
             .show_ui(ui, |ui| {
@@ -1005,6 +1184,7 @@ fn duration_editor_impl(
                     ui.selectable_value(&mut parts.unit, *candidate, candidate.suffix());
                 }
             });
+        record_auto_focus_response(ui, &unit_response.response);
         let mut clamped = false;
         let nanos = u128::from(parts.amount) * parts.unit.nanos();
         if nanos < min_nanos {
@@ -1202,6 +1382,14 @@ pub fn copy_button(ui: &mut Ui, value: &str) -> bool {
 /// web is asynchronous and can be denied outside a secure context, so silent
 /// buttons are indistinguishable from broken ones.
 pub fn copy_with_feedback(ui: &mut Ui, value: &str, label: &str) -> bool {
+    let (clicked, response) = copy_with_feedback_response(ui, value, label);
+    record_focus_response(ui, &response);
+    clicked
+}
+
+/// Like [`copy_with_feedback`], also returning the button response so views
+/// with a custom focus chain can place it in visual order.
+pub fn copy_with_feedback_response(ui: &mut Ui, value: &str, label: &str) -> (bool, Response) {
     let id = ui.scope_id().with(("copy-feedback", label));
     let response = ui.small_button(label).on_hover_text("Copy to clipboard");
     let clicked = response.clicked();
@@ -1223,7 +1411,7 @@ pub fn copy_with_feedback(ui: &mut Ui, value: &str, label: &str) -> bool {
     } else if clicked && !copied {
         ui.label(RichText::new("Copy failed").size(13.5).color(Color32::RED));
     }
-    clicked
+    (clicked, response)
 }
 
 fn copy_text(ui: &Ui, value: &str) -> bool {
@@ -1573,50 +1761,111 @@ pub fn chip(ui: &mut Ui, theme: UiTheme, text: &str, tone: Tone) {
         });
 }
 
-/// Removable filter chip rendered as a single button.
-///
-/// Unlike [`removable_chip`], this is one widget and therefore wraps correctly
-/// inside [`Ui::horizontal_wrapped`]. Clicking anywhere on the chip removes it.
-pub fn removable_chip_button(ui: &mut Ui, theme: UiTheme, text: &str, tone: Tone) -> bool {
-    let color = tone.color(theme);
-    ui.add(
-        egui::Button::new(RichText::new(format!("{text}  ×")).size(13.5).color(color))
-            .fill(color.gamma_multiply(0.12))
-            .stroke(Stroke::new(1.0, color.gamma_multiply(0.45)))
-            .corner_radius(9)
-            .small(),
-    )
-    .on_hover_text("Remove filter")
-    .clicked()
+fn paint_chip_focus(ui: &Ui, response: &Response, palette: &Palette, corner_radius: u8) {
+    if !response.has_focus() {
+        return;
+    }
+    let rect = response.rect;
+    ui.painter().rect_stroke(
+        rect.expand(1.5),
+        egui::CornerRadius::same(corner_radius + 1),
+        Stroke::new(
+            1.5,
+            palette
+                .accent
+                .gamma_multiply(if ui.visuals().dark_mode { 0.55 } else { 0.4 }),
+        ),
+        egui::StrokeKind::Outside,
+    );
+    ui.painter().rect_stroke(
+        rect.shrink(0.5),
+        egui::CornerRadius::same(corner_radius),
+        Stroke::new(2.0, palette.accent),
+        egui::StrokeKind::Inside,
+    );
 }
 
-/// Removable filter chip. Returns true when the user clicked the `x`.
-pub fn removable_chip(ui: &mut Ui, theme: UiTheme, text: &str, tone: Tone) -> bool {
+/// Compact toggleable filter chip.
+pub fn filter_chip_response(
+    ui: &mut Ui,
+    theme: UiTheme,
+    selected: bool,
+    enabled: bool,
+    label: &str,
+) -> Response {
+    let palette = palette(theme);
+    let active = selected || enabled;
+    let color = if selected {
+        palette.accent
+    } else if enabled {
+        palette.muted
+    } else {
+        palette.muted.gamma_multiply(0.45)
+    };
+    let text = RichText::new(label).size(13.5).color(color);
+    let response = ui.add_enabled(
+        active,
+        egui::Button::new(text)
+            .fill(if selected {
+                palette.accent.gamma_multiply(0.16)
+            } else {
+                egui::Color32::TRANSPARENT
+            })
+            .stroke(Stroke::new(
+                1.0,
+                if selected {
+                    palette.accent
+                } else if enabled {
+                    palette.border
+                } else {
+                    palette.border.gamma_multiply(0.45)
+                },
+            ))
+            .corner_radius(9)
+            .small(),
+    );
+    paint_chip_focus(ui, &response, &palette, 9);
+    response
+}
+
+/// Compact toggleable filter chip. Returns true when clicked.
+pub fn filter_chip(
+    ui: &mut Ui,
+    theme: UiTheme,
+    selected: bool,
+    enabled: bool,
+    label: &str,
+) -> bool {
+    filter_chip_response(ui, theme, selected, enabled, label).clicked()
+}
+
+/// Removable filter chip rendered as a single button.
+///
+/// This is one widget and therefore wraps correctly inside
+/// [`Ui::horizontal_wrapped`]. Clicking anywhere on the chip removes it.
+pub fn removable_chip_button_response(
+    ui: &mut Ui,
+    theme: UiTheme,
+    text: &str,
+    tone: Tone,
+) -> Response {
     let color = tone.color(theme);
-    let mut removed = false;
-    Frame::new()
-        .fill(color.gamma_multiply(0.12))
-        .stroke(Stroke::new(1.0, color.gamma_multiply(0.45)))
-        .corner_radius(9)
-        .inner_margin(Margin::symmetric(6, 2))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(text).size(13.5).color(color));
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new("×").size(14.0).color(color))
-                            .frame(false)
-                            .min_size(egui::vec2(16.0, 18.0)),
-                    )
-                    .on_hover_text("Remove filter")
-                    .clicked()
-                {
-                    removed = true;
-                }
-            });
-        });
-    removed
+    let response = ui
+        .add(
+            egui::Button::new(RichText::new(format!("{text}  ×")).size(13.5).color(color))
+                .fill(color.gamma_multiply(0.12))
+                .stroke(Stroke::new(1.0, color.gamma_multiply(0.45)))
+                .corner_radius(9)
+                .small(),
+        )
+        .on_hover_text("Remove filter");
+    paint_chip_focus(ui, &response, &palette(theme), 9);
+    response
+}
+
+/// Removable filter chip button; returns true when clicked.
+pub fn removable_chip_button(ui: &mut Ui, theme: UiTheme, text: &str, tone: Tone) -> bool {
+    removable_chip_button_response(ui, theme, text, tone).clicked()
 }
 
 /// Width of a [`Ui::small_button`] with the given label, including padding.
@@ -1644,11 +1893,13 @@ pub fn auto_width_text_edit(
         fonts.layout_no_wrap(measured.to_string(), font_id, Color32::PLACEHOLDER)
     });
     let width = (galley.size().x + 18.0).clamp(min_width, max_width);
-    ui.add(
+    let response = ui.add(
         TextEdit::singleline(text)
             .hint_text(hint)
             .desired_width(width),
-    )
+    );
+    record_auto_focus_response(ui, &response);
+    response
 }
 
 /// Full-width read-only value field with a copy action. Long values scroll
@@ -2103,6 +2354,37 @@ mod tests {
             first_rect.top() >= screen.top() && first_rect.bottom() <= screen.bottom(),
             "Shift+Tab back to the first button did not scroll it into view: {first_rect:?}"
         );
+    }
+
+    #[test]
+    fn selected_row_controls_flow_down_to_the_last_row_and_exit() {
+        let ctx = egui::Context::default();
+        let row0a = Id::unique("row0a");
+        let row0b = Id::unique("row0b");
+        let row1a = Id::unique("row1a");
+        let row1b = Id::unique("row1b");
+        let row2a = Id::unique("row2a");
+        let controls = [(0, row0a), (0, row0b), (1, row1a), (1, row1b), (2, row2a)];
+        let mut chain = Vec::new();
+        let mut last_row_chain = Vec::new();
+        let mut no_selection_chain = Vec::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            begin_focus_chain(ui.ctx(), true);
+            record_row_focus_controls(ui, Some(1), &controls);
+            chain = finish_focus_chain(ui.ctx());
+
+            begin_focus_chain(ui.ctx(), true);
+            record_row_focus_controls(ui, Some(2), &controls);
+            last_row_chain = finish_focus_chain(ui.ctx());
+
+            begin_focus_chain(ui.ctx(), true);
+            record_row_focus_controls(ui, None, &controls);
+            no_selection_chain = finish_focus_chain(ui.ctx());
+        });
+        output.textures_delta.clear();
+        assert_eq!(chain, vec![row1a, row1b, row2a]);
+        assert_eq!(last_row_chain, vec![row2a]);
+        assert_eq!(no_selection_chain, vec![row0a, row0b, row1a, row1b, row2a]);
     }
 
     #[test]

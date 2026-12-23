@@ -1251,6 +1251,50 @@ pub fn command_items_for(class_id: u8) -> Vec<(u8, String)> {
         .unwrap_or_default()
 }
 
+#[derive(Debug, Clone)]
+struct CachedSummary {
+    time: DateTime<Utc>,
+    state: MessageState,
+    protocol: Option<ProtocolId>,
+    summary: String,
+}
+
+/// Reuses decoded message summaries across frames. A message's payload and ID
+/// are immutable; state/time changes or a protocol change invalidate the entry.
+#[derive(Debug, Clone, Default)]
+pub struct MessageSummaryCache {
+    entries: HashMap<uuid::Uuid, CachedSummary>,
+}
+
+impl MessageSummaryCache {
+    const LIMIT: usize = 4096;
+
+    pub fn summary(&mut self, services: &[ServiceInfo], message: &Message) -> String {
+        let protocol = message_protocol(services, message);
+        if let Some(cached) = self.entries.get(&message.id)
+            && cached.time == message.time
+            && cached.state == message.state
+            && cached.protocol == protocol
+        {
+            return cached.summary.clone();
+        }
+        let summary = message_summary(services, message);
+        if self.entries.len() >= Self::LIMIT && !self.entries.contains_key(&message.id) {
+            self.entries.clear();
+        }
+        self.entries.insert(
+            message.id,
+            CachedSummary {
+                time: message.time,
+                state: message.state,
+                protocol,
+                summary: summary.clone(),
+            },
+        );
+        summary
+    }
+}
+
 pub fn message_summary(services: &[ServiceInfo], message: &Message) -> String {
     let payload = message.payload.as_slice();
     if payload.is_empty() {

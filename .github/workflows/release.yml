@@ -101,17 +101,26 @@ jobs:
           cargo fmt --all --check
           cargo fmt --manifest-path hodeco-ui/Cargo.toml --all --check
 
+      - name: Install Linux UI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libssl-dev
+
       - name: Clippy
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo clippy -p hodeco-zwave --features ui --all-targets --locked -- -D warnings
           cargo clippy -p hodeco-zigbee --features ui --all-targets --locked -- -D warnings
+          cargo clippy --manifest-path hodeco-ui/Cargo.toml --all-targets --locked -- -D warnings
 
       - name: Test
         run: |
           cargo test --workspace --locked
           cargo test -p hodeco-zwave --features ui --locked
           cargo test -p hodeco-zigbee --features ui --locked
+          cargo test --manifest-path hodeco-ui/Cargo.toml --all-targets --locked
 
       - name: Check contract for wasm32
         run: cargo check -p hodeco-contract --target wasm32-unknown-unknown --locked

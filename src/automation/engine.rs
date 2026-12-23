@@ -260,9 +260,7 @@ pub fn fire(
         guard,
         control,
     ));
-    state
-        .runtime
-        .track_run(&task_id, run_id, handle.abort_handle());
+    state.runtime.track_run(&task_id, run_id, handle);
 
     Ok(run_id)
 }
@@ -1488,6 +1486,7 @@ fn schedule_thing_property_trigger(
     let change = change.clone();
     tokio::spawn(async move {
         tokio::select! {
+            biased;
             _ = token.cancelled() => return,
             _ = state.cancel.cancelled() => return,
             _ = tokio::time::sleep(duration) => {}

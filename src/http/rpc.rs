@@ -2532,7 +2532,7 @@ async fn remove_state_data(state: &AppState, state_id: &str) {
 }
 
 async fn reconfigure_states(state: &AppState) {
-    let _guard = state.state_runtime.begin_reconfigure().await;
+    let guard = state.state_runtime.begin_reconfigure_owned().await;
     let snapshot = state.automation.snapshot();
     let limits = snapshot.state_history_limits();
     let registry = state.registry.clone();
@@ -2542,8 +2542,11 @@ async fn reconfigure_states(state: &AppState) {
     let thing_runtime = state.thing_runtime.clone();
     let background_state = state.clone();
     // Compiling, installing, and seeding a catalog walk every point and Thing
-    // property, so keep the whole pass off the Tokio workers.
+    // property, so keep the whole pass off the Tokio workers. The mutation
+    // guard lives inside the closure so cancellation cannot let a newer
+    // recompile overtake this one.
     let notifications = match tokio::task::spawn_blocking(move || {
+        let _guard = guard;
         let compiled = Arc::new(crate::states::CompiledStates::compile(&snapshot, &registry));
         runtime.reconfigure(compiled);
         history.set_limits(limits);

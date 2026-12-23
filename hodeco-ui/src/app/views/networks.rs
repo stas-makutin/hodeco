@@ -111,7 +111,11 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         (None, false) => "No networks loaded".to_string(),
     };
     widgets::page_header(ui, theme, "Networks", Some(&subtitle), |ui| {
-        if ui.add_enabled(live, egui::Button::new("Refresh")).clicked() {
+        let response = ui.add_enabled(live, egui::Button::new("Refresh"));
+        if live {
+            widgets::record_focus_response(ui, &response);
+        }
+        if response.clicked() {
             app.refresh_services();
         }
     });
@@ -124,7 +128,9 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             "Could not load networks",
             Some(&error),
             |ui| {
-                if ui.button("Retry").clicked() {
+                let response = ui.button("Retry");
+                widgets::record_focus_response(ui, &response);
+                if response.clicked() {
                     app.refresh_networks();
                 }
             },
@@ -412,24 +418,22 @@ fn network_details(app: &mut App, ui: &mut Ui, network: Option<&NetworkViewRow>)
                     service_state_tone(network.state),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .button("Close")
-                        .on_hover_text("Close network details")
-                        .clicked()
-                    {
+                    let response = ui.button("Close").on_hover_text("Close network details");
+                    widgets::record_focus_response(ui, &response);
+                    if response.clicked() {
                         close = true;
                     }
                 });
             });
             ui.horizontal(|ui| {
                 for tab in NetworkPadTab::ALL {
-                    if ui
-                        .add(egui::Button::selectable(
-                            pad_tab == tab,
-                            tab.label(network.things.len()),
-                        ))
-                        .clicked()
-                    {
+                    let response = ui.add(egui::Button::selectable(
+                        pad_tab == tab,
+                        tab.label(network.things.len()),
+                    ));
+                    widgets::record_focus_response(ui, &response);
+                    if response.clicked() {
+                        ui.memory_mut(|memory| memory.request_focus(response.id));
                         pad_tab = tab;
                     }
                 }
@@ -454,7 +458,7 @@ fn network_details(app: &mut App, ui: &mut Ui, network: Option<&NetworkViewRow>)
 
 fn network_info_tab(ui: &mut Ui, theme: UiTheme, palette: Palette, network: &NetworkViewRow) {
     ui.label(
-        RichText::new("Read-only network information. Network actions are not available in 0.8.0.")
+        RichText::new("Read-only network information. Network actions are not available yet.")
             .small()
             .color(palette.muted),
     );

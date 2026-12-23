@@ -21,6 +21,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         .as_ref()
         .map(|server| diagnostics_text(app, server, &protocols, &transports));
 
+    let mut header_focus = Vec::new();
     widgets::page_header(
         ui,
         theme,
@@ -28,13 +29,21 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         Some("Gateway identity, runtime state, and protocol catalog"),
         |ui| {
             if let Some(diagnostics) = &diagnostics {
-                widgets::copy_with_feedback(ui, diagnostics, "Copy diagnostics");
+                let (_, copy) =
+                    widgets::copy_with_feedback_response(ui, diagnostics, "Copy diagnostics");
+                header_focus.push(copy.id);
             }
-            if ui.add_enabled(live, egui::Button::new("Refresh")).clicked() {
+            let refresh = ui.add_enabled(live, egui::Button::new("Refresh"));
+            if live {
+                header_focus.push(refresh.id);
+            }
+            if refresh.clicked() {
                 app.refresh_server();
             }
         },
     );
+    header_focus.reverse();
+    widgets::record_focus_ids(ui, header_focus);
 
     let Some(server) = server else {
         if live {
@@ -123,6 +132,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             let restart = ui
                 .button("Restart server…")
                 .on_hover_text("Restart the gateway in place without starting a new process.");
+            widgets::record_focus_response(ui, &restart);
             if restart.clicked() {
                 app.dialog = Some(Dialog::ConfirmRestart);
             }
@@ -153,40 +163,44 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show_focus_scroll(ui, |ui| {
-            egui::CollapsingHeader::new(format!("Protocols ({})", protocols.len()))
-                .default_open(true)
-                .show(ui, |ui| {
-                    if protocols.is_empty() {
-                        ui.label(RichText::new("No protocols.").color(palette.muted));
-                    }
-                    for protocol in &protocols {
-                        catalog_entry(
-                            ui,
-                            theme,
-                            &protocol.name,
-                            protocol.id.to_string(),
-                            protocol.description.as_deref(),
-                            &protocol.params,
-                        );
-                    }
-                });
-            egui::CollapsingHeader::new(format!("Transports ({})", transports.len()))
-                .default_open(true)
-                .show(ui, |ui| {
-                    if transports.is_empty() {
-                        ui.label(RichText::new("No transports.").color(palette.muted));
-                    }
-                    for transport in &transports {
-                        catalog_entry(
-                            ui,
-                            theme,
-                            &transport.name,
-                            transport.id.to_string(),
-                            transport.description.as_deref(),
-                            &transport.params,
-                        );
-                    }
-                });
+            let protocols_header =
+                egui::CollapsingHeader::new(format!("Protocols ({})", protocols.len()))
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        if protocols.is_empty() {
+                            ui.label(RichText::new("No protocols.").color(palette.muted));
+                        }
+                        for protocol in &protocols {
+                            catalog_entry(
+                                ui,
+                                theme,
+                                &protocol.name,
+                                protocol.id.to_string(),
+                                protocol.description.as_deref(),
+                                &protocol.params,
+                            );
+                        }
+                    });
+            widgets::record_focus_response(ui, &protocols_header.header_response);
+            let transports_header =
+                egui::CollapsingHeader::new(format!("Transports ({})", transports.len()))
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        if transports.is_empty() {
+                            ui.label(RichText::new("No transports.").color(palette.muted));
+                        }
+                        for transport in &transports {
+                            catalog_entry(
+                                ui,
+                                theme,
+                                &transport.name,
+                                transport.id.to_string(),
+                                transport.description.as_deref(),
+                                &transport.params,
+                            );
+                        }
+                    });
+            widgets::record_focus_response(ui, &transports_header.header_response);
         });
 }
 

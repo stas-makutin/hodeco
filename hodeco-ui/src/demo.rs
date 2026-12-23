@@ -1466,6 +1466,15 @@ impl DemoServer {
             Method::StatesLatest => {
                 let params: StatesLatestParams = parse(&request.params)?;
                 let now = Utc::now();
+                let (states, services, probes) = self.state_tables();
+                let probe_index = |state_id: &str, target_id: &str, probe_id: &str| {
+                    let state_index = states.iter().position(|row| row.id == state_id)?;
+                    probes.iter().position(|probe| {
+                        probe.state == state_index
+                            && probe.target_id == target_id
+                            && probe.probe_id == probe_id
+                    })
+                };
                 let mut latest: BTreeMap<(String, String, String), StateRecord> = BTreeMap::new();
                 for record in &self.state_records {
                     if (!params.state_ids.is_empty()
@@ -1491,13 +1500,11 @@ impl DemoServer {
                         latest.insert(key, record.clone());
                     }
                 }
-                let (states, services, probes) = self.state_tables();
-                let points = latest
+                let mut points: Vec<StateLatestPointRow> = latest
                     .into_values()
                     .filter_map(|record| {
-                        let probe = probes.iter().position(|probe| {
-                            probe.target_id == record.target_id && probe.probe_id == record.probe_id
-                        })?;
+                        let probe =
+                            probe_index(&record.state_id, &record.target_id, &record.probe_id)?;
                         Some(StateLatestPointRow {
                             id: Some(record.id),
                             probe,
@@ -1511,6 +1518,78 @@ impl DemoServer {
                         })
                     })
                     .collect();
+                for (thing_id, definition) in &self.things {
+                    let state_id = format!("things/{thing_id}");
+                    if !params.state_ids.is_empty() && !params.state_ids.contains(&state_id) {
+                        continue;
+                    }
+                    for (property_name, property) in &definition.properties {
+                        if (!params.target_ids.is_empty()
+                            && !params.target_ids.contains(property_name))
+                            || (!params.probe_ids.is_empty()
+                                && !params.probe_ids.contains(property_name))
+                        {
+                            continue;
+                        }
+                        let Some(binding) = definition.bindings.get(&property.binding) else {
+                            continue;
+                        };
+                        let device = binding
+                            .node
+                            .map(|node| node.to_string())
+                            .or_else(|| binding.eui64.clone())
+                            .unwrap_or_default();
+                        if !params.devices.is_empty() && !params.devices.contains(&device) {
+                            continue;
+                        }
+                        let Some(probe) = probe_index(&state_id, property_name, property_name)
+                        else {
+                            continue;
+                        };
+                        let latest_value = self
+                            .thing_values
+                            .get(&(thing_id.clone(), property_name.clone()));
+                        if !params.sources.is_empty()
+                            && latest_value
+                                .is_none_or(|value| !params.sources.contains(&value.source))
+                        {
+                            continue;
+                        }
+                        let last_error = self
+                            .thing_statuses
+                            .get(thing_id)
+                            .and_then(|status| status.property_errors.get(property_name))
+                            .cloned();
+                        let next_poll = property.poll.map(|millis| {
+                            let base = latest_value.map(|value| value.time).unwrap_or(now);
+                            base + TimeDelta::milliseconds(millis.min(i64::MAX as u64) as i64)
+                        });
+                        let (id, time, source, payload) = match latest_value {
+                            Some(value) => (
+                                Some(demo_thing_state_record_id(thing_id, property_name)),
+                                Some(value.time),
+                                Some(value.source),
+                                Some(Base64Bytes::from(demo_thing_state_payload(
+                                    definition,
+                                    property,
+                                    &value.value,
+                                ))),
+                            ),
+                            None => (None, None, None, None),
+                        };
+                        points.push(StateLatestPointRow {
+                            id,
+                            probe,
+                            device,
+                            time,
+                            source,
+                            message_id: None,
+                            payload,
+                            next_poll,
+                            last_error,
+                        });
+                    }
+                }
                 to_value(StatesLatestResult {
                     states,
                     services,
@@ -2800,7 +2879,8 @@ impl DemoServer {
         let mut services: Vec<hodeco_contract::domain::ServiceKey> = Vec::new();
         let mut states = Vec::new();
         let mut probes = Vec::new();
-        for (state_index, info) in self.states.iter().enumerate() {
+        for info in &self.states {
+            let state_index = states.len();
             states.push(StateRow {
                 id: info.state.id.clone(),
                 valid: None,
@@ -2825,6 +2905,47 @@ impl DemoServer {
                     });
                 }
             }
+        }
+        // Thing-owned collectors use the reserved `things/<id>` state IDs and
+        // expose one target/probe per property, matching the gateway.
+        for (thing_id, definition) in &self.things {
+            let state_id = format!("things/{thing_id}");
+            let state_index = states.len();
+            let mut thing_probes = Vec::new();
+            for (property_name, property) in &definition.properties {
+                let Some(binding) = definition.bindings.get(&property.binding) else {
+                    continue;
+                };
+                let Some(key) = resolve_service_key(
+                    &ServiceRef::Alias {
+                        alias: binding.network.clone(),
+                    },
+                    &self.services,
+                ) else {
+                    continue;
+                };
+                let service = services
+                    .iter()
+                    .position(|candidate| *candidate == key)
+                    .unwrap_or_else(|| {
+                        services.push(key);
+                        services.len() - 1
+                    });
+                thing_probes.push(ProbeRow {
+                    state: state_index,
+                    target_id: property_name.clone(),
+                    service,
+                    probe_id: property_name.clone(),
+                });
+            }
+            if thing_probes.is_empty() {
+                continue;
+            }
+            states.push(StateRow {
+                id: state_id,
+                valid: None,
+            });
+            probes.extend(thing_probes);
         }
         (states, services, probes)
     }
@@ -3546,6 +3667,213 @@ fn demo_property_value(property: &ThingPropertyDefinition, seed: usize) -> Value
         }
         _ => Value::Null,
     }
+}
+
+fn demo_thing_state_record_id(thing_id: &str, property: &str) -> Uuid {
+    let mut hash = 0x6c62272e07bb014262b821756295c58du128;
+    for byte in thing_id
+        .bytes()
+        .chain(std::iter::once(0))
+        .chain(property.bytes())
+    {
+        hash ^= u128::from(byte);
+        hash = hash.wrapping_mul(0x0000000001000000000000000000013b);
+    }
+    Uuid::from_u128(hash)
+}
+
+fn demo_fixed_point(value: &Value) -> (u8, i64, usize, Vec<u8>) {
+    let number = value.as_f64().unwrap_or(0.0);
+    let (precision, raw) = if (number.fract()).abs() < 1e-9 {
+        (0u8, number.round() as i64)
+    } else {
+        (1u8, (number * 10.0).round() as i64)
+    };
+    let (size, bytes) = if (-128..=127).contains(&raw) {
+        (1usize, vec![raw as i8 as u8])
+    } else if (-32_768..=32_767).contains(&raw) {
+        (2usize, (raw as i16).to_be_bytes().to_vec())
+    } else {
+        (4usize, (raw as i32).to_be_bytes().to_vec())
+    };
+    (precision, raw, size, bytes)
+}
+
+fn demo_enum_index(values: &[&str], value: &Value) -> u8 {
+    value
+        .as_str()
+        .and_then(|value| values.iter().position(|candidate| *candidate == value))
+        .map(|index| index as u8)
+        .unwrap_or(0)
+}
+
+fn demo_thing_state_payload(
+    definition: &ThingDefinition,
+    property: &ThingPropertyDefinition,
+    value: &Value,
+) -> Vec<u8> {
+    let Some(binding) = definition.bindings.get(&property.binding) else {
+        return Vec::new();
+    };
+    let Some(node) = binding.node else {
+        return Vec::new();
+    };
+    let params = &property.params;
+    let data = match property.codec.as_str() {
+        "onOff" => vec![
+            0x25,
+            0x03,
+            if value.as_bool().unwrap_or(false) {
+                0xff
+            } else {
+                0x00
+            },
+        ],
+        "multilevelSwitch" => vec![0x26, 0x03, value.as_u64().unwrap_or(0).min(99) as u8],
+        "binarySensor" => vec![
+            0x30,
+            0x03,
+            if value.as_bool().unwrap_or(false) {
+                0xff
+            } else {
+                0x00
+            },
+        ],
+        "battery" => vec![0x80, 0x03, value.as_u64().unwrap_or(0).min(100) as u8],
+        "multilevelSensor" => {
+            let sensor_type = params
+                .get("sensorType")
+                .and_then(Value::as_u64)
+                .unwrap_or(1) as u8;
+            let scale = params.get("scale").and_then(Value::as_u64).unwrap_or(0) as u8;
+            let (precision, _, size, bytes) = demo_fixed_point(value);
+            let mut data = vec![
+                0x31,
+                0x05,
+                sensor_type,
+                size as u8 | (scale << 3) | (precision << 5),
+            ];
+            data.extend_from_slice(&bytes);
+            data
+        }
+        "meter" => {
+            let meter_type = params.get("type").and_then(Value::as_u64).unwrap_or(1) as u8;
+            let rate_type = params.get("rateType").and_then(Value::as_u64).unwrap_or(0) as u8;
+            let scale = params.get("scale").and_then(Value::as_u64).unwrap_or(0) as u8;
+            let (precision, _, size, bytes) = demo_fixed_point(value);
+            let mut first = (meter_type & 0x1f) | ((rate_type & 0x03) << 5);
+            if scale >= 4 {
+                first |= 0x80;
+            }
+            let mut data = vec![
+                0x32,
+                0x02,
+                first,
+                size as u8 | ((scale & 0x03) << 3) | (precision << 5),
+            ];
+            data.extend_from_slice(&bytes);
+            if scale >= 7 {
+                data.push(scale - 7);
+            }
+            data
+        }
+        "thermostatMode" => vec![
+            0x40,
+            0x03,
+            demo_enum_index(
+                &[
+                    "off",
+                    "heat",
+                    "cool",
+                    "auto",
+                    "auxiliary",
+                    "resume",
+                    "fanOnly",
+                    "furnace",
+                    "dryAir",
+                    "moistAir",
+                    "autoChangeover",
+                    "energySaveHeat",
+                    "energySaveCool",
+                    "away",
+                    "manufacturerSpecific",
+                ],
+                value,
+            ),
+        ],
+        "thermostatOperatingState" => vec![
+            0x42,
+            0x03,
+            demo_enum_index(
+                &[
+                    "idle",
+                    "heating",
+                    "cooling",
+                    "fanOnly",
+                    "pendingHeat",
+                    "pendingCool",
+                    "vent",
+                ],
+                value,
+            ),
+        ],
+        "thermostatFanMode" => vec![
+            0x44,
+            0x03,
+            demo_enum_index(
+                &[
+                    "autoLow",
+                    "onLow",
+                    "autoHigh",
+                    "onHigh",
+                    "circulate",
+                    "humidity",
+                ],
+                value,
+            ),
+        ],
+        "thermostatFanState" => vec![
+            0x45,
+            0x03,
+            demo_enum_index(&["idle", "running", "runningHigh"], value),
+        ],
+        "thermostatSetpoint" => {
+            let setpoint_type = match params.get("setpointType").and_then(Value::as_str) {
+                Some("cooling") => 2,
+                Some("furnace") => 7,
+                Some("dryAir") => 8,
+                Some("moistAir") => 9,
+                Some("autoChangeover") => 10,
+                _ => 1,
+            };
+            let scale = u8::from(params.get("unit").and_then(Value::as_str) == Some("fahrenheit"));
+            let (precision, _, size, bytes) = demo_fixed_point(value);
+            let mut data = vec![
+                0x43,
+                0x03,
+                setpoint_type,
+                size as u8 | (scale << 3) | (precision << 5),
+            ];
+            data.extend_from_slice(&bytes);
+            data
+        }
+        _ => Vec::new(),
+    };
+    if data.is_empty() {
+        return Vec::new();
+    }
+    let mut frame = vec![
+        0x01,
+        (data.len() + 6) as u8,
+        0x00,
+        0x04,
+        0x00,
+        node,
+        data.len() as u8,
+    ];
+    frame.extend_from_slice(&data);
+    frame.push(hodeco_zwave::zwave::checksum(&frame[1..]));
+    frame
 }
 
 fn build_demo_thing(

@@ -62,7 +62,14 @@ impl ListControls {
         } else {
             None
         };
-        let focus = widgets::list_focus(ui, theme, request.salt, nav.is_some(), false);
+        let focus = widgets::list_focus_with_tab(
+            ui,
+            theme,
+            request.salt,
+            nav.is_some(),
+            false,
+            request.row_action_tab,
+        );
         if nav.is_some() && !focus.focused {
             ui.ctx().memory_mut(|memory| memory.request_focus(focus.id));
         }
@@ -106,6 +113,9 @@ impl ListControls {
         } else {
             None
         };
+        if len > 0 {
+            widgets::record_focus_id(ui.ctx(), focus.id);
+        }
         Self {
             id: focus.id,
             selected,
@@ -145,7 +155,7 @@ pub(crate) fn list_selection(
     } else {
         None
     };
-    let focus = widgets::list_focus(ui, theme, salt, nav.is_some(), false);
+    let focus = widgets::list_focus_with_tab(ui, theme, salt, nav.is_some(), false, false);
     let mut selected = selected.filter(|index| *index < len);
     if let Some(nav) = nav {
         selected = Some(nav.apply_from(
@@ -160,6 +170,9 @@ pub(crate) fn list_selection(
         && selected.is_none()
     {
         selected = Some(0);
+    }
+    if len > 0 {
+        widgets::record_focus_id(ui.ctx(), focus.id);
     }
     (selected, nav)
 }

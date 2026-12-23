@@ -37,9 +37,10 @@ use web_time::Instant;
 
 pub(crate) const THING_EVENT_CAP: usize = 3000;
 pub(crate) const THING_LOG_WINDOW_ROWS: u32 = 500;
-pub(crate) const THING_LATEST_PAGE_SIZE: usize = 20;
 const THING_LATEST_HEADER_HEIGHT: f32 = 26.0;
 const THING_LATEST_ROW_HEIGHT: f32 = 40.0;
+/// Width at which the properties table keeps the optional Ops column.
+const THING_PROPERTY_OPS_MIN_WIDTH: f32 = 760.0;
 const THING_LOG_MIN_WIDTH: f32 = 1120.0;
 const LEFT_LIST_WIDTH: f32 = 430.0;
 const THING_GROUP_ROW_HEIGHT: f32 = 26.0;
@@ -47,7 +48,6 @@ const THING_LOCATION_MAX_LEN: usize = 64;
 const THING_SCOPE_MAX_LEN: usize = hodeco_contract::domain::MAX_THING_SCOPE_LEN;
 const THING_SCOPE_MAX_COUNT: usize = hodeco_contract::domain::MAX_THING_SCOPES;
 const THING_CAPABILITY_KEY_MAX_LEN: usize = hodeco_contract::domain::MAX_CAPABILITY_KEY_LEN;
-const PROPERTY_STATUS_MAX_HEIGHT: f32 = 240.0;
 const THING_EDITOR_NAV_WIDTH: f32 = 240.0;
 const NODE_INFO_TIMEOUT: Duration = Duration::from_secs(10);
 const NODE_QUERY_TIMEOUT: Duration = Duration::from_secs(6);
@@ -1276,8 +1276,83 @@ impl ThingLatestFilter {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ThingDetailTab {
+    #[default]
+    Properties,
+    Actions,
+    Events,
+}
+
+impl ThingDetailTab {
+    pub const ALL: [Self; 3] = [Self::Properties, Self::Actions, Self::Events];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Properties => "Properties",
+            Self::Actions => "Actions",
+            Self::Events => "Events",
+        }
+    }
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Properties => 0,
+            Self::Actions => 1,
+            Self::Events => 2,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThingPropertyColumn {
+    Property,
+    Value,
+    Source,
+    Binding,
+    Poll,
+    LastObserved,
+    NextPoll,
+    Error,
+    Ops,
+}
+
+impl ThingPropertyColumn {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Property => "Property",
+            Self::Value => "Value",
+            Self::Source => "Source",
+            Self::Binding => "Binding",
+            Self::Poll => "Poll",
+            Self::LastObserved => "Last observed",
+            Self::NextPoll => "Next poll",
+            Self::Error => "Error",
+            Self::Ops => "Ops",
+        }
+    }
+}
+
+fn thing_property_columns(available_width: f32) -> Vec<ThingPropertyColumn> {
+    let mut columns = vec![
+        ThingPropertyColumn::Property,
+        ThingPropertyColumn::Value,
+        ThingPropertyColumn::Source,
+        ThingPropertyColumn::Binding,
+        ThingPropertyColumn::Poll,
+        ThingPropertyColumn::LastObserved,
+        ThingPropertyColumn::NextPoll,
+        ThingPropertyColumn::Error,
+    ];
+    if available_width >= THING_PROPERTY_OPS_MIN_WIDTH {
+        columns.push(ThingPropertyColumn::Ops);
+    }
+    columns
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct ThingsUi {
+    pub thing_list_focus_id: Option<egui::Id>,
     pub catalog: Option<ThingsCatalogResult>,
     pub things: Vec<ThingListEntry>,
     pub loading: bool,
@@ -1292,6 +1367,14 @@ pub(crate) struct ThingsUi {
     pub collapsed_locations: BTreeSet<String>,
     pub selected: Option<String>,
     pub detail: Option<ThingDetail>,
+    pub detail_tab: ThingDetailTab,
+    pub detail_tab_button_ids: [Option<egui::Id>; 3],
+    pub detail_header_focus_ids: Vec<egui::Id>,
+    pub detail_header_first_focus_id: Option<egui::Id>,
+    pub detail_header_last_focus_id: Option<egui::Id>,
+    pub detail_content_first_focus_id: Option<egui::Id>,
+    pub detail_pane_height: Option<f32>,
+    pub detail_pane_content: Option<(String, f32)>,
     /// Full valid definitions cached for thing/device labels across the UI.
     pub infos: BTreeMap<String, ThingInfo>,
     pub detail_loading: bool,
@@ -1330,11 +1413,10 @@ pub(crate) struct ThingsUi {
     pub latest_filter: ThingLatestFilter,
     pub latest_search: String,
     pub latest_source: Option<StateSource>,
-    pub latest_page: usize,
     pub latest_property: Option<String>,
-    pub latest_prev_button_id: Option<egui::Id>,
-    pub latest_next_button_id: Option<egui::Id>,
     pub latest_write_control_id: Option<egui::Id>,
+    pub latest_primary_control_id: Option<egui::Id>,
+    pub latest_scroll_to_pane_control: bool,
     pub events: VecDeque<ThingEventEntry>,
     pub event_thing_filter: Option<String>,
     pub event_type_filter: Option<ThingEventKind>,
@@ -1361,6 +1443,14 @@ impl ThingsUi {
         // Keep the selected key across a reconnect: it is stable and is
         // reconciled against the reloaded list (and its detail re-fetched).
         self.detail = None;
+        self.detail_tab = ThingDetailTab::default();
+        self.detail_tab_button_ids = [None; 3];
+        self.detail_header_focus_ids.clear();
+        self.detail_header_first_focus_id = None;
+        self.detail_header_last_focus_id = None;
+        self.detail_content_first_focus_id = None;
+        self.detail_pane_height = None;
+        self.detail_pane_content = None;
         self.infos.clear();
         self.detail_loading = false;
         self.detail_error = None;
@@ -1395,11 +1485,10 @@ impl ThingsUi {
         self.latest_filter = ThingLatestFilter::default();
         self.latest_search.clear();
         self.latest_source = None;
-        self.latest_page = 0;
         self.latest_property = None;
-        self.latest_prev_button_id = None;
-        self.latest_next_button_id = None;
         self.latest_write_control_id = None;
+        self.latest_primary_control_id = None;
+        self.latest_scroll_to_pane_control = false;
         self.events.clear();
         self.event_thing_filter = None;
         self.event_type_filter = None;
@@ -1572,6 +1661,14 @@ impl ThingsUi {
     pub fn clear_selection_state(&mut self) {
         self.selected = None;
         self.detail = None;
+        self.detail_tab = ThingDetailTab::default();
+        self.detail_tab_button_ids = [None; 3];
+        self.detail_header_focus_ids.clear();
+        self.detail_header_first_focus_id = None;
+        self.detail_header_last_focus_id = None;
+        self.detail_content_first_focus_id = None;
+        self.detail_pane_height = None;
+        self.detail_pane_content = None;
         self.detail_loading = false;
         self.detail_error = None;
         self.delete_error = None;
@@ -1599,11 +1696,10 @@ impl ThingsUi {
         self.latest_filter = ThingLatestFilter::default();
         self.latest_search.clear();
         self.latest_source = None;
-        self.latest_page = 0;
         self.latest_property = None;
-        self.latest_prev_button_id = None;
-        self.latest_next_button_id = None;
         self.latest_write_control_id = None;
+        self.latest_primary_control_id = None;
+        self.latest_scroll_to_pane_control = false;
     }
 
     pub fn clear_log_selection(&mut self) {
@@ -1636,9 +1732,12 @@ impl ThingsUi {
         latest: &BTreeMap<String, ThingLatestValue>,
     ) -> Vec<String> {
         let needle = self.latest_search.trim().to_ascii_lowercase();
-        info.properties
-            .iter()
-            .filter(|(name, property)| {
+        ordered_capability_names(&info.property_order, &info.properties)
+            .into_iter()
+            .filter(|name| {
+                let Some(property) = info.properties.get(name) else {
+                    return false;
+                };
                 if !needle.is_empty() {
                     let title = property
                         .title
@@ -1649,7 +1748,7 @@ impl ThingsUi {
                         return false;
                     }
                 }
-                let value = latest.get(*name);
+                let value = latest.get(name);
                 let matches_filter = match self.latest_filter {
                     ThingLatestFilter::All => true,
                     ThingLatestFilter::Writable => property.ops.contains(&CodecOp::Write),
@@ -1662,32 +1761,7 @@ impl ThingsUi {
                         .latest_source
                         .is_none_or(|source| value.is_some_and(|value| value.source == source))
             })
-            .map(|(name, _)| name.clone())
             .collect()
-    }
-
-    pub fn latest_page_count(
-        &self,
-        info: &ThingInfo,
-        latest: &BTreeMap<String, ThingLatestValue>,
-    ) -> usize {
-        let len = self.filtered_latest_property_names(info, latest).len();
-        len.div_ceil(THING_LATEST_PAGE_SIZE).max(1)
-    }
-
-    /// Returns the visible property names for the current latest page and
-    /// the effective zero-based page index.
-    pub fn paged_latest_property_names(
-        &self,
-        info: &ThingInfo,
-        latest: &BTreeMap<String, ThingLatestValue>,
-    ) -> (Vec<String>, usize) {
-        let names = self.filtered_latest_property_names(info, latest);
-        let pages = names.len().div_ceil(THING_LATEST_PAGE_SIZE).max(1);
-        let page = self.latest_page.min(pages.saturating_sub(1));
-        let start = page * THING_LATEST_PAGE_SIZE;
-        let end = (start + THING_LATEST_PAGE_SIZE).min(names.len());
-        (names[start..end].to_vec(), page)
     }
 
     fn entry_state(&self, entry: &ThingListEntry) -> Option<ThingState> {
@@ -2714,18 +2788,26 @@ fn list_detail_ui(app: &mut App, ui: &mut Ui) {
         format!("{total} things")
     };
     let mut add_clicked = false;
+    let mut header_focus = Vec::new();
     widgets::page_header(ui, theme, "Things", Some(&subtitle), |ui| {
-        if ui.add_enabled(live, egui::Button::new("Refresh")).clicked() {
+        let refresh = ui.add_enabled(live, egui::Button::new("Refresh"));
+        if live {
+            header_focus.push(refresh.id);
+        }
+        if refresh.clicked() {
             app.refresh_things();
             app.refresh_networks();
         }
-        if ui
-            .add_enabled(ready, egui::Button::new("Add thing"))
-            .clicked()
-        {
+        let add = ui.add_enabled(ready, egui::Button::new("Add thing"));
+        if ready {
+            header_focus.push(add.id);
+        }
+        if add.clicked() {
             add_clicked = true;
         }
     });
+    header_focus.reverse();
+    widgets::record_focus_ids(ui, header_focus);
     if add_clicked {
         app.open_thing_editor_new();
     }
@@ -2739,7 +2821,9 @@ fn list_detail_ui(app: &mut App, ui: &mut Ui) {
             "Could not load things",
             Some(&message),
             |ui| {
-                if ui.button("Retry").clicked() {
+                let response = ui.button("Retry");
+                widgets::record_focus_response(ui, &response);
+                if response.clicked() {
                     app.refresh_things();
                 }
             },
@@ -2790,6 +2874,9 @@ fn list_detail_ui(app: &mut App, ui: &mut Ui) {
         ThingListFilter::Unavailable => has_unavailable,
     };
     let list_id = widgets::list_focus_id(ui, "things-list");
+    app.things.thing_list_focus_id = Some(list_id);
+    let chain_enabled = app.focus_chain_enabled();
+    let mut page_focus_ids = Vec::new();
     let mut search_id = None;
     let catalog_note = app
         .things
@@ -2816,6 +2903,7 @@ fn list_detail_ui(app: &mut App, ui: &mut Ui) {
                 .desired_width(260.0),
         );
         search_id = Some(response.id);
+        page_focus_ids.push(response.id);
         widgets::search_tab_to_list(ui, response.id, list_id);
         if app.things.loading {
             ui.spinner();
@@ -2824,13 +2912,16 @@ fn list_detail_ui(app: &mut App, ui: &mut Ui) {
         for filter in ThingListFilter::ALL {
             let selected = app.things.list_filter == filter;
             let enabled = selected || filter_enabled(filter);
-            if filter_chip(ui, theme, selected, enabled, filter.label()) {
+            let response =
+                widgets::filter_chip_response(ui, theme, selected, enabled, filter.label());
+            page_focus_ids.push(response.id);
+            if response.clicked() {
                 app.things.list_filter = filter;
             }
         }
         ui.add_space(4.0);
         ui.label(RichText::new("Sort").small().color(palette.muted));
-        egui::ComboBox::from_id_salt("thing-list-sort")
+        let sort_response = egui::ComboBox::from_id_salt("thing-list-sort")
             .selected_text(app.things.list_sort.label())
             .width(160.0)
             .show_ui(ui, |ui| {
@@ -2838,22 +2929,24 @@ fn list_detail_ui(app: &mut App, ui: &mut Ui) {
                     ui.selectable_value(&mut app.things.list_sort, sort, sort.label());
                 }
             });
-        ui.checkbox(&mut app.things.group_by_location, "Group by location");
+        page_focus_ids.push(sort_response.response.id);
+        let group_response = ui.checkbox(&mut app.things.group_by_location, "Group by location");
+        page_focus_ids.push(group_response.id);
         if app.things.group_by_location {
             let label = if all_groups_collapsed {
                 "Expand all"
             } else {
                 "Collapse all"
             };
-            if ui
+            let response = ui
                 .small_button(label)
                 .on_hover_text(if all_groups_collapsed {
                     "Expand every location group"
                 } else {
                     "Collapse every location group"
-                })
-                .clicked()
-            {
+                });
+            page_focus_ids.push(response.id);
+            if response.clicked() {
                 if all_groups_collapsed {
                     app.things.collapsed_locations.clear();
                 } else {
@@ -2872,7 +2965,7 @@ fn list_detail_ui(app: &mut App, ui: &mut Ui) {
     });
     ui.add_space(4.0);
     if total > 0 {
-        scope_filter_ui(app, ui);
+        page_focus_ids.extend(scope_filter_ui(app, ui));
         ui.add_space(4.0);
     }
 
@@ -2891,6 +2984,11 @@ fn list_detail_ui(app: &mut App, ui: &mut Ui) {
     }
 
     let entries: Vec<ThingListEntry> = app.things.filtered_entries().into_iter().cloned().collect();
+    if app.things.selected.is_none()
+        && let Some(first) = entries.first()
+    {
+        app.select_thing(first.key.clone(), first.id.clone());
+    }
     let entry_states: Vec<Option<ThingState>> = entries
         .iter()
         .map(|entry| {
@@ -2911,6 +3009,12 @@ fn list_detail_ui(app: &mut App, ui: &mut Ui) {
         group_by_location,
         &app.things.collapsed_locations,
     );
+    if !entries.is_empty() {
+        page_focus_ids.push(list_id);
+    }
+    if chain_enabled {
+        widgets::record_focus_ids(ui, page_focus_ids);
+    }
 
     // Keyboard navigation works over the visible thing rows (collapsed
     // location groups are skipped). Do not steal arrow keys from focused
@@ -2976,6 +3080,27 @@ fn list_detail_ui(app: &mut App, ui: &mut Ui) {
                         widgets::list_focus_with_id(ui, theme, list_id, had_nav, false, true);
                     if let Some(search_id) = search_id {
                         widgets::list_shift_tab_to_search(ui, list_focus.id, search_id);
+                    }
+                    if widgets::list_tab_pressed(ui, list_focus.id) {
+                        ui.memory_mut(|memory| {
+                            memory.stop_text_input();
+                            memory.move_focus(egui::FocusDirection::None);
+                        });
+                        let target = app
+                            .things
+                            .detail_tab_button_ids
+                            .get(app.things.detail_tab.index())
+                            .copied()
+                            .flatten()
+                            .filter(|_| matches!(app.things.detail, Some(ThingDetail::Valid(_))));
+                        if let Some(target) = target {
+                            ui.memory_mut(|memory| memory.request_focus(target));
+                        } else {
+                            ui.memory_mut(|memory| {
+                                memory.surrender_focus(list_focus.id);
+                                memory.move_focus(egui::FocusDirection::Next);
+                            });
+                        }
                     }
                     let scroll_height = ui.available_height().max(120.0);
                     let mut table = TableBuilder::new(ui)
@@ -3112,11 +3237,12 @@ fn matching_scopes<'a>(options: &'a [ScopeOption], search: &str) -> Vec<&'a Scop
         .collect()
 }
 
-fn scope_filter_ui(app: &mut App, ui: &mut Ui) {
+fn scope_filter_ui(app: &mut App, ui: &mut Ui) -> Vec<egui::Id> {
     let theme = app.theme;
     let palette = app.palette();
     let options = app.things.scope_options();
     let mut remove = Vec::new();
+    let mut focus_ids = Vec::new();
 
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Scopes:").size(13.5).color(palette.muted));
@@ -3126,7 +3252,7 @@ fn scope_filter_ui(app: &mut App, ui: &mut Ui) {
             .with("popup");
         let was_open = app.things.scope_filter_was_open;
         let search_before = app.things.scope_filter_search.clone();
-        egui::ComboBox::from_id_salt("thing-scope-filter")
+        let combo_response = egui::ComboBox::from_id_salt("thing-scope-filter")
             .selected_text("Filter by scope…")
             .width(190.0)
             .height(SCOPE_PICKER_HEIGHT)
@@ -3186,25 +3312,38 @@ fn scope_filter_ui(app: &mut App, ui: &mut Ui) {
                     }
                 });
             });
+        focus_ids.push(combo_response.response.id);
         let is_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
         if was_open && !is_open {
             app.things.scope_filter_search.clear();
         }
         app.things.scope_filter_was_open = is_open;
-        if !app.things.selected_scopes.is_empty() && ui.small_button("Clear").clicked() {
-            app.things.selected_scopes.clear();
+        if !app.things.selected_scopes.is_empty() {
+            let clear = ui.small_button("Clear");
+            focus_ids.push(clear.id);
+            if clear.clicked() {
+                app.things.selected_scopes.clear();
+            }
         }
         for option in &options {
-            if app.things.selected_scopes.contains(&option.key)
-                && widgets::removable_chip_button(ui, theme, &option.label, widgets::Tone::Info)
-            {
-                remove.push(option.key.clone());
+            if app.things.selected_scopes.contains(&option.key) {
+                let response = widgets::removable_chip_button_response(
+                    ui,
+                    theme,
+                    &option.label,
+                    widgets::Tone::Info,
+                );
+                focus_ids.push(response.id);
+                if response.clicked() {
+                    remove.push(option.key.clone());
+                }
             }
         }
     });
     for key in remove {
         app.things.selected_scopes.remove(&key);
     }
+    focus_ids
 }
 
 #[derive(Debug, Clone)]
@@ -3526,7 +3665,7 @@ fn thing_compact_row(
                         }
                         ui.add(
                             egui::Label::new(
-                                RichText::new(parts.join(" ? "))
+                                RichText::new(parts.join(" · "))
                                     .size(11.5)
                                     .color(palette.muted),
                             )
@@ -3575,8 +3714,10 @@ fn detail_ui(app: &mut App, ui: &mut Ui) {
             "Could not load thing",
             Some(&error),
             |ui| {
+                let response = ui.button("Retry");
+                widgets::record_focus_response(ui, &response);
                 if let Some(id) = id
-                    && ui.button("Retry").clicked()
+                    && response.clicked()
                 {
                     app.fetch_thing_detail(id);
                 }
@@ -3614,21 +3755,29 @@ fn detail_ui(app: &mut App, ui: &mut Ui) {
         ThingDetail::Invalid(invalid) => {
             let mut edit_clicked = false;
             let mut delete_clicked = false;
+            let mut header_focus = Vec::new();
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&invalid.id).size(18.0).strong());
                 widgets::pill(ui, theme, "Invalid", Tone::Error);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add_enabled(ready, egui::Button::new("Delete")).clicked() {
+                    let delete = ui.add_enabled(ready, egui::Button::new("Delete"));
+                    if ready {
+                        header_focus.push(delete.id);
+                    }
+                    if delete.clicked() {
                         delete_clicked = true;
                     }
-                    if ui
-                        .add_enabled(ready, egui::Button::new("Edit definition JSON"))
-                        .clicked()
-                    {
+                    let edit = ui.add_enabled(ready, egui::Button::new("Edit definition JSON"));
+                    if ready {
+                        header_focus.push(edit.id);
+                    }
+                    if edit.clicked() {
                         edit_clicked = true;
                     }
                 });
             });
+            header_focus.reverse();
+            widgets::record_focus_ids(ui, header_focus);
             let scroll_height = ui.available_height().max(120.0);
             egui::ScrollArea::vertical()
                 .id_salt(("thing-invalid-scroll", &invalid.id))
@@ -3687,7 +3836,67 @@ fn detail_valid_ui(
     info: &ThingInfo,
 ) {
     let palette = palette(theme);
-    let latest_list_id = thing_latest_list_focus_id(&info.id);
+    let active_tab_index = app.things.detail_tab.index();
+    let previous_tab_ids = app.things.detail_tab_button_ids;
+    let previous_header_ids = app.things.detail_header_focus_ids.clone();
+    let previous_content_first = app.things.detail_content_first_focus_id;
+    let focused = ui.memory(|memory| memory.focused());
+    if app.dialog.is_none()
+        && !ui.ctx().any_popup_open()
+        && let Some(focused_id) = focused
+    {
+        if let Some(index) = previous_tab_ids
+            .iter()
+            .position(|id| *id == Some(focused_id))
+        {
+            if index == active_tab_index {
+                if ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab)) {
+                    ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+                    if let Some(target) = app.things.detail_header_last_focus_id {
+                        ui.memory_mut(|memory| memory.request_focus(target));
+                    }
+                } else if ui
+                    .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
+                {
+                    ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+                    let target = previous_content_first.or(app.things.detail_header_first_focus_id);
+                    if let Some(target) = target {
+                        ui.memory_mut(|memory| memory.request_focus(target));
+                    }
+                }
+            }
+        } else if let Some(index) = previous_header_ids.iter().position(|id| *id == focused_id) {
+            if ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab)) {
+                ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+                let target = if index > 0 {
+                    previous_header_ids.get(index - 1).copied()
+                } else {
+                    previous_header_ids.last().copied()
+                };
+                if let Some(target) = target {
+                    ui.memory_mut(|memory| memory.request_focus(target));
+                }
+            } else if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
+            {
+                ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+                let target = previous_header_ids
+                    .get(index + 1)
+                    .copied()
+                    .or(previous_tab_ids[0]);
+                if let Some(target) = target {
+                    ui.memory_mut(|memory| memory.request_focus(target));
+                }
+            }
+        } else if Some(focused_id) == previous_content_first
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab))
+        {
+            ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+            if let Some(target) = previous_tab_ids[active_tab_index] {
+                ui.memory_mut(|memory| memory.request_focus(target));
+            }
+        }
+    }
+
     let status = app.things.statuses.get(&info.id).cloned();
     let latest = app.things.latest.get(&info.id).cloned().unwrap_or_default();
     let units = app
@@ -3706,73 +3915,14 @@ fn detail_valid_ui(
         .and(status.as_ref())
         .and_then(|status| status.state);
 
-    let previous_prev_id = app.things.latest_prev_button_id;
-    let previous_next_id = app.things.latest_next_button_id;
-    let previous_write_id = app.things.latest_write_control_id;
-    app.things.latest_write_control_id = None;
-
-    let selected_property_writable = app
-        .things
-        .latest_property
-        .as_deref()
-        .and_then(|name| info.properties.get(name))
-        .is_some_and(|property| property.ops.contains(&CodecOp::Write));
-    let (_, focus_page) = app.things.paged_latest_property_names(info, &latest);
-    let focus_pages = app.things.latest_page_count(info, &latest);
-    let prev_enabled = focus_page > 0;
-    let next_enabled = focus_page + 1 < focus_pages;
-    let focused = ui.memory(|memory| memory.focused());
-    let on_prev = focused.is_some() && focused == previous_prev_id;
-    let on_next = focused.is_some() && focused == previous_next_id;
-    let on_write = selected_property_writable && focused.is_some() && focused == previous_write_id;
-    let mut focus_prev_pending = false;
-    let mut focus_next_pending = false;
-    let mut focus_write_pending = false;
-    let mut scroll_list_selected = false;
-
-    if on_write && ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab)) {
-        ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
-        if focus_pages > 1 && next_enabled {
-            focus_next_pending = true;
-        } else if focus_pages > 1 && prev_enabled {
-            focus_prev_pending = true;
-        } else {
-            ui.memory_mut(|memory| memory.request_focus(latest_list_id));
-            scroll_list_selected = true;
-        }
-    } else if on_prev || on_next {
-        if ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab)) {
-            ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
-            if on_next && prev_enabled {
-                focus_prev_pending = true;
-            } else {
-                ui.memory_mut(|memory| memory.request_focus(latest_list_id));
-                scroll_list_selected = true;
-            }
-        } else if selected_property_writable
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
-        {
-            ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
-            if on_prev && prev_enabled && next_enabled {
-                focus_next_pending = true;
-            } else {
-                focus_write_pending = true;
-            }
-        }
-    }
-
     let mut edit_clicked = false;
     let mut log_clicked = false;
     let mut poll_all_clicked = false;
     let mut delete_clicked = false;
     let mut dismiss_delete_error = false;
-    let mut poll_property: Option<String> = None;
-    let mut write_request: Option<(String, Value)> = None;
     let mut invoke_request: Option<(String, Option<Value>)> = None;
-    let mut rendered_prev_button_id = None;
-    let mut rendered_next_button_id = None;
+    let mut header_focus_ids = Vec::new();
 
-    let mut detail_scroll_target: Option<egui::Rect> = None;
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(&info.title).size(19.0).strong());
         ui.label(RichText::new(&info.id).small().color(palette.muted));
@@ -3793,821 +3943,190 @@ fn detail_valid_ui(
             widgets::pill(ui, theme, "Invalid", Tone::Error);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add_enabled(ready, egui::Button::new("Delete"))
-                .on_hover_text("Remove this thing")
-                .clicked()
-            {
+            let delete = ui
+                .push_id("thing-header-delete", |ui| {
+                    ui.add_enabled(ready, egui::Button::new("Delete"))
+                        .on_hover_text("Remove this thing")
+                })
+                .inner;
+            if delete.clicked() {
                 delete_clicked = true;
             }
-            if ui
-                .add_enabled(ready, egui::Button::new("History log"))
-                .on_hover_text("Browse the saved property history log")
-                .clicked()
-            {
+            let log = ui
+                .push_id("thing-header-history-log", |ui| {
+                    ui.add_enabled(ready, egui::Button::new("History log"))
+                        .on_hover_text("Browse the saved property history log")
+                })
+                .inner;
+            if log.clicked() {
                 log_clicked = true;
             }
-            if ui
-                .add_enabled(ready, egui::Button::new("Edit"))
-                .on_hover_text("Edit the thing definition")
-                .clicked()
-            {
+            let edit = ui
+                .push_id("thing-header-edit", |ui| {
+                    ui.add_enabled(ready, egui::Button::new("Edit"))
+                        .on_hover_text("Edit the thing definition")
+                })
+                .inner;
+            if edit.clicked() {
                 edit_clicked = true;
             }
-            if ui
-                .add_enabled(ready, egui::Button::new("Poll all"))
-                .on_hover_text("Queue a poll for every readable property")
-                .clicked()
-            {
+            let poll_all = ui
+                .push_id("thing-header-poll-all", |ui| {
+                    ui.add_enabled(ready, egui::Button::new("Poll all"))
+                        .on_hover_text("Queue a poll for every readable property")
+                })
+                .inner;
+            if poll_all.clicked() {
                 poll_all_clicked = true;
+            }
+            if ready {
+                header_focus_ids = vec![poll_all.id, edit.id, log.id, delete.id];
             }
         });
     });
-    let scroll_height = ui.available_height().max(120.0);
-    egui::ScrollArea::vertical()
-        .id_salt(("things-detail-scroll", &info.id))
-        .max_height(scroll_height)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            if let Some(error) = app.things.delete_error.clone() {
-                widgets::banner(
-                    ui,
-                    theme,
-                    Tone::Error,
-                    "Could not delete thing",
-                    Some(&error),
-                    |ui| {
-                        if ui.button("Dismiss").clicked() {
-                            dismiss_delete_error = true;
-                        }
-                    },
-                );
-            }
-            if !info.description.trim().is_empty() {
-                ui.label(RichText::new(&info.description).color(palette.muted));
-            }
-            if !info.scopes.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Scopes").small().color(palette.muted));
-                    for scope in &info.scopes {
-                        widgets::chip(ui, theme, scope, Tone::Neutral);
-                    }
-                });
-            }
-            if let Some(history) = &info.history {
-                let mut parts = Vec::new();
-                if let Some(max_rows) = history.max_rows {
-                    parts.push(format!("{max_rows} rows"));
-                }
-                if let Some(max_bytes) = history.max_bytes {
-                    parts.push(format!(
-                        "{}",
-                        hodeco_contract::utils::Size::from_bytes(max_bytes)
-                    ));
-                }
-                ui.label(
-                    RichText::new(format!("History log: {}", parts.join(" · ")))
-                        .small()
-                        .color(palette.muted),
-                );
-            }
+    app.things.detail_header_focus_ids = header_focus_ids.clone();
+    app.things.detail_header_first_focus_id = header_focus_ids.first().copied();
+    app.things.detail_header_last_focus_id = header_focus_ids.last().copied();
 
-            ui.add_space(6.0);
-            widgets::control_group_fill(ui, "Properties", |ui| {
-                let search_id = thing_latest_toolbar(app, ui, theme, info, &latest, latest_list_id);
-                ui.add_space(4.0);
-                let (names, page) = app.things.paged_latest_property_names(info, &latest);
-                let pages = app.things.latest_page_count(info, &latest);
-                let filtered_count = app
-                    .things
-                    .filtered_latest_property_names(info, &latest)
-                    .len();
-                let mut clicked_property: Option<String> = None;
-                let mut clear_property = false;
-                let mut selected_row_rect = None;
-                if names.is_empty() {
-                    if info.properties.is_empty() {
-                        ui.label(RichText::new("No properties.").color(palette.muted));
-                    } else {
-                        ui.label(
-                            RichText::new("No properties match the latest filters.")
-                                .color(palette.muted),
-                        );
-                    }
-                } else {
-                    widgets::allow_text_selection(ui);
-                    let row_spacing = ui.spacing().item_spacing.y;
-                    let table_height = THING_LATEST_HEADER_HEIGHT
-                        + names.len() as f32 * (THING_LATEST_ROW_HEIGHT + row_spacing);
-                    let table_rect = egui::Rect::from_min_size(
-                        ui.cursor().min,
-                        egui::vec2(ui.available_width(), table_height),
-                    );
-                    let list_focus = widgets::list_focus_with_rect(
-                        ui,
-                        theme,
-                        latest_list_id,
-                        table_rect,
-                        false,
-                        false,
-                        true,
-                    );
-                    if let Some(search_id) = search_id {
-                        widgets::list_shift_tab_to_search(ui, latest_list_id, search_id);
-                    }
-                    let selected_writable = app
-                        .things
-                        .latest_property
-                        .as_deref()
-                        .and_then(|name| info.properties.get(name))
-                        .is_some_and(|property| property.ops.contains(&CodecOp::Write));
-                    if widgets::list_tab_pressed(ui, latest_list_id) {
-                        if selected_writable {
-                            if pages > 1 {
-                                if page > 0 {
-                                    focus_prev_pending = true;
-                                } else {
-                                    focus_next_pending = true;
-                                }
-                            } else {
-                                focus_write_pending = true;
-                            }
-                            ui.memory_mut(|memory| {
-                                memory.move_focus(egui::FocusDirection::None);
-                            });
-                        } else {
-                            ui.memory_mut(|memory| {
-                                memory.surrender_focus(latest_list_id);
-                                memory.move_focus(egui::FocusDirection::Next);
-                            });
-                        }
-                    }
-                    let mut keyboard_moved = None;
-                    if let Some(nav) = widgets::list_nav(ui, list_focus.focused, list_focus.hovered)
-                    {
-                        let current =
-                            app.things.latest_property.as_deref().and_then(|selected| {
-                                names.iter().position(|name| name == selected)
-                            });
-                        let next = nav.apply(current, names.len(), names.len().max(1));
-                        let name = names[next].clone();
-                        if app.things.latest_property.as_deref() != Some(name.as_str()) {
-                            app.things.latest_property = Some(name.clone());
-                        }
-                        keyboard_moved = Some(name);
-                    }
-                    let latest_table_width = ui.available_width().max(780.0);
-                    egui::ScrollArea::horizontal()
-                        .id_salt(("thing-latest-horizontal", &info.id))
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.set_min_width(latest_table_width);
-                            TableBuilder::new(ui)
-                                .id_salt(("thing-latest-table", &info.id))
-                                .striped(true)
-                                .resizable(true)
-                                // The detail scroll area owns vertical scrolling; a
-                                // nested table scroll area would clamp the table height
-                                // inside the viewport and detach it from the focus border.
-                                .vscroll(false)
-                                .sense(egui::Sense::hover())
-                                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                                .column(Column::initial(170.0).at_least(120.0).clip(true))
-                                .column(Column::initial(160.0).at_least(110.0).clip(true))
-                                .column(Column::initial(95.0).at_least(80.0))
-                                .column(Column::initial(160.0).at_least(130.0))
-                                .column(Column::initial(90.0).at_least(70.0))
-                                .column(Column::remainder().at_least(90.0).clip(true))
-                                .header(THING_LATEST_HEADER_HEIGHT, |mut header| {
-                                    for title in
-                                        ["Property", "Value", "Source", "Time", "Poll", "Ops"]
-                                    {
-                                        header.col(|ui| {
-                                            ui.label(RichText::new(title).strong());
-                                        });
-                                    }
-                                })
-                                .body(|body| {
-                                    body.rows(THING_LATEST_ROW_HEIGHT, names.len(), |mut row| {
-                                        let index = row.index();
-                                        let name = &names[index];
-                                        let Some(property) = info.properties.get(name) else {
-                                            return;
-                                        };
-                                        let latest_value = latest.get(name);
-                                        let selected = app.things.latest_property.as_deref()
-                                            == Some(name.as_str());
-                                        row.set_selected(selected);
-                                        row.col(|ui| {
-                                            let title = property.title.as_deref().unwrap_or(name);
-                                            ui.vertical(|ui| {
-                                                ui.label(RichText::new(title).strong());
-                                                if title != name {
-                                                    ui.label(
-                                                        RichText::new(name)
-                                                            .small()
-                                                            .color(palette.muted),
-                                                    );
-                                                }
-                                            });
-                                        });
-                                        row.col(|ui| {
-                                            if let Some(value) = latest_value {
-                                                let text = display_property_value(
-                                                    &value.value,
-                                                    Some(&property.schema),
-                                                    Some(&units),
-                                                );
-                                                ui.add(egui::Label::new(text.clone()).truncate())
-                                                    .on_hover_text(text);
-                                            } else {
-                                                ui.label(
-                                                    RichText::new("No value yet")
-                                                        .color(palette.muted),
-                                                );
-                                            }
-                                        });
-                                        row.col(|ui| {
-                                            if let Some(value) = latest_value {
-                                                ui.label(
-                                                    RichText::new(value.source.label()).color(
-                                                        crate::theme::source_color(
-                                                            Some(value.source),
-                                                            &palette,
-                                                        ),
-                                                    ),
-                                                );
-                                            } else {
-                                                ui.label(RichText::new("-").color(palette.muted));
-                                            }
-                                        });
-                                        row.col(|ui| {
-                                            if let Some(value) = latest_value {
-                                                ui.label(
-                                                    RichText::new(model::format_datetime(
-                                                        value.time,
-                                                    ))
-                                                    .small(),
-                                                );
-                                            } else {
-                                                ui.label(RichText::new("-").color(palette.muted));
-                                            }
-                                        });
-                                        row.col(|ui| {
-                                            ui.label(
-                                                property
-                                                    .poll
-                                                    .map(|millis| {
-                                                        if millis % 60_000 == 0 {
-                                                            format!("{}m", millis / 60_000)
-                                                        } else if millis % 1000 == 0 {
-                                                            format!("{}s", millis / 1000)
-                                                        } else {
-                                                            format!("{millis}ms")
-                                                        }
-                                                    })
-                                                    .unwrap_or_else(|| "manual".to_string()),
-                                            );
-                                        });
-                                        row.col(|ui| {
-                                            let ops: Vec<&str> = property
-                                                .ops
-                                                .iter()
-                                                .map(|op| codec_op_label(*op))
-                                                .collect();
-                                            ui.label(RichText::new(ops.join(", ")).small());
-                                        });
-                                        let response = row.response();
-                                        if selected {
-                                            selected_row_rect = Some(response.rect);
-                                        }
-                                        if response.clicked() || widgets::row_clicked(&response) {
-                                            clicked_property = Some(name.clone());
-                                        }
-                                    });
-                                });
-                            widgets::scroll_focused_into_view_except(ui, Some(latest_list_id));
-                        });
-                    if (keyboard_moved.is_some() || scroll_list_selected)
-                        && let Some(rect) = selected_row_rect
-                    {
-                        detail_scroll_target = Some(rect);
-                    }
+    if let Some(error) = app.things.delete_error.clone() {
+        widgets::banner(
+            ui,
+            theme,
+            Tone::Error,
+            "Could not delete thing",
+            Some(&error),
+            |ui| {
+                let response = ui.button("Dismiss");
+                widgets::record_focus_response(ui, &response);
+                if response.clicked() {
+                    dismiss_delete_error = true;
                 }
-                ui.horizontal_wrapped(|ui| {
-                    let prev = ui.add_enabled(page > 0, egui::Button::new("Prev").small());
-                    rendered_prev_button_id = Some(prev.id);
-                    if prev.clicked() {
-                        app.things.latest_page = page.saturating_sub(1);
-                    }
-                    if focus_prev_pending && prev.enabled() {
-                        prev.request_focus();
-                        ui.memory_mut(|memory| {
-                            memory.move_focus(egui::FocusDirection::None);
-                        });
-                    }
-                    ui.label(format!("Page {} of {pages}", page + 1));
-                    let next = ui.add_enabled(page + 1 < pages, egui::Button::new("Next").small());
-                    rendered_next_button_id = Some(next.id);
-                    if next.clicked() {
-                        app.things.latest_page = page + 1;
-                    }
-                    if focus_next_pending && next.enabled() {
-                        next.request_focus();
-                        ui.memory_mut(|memory| {
-                            memory.move_focus(egui::FocusDirection::None);
-                        });
-                    }
-                    ui.label(
-                        RichText::new(format!(
-                            "{filtered_count} propert{}",
-                            if filtered_count == 1 { "y" } else { "ies" }
-                        ))
-                        .small()
-                        .color(palette.muted),
-                    );
-                    if (app.things.latest_filter != ThingLatestFilter::All
-                        || app.things.latest_source.is_some()
-                        || !app.things.latest_search.trim().is_empty())
-                        && ui.small_button("Clear filters").clicked()
-                    {
-                        app.things.latest_filter = ThingLatestFilter::All;
-                        app.things.latest_source = None;
-                        app.things.latest_search.clear();
-                        app.things.latest_page = 0;
-                    }
-                });
-                if let Some(name) = clicked_property {
-                    app.things.latest_property = Some(name);
-                    ui.memory_mut(|memory| memory.request_focus(latest_list_id));
-                }
-                if clear_property {
-                    app.things.latest_property = None;
-                }
+            },
+        );
+    }
 
-                let selected_name = app.things.latest_property.clone();
-                let Some(selected_name) = selected_name else {
-                    ui.add_space(4.0);
-                    ui.separator();
-                    ui.label(
-                        RichText::new(
-                            "Select a property row to inspect details, poll, or write it.",
-                        )
-                        .small()
-                        .color(palette.muted),
-                    );
-                    return;
-                };
-                let Some(property) = info.properties.get(&selected_name) else {
-                    app.things.latest_property = None;
-                    return;
-                };
-                let property_label = property.title.as_deref().unwrap_or(&selected_name);
-                let latest_value = latest.get(&selected_name);
-                let property_status = status.as_ref().and_then(|status| {
-                    status
-                        .properties
-                        .iter()
-                        .find(|row| row.name == selected_name)
-                });
-                ui.add_space(4.0);
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(property_label).strong());
-                    if property_label != selected_name {
-                        ui.label(RichText::new(&selected_name).small().color(palette.muted));
-                    }
-                    for op in &property.ops {
-                        widgets::chip(ui, theme, codec_op_label(*op), Tone::Neutral);
-                    }
-                    if property.history {
-                        widgets::chip(ui, theme, "history log", Tone::Info);
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Clear selection").clicked() {
-                            clear_property = true;
-                        }
-                        if ui
-                            .add_enabled(ready, egui::Button::new("Poll").small())
-                            .on_hover_text("Queue an immediate read of this property")
-                            .clicked()
-                        {
-                            poll_property = Some(selected_name.clone());
-                        }
-                    });
-                });
-                if let Some(description) = &property.description
-                    && !description.trim().is_empty()
-                {
-                    ui.label(RichText::new(description).small().color(palette.muted));
-                }
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Value").size(13.5).color(palette.muted));
-                    if let Some(value) = latest_value {
-                        ui.label(
-                            RichText::new(display_property_value(
-                                &value.value,
-                                Some(&property.schema),
-                                Some(&units),
-                            ))
-                            .strong(),
-                        );
-                        ui.label(
-                            RichText::new(format!(
-                                "{} / {}",
-                                model::format_datetime(value.time),
-                                value.source.label()
-                            ))
-                            .small()
-                            .color(palette.muted),
-                        );
-                    } else {
-                        ui.label(RichText::new("No value yet").color(palette.muted));
-                    }
-                });
-                ui.label(
-                    RichText::new(format!(
-                        "binding {} / codec {} / poll {} / {}",
-                        property.binding,
-                        property.codec,
-                        property
-                            .poll
-                            .map(|millis| {
-                                if millis % 60_000 == 0 {
-                                    format!("{}m", millis / 60_000)
-                                } else if millis % 1000 == 0 {
-                                    format!("{}s", millis / 1000)
-                                } else {
-                                    format!("{millis}ms")
-                                }
-                            })
-                            .unwrap_or_else(|| "manual".to_string()),
-                        schema_description(&property.schema, &units)
-                    ))
-                    .small()
-                    .color(palette.muted),
-                );
-                if let Some(property_status) = property_status {
-                    let mut timing = Vec::new();
-                    if let Some(observed) = property_status.last_observed {
-                        timing.push(format!(
-                            "last observed {}",
-                            model::format_datetime(observed)
-                        ));
-                    }
-                    if let Some(next) = property_status.next_poll {
-                        timing.push(format!("next poll {}", model::format_datetime(next)));
-                    }
-                    if !timing.is_empty() {
-                        ui.label(
-                            RichText::new(timing.join(" / "))
-                                .small()
-                                .color(palette.muted),
-                        );
-                    }
-                    if let Some(error) = &property_status.last_error {
-                        ui.label(
-                            RichText::new(format!("Last error: {error}"))
-                                .small()
-                                .color(palette.red),
-                        );
-                    }
-                }
-                if property.ops.contains(&CodecOp::Write) {
-                    if !app.things.write_inputs.contains_key(&selected_name) {
-                        let initial = match latest_value {
-                            Some(value) => SchemaInput::from_value(&property.schema, &value.value),
-                            None => SchemaInput::from_schema(&property.schema),
-                        };
-                        app.things
-                            .write_inputs
-                            .insert(selected_name.clone(), initial);
-                    }
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new("Write value")
-                                .size(13.5)
-                                .strong()
-                                .color(palette.text),
-                        );
-                        ui.label(
-                            RichText::new(schema_description(&property.schema, &units))
-                                .small()
-                                .color(palette.muted),
-                        );
-                    });
-                    let mut write_clicked = false;
-                    let mut local_error: Option<String> = None;
-                    let mut write_control_id = None;
-                    if let Some(input) = app.things.write_inputs.get_mut(&selected_name) {
-                        let control_id = schema_input_ui(
-                            ui,
-                            theme,
-                            &palette,
-                            &format!("thing-write-{}-{selected_name}", info.id),
-                            &property.schema,
-                            input,
-                            &units,
-                        );
-                        write_control_id = Some(control_id);
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add_enabled(ready, egui::Button::new("Write").small())
-                                .clicked()
-                            {
-                                write_clicked = true;
-                            }
-                        });
-                        if write_clicked {
-                            match input.to_value(&property.schema) {
-                                Ok(value) => {
-                                    write_request = Some((selected_name.clone(), value));
-                                }
-                                Err(error) => local_error = Some(error),
-                            }
-                        }
-                    }
-                    if let Some(control_id) = write_control_id {
-                        app.things.latest_write_control_id = Some(control_id);
-                        if focus_write_pending {
-                            ui.memory_mut(|memory| {
-                                memory.request_focus(control_id);
-                                memory.move_focus(egui::FocusDirection::None);
-                            });
-                        }
-                    }
-                    if let Some(error) = local_error {
-                        app.things.write_errors.insert(selected_name.clone(), error);
-                    }
-                    if let Some(error) = app.things.write_errors.get(&selected_name) {
-                        ui.label(RichText::new(error).small().color(palette.red));
-                    }
-                }
-                if clear_property {
-                    app.things.latest_property = None;
-                }
-            });
-
-            ui.add_space(6.0);
-            widgets::control_group_fill(ui, "Actions", |ui| {
-                if info.actions.is_empty() {
-                    ui.label(RichText::new("No actions.").color(palette.muted));
-                }
-                for (name, action) in &info.actions {
-                    action_ui(
-                        app,
-                        ui,
-                        theme,
-                        ready,
-                        name,
-                        action,
-                        &units,
-                        &mut invoke_request,
-                    );
-                }
-                if !info.events.is_empty() {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new("Declared events").strong());
-                    for (name, event) in &info.events {
-                        let title = event.title.as_deref().unwrap_or(name);
-                        let mut parts = vec![
-                            format!("{title} ({name})"),
-                            format!("codec {}", event.codec),
-                        ];
-                        if let Some(data) = &event.data {
-                            parts.push(schema_description(data, &units));
-                        }
-                        ui.label(
-                            RichText::new(parts.join(" · "))
-                                .small()
-                                .color(palette.muted),
-                        );
-                    }
-                }
-            });
-
-            ui.add_space(6.0);
-            widgets::control_group_fill(ui, "Bindings & status", |ui| {
-                if let Some(state) = status.as_ref().and_then(|status| status.state) {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new("Overall status")
-                                .size(13.5)
-                                .color(palette.muted),
-                        );
-                        widgets::pill(ui, theme, thing_state_label(state), thing_state_tone(state));
-                    });
-                } else {
-                    ui.label(
-                        RichText::new("No runtime status loaded.")
-                            .small()
-                            .color(palette.muted),
-                    );
-                }
-                if info.bindings.is_empty() {
-                    ui.label(RichText::new("No bindings.").color(palette.muted));
-                }
-                for (name, binding) in &info.bindings {
-                    let binding_status = status
-                        .as_ref()
-                        .and_then(|status| status.bindings.iter().find(|row| row.name == *name));
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(name).strong());
-                        let mut target = format!("network {}", binding.network);
-                        if let Some(node) = binding.node {
-                            target.push_str(&format!(" · node {node}"));
-                        }
-                        if let Some(endpoint) = binding.endpoint {
-                            target.push_str(&format!(" · endpoint {endpoint}"));
-                        }
-                        if let Some(eui64) = &binding.eui64 {
-                            target.push_str(&format!(" · {eui64}"));
-                        }
-                        ui.label(RichText::new(target).small().color(palette.muted));
-                        if let Some(binding_status) = binding_status {
-                            widgets::pill(
-                                ui,
-                                theme,
-                                binding_state_label(binding_status.state),
-                                binding_state_tone(binding_status.state),
-                            );
-                            if let Some(service_index) = binding_status.service
-                                && let Some(service) = status_services.get(service_index)
-                            {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} · {}",
-                                        model::protocol_id_label(service.protocol),
-                                        service.entry
-                                    ))
-                                    .small()
-                                    .color(palette.muted),
-                                );
-                            }
-                        }
-                        if let Some(network) = networks.as_ref().and_then(|networks| {
-                            networks
-                                .networks
-                                .iter()
-                                .find(|network| network.id == binding.network)
-                        }) {
-                            ui.label(
-                                RichText::new(format!(
-                                    "network {}",
-                                    super::super::service_status_label(network.state)
-                                ))
-                                .small()
-                                .color(palette.muted),
-                            );
-                        }
-                    });
-                }
-
-                if let Some(status) = &status
-                    && !status.properties.is_empty()
-                {
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Property status").strong());
-                        ui.label(
-                            RichText::new(format!("{} properties", status.properties.len()))
-                                .small()
-                                .color(palette.muted),
-                        );
-                    });
-                    widgets::allow_text_selection(ui);
-                    egui::ScrollArea::horizontal()
-                        .id_salt(("thing-property-status-horizontal", &info.id))
-                        .auto_shrink([false, true])
-                        .show_focus_scroll(ui, |ui| {
-                            let width = ui.available_width().max(640.0);
-                            ui.set_min_width(width);
-                            let property_width = (width * 0.27).clamp(140.0, 420.0);
-                            let binding_width = (width * 0.09).clamp(58.0, 130.0);
-                            let poll_width = (width * 0.07).clamp(44.0, 90.0);
-                            let time_width = (width * 0.16).clamp(104.0, 190.0);
-                            TableBuilder::new(ui)
-                                .id_salt(("thing-property-status-table", &info.id))
-                                .striped(true)
-                                .resizable(true)
-                                .sense(egui::Sense::hover())
-                                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                                .column(Column::initial(property_width).at_least(110.0).clip(true))
-                                .column(Column::initial(binding_width).at_least(52.0).clip(true))
-                                .column(Column::initial(poll_width).at_least(42.0).clip(true))
-                                .column(Column::initial(time_width).at_least(92.0).clip(true))
-                                .column(Column::initial(time_width).at_least(92.0).clip(true))
-                                .column(Column::remainder().at_least(120.0).clip(true))
-                                .vscroll(true)
-                                .max_scroll_height(PROPERTY_STATUS_MAX_HEIGHT)
-                                .auto_shrink([false, false])
-                                .header(24.0, |mut header| {
-                                    for title in [
-                                        "Property",
-                                        "Binding",
-                                        "Poll",
-                                        "Last observed",
-                                        "Next poll",
-                                        "Error",
-                                    ] {
-                                        header.col(|ui| {
-                                            ui.label(RichText::new(title).strong().size(13.0));
-                                        });
-                                    }
-                                })
-                                .body(|body| {
-                                    body.rows(26.0, status.properties.len(), |mut row| {
-                                        let row_status = &status.properties[row.index()];
-                                        row.col(|ui| {
-                                            let title = info
-                                                .properties
-                                                .get(&row_status.name)
-                                                .and_then(|property| property.title.clone());
-                                            let text = match title {
-                                                Some(title) if title != row_status.name => {
-                                                    format!("{title} ({})", row_status.name)
-                                                }
-                                                _ => row_status.name.clone(),
-                                            };
-                                            ui.add(
-                                                egui::Label::new(RichText::new(&text).small())
-                                                    .truncate(),
-                                            )
-                                            .on_hover_text(text);
-                                        });
-                                        row.col(|ui| {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(&row_status.binding).small(),
-                                                )
-                                                .truncate(),
-                                            )
-                                            .on_hover_text(&row_status.binding);
-                                        });
-                                        row.col(|ui| {
-                                            let text = row_status
-                                                .poll
-                                                .map(|millis| {
-                                                    HumanDuration::from_millis(millis).to_string()
-                                                })
-                                                .unwrap_or_else(|| "-".to_string());
-                                            ui.label(RichText::new(text).small());
-                                        });
-                                        row.col(|ui| {
-                                            let text = row_status
-                                                .last_observed
-                                                .map(model::format_datetime)
-                                                .unwrap_or_else(|| "-".to_string());
-                                            ui.add(
-                                                egui::Label::new(RichText::new(&text).small())
-                                                    .truncate(),
-                                            )
-                                            .on_hover_text(text);
-                                        });
-                                        row.col(|ui| {
-                                            let text = row_status
-                                                .next_poll
-                                                .map(model::format_datetime)
-                                                .unwrap_or_else(|| "-".to_string());
-                                            ui.add(
-                                                egui::Label::new(RichText::new(&text).small())
-                                                    .truncate(),
-                                            )
-                                            .on_hover_text(text);
-                                        });
-                                        row.col(|ui| {
-                                            if let Some(error) = &row_status.last_error {
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(error)
-                                                            .small()
-                                                            .color(palette.red),
-                                                    )
-                                                    .truncate(),
-                                                )
-                                                .on_hover_text(error);
-                                            } else {
-                                                ui.label(
-                                                    RichText::new("-").small().color(palette.muted),
-                                                );
-                                            }
-                                        });
-                                    });
-                                });
-                        });
-                }
-            });
-
-            if let Some(rect) = detail_scroll_target {
-                ui.scroll_to_rect(rect, Some(egui::Align::Center));
-            } else {
-                widgets::scroll_focused_into_view_except(ui, Some(latest_list_id));
+    if !info.description.trim().is_empty() {
+        let description = info.description.trim();
+        ui.add(egui::Label::new(RichText::new(description).color(palette.muted)).truncate())
+            .on_hover_text(description);
+    }
+    if !info.scopes.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("Scopes")
+                    .size(12.5)
+                    .strong()
+                    .color(palette.text),
+            );
+            for scope in &info.scopes {
+                widgets::chip(ui, theme, scope, Tone::Neutral);
             }
         });
-    app.things.latest_prev_button_id = rendered_prev_button_id;
-    app.things.latest_next_button_id = rendered_next_button_id;
+    }
+    if let Some(history) = &info.history {
+        let mut parts = Vec::new();
+        if let Some(max_rows) = history.max_rows {
+            parts.push(format!("{max_rows} rows"));
+        }
+        if let Some(max_bytes) = history.max_bytes {
+            parts.push(format!(
+                "{}",
+                hodeco_contract::utils::Size::from_bytes(max_bytes)
+            ));
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("History log")
+                    .size(12.5)
+                    .strong()
+                    .color(palette.text),
+            );
+            ui.label(
+                RichText::new(parts.join(" · "))
+                    .small()
+                    .color(palette.muted),
+            );
+        });
+    }
+    detail_bindings_ui(
+        ui,
+        theme,
+        info,
+        status.as_ref(),
+        &status_services,
+        networks.as_ref(),
+    );
+
+    ui.add_space(6.0);
+    let mut tab_ids = [None; 3];
+    ui.horizontal(|ui| {
+        for tab in ThingDetailTab::ALL {
+            let response = ui
+                .push_id(("thing-detail-tab", tab.index()), |ui| {
+                    ui.add(egui::Button::selectable(
+                        app.things.detail_tab == tab,
+                        tab.label(),
+                    ))
+                })
+                .inner;
+            tab_ids[tab.index()] = Some(response.id);
+            if response.clicked() {
+                ui.memory_mut(|memory| memory.request_focus(response.id));
+                if app.things.detail_tab != tab {
+                    app.things.detail_tab = tab;
+                    app.things.latest_primary_control_id = None;
+                    app.things.latest_scroll_to_pane_control = false;
+                }
+            }
+        }
+    });
+    app.things.detail_tab_button_ids = tab_ids;
+    ui.separator();
+
+    let (content_focus_ids, content_first_focus) = match app.things.detail_tab {
+        ThingDetailTab::Properties => {
+            let ids = properties_tab_ui(
+                app,
+                ui,
+                theme,
+                ready,
+                info,
+                status.as_ref(),
+                &latest,
+                &units,
+            );
+            let first = ids.first().copied();
+            (ids, first)
+        }
+        ThingDetailTab::Actions => {
+            let ids = actions_tab_ui(app, ui, theme, ready, info, &units, &mut invoke_request);
+            let first = ids.first().copied();
+            (ids, first)
+        }
+        ThingDetailTab::Events => {
+            events_tab_ui(ui, theme, info, &units);
+            (Vec::new(), None)
+        }
+    };
+    app.things.detail_content_first_focus_id = content_first_focus;
+    if app.focus_chain_enabled() {
+        if let Some(id) = tab_ids[0] {
+            widgets::record_focus_id(ui.ctx(), id);
+        }
+        if app.things.detail_tab == ThingDetailTab::Properties {
+            widgets::record_focus_ids(ui, content_focus_ids.iter().copied());
+        }
+        if let Some(id) = tab_ids[1] {
+            widgets::record_focus_id(ui.ctx(), id);
+        }
+        if app.things.detail_tab == ThingDetailTab::Actions {
+            widgets::record_focus_ids(ui, content_focus_ids.iter().copied());
+        }
+        if let Some(id) = tab_ids[2] {
+            widgets::record_focus_id(ui.ctx(), id);
+        }
+        widgets::record_focus_ids(ui, header_focus_ids.iter().copied());
+    }
 
     if edit_clicked {
         app.open_thing_editor_current();
@@ -4617,12 +4136,6 @@ fn detail_valid_ui(
     }
     if poll_all_clicked {
         app.poll_thing(&info.id, Vec::new());
-    }
-    if let Some(property) = poll_property {
-        app.poll_thing(&info.id, vec![property]);
-    }
-    if let Some((property, value)) = write_request {
-        app.write_thing(&info.id, &property, value);
     }
     if let Some((action, input)) = invoke_request {
         app.invoke_thing_action(&info.id, &action, input);
@@ -4635,16 +4148,1188 @@ fn detail_valid_ui(
     }
 }
 
+fn detail_bindings_ui(
+    ui: &mut Ui,
+    theme: crate::theme::UiTheme,
+    info: &ThingInfo,
+    status: Option<&ThingStatusRow>,
+    status_services: &[hodeco_contract::domain::ServiceKey],
+    networks: Option<&NetworksListResult>,
+) {
+    let palette = palette(theme);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new("Bindings")
+                .size(12.5)
+                .strong()
+                .color(palette.text),
+        );
+        if info.bindings.is_empty() {
+            ui.label(RichText::new("None").small().color(palette.muted));
+        } else if status.is_none() {
+            ui.label(
+                RichText::new("No runtime status loaded.")
+                    .small()
+                    .color(palette.muted),
+            );
+        }
+    });
+    if info.bindings.is_empty() {
+        return;
+    }
+    for (name, binding) in &info.bindings {
+        let binding_status =
+            status.and_then(|status| status.bindings.iter().find(|row| row.name == *name));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(name).strong());
+            let mut target = format!("network {}", binding.network);
+            if let Some(node) = binding.node {
+                target.push_str(&format!(" · node {node}"));
+            }
+            if let Some(endpoint) = binding.endpoint {
+                target.push_str(&format!(" · endpoint {endpoint}"));
+            }
+            if let Some(eui64) = &binding.eui64 {
+                target.push_str(&format!(" · {eui64}"));
+            }
+            ui.label(RichText::new(target).small().color(palette.muted));
+            if let Some(binding_status) = binding_status {
+                widgets::pill(
+                    ui,
+                    theme,
+                    binding_state_label(binding_status.state),
+                    binding_state_tone(binding_status.state),
+                );
+                if let Some(service_index) = binding_status.service
+                    && let Some(service) = status_services.get(service_index)
+                {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} · {}",
+                            model::protocol_id_label(service.protocol),
+                            service.entry
+                        ))
+                        .small()
+                        .color(palette.muted),
+                    );
+                }
+            }
+            if let Some(network) = networks.and_then(|networks| {
+                networks
+                    .networks
+                    .iter()
+                    .find(|network| network.id == binding.network)
+            }) {
+                ui.label(
+                    RichText::new(format!(
+                        "network {}",
+                        super::super::service_status_label(network.state)
+                    ))
+                    .small()
+                    .color(palette.muted),
+                );
+            }
+        });
+    }
+}
+
+struct ThingLatestToolbarFocus {
+    focus_ids: Vec<egui::Id>,
+    back_id: Option<egui::Id>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn properties_tab_ui(
+    app: &mut App,
+    ui: &mut Ui,
+    theme: crate::theme::UiTheme,
+    ready: bool,
+    info: &ThingInfo,
+    status: Option<&ThingStatusRow>,
+    latest: &BTreeMap<String, ThingLatestValue>,
+    units: &BTreeMap<String, UnitDef>,
+) -> Vec<egui::Id> {
+    let palette = palette(theme);
+    let latest_list_id = thing_latest_list_focus_id(&info.id);
+    let previous_primary_id = app.things.latest_primary_control_id;
+    let focused_before = ui.memory(|memory| memory.focused());
+    app.things.latest_write_control_id = None;
+    app.things.latest_primary_control_id = None;
+
+    let mut return_to_list = false;
+    if let Some(primary_id) = previous_primary_id
+        && ui.memory(|memory| memory.had_focus_last_frame(primary_id))
+        && focused_before == Some(latest_list_id)
+        && app.things.latest_property.is_some()
+    {
+        return_to_list = true;
+    }
+    if let Some(primary_id) = previous_primary_id
+        && focused_before == Some(primary_id)
+        && !ui.memory(|memory| memory.had_focus_last_frame(primary_id))
+    {
+        app.things.latest_scroll_to_pane_control = true;
+    }
+    if app.things.latest_property.is_some()
+        && app.dialog.is_none()
+        && !ui.ctx().any_popup_open()
+        && ui.input(|input| input.key_pressed(egui::Key::Escape))
+    {
+        app.things.latest_property = None;
+        app.things.latest_primary_control_id = None;
+        app.things.latest_write_control_id = None;
+        app.things.latest_scroll_to_pane_control = false;
+        ui.memory_mut(|memory| {
+            memory.stop_text_input();
+            memory.move_focus(egui::FocusDirection::None);
+            memory.request_focus(latest_list_id);
+        });
+    }
+    if let Some(primary_id) = previous_primary_id
+        && app.things.latest_property.is_some()
+        && ui.memory(|memory| memory.has_focus(primary_id))
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab))
+    {
+        ui.memory_mut(|memory| {
+            memory.stop_text_input();
+            memory.move_focus(egui::FocusDirection::None);
+            memory.request_focus(latest_list_id);
+        });
+        return_to_list = true;
+    }
+
+    let toolbar = thing_latest_toolbar(app, ui, theme, info, latest);
+    let back_id = toolbar.back_id;
+    let mut focus_ids = toolbar.focus_ids;
+    let names = app.things.filtered_latest_property_names(info, latest);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new(format!(
+                "{} propert{}",
+                names.len(),
+                if names.len() == 1 { "y" } else { "ies" }
+            ))
+            .small()
+            .color(palette.muted),
+        );
+        if app.things.latest_filter != ThingLatestFilter::All
+            || app.things.latest_source.is_some()
+            || !app.things.latest_search.trim().is_empty()
+        {
+            let clear = ui.small_button("Clear filters");
+            focus_ids.push(clear.id);
+            if clear.clicked() {
+                app.things.latest_filter = ThingLatestFilter::All;
+                app.things.latest_source = None;
+                app.things.latest_search.clear();
+            }
+        }
+    });
+    if let Some(selected) = app.things.latest_property.as_deref()
+        && !names.iter().any(|name| name == selected)
+    {
+        app.things.latest_property = None;
+        app.things.latest_primary_control_id = None;
+        app.things.latest_write_control_id = None;
+        app.things.latest_scroll_to_pane_control = false;
+    }
+    ui.add_space(4.0);
+
+    let page_rows =
+        widgets::visible_page_rows(ui, THING_LATEST_ROW_HEIGHT, THING_LATEST_HEADER_HEIGHT);
+    let list_focused = ui.memory(|memory| memory.focused()) == Some(latest_list_id);
+    let list_hovered = ui.rect_contains_pointer(ui.available_rect_before_wrap());
+    let mut keyboard_moved = None;
+    if let Some(nav) = widgets::list_nav(ui, list_focused, list_hovered)
+        && nav != ListNav::Activate
+    {
+        let current = app
+            .things
+            .latest_property
+            .as_deref()
+            .and_then(|selected| names.iter().position(|name| name == selected));
+        let next = nav.apply(current, names.len(), page_rows);
+        let name = names[next].clone();
+        if app.things.latest_property.as_deref() != Some(name.as_str()) {
+            app.things.latest_property = Some(name.clone());
+            app.things.latest_primary_control_id = None;
+            app.things.latest_scroll_to_pane_control = false;
+        }
+        keyboard_moved = Some(name);
+    }
+
+    let status_by_name: BTreeMap<&str, &hodeco_contract::api::things::ThingPropertyStatusRow> =
+        status
+            .map(|status| {
+                status
+                    .properties
+                    .iter()
+                    .map(|row| (row.name.as_str(), row))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+    let available_height = ui.available_height().max(160.0);
+    let splitter_height = 6.0;
+    let had_pane = app
+        .things
+        .latest_property
+        .as_deref()
+        .and_then(|name| info.properties.get(name))
+        .is_some();
+    let max_pane_height = (available_height - 120.0 - splitter_height).max(120.0);
+    let auto_height = app.things.latest_property.as_deref().and_then(|name| {
+        app.things
+            .detail_pane_content
+            .as_ref()
+            .filter(|(content_name, _)| content_name == name)
+            .map(|(_, height)| *height)
+    });
+    let pane_height = had_pane.then(|| {
+        app.things
+            .detail_pane_height
+            .or(auto_height)
+            .unwrap_or(260.0)
+            .clamp(120.0, max_pane_height)
+    });
+    let list_height = pane_height
+        .map(|height| (available_height - height - splitter_height).max(80.0))
+        .unwrap_or(available_height);
+
+    let mut clicked_property: Option<String> = None;
+    let mut clear_property = false;
+    let mut focus_pane_after_render = false;
+    let width = ui.available_width();
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, list_height),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_min_width(width);
+            ui.set_max_height(list_height);
+            if names.is_empty() {
+                if info.properties.is_empty() {
+                    ui.label(RichText::new("No properties.").color(palette.muted));
+                } else {
+                    ui.label(
+                        RichText::new("No properties match the latest filters.")
+                            .color(palette.muted),
+                    );
+                }
+                return;
+            }
+            widgets::allow_text_selection(ui);
+            if !names.is_empty() && !focus_ids.contains(&latest_list_id) {
+                focus_ids.push(latest_list_id);
+            }
+            let table_rect = egui::Rect::from_min_size(
+                ui.cursor().min,
+                egui::vec2(ui.available_width(), list_height),
+            );
+            let _ = widgets::list_focus_with_rect(
+                ui,
+                theme,
+                latest_list_id,
+                table_rect,
+                false,
+                false,
+                true,
+            );
+            if let Some(back_id) = back_id {
+                widgets::list_shift_tab_to_search(ui, latest_list_id, back_id);
+            }
+
+            let selected_exists = app
+                .things
+                .latest_property
+                .as_deref()
+                .is_some_and(|selected| names.iter().any(|name| name == selected));
+            if widgets::list_tab_pressed(ui, latest_list_id) {
+                if selected_exists {
+                    if let Some(primary_id) = previous_primary_id {
+                        ui.memory_mut(|memory| {
+                            memory.stop_text_input();
+                            memory.move_focus(egui::FocusDirection::None);
+                            memory.request_focus(primary_id);
+                        });
+                        app.things.latest_scroll_to_pane_control = true;
+                    } else {
+                        focus_pane_after_render = true;
+                    }
+                } else {
+                    ui.memory_mut(|memory| {
+                        memory.stop_text_input();
+                        memory.surrender_focus(latest_list_id);
+                        memory.move_focus(egui::FocusDirection::Next);
+                    });
+                }
+            }
+
+            let columns = thing_property_columns(ui.available_width());
+            let show_ops = columns.contains(&ThingPropertyColumn::Ops);
+            let table_width = ui
+                .available_width()
+                .max(if show_ops { 770.0 } else { 690.0 });
+            let selected_index = app
+                .things
+                .latest_property
+                .as_deref()
+                .and_then(|selected| names.iter().position(|name| name == selected));
+            let scroll_to_selected = keyboard_moved.is_some() || return_to_list;
+
+            egui::ScrollArea::horizontal()
+                .id_salt(("thing-latest-horizontal", &info.id))
+                .max_height(list_height)
+                .auto_shrink([false, true])
+                .show_focus_scroll(ui, |ui| {
+                    ui.set_min_width(table_width);
+                    ui.set_min_height(list_height);
+                    let body_height =
+                        (list_height - THING_LATEST_HEADER_HEIGHT - ui.spacing().scroll.bar_width)
+                            .max(60.0);
+                    let mut table = TableBuilder::new(ui)
+                        .id_salt(("thing-latest-table", &info.id))
+                        .striped(true)
+                        .resizable(true)
+                        .sense(egui::Sense::hover())
+                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+                    for column in &columns {
+                        if property_column_is_last(*column, show_ops) {
+                            let at_least = match column {
+                                ThingPropertyColumn::Ops => 60.0,
+                                ThingPropertyColumn::Error => 45.0,
+                                _ => 60.0,
+                            };
+                            table = table.column(Column::remainder().at_least(at_least).clip(true));
+                        } else {
+                            table = table.column(property_column_def(*column));
+                        }
+                    }
+                    if scroll_to_selected && let Some(index) = selected_index {
+                        table = table.scroll_to_row(index, None);
+                    }
+                    table
+                        .min_scrolled_height(0.0)
+                        .max_scroll_height(body_height)
+                        .auto_shrink([false, false])
+                        .header(THING_LATEST_HEADER_HEIGHT, |mut header| {
+                            for column in &columns {
+                                header.col(|ui| {
+                                    ui.label(RichText::new(column.title()).strong());
+                                });
+                            }
+                        })
+                        .body(|body| {
+                            body.rows(THING_LATEST_ROW_HEIGHT, names.len(), |mut row| {
+                                let index = row.index();
+                                let name = &names[index];
+                                let Some(property) = info.properties.get(name) else {
+                                    return;
+                                };
+                                let latest_value = latest.get(name);
+                                let property_status = status_by_name.get(name.as_str()).copied();
+                                let selected =
+                                    app.things.latest_property.as_deref() == Some(name.as_str());
+                                row.set_selected(selected);
+                                for column in &columns {
+                                    row.col(|ui| {
+                                        property_cell_ui(
+                                            ui,
+                                            &palette,
+                                            *column,
+                                            name,
+                                            property,
+                                            latest_value,
+                                            property_status,
+                                            units,
+                                        );
+                                    });
+                                }
+                                let response = row.response();
+                                if response.clicked() || widgets::row_clicked(&response) {
+                                    if selected {
+                                        clear_property = true;
+                                    } else {
+                                        clicked_property = Some(name.clone());
+                                    }
+                                }
+                            });
+                        });
+                });
+        },
+    );
+
+    if let Some(name) = clicked_property {
+        app.things.latest_property = Some(name);
+        app.things.latest_primary_control_id = None;
+        app.things.latest_scroll_to_pane_control = false;
+        ui.memory_mut(|memory| {
+            memory.stop_text_input();
+            memory.move_focus(egui::FocusDirection::None);
+            memory.request_focus(latest_list_id);
+        });
+    }
+    if clear_property {
+        app.things.latest_property = None;
+        app.things.latest_primary_control_id = None;
+        app.things.latest_write_control_id = None;
+        app.things.latest_scroll_to_pane_control = false;
+        ui.memory_mut(|memory| {
+            memory.stop_text_input();
+            memory.move_focus(egui::FocusDirection::None);
+            memory.request_focus(latest_list_id);
+        });
+    }
+
+    let mut poll_property: Option<String> = None;
+    let mut write_request: Option<(String, Value)> = None;
+    let mut clear_selection = false;
+    let selected_name = app
+        .things
+        .latest_property
+        .clone()
+        .filter(|name| info.properties.contains_key(name));
+    let mut pane_primary_id = None;
+    let mut pane_scrolled = false;
+
+    if let Some(pane_height) = pane_height
+        && let Some(selected_name) = selected_name.as_deref()
+        && let Some(property) = info.properties.get(selected_name)
+    {
+        let (splitter_rect, splitter) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), splitter_height),
+            egui::Sense::drag(),
+        );
+        let splitter = splitter.on_hover_text("Drag to resize; double-click to fit content");
+        if splitter.hovered() || splitter.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        }
+        ui.painter().line_segment(
+            [
+                egui::pos2(splitter_rect.left(), splitter_rect.center().y),
+                egui::pos2(splitter_rect.right(), splitter_rect.center().y),
+            ],
+            egui::Stroke::new(1.0, palette.border),
+        );
+        if splitter.double_clicked() {
+            app.things.detail_pane_height = None;
+            app.things.detail_pane_content = None;
+        } else if splitter.dragged() {
+            app.things.detail_pane_height =
+                Some((pane_height - splitter.drag_delta().y).clamp(120.0, max_pane_height));
+        }
+
+        let property_label = property.title.as_deref().unwrap_or(selected_name);
+        let latest_value = latest.get(selected_name);
+        let property_status = status_by_name.get(selected_name).copied();
+        let writable = property.ops.contains(&CodecOp::Write);
+        let mut write_control_id = None;
+        let mut write_button_id = None;
+        let mut poll_button_id = None;
+        let mut clear_button_id = None;
+        let pane_width = ui.available_width();
+        ui.allocate_ui_with_layout(
+            egui::vec2(pane_width, pane_height),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_min_width(pane_width);
+                ui.set_max_height(pane_height);
+                let pane_top = ui.cursor().min.y;
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(property_label).strong());
+                    if property_label != selected_name {
+                        ui.label(RichText::new(selected_name).small().color(palette.muted));
+                    }
+                    for op in &property.ops {
+                        widgets::chip(ui, theme, codec_op_label(*op), Tone::Neutral);
+                    }
+                    if property.history {
+                        widgets::chip(ui, theme, "history log", Tone::Info);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let clear = ui.small_button("Clear selection");
+                        clear_button_id = Some(clear.id);
+                        if clear.clicked() {
+                            clear_selection = true;
+                        }
+                        let poll = ui
+                            .add_enabled(ready, egui::Button::new("Poll").small())
+                            .on_hover_text("Queue an immediate read of this property");
+                        poll_button_id = Some(poll.id);
+                        if poll.clicked() {
+                            poll_property = Some(selected_name.to_string());
+                        }
+                    });
+                });
+                if let Some(description) = &property.description
+                    && !description.trim().is_empty()
+                {
+                    ui.label(
+                        RichText::new(description.trim())
+                            .small()
+                            .color(palette.muted),
+                    );
+                }
+                ui.separator();
+                let scroll_top = ui.cursor().min.y;
+                let content_height = ui.available_height().max(60.0);
+                let scroll_pane_pending = app.things.latest_scroll_to_pane_control;
+                let scroll_output = egui::ScrollArea::vertical()
+                    .id_salt(("thing-property-pane-scroll", &info.id, selected_name))
+                    .max_height(content_height)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("Value").size(13.5).color(palette.muted));
+                            if let Some(value) = latest_value {
+                                ui.label(
+                                    RichText::new(display_property_value(
+                                        &value.value,
+                                        Some(&property.schema),
+                                        Some(units),
+                                    ))
+                                    .strong(),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} / {}",
+                                        model::format_datetime(value.time),
+                                        value.source.label()
+                                    ))
+                                    .small()
+                                    .color(palette.muted),
+                                );
+                            } else {
+                                ui.label(RichText::new("No value yet").color(palette.muted));
+                            }
+                        });
+                        ui.label(
+                            RichText::new(format!(
+                                "binding {} / codec {} / poll {} / {}",
+                                property.binding,
+                                property.codec,
+                                format_poll_interval(property.poll),
+                                schema_description(&property.schema, units)
+                            ))
+                            .small()
+                            .color(palette.muted),
+                        );
+                        if let Some(property_status) = property_status {
+                            let mut timing = Vec::new();
+                            if let Some(observed) = property_status.last_observed {
+                                timing.push(format!(
+                                    "last observed {}",
+                                    model::format_datetime(observed)
+                                ));
+                            }
+                            if let Some(next) = property_status.next_poll {
+                                timing.push(format!("next poll {}", model::format_datetime(next)));
+                            }
+                            if !timing.is_empty() {
+                                ui.label(
+                                    RichText::new(timing.join(" / "))
+                                        .small()
+                                        .color(palette.muted),
+                                );
+                            }
+                            if let Some(error) = &property_status.last_error {
+                                ui.label(
+                                    RichText::new(format!("Last error: {error}"))
+                                        .small()
+                                        .color(palette.red),
+                                );
+                            }
+                        }
+                        if writable {
+                            if !app.things.write_inputs.contains_key(selected_name) {
+                                let initial = match latest_value {
+                                    Some(value) => {
+                                        SchemaInput::from_value(&property.schema, &value.value)
+                                    }
+                                    None => SchemaInput::from_schema(&property.schema),
+                                };
+                                app.things
+                                    .write_inputs
+                                    .insert(selected_name.to_string(), initial);
+                            }
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new("Write value")
+                                        .size(13.5)
+                                        .strong()
+                                        .color(palette.text),
+                                );
+                                ui.label(
+                                    RichText::new(schema_description(&property.schema, units))
+                                        .small()
+                                        .color(palette.muted),
+                                );
+                            });
+                            let mut write_clicked = false;
+                            let mut local_error: Option<String> = None;
+                            if let Some(input) = app.things.write_inputs.get_mut(selected_name) {
+                                let control_id = schema_input_ui(
+                                    ui,
+                                    theme,
+                                    &palette,
+                                    &format!("thing-write-{}-{selected_name}", info.id),
+                                    &property.schema,
+                                    input,
+                                    units,
+                                );
+                                write_control_id = Some(control_id);
+                                ui.horizontal(|ui| {
+                                    let write_button =
+                                        ui.add_enabled(ready, egui::Button::new("Write").small());
+                                    write_button_id = Some(write_button.id);
+                                    if write_button.clicked() {
+                                        write_clicked = true;
+                                    }
+                                });
+                                if write_clicked {
+                                    match input.to_value(&property.schema) {
+                                        Ok(value) => {
+                                            write_request =
+                                                Some((selected_name.to_string(), value));
+                                        }
+                                        Err(error) => local_error = Some(error),
+                                    }
+                                }
+                            }
+                            if let Some(error) = local_error {
+                                app.things
+                                    .write_errors
+                                    .insert(selected_name.to_string(), error);
+                            }
+                            if let Some(error) = app.things.write_errors.get(selected_name) {
+                                ui.label(RichText::new(error).small().color(palette.red));
+                            }
+                        }
+                        let scrolled_by_handoff = if scroll_pane_pending
+                            && let Some(control_id) = write_control_id
+                            && let Some(response) = ui.ctx().read_response(control_id)
+                        {
+                            ui.scroll_to_rect_animation(
+                                response.rect,
+                                Some(egui::Align::Center),
+                                egui::style::ScrollAnimation::none(),
+                            );
+                            pane_scrolled = true;
+                            true
+                        } else {
+                            false
+                        };
+                        if !scrolled_by_handoff {
+                            widgets::scroll_focused_into_view(ui);
+                        }
+                    });
+                if app.things.detail_pane_height.is_none() {
+                    let desired = ((scroll_top - pane_top) + scroll_output.content_size.y + 8.0)
+                        .clamp(120.0, max_pane_height);
+                    app.things.detail_pane_content = Some((selected_name.to_string(), desired));
+                }
+            },
+        );
+
+        app.things.latest_write_control_id = write_control_id;
+        pane_primary_id = if writable {
+            write_control_id
+        } else if ready {
+            poll_button_id
+        } else {
+            clear_button_id
+        };
+        app.things.latest_primary_control_id = pane_primary_id;
+        if writable {
+            if let Some(id) = write_control_id {
+                focus_ids.push(id);
+            }
+            if let Some(id) = write_button_id {
+                focus_ids.push(id);
+            }
+        }
+        if let Some(id) = poll_button_id {
+            focus_ids.push(id);
+        }
+        if let Some(id) = clear_button_id {
+            focus_ids.push(id);
+        }
+    }
+    if pane_scrolled {
+        app.things.latest_scroll_to_pane_control = false;
+    }
+    if focus_pane_after_render {
+        if let Some(primary_id) = pane_primary_id {
+            ui.memory_mut(|memory| {
+                memory.stop_text_input();
+                memory.move_focus(egui::FocusDirection::None);
+                memory.request_focus(primary_id);
+            });
+            app.things.latest_scroll_to_pane_control = true;
+        } else {
+            ui.memory_mut(|memory| {
+                memory.stop_text_input();
+                memory.surrender_focus(latest_list_id);
+                memory.move_focus(egui::FocusDirection::Next);
+            });
+        }
+    }
+
+    if clear_selection {
+        app.things.latest_property = None;
+        app.things.latest_primary_control_id = None;
+        app.things.latest_write_control_id = None;
+        app.things.latest_scroll_to_pane_control = false;
+        ui.memory_mut(|memory| {
+            memory.stop_text_input();
+            memory.move_focus(egui::FocusDirection::None);
+            memory.request_focus(latest_list_id);
+        });
+    }
+
+    if let Some(property) = poll_property {
+        app.poll_thing(&info.id, vec![property]);
+    }
+    if let Some((property, value)) = write_request {
+        app.write_thing(&info.id, &property, value);
+    }
+    focus_ids
+}
+
+fn property_column_def(column: ThingPropertyColumn) -> Column {
+    match column {
+        ThingPropertyColumn::Property => Column::initial(130.0).at_least(95.0).clip(true),
+        ThingPropertyColumn::Value => Column::initial(95.0).at_least(65.0).clip(true),
+        ThingPropertyColumn::Source => Column::initial(68.0).at_least(55.0).clip(true),
+        ThingPropertyColumn::Binding => Column::initial(52.0).at_least(42.0).clip(true),
+        ThingPropertyColumn::Poll => Column::initial(45.0).at_least(38.0),
+        ThingPropertyColumn::LastObserved => Column::initial(135.0).at_least(110.0).clip(true),
+        ThingPropertyColumn::NextPoll => Column::initial(135.0).at_least(110.0).clip(true),
+        ThingPropertyColumn::Error => Column::initial(55.0).at_least(40.0).clip(true),
+        ThingPropertyColumn::Ops => Column::initial(78.0).at_least(60.0).clip(true),
+    }
+}
+
+fn property_column_is_last(column: ThingPropertyColumn, show_ops: bool) -> bool {
+    if show_ops {
+        column == ThingPropertyColumn::Ops
+    } else {
+        column == ThingPropertyColumn::Error
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn property_cell_ui(
+    ui: &mut Ui,
+    palette: &crate::theme::Palette,
+    column: ThingPropertyColumn,
+    name: &str,
+    property: &hodeco_contract::api::things::ThingPropertyInfo,
+    latest_value: Option<&ThingLatestValue>,
+    property_status: Option<&hodeco_contract::api::things::ThingPropertyStatusRow>,
+    units: &BTreeMap<String, UnitDef>,
+) {
+    match column {
+        ThingPropertyColumn::Property => {
+            let title = property.title.as_deref().unwrap_or(name);
+            ui.vertical(|ui| {
+                ui.label(RichText::new(title).strong());
+                if title != name {
+                    ui.label(RichText::new(name).small().color(palette.muted));
+                }
+            });
+        }
+        ThingPropertyColumn::Value => {
+            if let Some(value) = latest_value {
+                let text =
+                    display_property_value(&value.value, Some(&property.schema), Some(units));
+                ui.add(egui::Label::new(text.clone()).truncate())
+                    .on_hover_text(text);
+            } else {
+                ui.label(RichText::new("No value yet").color(palette.muted));
+            }
+        }
+        ThingPropertyColumn::Source => {
+            if let Some(value) = latest_value {
+                ui.label(
+                    RichText::new(value.source.label())
+                        .color(crate::theme::source_color(Some(value.source), palette)),
+                );
+            } else {
+                ui.label(RichText::new("-").color(palette.muted));
+            }
+        }
+        ThingPropertyColumn::Binding => {
+            let binding = property_status
+                .map(|status| status.binding.as_str())
+                .unwrap_or(property.binding.as_str());
+            ui.add(egui::Label::new(RichText::new(binding).small()).truncate())
+                .on_hover_text(binding);
+        }
+        ThingPropertyColumn::Poll => {
+            let poll = property_status
+                .and_then(|status| status.poll)
+                .or(property.poll);
+            ui.label(RichText::new(format_poll_interval(poll)).small());
+        }
+        ThingPropertyColumn::LastObserved => {
+            let observed = property_status
+                .and_then(|status| status.last_observed)
+                .or_else(|| latest_value.map(|value| value.time));
+            let text = observed
+                .map(model::format_datetime)
+                .unwrap_or_else(|| "-".to_string());
+            ui.add(egui::Label::new(RichText::new(&text).small()).truncate())
+                .on_hover_text(text);
+        }
+        ThingPropertyColumn::NextPoll => {
+            let text = property_status
+                .and_then(|status| status.next_poll)
+                .map(model::format_datetime)
+                .unwrap_or_else(|| "-".to_string());
+            ui.add(egui::Label::new(RichText::new(&text).small()).truncate())
+                .on_hover_text(text);
+        }
+        ThingPropertyColumn::Error => {
+            if let Some(error) = property_status.and_then(|status| status.last_error.as_deref()) {
+                ui.add(
+                    egui::Label::new(RichText::new(error).small().color(palette.red)).truncate(),
+                )
+                .on_hover_text(error);
+            } else {
+                ui.label(RichText::new("-").small().color(palette.muted));
+            }
+        }
+        ThingPropertyColumn::Ops => {
+            let ops: Vec<&str> = property.ops.iter().map(|op| codec_op_label(*op)).collect();
+            let text = ops.join(", ");
+            ui.add(egui::Label::new(RichText::new(&text).small()).truncate())
+                .on_hover_text(text);
+        }
+    }
+}
+
+fn format_poll_interval(millis: Option<u64>) -> String {
+    millis
+        .map(|millis| HumanDuration::from_millis(millis).to_string())
+        .unwrap_or_else(|| "manual".to_string())
+}
+
+fn actions_tab_ui(
+    app: &mut App,
+    ui: &mut Ui,
+    theme: crate::theme::UiTheme,
+    ready: bool,
+    info: &ThingInfo,
+    units: &BTreeMap<String, UnitDef>,
+    invoke_request: &mut Option<(String, Option<Value>)>,
+) -> Vec<egui::Id> {
+    let palette = palette(theme);
+    if info.actions.is_empty() {
+        ui.label(RichText::new("No actions.").color(palette.muted));
+        return Vec::new();
+    }
+    let height = ui.available_height().max(120.0);
+    let mut focus_ids = Vec::new();
+    egui::ScrollArea::vertical()
+        .id_salt(("thing-actions-scroll", &info.id))
+        .max_height(height)
+        .auto_shrink([false, false])
+        .show_focus_scroll(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            for name in ordered_capability_names(&info.action_order, &info.actions) {
+                let Some(action) = info.actions.get(&name) else {
+                    continue;
+                };
+                let title = action.title.as_deref().unwrap_or(name.as_str());
+                widgets::control_group_fill(ui, title, |ui| {
+                    focus_ids.extend(action_ui(
+                        app,
+                        ui,
+                        theme,
+                        ready,
+                        &name,
+                        action,
+                        units,
+                        invoke_request,
+                    ));
+                });
+            }
+        });
+    focus_ids
+}
+
+struct EventFieldRow {
+    field: Option<String>,
+    required: bool,
+    type_label: String,
+    constraints: String,
+}
+
+fn event_field_type(schema: &ValueSchema) -> String {
+    if !schema.enum_values.is_empty() {
+        "enum".to_string()
+    } else {
+        schema_type_label(schema)
+    }
+}
+
+fn event_field_constraints(schema: &ValueSchema, units: &BTreeMap<String, UnitDef>) -> String {
+    if !schema.enum_values.is_empty() {
+        let values = schema
+            .enum_values
+            .iter()
+            .take(8)
+            .map(|value| enum_option_summary(schema, value))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return if schema.enum_values.len() > 8 {
+            format!("{values}, ...")
+        } else {
+            values
+        };
+    }
+    let mut parts = Vec::new();
+    if schema.kind == SchemaType::Array {
+        if let Some(item) = schema.items.as_deref() {
+            if !item.enum_values.is_empty() {
+                let values = item
+                    .enum_values
+                    .iter()
+                    .take(8)
+                    .map(|value| enum_option_summary(item, value))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                parts.push(values);
+            }
+            if let Some(unit) = &item.unit {
+                parts.push(unit_display(unit, units));
+            }
+            if let Some(range) = schema_range_label(item) {
+                parts.push(range);
+            }
+            if let Some(precision) = item.precision {
+                parts.push(format!("precision {precision}"));
+            }
+        }
+        match (schema.min_items, schema.max_items) {
+            (Some(min), Some(max)) => parts.push(format!("{min}..{max} items")),
+            (Some(min), None) => parts.push(format!("at least {min} items")),
+            (None, Some(max)) => parts.push(format!("at most {max} items")),
+            (None, None) => {}
+        }
+    } else {
+        if let Some(unit) = &schema.unit {
+            parts.push(unit_display(unit, units));
+        }
+        if let Some(range) = schema_range_label(schema) {
+            parts.push(range);
+        }
+        if let Some(precision) = schema.precision {
+            parts.push(format!("precision {precision}"));
+        }
+    }
+    if parts.is_empty() {
+        "-".to_string()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+fn event_data_rows(schema: &ValueSchema, units: &BTreeMap<String, UnitDef>) -> Vec<EventFieldRow> {
+    if schema.kind == SchemaType::Object && !schema.properties.is_empty() {
+        return schema
+            .properties
+            .iter()
+            .map(|(name, field)| EventFieldRow {
+                field: Some(name.clone()),
+                required: schema.required.contains(name),
+                type_label: event_field_type(field),
+                constraints: event_field_constraints(field, units),
+            })
+            .collect();
+    }
+    vec![EventFieldRow {
+        field: None,
+        required: false,
+        type_label: event_field_type(schema),
+        constraints: event_field_constraints(schema, units),
+    }]
+}
+
+fn event_table_cell(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, 0.0),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_min_width(width);
+            ui.set_max_width(width);
+            add(ui);
+        },
+    );
+}
+
+fn event_field_cell(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, 18.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_width(width);
+            ui.set_max_width(width);
+            add(ui);
+        },
+    );
+}
+
+fn events_tab_ui(
+    ui: &mut Ui,
+    theme: crate::theme::UiTheme,
+    info: &ThingInfo,
+    units: &BTreeMap<String, UnitDef>,
+) {
+    let palette = palette(theme);
+    if info.events.is_empty() {
+        ui.label(RichText::new("No events.").color(palette.muted));
+        return;
+    }
+    let height = ui.available_height().max(120.0);
+    egui::ScrollArea::vertical()
+        .id_salt(("thing-events-def-scroll", &info.id))
+        .max_height(height)
+        .auto_shrink([false, false])
+        .show_focus_scroll(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let available = ui.available_width();
+            let gap = 8.0;
+            let event_width = (available * 0.23).clamp(150.0, 230.0);
+            let binding_width = 80.0;
+            let codec_width = 128.0;
+            let fields_width =
+                (available - event_width - binding_width - codec_width - gap * 3.0).max(200.0);
+            let field_width = 92.0;
+            let type_width = 82.0;
+            let constraints_width =
+                (fields_width - field_width - type_width - gap * 2.0).max(120.0);
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.horizontal_top(|ui| {
+                event_table_cell(ui, event_width, |ui| {
+                    ui.label(RichText::new("Event").strong());
+                });
+                event_table_cell(ui, binding_width, |ui| {
+                    ui.label(RichText::new("Binding").strong());
+                });
+                event_table_cell(ui, codec_width, |ui| {
+                    ui.label(RichText::new("Codec").strong());
+                });
+                event_table_cell(ui, fields_width, |ui| {
+                    ui.horizontal(|ui| {
+                        event_field_cell(ui, field_width, |ui| {
+                            ui.label(RichText::new("Field").strong());
+                        });
+                        event_field_cell(ui, type_width, |ui| {
+                            ui.label(RichText::new("Type").strong());
+                        });
+                        event_field_cell(ui, constraints_width, |ui| {
+                            ui.label(RichText::new("Constraints").strong());
+                        });
+                    });
+                });
+            });
+            ui.add_space(2.0);
+            ui.separator();
+            for (event_index, name) in ordered_capability_names(&info.event_order, &info.events)
+                .into_iter()
+                .enumerate()
+            {
+                let Some(event) = info.events.get(&name) else {
+                    continue;
+                };
+                if event_index > 0 {
+                    ui.add_space(4.0);
+                }
+                let title = event.title.as_deref().unwrap_or(name.as_str());
+                let fields = event
+                    .data
+                    .as_ref()
+                    .map(|data| event_data_rows(data, units))
+                    .unwrap_or_default();
+                ui.horizontal_top(|ui| {
+                    event_table_cell(ui, event_width, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(title).strong());
+                            if title != name {
+                                ui.label(RichText::new(&name).small().color(palette.muted));
+                            }
+                        });
+                        if let Some(description) = event
+                            .description
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|description| !description.is_empty())
+                        {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(description).small().color(palette.muted),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(description);
+                        }
+                    });
+                    event_table_cell(ui, binding_width, |ui| {
+                        ui.add(egui::Label::new(RichText::new(&event.binding).small()).truncate())
+                            .on_hover_text(&event.binding);
+                    });
+                    event_table_cell(ui, codec_width, |ui| {
+                        ui.add(egui::Label::new(RichText::new(&event.codec).small()).truncate())
+                            .on_hover_text(&event.codec);
+                    });
+                    event_table_cell(ui, fields_width, |ui| {
+                        for (field_index, field_row) in fields.iter().enumerate() {
+                            if field_index > 0 {
+                                ui.add_space(2.0);
+                            }
+                            ui.horizontal(|ui| {
+                                event_field_cell(ui, field_width, |ui| {
+                                    let text = match &field_row.field {
+                                        Some(name) if field_row.required => format!("{name} *"),
+                                        Some(name) => name.clone(),
+                                        None => "value".to_string(),
+                                    };
+                                    ui.label(RichText::new(&text).strong().size(13.0));
+                                });
+                                event_field_cell(ui, type_width, |ui| {
+                                    ui.label(RichText::new(&field_row.type_label).small());
+                                });
+                                event_field_cell(ui, constraints_width, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&field_row.constraints).small(),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(&field_row.constraints);
+                                });
+                            });
+                        }
+                    });
+                });
+            }
+        });
+}
+
 fn thing_latest_toolbar(
     app: &mut App,
     ui: &mut Ui,
     theme: crate::theme::UiTheme,
     info: &ThingInfo,
     latest: &BTreeMap<String, ThingLatestValue>,
-    list_id: egui::Id,
-) -> Option<egui::Id> {
-    let mut changed = false;
-    let mut search_id = None;
+) -> ThingLatestToolbarFocus {
+    let mut focus_ids = Vec::new();
+    let mut back_id = None;
     let has_writable = info
         .properties
         .values()
@@ -4670,9 +5355,13 @@ fn thing_latest_toolbar(
                     ThingLatestFilter::History => has_history,
                     ThingLatestFilter::Missing => has_missing,
                 };
-            if filter_chip(ui, theme, selected, enabled, filter.label()) {
+            let response =
+                widgets::filter_chip_response(ui, theme, selected, enabled, filter.label());
+            if selected || enabled {
+                focus_ids.push(response.id);
+            }
+            if response.clicked() {
                 app.things.latest_filter = filter;
-                changed = true;
             }
         }
         ui.add_space(8.0);
@@ -4682,16 +5371,12 @@ fn thing_latest_toolbar(
                 .hint_text("property key or title")
                 .desired_width(170.0),
         );
-        search_id = Some(response.id);
-        widgets::search_tab_to_list(ui, response.id, list_id);
-        if response.changed() {
-            changed = true;
-        }
+        focus_ids.push(response.id);
         ui.add_space(8.0);
         ui.label("Source");
         let current_source = app.things.latest_source;
         let mut source = current_source;
-        egui::ComboBox::from_id_salt("thing-latest-source")
+        let source_response = egui::ComboBox::from_id_salt("thing-latest-source")
             .selected_text(source.map(StateSource::label).unwrap_or("Any"))
             .show_ui(ui, |ui| {
                 if ui.selectable_label(source.is_none(), "Any").clicked() {
@@ -4706,15 +5391,15 @@ fn thing_latest_toolbar(
                     }
                 }
             });
+        back_id = Some(source_response.response.id);
+        if let Some(id) = back_id {
+            focus_ids.push(id);
+        }
         if source != current_source {
             app.things.latest_source = source;
-            changed = true;
         }
     });
-    if changed {
-        app.things.latest_page = 0;
-    }
-    search_id
+    ThingLatestToolbarFocus { focus_ids, back_id }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4727,12 +5412,11 @@ fn action_ui(
     action: &ThingActionInfo,
     units: &BTreeMap<String, UnitDef>,
     invoke_request: &mut Option<(String, Option<Value>)>,
-) {
+) -> Vec<egui::Id> {
     let palette = palette(theme);
     let pending = app.things.action_pending.as_deref() == Some(name);
-    let title = action.title.as_deref().unwrap_or(name);
+    let mut focus_ids = Vec::new();
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(title).strong());
         ui.label(RichText::new(name).small().color(palette.muted));
         ui.label(
             RichText::new(format!(
@@ -4769,7 +5453,7 @@ fn action_ui(
                 .insert(name.to_string(), SchemaInput::from_schema(schema));
         }
         if let Some(input) = app.things.action_inputs.get_mut(name) {
-            schema_input_ui(
+            let control_id = schema_input_ui(
                 ui,
                 theme,
                 &palette,
@@ -4778,10 +5462,12 @@ fn action_ui(
                 input,
                 units,
             );
-            if ui
-                .add_enabled(ready && !pending, egui::Button::new("Invoke").small())
-                .clicked()
-            {
+            focus_ids.push(control_id);
+            let invoke = ui.add_enabled(ready && !pending, egui::Button::new("Invoke").small());
+            if ready && !pending {
+                focus_ids.push(invoke.id);
+            }
+            if invoke.clicked() {
                 match input.to_value(schema) {
                     Ok(value) => parsed_input = Some(Some(value)),
                     Err(error) => local_error = Some(error),
@@ -4795,10 +5481,11 @@ fn action_ui(
                     .small()
                     .color(palette.muted),
             );
-            if ui
-                .add_enabled(ready && !pending, egui::Button::new("Invoke").small())
-                .clicked()
-            {
+            let response = ui.add_enabled(ready && !pending, egui::Button::new("Invoke").small());
+            if ready && !pending {
+                focus_ids.push(response.id);
+            }
+            if response.clicked() {
                 parsed_input = Some(None);
             }
         });
@@ -4813,8 +5500,7 @@ fn action_ui(
     if let Some(error) = app.things.action_errors.get(name) {
         ui.label(RichText::new(error).small().color(palette.red));
     }
-    ui.add_space(4.0);
-    ui.separator();
+    focus_ids
 }
 
 // ---------------------------------------------------------------------------
@@ -6704,7 +7390,7 @@ fn binding_node_info_ui(
         Some(2) => {
             ui.label(
                     RichText::new(
-                        "ZigBee node info is not available in 0.8.0: it requires ZDO Simple Descriptor queries (active endpoints, profile, device ID, input/output clusters) plus ZigBee Thing codecs, planned for 0.8.x/0.9.",
+                        "ZigBee node info is not available yet: it requires ZDO Simple Descriptor queries (active endpoints, profile, device ID, input/output clusters) plus ZigBee Thing codecs, which are planned for a future release.",
                     )
                     .small()
                     .color(palette.muted),
@@ -8554,7 +9240,7 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
             app.theme,
             Tone::Error,
             "Loaded definition is invalid",
-            Some(&editor.validation_errors.join(" ? ")),
+            Some(&editor.validation_errors.join(" · ")),
             |_ui| {},
         );
     }
@@ -8697,47 +9383,6 @@ fn thing_log_at(
     index
         .checked_sub(record_offset as usize)
         .and_then(|local| records.get(local))
-}
-
-fn filter_chip(
-    ui: &mut Ui,
-    theme: crate::theme::UiTheme,
-    selected: bool,
-    enabled: bool,
-    label: &str,
-) -> bool {
-    let palette = palette(theme);
-    let active = selected || enabled;
-    let color = if selected {
-        palette.accent
-    } else if enabled {
-        palette.muted
-    } else {
-        palette.muted.gamma_multiply(0.45)
-    };
-    let text = RichText::new(label).size(13.5).color(color);
-    ui.add_enabled(
-        active,
-        egui::Button::new(text)
-            .fill(if selected {
-                palette.accent.gamma_multiply(0.16)
-            } else {
-                egui::Color32::TRANSPARENT
-            })
-            .stroke(egui::Stroke::new(
-                1.0,
-                if selected {
-                    palette.accent
-                } else if enabled {
-                    palette.border
-                } else {
-                    palette.border.gamma_multiply(0.45)
-                },
-            ))
-            .corner_radius(9)
-            .small(),
-    )
-    .clicked()
 }
 
 fn ui_log(app: &mut App, ui: &mut Ui) {
@@ -9082,14 +9727,17 @@ fn ui_log(app: &mut App, ui: &mut Ui) {
 fn thing_log_toolbar(app: &mut App, ui: &mut Ui, info: Option<&ThingInfo>) {
     let palette = app.palette();
     let mut property_choices = Vec::new();
-    let mut names = BTreeSet::new();
+    let mut names = Vec::new();
     if let Some(info) = info {
-        for name in info.properties.keys() {
-            names.insert(name.clone());
-        }
+        names.extend(ordered_capability_names(
+            &info.property_order,
+            &info.properties,
+        ));
     }
     for record in &app.things.log_records {
-        names.insert(record.property.clone());
+        if !names.contains(&record.property) {
+            names.push(record.property.clone());
+        }
     }
     for name in names {
         let label = info
@@ -9310,10 +9958,12 @@ pub(crate) fn ui_events(app: &mut App, ui: &mut Ui) {
         };
     let mut clear = false;
     widgets::page_header(ui, theme, "Thing events", Some(&subtitle), |ui| {
-        if ui
-            .add_enabled(!app.things.events.is_empty(), egui::Button::new("Clear"))
-            .clicked()
-        {
+        let has_events = !app.things.events.is_empty();
+        let response = ui.add_enabled(has_events, egui::Button::new("Clear"));
+        if has_events {
+            widgets::record_focus_response(ui, &response);
+        }
+        if response.clicked() {
             clear = true;
         }
     });
@@ -9358,7 +10008,7 @@ pub(crate) fn ui_events(app: &mut App, ui: &mut Ui) {
         let type_text = current_type
             .map(ThingEventKind::label)
             .unwrap_or("All types");
-        egui::ComboBox::from_id_salt("thing-event-type-filter")
+        let type_response = egui::ComboBox::from_id_salt("thing-event-type-filter")
             .selected_text(type_text)
             .show_ui(ui, |ui| {
                 if ui
@@ -9376,6 +10026,7 @@ pub(crate) fn ui_events(app: &mut App, ui: &mut Ui) {
                     }
                 }
             });
+        widgets::record_focus_response(ui, &type_response.response);
         ui.add_space(8.0);
         ui.label(
             RichText::new("Live notifications are kept in memory for this connection.")
@@ -9411,8 +10062,11 @@ pub(crate) fn ui_events(app: &mut App, ui: &mut Ui) {
         return;
     }
 
+    widgets::suspend_focus_chain(ui.ctx());
     thing_event_context(app, ui);
+    widgets::resume_focus_chain(ui.ctx());
 
+    let mut event_row_focus = Vec::new();
     egui::CentralPanel::default().show(ui, |ui| {
         let table_height =
             (ui.available_height() - 28.0 - ui.spacing().scroll.bar_width).max(120.0);
@@ -9540,13 +10194,13 @@ pub(crate) fn ui_events(app: &mut App, ui: &mut Ui) {
                             );
                         } else if let Some(message_id) = event.message_id {
                             let full = message_id.to_string();
-                            if ui
+                            let link = ui
                                 .link(RichText::new(&full).monospace().small())
                                 .on_hover_text(format!(
-                                    "Message {full} ? click to show it in the Messages list"
-                                ))
-                                .clicked()
-                            {
+                                    "Message {full} — click to show it in the Messages list"
+                                ));
+                            event_row_focus.push((index, link.id));
+                            if link.clicked() {
                                 open_message = Some(message_id);
                             }
                         } else {
@@ -9580,6 +10234,8 @@ pub(crate) fn ui_events(app: &mut App, ui: &mut Ui) {
             app.locate_message(id);
         }
     });
+    widgets::record_row_focus_controls(ui, app.things.event_selected, &event_row_focus);
+    widgets::append_deferred_focus_chains(ui.ctx());
 }
 
 fn thing_event_context(app: &mut App, ui: &mut Ui) {
@@ -9623,21 +10279,28 @@ fn thing_event_context(app: &mut App, ui: &mut Ui) {
                 ui.separator();
                 ui.label(RichText::new(model::format_datetime(event.time)).small());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Close").clicked() {
+                    let mut right_focus = Vec::new();
+                    let close_response = ui.button("Close");
+                    right_focus.push(close_response.id);
+                    if close_response.clicked() {
                         close = true;
                     }
-                    if ui
-                        .add_enabled(
-                            event.message_id.is_some(),
-                            egui::Button::new("Show in Messages"),
-                        )
-                        .clicked()
-                    {
+                    let show_enabled = event.message_id.is_some();
+                    let show_response =
+                        ui.add_enabled(show_enabled, egui::Button::new("Show in Messages"));
+                    if show_enabled {
+                        right_focus.push(show_response.id);
+                    }
+                    if show_response.clicked() {
                         open_original = event.message_id;
                     }
-                    if ui.button("Copy details").clicked() {
+                    let copy = ui.button("Copy details");
+                    right_focus.push(copy.id);
+                    if copy.clicked() {
                         ui.ctx().copy_text(event.detail.clone());
                     }
+                    right_focus.reverse();
+                    widgets::record_focus_ids(ui, right_focus);
                 });
             });
             ui.separator();
@@ -9672,11 +10335,11 @@ fn thing_event_context(app: &mut App, ui: &mut Ui) {
                                 ui.label(
                                     RichText::new("Message ID").size(13.5).color(palette.muted),
                                 );
-                                if ui
+                                let link = ui
                                     .link(RichText::new(message_id.to_string()).monospace())
-                                    .on_hover_text("Show this message in the Messages list")
-                                    .clicked()
-                                {
+                                    .on_hover_text("Show this message in the Messages list");
+                                widgets::record_focus_response(ui, &link);
+                                if link.clicked() {
                                     open_original = Some(message_id);
                                 }
                                 ui.end_row();
@@ -10008,7 +10671,7 @@ mod tests {
     }
 
     #[test]
-    fn latest_filters_sources_and_paging_follow_the_toolbar() {
+    fn latest_filters_sources_and_columns_follow_the_toolbar() {
         let mut properties = BTreeMap::new();
         for index in 0..25 {
             let name = format!("p{index:02}");
@@ -10058,17 +10721,11 @@ mod tests {
         }
         let mut ui = ThingsUi::default();
         assert_eq!(ui.filtered_latest_property_names(&info, &latest).len(), 26);
-        assert_eq!(ui.latest_page_count(&info, &latest), 2);
-        let (first_page, page) = ui.paged_latest_property_names(&info, &latest);
-        assert_eq!(page, 0);
-        assert_eq!(first_page.len(), THING_LATEST_PAGE_SIZE);
-        ui.latest_page = 1;
-        let (second_page, page) = ui.paged_latest_property_names(&info, &latest);
-        assert_eq!(page, 1);
-        assert_eq!(second_page.len(), 26 - THING_LATEST_PAGE_SIZE);
-        ui.latest_page = 99;
-        let (_, page) = ui.paged_latest_property_names(&info, &latest);
-        assert_eq!(page, 1, "out-of-range page is clamped");
+        let wide = thing_property_columns(1000.0);
+        assert_eq!(wide.last(), Some(&ThingPropertyColumn::Ops));
+        let narrow = thing_property_columns(600.0);
+        assert!(!narrow.contains(&ThingPropertyColumn::Ops));
+        assert_eq!(wide[..narrow.len()], narrow[..]);
 
         ui.latest_filter = ThingLatestFilter::Writable;
         assert!(
@@ -11068,5 +11725,40 @@ mod tests {
         assert!(draft.actions.contains_key("setLevel"));
         assert!(draft.actions.contains_key("toggle"));
         assert!(draft.events.contains_key("scene"));
+    }
+    #[test]
+    fn latest_property_order_follows_configuration_order() {
+        let mut properties = BTreeMap::new();
+        for name in ["alpha", "middle", "zeta"] {
+            properties.insert(
+                name.to_string(),
+                property_info(name, vec![CodecOp::Read], false),
+            );
+        }
+        let info = ThingInfo {
+            id: "ordered".to_string(),
+            title: "Ordered".to_string(),
+            description: String::new(),
+            location: None,
+            scopes: Vec::new(),
+            history: None,
+            bindings: BTreeMap::new(),
+            properties,
+            actions: BTreeMap::new(),
+            events: BTreeMap::new(),
+            property_order: vec!["zeta".to_string(), "alpha".to_string()],
+            action_order: Vec::new(),
+            event_order: Vec::new(),
+        };
+        let ui = ThingsUi::default();
+        let latest = BTreeMap::new();
+        assert_eq!(
+            ui.filtered_latest_property_names(&info, &latest),
+            vec![
+                "zeta".to_string(),
+                "alpha".to_string(),
+                "middle".to_string()
+            ]
+        );
     }
 }

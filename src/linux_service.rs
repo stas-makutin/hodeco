@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 const SERVICE_NAME: &str = "hodeco";
 const DISPLAY_NAME: &str = "Hodeco Service";
-const DESCRIPTION: &str = "Hodeco - Home devices HTTP gateway service";
+const DESCRIPTION: &str = "Hodeco - Z-Wave and ZigBee gateway service";
 const CONFIG_DIR: &str = "/etc/hodeco";
 const DEFAULT_CONFIG_PATH: &str = "/etc/hodeco/config.yaml";
 const SYSTEMD_RUNTIME_DIR: &str = "/run/systemd/system";

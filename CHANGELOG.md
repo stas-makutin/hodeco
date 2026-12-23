@@ -4,6 +4,65 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The API version is listed separately
 because it can stay compatible across releases.
 
+## 0.8.4 - 2026-12-22
+
+The API stays at `1.0`.
+
+### Added
+
+- **App-wide keyboard focus chain.** Tab/Shift+Tab now walks the visual focus
+  order of each main view and wraps around at the page edge. Shared field
+  widgets record themselves in visual order, lists with row controls continue
+  from the selected row through following rows before leaving the list, and
+  interactive chips draw a focus ring.
+- **Thing detail tabs.** The Things detail view has a fixed summary/bindings
+  header and **Properties**, **Actions**, and **Events** tabs. The Properties
+  tab merges definition, latest value, and runtime status columns; selecting a
+  row opens an auto-sized, resizable pane with typed writes and polls. The
+  Events tab uses compact aligned nested field rows with a single shared header.
+- **States Latest filters.** The Latest view can show all state collectors,
+  user collectors only, or Thing collectors only, and its Collector picker
+  includes Things by title. Thing-owned points are polled through `things.poll`.
+- **Basic Z-Wave switch compatibility.** `onOff` and `multilevelSwitch` Thing
+  properties accept Basic Report (0x20/0x03) responses and match outgoing Basic
+  Set (0x20/0x01) frames as optimistic updates.
+
+### Changed
+
+- **Thing navigation and ordering.** Opening Things with no selection selects
+  the first visible thing, clicking a selected row toggles it off, Escape
+  clears the selection, and property/action/event tabs and Task selectors
+  follow the configured `propertyOrder`/`actionOrder`/`eventOrder`.
+- **Messages keyboard focus.** The message list is a real focusable stop in
+  the page focus chain; search Tab handoff and resize-handle focus traps were
+  removed.
+- **Message list rendering.** Decoded summaries are cached per message and
+  invalidated on state, timestamp, or protocol changes instead of being decoded
+  for every visible row on every frame. Unused protocol/UI helpers and an
+  obsolete removable-chip widget were removed.
+- **License notices.** The generated license notices now explain that they
+  include both the hodeco workspace crates and third-party dependencies.
+- **Documentation.** Updated the Things/States wiki pages and UI README for the
+  detail tabs, compact event table, focus chain, and States Latest filters, and
+  removed release-specific version wording from the UI.
+- **Release checks.** The release workflow now also lints and tests the
+  `hodeco-ui` workspace.
+
+### Fixed
+
+- **Shutdown and persistence safety.** Shutdown now cancels all descendant
+  tasks on early errors, waits for and tracks upgraded WebSocket handlers and
+  HTTP connections, bounds history shutdown waits, requeues latest snapshots if
+  persistence is cancelled, rejects stale latest writes, and stops superseded
+  catalog saves from overwriting newer revisions.
+- **State polling recovery.** Aborted or panicked poll tasks release their
+  active attempt instead of leaving a service blocked until reconfiguration.
+- **Pending message races.** Scheduled pending-message expiry now checks the
+  live message state so a terminal transition is not replaced by a timeout.
+- **Logging and service tasks.** Service status-forwarding tasks are joined
+  with the protocol loop, and process spawning for command actions runs on the
+  blocking pool.
+
 ## 0.8.3 - 2026-12-21
 
 The API stays at `1.0`.

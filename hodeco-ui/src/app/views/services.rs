@@ -15,30 +15,38 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     let catalogs_ready = !app.protocols.is_empty() && !app.transports.is_empty();
     let services = app.services.clone();
 
+    let mut header_focus = Vec::new();
     widgets::page_header(
         ui,
         theme,
         "Services",
         Some(&format!("{} configured", services.len())),
         |ui| {
-            if ui.add_enabled(live, egui::Button::new("Refresh")).clicked() {
+            let refresh = ui.add_enabled(live, egui::Button::new("Refresh"));
+            if live {
+                header_focus.push(refresh.id);
+            }
+            if refresh.clicked() {
                 app.refresh_services();
             }
-            if ui
-                .add_enabled(ready, egui::Button::new("Send message"))
-                .clicked()
-            {
+            let send = ui.add_enabled(ready, egui::Button::new("Send message"));
+            if ready {
+                header_focus.push(send.id);
+            }
+            if send.clicked() {
                 app.open_builder(None);
             }
-            if ui
+            let add = ui
                 .add_enabled(ready && catalogs_ready, egui::Button::new("Add service"))
                 .on_disabled_hover_text(if ready {
                     "Waiting for the protocol and transport catalogs."
                 } else {
                     "Wait for the gateway to finish loading."
-                })
-                .clicked()
-            {
+                });
+            if ready && catalogs_ready {
+                header_focus.push(add.id);
+            }
+            if add.clicked() {
                 let protocol = app
                     .protocols
                     .first()
@@ -53,6 +61,8 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             }
         },
     );
+    header_focus.reverse();
+    widgets::record_focus_ids(ui, header_focus);
 
     if services.is_empty() {
         if !live {
@@ -96,6 +106,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     }
     let action_row = controls.action_row;
     let mut action_focus_id = None;
+    let mut row_focus = Vec::new();
     let clicked = TableList::new(
         "services-table",
         "services-horizontal",
@@ -165,34 +176,41 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             row.col(|ui| {
                 ui.horizontal(|ui| {
                     let status = ui.add_enabled(live, egui::Button::new("Status").small());
+                    if live {
+                        row_focus.push((index, status.id));
+                    }
                     if index == action_row {
                         action_focus_id = Some(status.id);
                     }
                     if status.clicked() {
                         app.open_service_status(service);
                     }
-                    if ui
-                        .add_enabled(live, egui::Button::new("Params").small())
-                        .clicked()
-                    {
+                    let params = ui.add_enabled(live, egui::Button::new("Params").small());
+                    if live {
+                        row_focus.push((index, params.id));
+                    }
+                    if params.clicked() {
                         app.open_service_params(service);
                     }
-                    if ui
-                        .add_enabled(ready, egui::Button::new("Alias").small())
-                        .clicked()
-                    {
+                    let alias = ui.add_enabled(ready, egui::Button::new("Alias").small());
+                    if ready {
+                        row_focus.push((index, alias.id));
+                    }
+                    if alias.clicked() {
                         app.open_edit_alias(service);
                     }
-                    if ui
-                        .add_enabled(ready, egui::Button::new("Send").small())
-                        .clicked()
-                    {
+                    let send = ui.add_enabled(ready, egui::Button::new("Send").small());
+                    if ready {
+                        row_focus.push((index, send.id));
+                    }
+                    if send.clicked() {
                         app.open_builder(Some(crate::model::service_ref(service)));
                     }
-                    if ui
-                        .add_enabled(ready, egui::Button::new("Remove").small())
-                        .clicked()
-                    {
+                    let remove = ui.add_enabled(ready, egui::Button::new("Remove").small());
+                    if ready {
+                        row_focus.push((index, remove.id));
+                    }
+                    if remove.clicked() {
                         app.dialog = Some(Dialog::ConfirmRemove(service.clone()));
                     }
                 });
@@ -208,6 +226,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     if let Some(selected) = controls.selected {
         ui.data_mut(|data| data.insert_temp(selection_id, selected));
     }
+    widgets::record_row_focus_controls(ui, controls.selected, &row_focus);
     if controls.focus_row_actions
         && let Some(id) = action_focus_id
     {

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
 use std::time::Duration;
-use tokio::task::AbortHandle;
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -96,7 +96,7 @@ struct ActiveRun {
 #[derive(Debug, Default)]
 struct RuntimeInner {
     running: BTreeMap<String, ActiveRun>,
-    aborts: BTreeMap<Uuid, AbortHandle>,
+    aborts: BTreeMap<Uuid, JoinHandle<()>>,
     retired: BTreeSet<String>,
     suppressed: BTreeMap<String, Suppressed>,
     rates: BTreeMap<String, VecDeque<DateTime<Utc>>>,
@@ -165,13 +165,25 @@ impl TaskRuntime {
             }
         };
         if tokio::time::timeout(timeout, drain).await.is_err() {
-            let aborts: Vec<AbortHandle> = self.inner.lock().aborts.values().cloned().collect();
+            let handles: Vec<JoinHandle<()>> = std::mem::take(&mut self.inner.lock().aborts)
+                .into_values()
+                .collect();
             crate::logging::warn!(
-                runs = aborts.len(),
+                runs = handles.len(),
                 "timed out waiting for active task runs to finish; aborting them"
             );
-            for abort in aborts {
-                abort.abort();
+            for handle in &handles {
+                handle.abort();
+            }
+            if !handles.is_empty()
+                && tokio::time::timeout(
+                    Duration::from_secs(1),
+                    futures_util::future::join_all(handles),
+                )
+                .await
+                .is_err()
+            {
+                crate::logging::warn!("aborted task runs did not stop in time");
             }
         }
     }
@@ -179,14 +191,14 @@ impl TaskRuntime {
     /// Tracks the task handle for a run that was just spawned. If the run
     /// already finished, its guard has removed the active entry and the handle
     /// is simply not stored.
-    pub fn track_run(&self, task_id: &str, run_id: Uuid, abort: AbortHandle) {
+    pub fn track_run(&self, task_id: &str, run_id: Uuid, handle: JoinHandle<()>) {
         let mut inner = self.inner.lock();
         if inner
             .running
             .get(task_id)
             .is_some_and(|active| active.run_id == run_id)
         {
-            inner.aborts.insert(run_id, abort);
+            inner.aborts.insert(run_id, handle);
         }
     }
 
@@ -536,10 +548,9 @@ mod tests {
         let handle = tokio::spawn(async {
             tokio::time::sleep(Duration::from_secs(30)).await;
         });
-        runtime.track_run("task", run_id, handle.abort_handle());
+        runtime.track_run("task", run_id, handle);
 
         runtime.wait_for_runs(Duration::from_millis(10)).await;
-        let _ = handle.await;
         drop(guard);
     }
 

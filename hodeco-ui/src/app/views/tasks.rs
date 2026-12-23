@@ -814,7 +814,7 @@ fn label_filter_ui(app: &mut App, ui: &mut Ui) {
             .with("popup");
         let was_open = app.tasks.label_filter_was_open;
         let search_before = app.tasks.label_filter_search.clone();
-        egui::ComboBox::from_id_salt("task-label-filter")
+        let combo_response = egui::ComboBox::from_id_salt("task-label-filter")
             .selected_text("Filter by label…")
             .width(180.0)
             .height(LABEL_PICKER_HEIGHT)
@@ -874,13 +874,18 @@ fn label_filter_ui(app: &mut App, ui: &mut Ui) {
                     }
                 });
             });
+        widgets::record_focus_response(ui, &combo_response.response);
         let is_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
         if was_open && !is_open {
             app.tasks.label_filter_search.clear();
         }
         app.tasks.label_filter_was_open = is_open;
-        if !app.tasks.selected_labels.is_empty() && ui.small_button("Clear").clicked() {
-            app.tasks.selected_labels.clear();
+        if !app.tasks.selected_labels.is_empty() {
+            let clear = ui.small_button("Clear");
+            widgets::record_focus_response(ui, &clear);
+            if clear.clicked() {
+                app.tasks.selected_labels.clear();
+            }
         }
     });
 
@@ -888,10 +893,17 @@ fn label_filter_ui(app: &mut App, ui: &mut Ui) {
         let mut remove = Vec::new();
         ui.horizontal_wrapped(|ui| {
             for option in &options {
-                if app.tasks.selected_labels.contains(&option.key)
-                    && widgets::removable_chip_button(ui, theme, &option.label, widgets::Tone::Info)
-                {
-                    remove.push(option.key.clone());
+                if app.tasks.selected_labels.contains(&option.key) {
+                    let response = widgets::removable_chip_button_response(
+                        ui,
+                        theme,
+                        &option.label,
+                        widgets::Tone::Info,
+                    );
+                    widgets::record_focus_response(ui, &response);
+                    if response.clicked() {
+                        remove.push(option.key.clone());
+                    }
                 }
             }
         });
@@ -915,23 +927,31 @@ fn list_ui(app: &mut App, ui: &mut Ui) {
         .filter(|task| !task.task.enabled)
         .count();
 
+    let mut header_focus = Vec::new();
     widgets::page_header(
         ui,
         theme,
         "Tasks",
         Some(&format!("{} configured", total)),
         |ui| {
-            if ui.add_enabled(live, egui::Button::new("Refresh")).clicked() {
+            let refresh = ui.add_enabled(live, egui::Button::new("Refresh"));
+            if live {
+                header_focus.push(refresh.id);
+            }
+            if refresh.clicked() {
                 app.refresh_tasks();
             }
-            if ui
-                .add_enabled(ready, egui::Button::new("Add task"))
-                .clicked()
-            {
+            let add = ui.add_enabled(ready, egui::Button::new("Add task"));
+            if ready {
+                header_focus.push(add.id);
+            }
+            if add.clicked() {
                 app.open_task_editor(None);
             }
         },
     );
+    header_focus.reverse();
+    widgets::record_focus_ids(ui, header_focus);
 
     let list_id = widgets::list_focus_id(ui, "tasks-list");
     let mut search_id = None;
@@ -942,9 +962,11 @@ fn list_ui(app: &mut App, ui: &mut Ui) {
                 .desired_width(360.0),
         );
         search_id = Some(response.id);
+        widgets::record_focus_response(ui, &response);
         widgets::search_tab_to_list(ui, response.id, list_id);
         ui.add_space(16.0);
-        ui.checkbox(&mut app.tasks.show_disabled, "Show disabled");
+        let show_disabled = ui.checkbox(&mut app.tasks.show_disabled, "Show disabled");
+        widgets::record_focus_response(ui, &show_disabled);
         ui.add_space(8.0);
         if app.tasks.loading {
             ui.spinner();
@@ -992,6 +1014,7 @@ fn list_ui(app: &mut App, ui: &mut Ui) {
     }
     let action_row = controls.action_row;
     let mut action_focus_id = None;
+    let mut row_focus = Vec::new();
     let activate = if controls.activate {
         controls
             .selected
@@ -1058,11 +1081,13 @@ fn list_ui(app: &mut App, ui: &mut Ui) {
             });
             row.col(|ui| {
                 let mut enabled = task.enabled;
-                if ui
+                let response = ui
                     .add_enabled(ready, egui::Checkbox::without_text(&mut enabled))
-                    .on_hover_text("Enable or disable this task")
-                    .changed()
-                {
+                    .on_hover_text("Enable or disable this task");
+                if ready {
+                    row_focus.push((index, response.id));
+                }
+                if response.changed() {
                     app.set_task_enabled(task, enabled);
                 }
             });
@@ -1163,46 +1188,56 @@ fn list_ui(app: &mut App, ui: &mut Ui) {
             row.col(|ui| {
                 ui.horizontal(|ui| {
                     let edit = ui.add_enabled(ready, egui::Button::new("Edit").small());
+                    if ready {
+                        row_focus.push((index, edit.id));
+                    }
                     if index == action_row {
                         action_focus_id = Some(edit.id);
                     }
                     if edit.clicked() {
                         app.open_task_editor(Some(task.clone()));
                     }
-                    if ui
-                        .add_enabled(
-                            ready && task.enabled && !info.running && !app.tasks.firing,
-                            egui::Button::new("Run").small(),
-                        )
-                        .on_hover_text("Run now")
-                        .clicked()
-                    {
+                    let run_enabled = ready && task.enabled && !info.running && !app.tasks.firing;
+                    let run = ui
+                        .add_enabled(run_enabled, egui::Button::new("Run").small())
+                        .on_hover_text("Run now");
+                    if run_enabled {
+                        row_focus.push((index, run.id));
+                    }
+                    if run.clicked() {
                         app.fire_task(task);
                     }
                     let running_run = info.running.then_some(info.running_run_id).flatten();
                     let cancelling =
                         running_run.is_some_and(|id| app.runs.cancelling.contains(&id));
-                    let cancel = ui.add_enabled(
-                        ready && running_run.is_some() && !cancelling,
-                        egui::Button::new("Cancel").small(),
-                    );
-                    if cancel.on_hover_text("Stop the active run").clicked()
+                    let cancel_enabled = ready && running_run.is_some() && !cancelling;
+                    let cancel = ui
+                        .add_enabled(cancel_enabled, egui::Button::new("Cancel").small())
+                        .on_hover_text("Stop the active run");
+                    if cancel_enabled {
+                        row_focus.push((index, cancel.id));
+                    }
+                    if cancel.clicked()
                         && let Some(run_id) = running_run
                     {
                         app.cancel_task_run(&task.id, run_id);
                     }
-                    if ui
+                    let history = ui
                         .add_enabled(ready, egui::Button::new("History log").small())
-                        .on_hover_text("Open the run history log")
-                        .clicked()
-                    {
+                        .on_hover_text("Open the run history log");
+                    if ready {
+                        row_focus.push((index, history.id));
+                    }
+                    if history.clicked() {
                         app.open_task_history(&task.id);
                     }
-                    if ui
+                    let delete = ui
                         .add_enabled(ready, egui::Button::new("Delete").small())
-                        .on_hover_text("Delete task and history log")
-                        .clicked()
-                    {
+                        .on_hover_text("Delete task and history log");
+                    if ready {
+                        row_focus.push((index, delete.id));
+                    }
+                    if delete.clicked() {
                         app.tasks.confirm_delete = Some(task.id.clone());
                     }
                 });
@@ -1222,6 +1257,7 @@ fn list_ui(app: &mut App, ui: &mut Ui) {
         ui.memory_mut(|memory| memory.request_focus(id));
     }
     app.tasks.selected = controls.selected;
+    widgets::record_row_focus_controls(ui, controls.selected, &row_focus);
     if let Some(task) = activate {
         app.open_task_editor(Some(task));
     }
@@ -2750,18 +2786,16 @@ fn action_detail(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor, selected_i
                                 .infos
                                 .get(&write.thing)
                                 .map(|info| {
-                                    info.properties
-                                        .iter()
-                                        .map(|(name, property)| {
-                                            (
-                                                name.clone(),
-                                                property
-                                                    .title
-                                                    .clone()
-                                                    .unwrap_or_else(|| name.clone()),
-                                            )
-                                        })
-                                        .collect()
+                                    hodeco_contract::domain::ordered_keys(
+                                        &info.property_order,
+                                        info.properties.keys(),
+                                    )
+                                    .into_iter()
+                                    .filter_map(|name| {
+                                        let property = info.properties.get(&name)?;
+                                        Some((name.clone(), property.title.clone().unwrap_or(name)))
+                                    })
+                                    .collect()
                                 })
                                 .unwrap_or_default();
                             let property_text = app
@@ -3034,18 +3068,19 @@ fn action_detail(app: &mut App, ui: &mut Ui, editor: &mut TaskEditor, selected_i
                                     .infos
                                     .get(&action.thing)
                                     .map(|info| {
-                                        info.actions
-                                            .iter()
-                                            .map(|(name, action)| {
-                                                (
-                                                    name.clone(),
-                                                    action
-                                                        .title
-                                                        .clone()
-                                                        .unwrap_or_else(|| name.clone()),
-                                                )
-                                            })
-                                            .collect()
+                                        hodeco_contract::domain::ordered_keys(
+                                            &info.action_order,
+                                            info.actions.keys(),
+                                        )
+                                        .into_iter()
+                                        .filter_map(|name| {
+                                            let action = info.actions.get(&name)?;
+                                            Some((
+                                                name.clone(),
+                                                action.title.clone().unwrap_or(name),
+                                            ))
+                                        })
+                                        .collect()
                                     })
                                     .unwrap_or_default();
                                 let action_text = app
@@ -5823,13 +5858,11 @@ fn thing_property_items(app: &App, thing_id: &str) -> Vec<(String, String)> {
         .infos
         .get(thing_id)
         .map(|info| {
-            info.properties
-                .iter()
-                .map(|(name, property)| {
-                    (
-                        name.clone(),
-                        property.title.clone().unwrap_or_else(|| name.clone()),
-                    )
+            hodeco_contract::domain::ordered_keys(&info.property_order, info.properties.keys())
+                .into_iter()
+                .filter_map(|name| {
+                    let property = info.properties.get(&name)?;
+                    Some((name.clone(), property.title.clone().unwrap_or(name)))
                 })
                 .collect()
         })
@@ -5841,13 +5874,11 @@ fn thing_event_items(app: &App, thing_id: &str) -> Vec<(String, String)> {
         .infos
         .get(thing_id)
         .map(|info| {
-            info.events
-                .iter()
-                .map(|(name, event)| {
-                    (
-                        name.clone(),
-                        event.title.clone().unwrap_or_else(|| name.clone()),
-                    )
+            hodeco_contract::domain::ordered_keys(&info.event_order, info.events.keys())
+                .into_iter()
+                .filter_map(|name| {
+                    let event = info.events.get(&name)?;
+                    Some((name.clone(), event.title.clone().unwrap_or(name)))
                 })
                 .collect()
         })

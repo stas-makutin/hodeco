@@ -70,16 +70,24 @@ pub async fn run(
     process.stderr(Stdio::null());
     process.kill_on_drop(true);
 
-    let mut child = match process.spawn() {
-        Ok(child) => child,
+    let executable = command.executable.display().to_string();
+    let mut child = match tokio::task::spawn_blocking(move || process.spawn()).await {
+        Ok(Ok(child)) => child,
+        Ok(Err(error)) => {
+            return CommandOutcome {
+                exit_code: None,
+                stdout: None,
+                output_truncated: false,
+                error: Some(format!("failed to start '{executable}': {error}")),
+            };
+        }
         Err(error) => {
             return CommandOutcome {
                 exit_code: None,
                 stdout: None,
                 output_truncated: false,
                 error: Some(format!(
-                    "failed to start '{}': {error}",
-                    command.executable.display()
+                    "failed to start '{executable}': task failed: {error}"
                 )),
             };
         }

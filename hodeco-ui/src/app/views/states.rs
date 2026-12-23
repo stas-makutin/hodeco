@@ -66,6 +66,56 @@ impl StateLogFilters {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum StateLatestKind {
+    #[default]
+    All,
+    States,
+    Things,
+}
+
+impl StateLatestKind {
+    pub const ALL: [Self; 3] = [Self::All, Self::States, Self::Things];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::States => "States only",
+            Self::Things => "Things only",
+        }
+    }
+
+    pub fn matches(self, state_id: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::States => !is_thing_collector_id(state_id),
+            Self::Things => is_thing_collector_id(state_id),
+        }
+    }
+}
+
+pub(crate) fn is_thing_collector_id(state_id: &str) -> bool {
+    state_id
+        .strip_prefix("things/")
+        .is_some_and(|thing_id| !thing_id.is_empty())
+}
+
+pub(crate) fn latest_visible_indices(
+    points: &[StateLatestPoint],
+    kind: StateLatestKind,
+    state_filter: Option<&str>,
+) -> Vec<usize> {
+    points
+        .iter()
+        .enumerate()
+        .filter_map(|(index, point)| {
+            (kind.matches(&point.state_id)
+                && state_filter.is_none_or(|state_id| point.state_id == state_id))
+            .then_some(index)
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct StatesUi {
     pub states: Vec<StateInfo>,
@@ -78,6 +128,7 @@ pub struct StatesUi {
     pub latest_loading: bool,
     pub latest_error: Option<String>,
     pub latest_generation: u64,
+    pub latest_kind: StateLatestKind,
     pub latest_state_filter: Option<String>,
     pub latest_selected: Option<usize>,
     /// Body height of the latest table in the last frame.
@@ -837,14 +888,21 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
     } else {
         format!("{total} collectors · {probes} probes · {errors} errors")
     };
+    let mut header_focus = Vec::new();
     widgets::page_header(ui, theme, "State collectors", Some(&subtitle), |ui| {
-        if ui.button("Add state").clicked() {
+        let add = ui.button("Add state");
+        header_focus.push(add.id);
+        if add.clicked() {
             app.open_state_editor(None);
         }
-        if ui.button("Refresh").clicked() {
+        let refresh = ui.button("Refresh");
+        header_focus.push(refresh.id);
+        if refresh.clicked() {
             app.refresh_states();
         }
     });
+    header_focus.reverse();
+    widgets::record_focus_ids(ui, header_focus);
 
     if let Some(error) = &app.states.error {
         let message = error.clone();
@@ -855,7 +913,9 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
             "Could not load state collectors",
             Some(&message),
             |ui| {
-                if ui.button("Retry").clicked() {
+                let response = ui.button("Retry");
+                widgets::record_focus_response(ui, &response);
+                if response.clicked() {
                     app.refresh_states();
                 }
             },
@@ -876,6 +936,7 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
         app.dialog.is_none(),
     );
     let mut clicked_selection = None;
+    let mut row_focus = Vec::new();
     let mut activate = None;
     let mut open_edit = None;
     let mut open_latest = None;
@@ -969,11 +1030,13 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
                             });
                             row.col(|ui| {
                                 let mut enabled = state.enabled;
-                                if ui
+                                let response = ui
                                     .add_enabled(ready, egui::Checkbox::without_text(&mut enabled))
-                                    .on_hover_text("Enable or disable this collector")
-                                    .changed()
-                                {
+                                    .on_hover_text("Enable or disable this collector");
+                                if ready {
+                                    row_focus.push((index, response.id));
+                                }
+                                if response.changed() {
                                     toggle_enabled = Some((state.clone(), enabled));
                                 }
                             });
@@ -1008,34 +1071,40 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
                             });
                             row.col(|ui| {
                                 ui.horizontal(|ui| {
-                                    if ui.add(egui::Button::new("Edit").small()).clicked() {
+                                    let edit = ui.add(egui::Button::new("Edit").small());
+                                    row_focus.push((index, edit.id));
+                                    if edit.clicked() {
                                         open_edit = Some(state.clone());
                                     }
-                                    if ui
+                                    let latest = ui
                                         .add(egui::Button::new("Latest").small())
-                                        .on_hover_text("Show current values")
-                                        .clicked()
-                                    {
+                                        .on_hover_text("Show current values");
+                                    row_focus.push((index, latest.id));
+                                    if latest.clicked() {
                                         open_latest = Some(state.id.clone());
                                     }
-                                    if ui
+                                    let log = ui
                                         .add(egui::Button::new("History log").small())
-                                        .on_hover_text("Browse the history log")
-                                        .clicked()
-                                    {
+                                        .on_hover_text("Browse the history log");
+                                    row_focus.push((index, log.id));
+                                    if log.clicked() {
                                         open_log = Some(state.id.clone());
                                     }
-                                    if ui
+                                    let poll = ui
                                         .add_enabled(
                                             state.enabled,
                                             egui::Button::new("Poll").small(),
                                         )
-                                        .on_hover_text("Queue an immediate refresh")
-                                        .clicked()
-                                    {
+                                        .on_hover_text("Queue an immediate refresh");
+                                    if state.enabled {
+                                        row_focus.push((index, poll.id));
+                                    }
+                                    if poll.clicked() {
                                         poll_state = Some(state.id.clone());
                                     }
-                                    if ui.add(egui::Button::new("Delete").small()).clicked() {
+                                    let delete = ui.add(egui::Button::new("Delete").small());
+                                    row_focus.push((index, delete.id));
+                                    if delete.clicked() {
                                         delete_state = Some(state.id.clone());
                                     }
                                 });
@@ -1066,6 +1135,7 @@ pub(crate) fn ui_collectors(app: &mut App, ui: &mut Ui) {
     } else {
         app.states.collectors_selected = selected;
     }
+    widgets::record_row_focus_controls(ui, app.states.collectors_selected, &row_focus);
     if let Some((state, enabled)) = toggle_enabled {
         app.set_state_enabled(&state, enabled);
     }
@@ -3194,17 +3264,23 @@ fn command_items_for(class: u8) -> Vec<(u8, String)> {
 pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
     let theme = app.theme;
     let palette = app.palette();
+    let visible_before = latest_visible_indices(
+        &app.states.latest,
+        app.states.latest_kind,
+        app.states.latest_state_filter.as_deref(),
+    );
     let total = app.states.latest.len();
-    let errors = app
-        .states
-        .latest
+    let shown = visible_before.len();
+    let errors = visible_before
         .iter()
-        .filter(|point| point.last_error.is_some())
+        .filter(|index| app.states.latest[**index].last_error.is_some())
         .count();
     let subtitle = if total == 0 {
         "No values".to_string()
-    } else {
+    } else if shown == total {
         format!("{total} probes · {errors} errors")
+    } else {
+        format!("{shown} of {total} probes · {errors} errors")
     };
     let poll_ids: Vec<String> = app
         .states
@@ -3213,18 +3289,28 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
         .filter(|info| info.state.enabled)
         .map(|info| info.state.id.clone())
         .collect();
+    let mut header_focus = Vec::new();
     widgets::page_header(ui, theme, "Latest state", Some(&subtitle), |ui| {
-        if ui.button("Refresh").clicked() {
+        let refresh = ui.button("Refresh");
+        header_focus.push(refresh.id);
+        if refresh.clicked() {
             app.refresh_states_latest();
         }
-        if ui.button("Poll now").clicked() {
+        let poll = ui.button("Poll now");
+        header_focus.push(poll.id);
+        if poll.clicked() {
             for id in &poll_ids {
                 app.poll_state(id);
             }
         }
     });
+    header_focus.reverse();
+    widgets::record_focus_ids(ui, header_focus);
 
-    latest_toolbar(app, ui);
+    if latest_toolbar(app, ui) {
+        app.states.latest_selected = None;
+        app.states.context = None;
+    }
     if let Some(error) = &app.states.latest_error {
         let message = error.clone();
         widgets::banner(
@@ -3234,13 +3320,17 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
             "Could not load latest state",
             Some(&message),
             |ui| {
-                if ui.button("Retry").clicked() {
+                let response = ui.button("Retry");
+                widgets::record_focus_response(ui, &response);
+                if response.clicked() {
                     app.refresh_states_latest();
                 }
             },
         );
     }
+    widgets::suspend_focus_chain(ui.ctx());
     ui_context(app, ui, false);
+    widgets::resume_focus_chain(ui.ctx());
 
     if app.states.latest.is_empty() {
         if app.states.latest_loading {
@@ -3253,18 +3343,34 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
                 "Poll a collector or wait for the next scheduled response.",
             );
         }
+        widgets::append_deferred_focus_chains(ui.ctx());
+        return;
+    }
+    let visible = latest_visible_indices(
+        &app.states.latest,
+        app.states.latest_kind,
+        app.states.latest_state_filter.as_deref(),
+    );
+    if visible.is_empty() {
+        widgets::empty_state(
+            ui,
+            theme,
+            "No matching state values",
+            "Adjust the Show or Collector filter to display probe values.",
+        );
+        widgets::append_deferred_focus_chains(ui.ctx());
         return;
     }
 
+    let mut latest_row_focus: Vec<(usize, egui::Id)> = Vec::new();
     egui::CentralPanel::default().show(ui, |ui| {
-        let rows = &app.states.latest;
-        let len = rows.len();
+        let len = visible.len();
         let page = widgets::visible_page_rows(ui, 42.0, 28.0);
         let (mut selected, nav) = list::list_selection(
             ui,
             theme,
             "state-latest-list",
-            app.states.latest_selected,
+            app.states.latest_selected.filter(|index| *index < len),
             len,
             0,
             page,
@@ -3323,7 +3429,7 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
                     .body(|body| {
                         body.rows(42.0, len, |mut row| {
                             let index = row.index();
-                            let point = &rows[index];
+                            let point = &app.states.latest[visible[index]];
                             row.set_selected(selected == Some(index));
                             row.col(|ui| {
                                 compact_label(ui, &point.state_id);
@@ -3377,11 +3483,11 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
                                 }
                             });
                             row.col(|ui| {
-                                if ui
+                                let response = ui
                                     .add(egui::Button::new("Poll").small())
-                                    .on_hover_text("Queue an immediate poll for this point")
-                                    .clicked()
-                                {
+                                    .on_hover_text("Queue an immediate poll for this point");
+                                latest_row_focus.push((index, response.id));
+                                if response.clicked() {
                                     poll_point = Some((
                                         point.state_id.clone(),
                                         point.target_id.clone(),
@@ -3412,14 +3518,16 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
         if let Some(nav) = nav
             && nav == ListNav::Activate
             && let Some(index) = selected
-            && let Some(point) = rows.get(index)
+            && let Some(&point_index) = visible.get(index)
+            && let Some(point) = app.states.latest.get(point_index)
         {
             selected_record = point.record.clone();
         }
         if let Some(record) = selected_record {
             app.states.context = Some(record);
         } else if let Some(index) = app.states.latest_selected
-            && let Some(point) = rows.get(index)
+            && let Some(&point_index) = visible.get(index)
+            && let Some(point) = app.states.latest.get(point_index)
         {
             app.states.context = point.record.clone();
         }
@@ -3427,39 +3535,149 @@ pub(crate) fn ui_latest(app: &mut App, ui: &mut Ui) {
             app.poll_state_point(&state_id, &target_id, &probe_id, &device);
         }
     });
+    widgets::record_row_focus_controls(ui, app.states.latest_selected, &latest_row_focus);
+    widgets::append_deferred_focus_chains(ui.ctx());
 }
 
-fn latest_toolbar(app: &mut App, ui: &mut Ui) {
+fn latest_collector_choices(app: &App) -> Vec<(String, String)> {
+    let mut choices = Vec::new();
+    let mut seen = BTreeSet::new();
+    for info in &app.states.states {
+        if seen.insert(info.state.id.clone()) {
+            choices.push((info.state.id.clone(), info.state.name.to_string()));
+        }
+    }
+    for point in &app.states.latest {
+        if !is_thing_collector_id(&point.state_id) && seen.insert(point.state_id.clone()) {
+            choices.push((point.state_id.clone(), point.state_id.clone()));
+        }
+    }
+    let mut things = Vec::new();
+    for entry in &app.things.things {
+        let Some(thing_id) = entry.id.as_deref() else {
+            continue;
+        };
+        if entry.invalid {
+            continue;
+        }
+        let state_id = format!("things/{thing_id}");
+        if !seen.insert(state_id.clone()) {
+            continue;
+        }
+        let title = entry.display_title();
+        let location = entry
+            .location
+            .as_deref()
+            .map(str::trim)
+            .filter(|location| !location.is_empty());
+        let label = match (title == thing_id, location) {
+            (true, _) => format!("Thing: {thing_id}"),
+            (false, Some(location)) => format!("Thing: {title} ({location}) · {thing_id}"),
+            (false, None) => format!("Thing: {title} · {thing_id}"),
+        };
+        things.push((state_id, label));
+    }
+    for (thing_id, info) in &app.things.infos {
+        let state_id = format!("things/{thing_id}");
+        if !seen.insert(state_id.clone()) {
+            continue;
+        }
+        let title = info.title.trim();
+        let label = if title.is_empty() || title == thing_id {
+            format!("Thing: {thing_id}")
+        } else {
+            format!("Thing: {} · {thing_id}", model::thing_label(info))
+        };
+        things.push((state_id, label));
+    }
+    for point in &app.states.latest {
+        let Some(thing_id) = point
+            .state_id
+            .strip_prefix("things/")
+            .filter(|thing_id| !thing_id.is_empty())
+        else {
+            continue;
+        };
+        if !seen.insert(point.state_id.clone()) {
+            continue;
+        }
+        things.push((point.state_id.clone(), format!("Thing: {thing_id}")));
+    }
+    things.sort_by(|left, right| {
+        left.1
+            .to_ascii_lowercase()
+            .cmp(&right.1.to_ascii_lowercase())
+    });
+    choices.extend(things);
+    choices
+}
+
+fn latest_toolbar(app: &mut App, ui: &mut Ui) -> bool {
+    let mut changed = false;
     let mut refresh = false;
-    ui.horizontal(|ui| {
-        ui.label("State");
-        let current = app.states.latest_state_filter.clone();
-        let choices: Vec<(String, String)> = app
-            .states
-            .states
-            .iter()
-            .map(|info| (info.state.id.clone(), info.state.name.to_string()))
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Show");
+        let mut kind = app.states.latest_kind;
+        for candidate in StateLatestKind::ALL {
+            let response = widgets::filter_chip_response(
+                ui,
+                app.theme,
+                app.states.latest_kind == candidate,
+                true,
+                candidate.label(),
+            );
+            widgets::record_focus_response(ui, &response);
+            if response.clicked() {
+                kind = candidate;
+            }
+        }
+        if kind != app.states.latest_kind {
+            app.states.latest_kind = kind;
+            changed = true;
+            if app
+                .states
+                .latest_state_filter
+                .as_deref()
+                .is_some_and(|state_id| !kind.matches(state_id))
+            {
+                app.states.latest_state_filter = None;
+                refresh = true;
+            }
+        }
+
+        ui.add_space(8.0);
+        ui.label("Collector");
+        let choices: Vec<(String, String)> = latest_collector_choices(app)
+            .into_iter()
+            .filter(|(state_id, _)| app.states.latest_kind.matches(state_id))
             .collect();
+        let any_label = match app.states.latest_kind {
+            StateLatestKind::All => "All collectors",
+            StateLatestKind::States => "All states",
+            StateLatestKind::Things => "All things",
+        };
+        let current = app.states.latest_state_filter.clone();
         let selected_text = current
             .as_ref()
             .and_then(|id| choices.iter().find(|(value, _)| value == id))
             .map(|(_, label)| label.clone())
-            .unwrap_or_else(|| "All states".to_string());
+            .unwrap_or_else(|| any_label.to_string());
         let mut choice = current.clone();
         widgets::searchable_combo(
             ui,
             "state-latest-filter",
             selected_text,
-            240.0,
+            300.0,
             &mut choice,
             ComboOptions {
-                any_label: Some("All states"),
+                any_label: Some(any_label),
                 emphasize: &[],
             },
             &choices,
         );
         if choice != current {
             app.states.latest_state_filter = choice;
+            changed = true;
             refresh = true;
         }
         if app.states.latest_loading {
@@ -3469,6 +3687,7 @@ fn latest_toolbar(app: &mut App, ui: &mut Ui) {
     if refresh {
         app.refresh_states_latest();
     }
+    changed
 }
 
 pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
@@ -3497,11 +3716,11 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
     let total = usize::try_from(app.states.log_total).unwrap_or(usize::MAX);
     let mut back = false;
     ui.horizontal(|ui| {
-        if ui
+        let back_response = ui
             .add(egui::Button::new("← Collectors"))
-            .on_hover_text("Back to collectors")
-            .clicked()
-        {
+            .on_hover_text("Back to collectors");
+        widgets::record_focus_response(ui, &back_response);
+        if back_response.clicked() {
             back = true;
         }
         ui.add_space(8.0);
@@ -3509,14 +3728,19 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
         ui.label(RichText::new(&state_name).color(palette.muted));
         ui.label(RichText::new(&state_id).small().color(palette.muted));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Close").clicked() {
+            let mut right_focus = Vec::new();
+            let close_response = ui.button("Close");
+            right_focus.push(close_response.id);
+            if close_response.clicked() {
                 back = true;
             }
             ui.add_space(18.0);
-            if ui
-                .add_enabled(!app.states.log_loading, egui::Button::new("Refresh"))
-                .clicked()
-            {
+            let refresh_response =
+                ui.add_enabled(!app.states.log_loading, egui::Button::new("Refresh"));
+            if !app.states.log_loading {
+                right_focus.push(refresh_response.id);
+            }
+            if refresh_response.clicked() {
                 app.refresh_states_log();
             }
             ui.add_space(12.0);
@@ -3529,6 +3753,8 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
                 .small()
                 .color(palette.muted),
             );
+            right_focus.reverse();
+            widgets::record_focus_ids(ui, right_focus);
         });
     });
     if back {
@@ -3545,7 +3771,9 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
             "Could not load the state history log",
             Some(&message),
             |ui| {
-                if ui.button("Retry").clicked() {
+                let response = ui.button("Retry");
+                widgets::record_focus_response(ui, &response);
+                if response.clicked() {
                     app.refresh_states_log();
                 }
             },
@@ -3569,7 +3797,9 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
             None => {}
         }
     }
+    widgets::suspend_focus_chain(ui.ctx());
     ui_context(app, ui, true);
+    widgets::resume_focus_chain(ui.ctx());
 
     if app.states.log.is_empty() && total == 0 {
         if app.states.log_loading || app.states.log_window_loading {
@@ -3582,6 +3812,7 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
                 "Collected responses appear here after a poll or report.",
             );
         }
+        widgets::append_deferred_focus_chains(ui.ctx());
         return;
     }
 
@@ -3760,6 +3991,7 @@ pub(crate) fn ui_log(app: &mut App, ui: &mut Ui) {
             app.states.context = Some(record.clone());
         }
     });
+    widgets::append_deferred_focus_chains(ui.ctx());
 }
 
 fn log_device_choices(app: &App, state_id: &str) -> Vec<(String, String)> {
@@ -3818,7 +4050,7 @@ fn log_toolbar(app: &mut App, ui: &mut Ui) {
         ui.label("Source");
         let current_source = app.states.log_filters.source;
         let mut source = current_source;
-        egui::ComboBox::from_id_salt("state-log-source")
+        let source_response = egui::ComboBox::from_id_salt("state-log-source")
             .selected_text(if current_source.is_some() {
                 source_label(current_source)
             } else {
@@ -3837,14 +4069,15 @@ fn log_toolbar(app: &mut App, ui: &mut Ui) {
                     }
                 }
             });
+        widgets::record_focus_response(ui, &source_response.response);
         let source_changed = source != current_source;
         app.states.log_filters.source = source;
 
-        if ui
+        let purge = ui
             .button("Purge history log")
-            .on_hover_text("Delete saved records for this collector")
-            .clicked()
-        {
+            .on_hover_text("Delete saved records for this collector");
+        widgets::record_focus_response(ui, &purge);
+        if purge.clicked() {
             app.states.confirm_purge_log = Some(state_id.clone());
         }
         if app.states.log_loading {
@@ -3905,33 +4138,40 @@ fn ui_context(app: &mut App, ui: &mut Ui, record_in_log: bool) {
                     if view == MessageView::Parsed && !has_parser {
                         continue;
                     }
-                    if ui
-                        .add(egui::Button::selectable(
-                            app.states.view == view,
-                            view.label(),
-                        ))
-                        .clicked()
-                    {
+                    let response = ui.add(egui::Button::selectable(
+                        app.states.view == view,
+                        view.label(),
+                    ));
+                    widgets::record_focus_response(ui, &response);
+                    if response.clicked() {
+                        ui.memory_mut(|memory| memory.request_focus(response.id));
                         app.states.view = view;
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Close").clicked() {
+                    let mut right_focus = Vec::new();
+                    let close_response = ui.button("Close");
+                    right_focus.push(close_response.id);
+                    if close_response.clicked() {
                         close = true;
                     }
-                    if ui
-                        .add_enabled(
-                            record.message_id.is_some(),
-                            egui::Button::new("Show in Messages"),
-                        )
-                        .clicked()
-                    {
+                    let show_enabled = record.message_id.is_some();
+                    let show_response =
+                        ui.add_enabled(show_enabled, egui::Button::new("Show in Messages"));
+                    if show_enabled {
+                        right_focus.push(show_response.id);
+                    }
+                    if show_response.clicked() {
                         open_original = record.message_id;
                     }
-                    if ui.button("Copy payload").clicked() {
+                    let copy = ui.button("Copy payload");
+                    right_focus.push(copy.id);
+                    if copy.clicked() {
                         ui.ctx()
                             .copy_text(hodeco_codec::hex::spaced_hex(record.payload.as_slice()));
                     }
+                    right_focus.reverse();
+                    widgets::record_focus_ids(ui, right_focus);
                 });
             });
             ui.horizontal(|ui| {
@@ -3939,21 +4179,23 @@ fn ui_context(app: &mut App, ui: &mut Ui, record_in_log: bool) {
                 let record_label = RichText::new(record.id.to_string()).monospace().size(14.0);
                 if record_in_log {
                     ui.label(record_label);
-                } else if ui
-                    .link(record_label)
-                    .on_hover_text("Find and select this record in the state history log")
-                    .clicked()
-                {
-                    open_record = Some(record.id);
+                } else {
+                    let link = ui
+                        .link(record_label)
+                        .on_hover_text("Find and select this record in the state history log");
+                    widgets::record_focus_response(ui, &link);
+                    if link.clicked() {
+                        open_record = Some(record.id);
+                    }
                 }
                 ui.separator();
                 ui.label(RichText::new("Message ID").size(13.5).color(palette.muted));
                 if let Some(message_id) = record.message_id {
-                    if ui
+                    let link = ui
                         .link(RichText::new(message_id.to_string()).monospace().size(14.0))
-                        .on_hover_text("Show this message in the Messages list")
-                        .clicked()
-                    {
+                        .on_hover_text("Show this message in the Messages list");
+                    widgets::record_focus_response(ui, &link);
+                    if link.clicked() {
                         open_original = Some(message_id);
                     }
                 } else {
@@ -4219,6 +4461,57 @@ mod tests {
             message_id: None,
             payload: vec![1, 2, 3].into(),
         }
+    }
+
+    fn latest_point(state_id: &str, target_id: &str, probe_id: &str) -> StateLatestPoint {
+        StateLatestPoint {
+            state_id: state_id.to_string(),
+            target_id: target_id.to_string(),
+            probe_id: probe_id.to_string(),
+            device: "5".to_string(),
+            service: ServiceRef::Alias {
+                alias: "ZW".to_string(),
+            },
+            record: None,
+            next_poll: None,
+            last_error: None,
+        }
+    }
+
+    #[test]
+    fn latest_kind_and_collector_filters_partition_states_and_things() {
+        let points = vec![
+            latest_point("dashboard", "switches", "switch"),
+            latest_point("things/hallway-dimmer", "level", "level"),
+            latest_point("things/office-sensor", "temperature", "temperature"),
+        ];
+        assert_eq!(
+            latest_visible_indices(&points, StateLatestKind::All, None),
+            vec![0, 1, 2]
+        );
+        assert_eq!(
+            latest_visible_indices(&points, StateLatestKind::States, None),
+            vec![0]
+        );
+        assert_eq!(
+            latest_visible_indices(&points, StateLatestKind::Things, None),
+            vec![1, 2]
+        );
+        assert_eq!(
+            latest_visible_indices(&points, StateLatestKind::All, Some("things/hallway-dimmer")),
+            vec![1]
+        );
+        assert_eq!(
+            latest_visible_indices(
+                &points,
+                StateLatestKind::States,
+                Some("things/hallway-dimmer")
+            ),
+            Vec::<usize>::new()
+        );
+        assert!(is_thing_collector_id("things/hallway-dimmer"));
+        assert!(!is_thing_collector_id("things/"));
+        assert!(!is_thing_collector_id("dashboard"));
     }
 
     #[test]

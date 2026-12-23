@@ -69,8 +69,6 @@ pub const SWITCH_MULTILEVEL_SET: u8 = 0x01;
 pub const SWITCH_MULTILEVEL_GET: u8 = 0x02;
 pub const SWITCH_MULTILEVEL_REPORT: u8 = 0x03;
 pub const SCENE_ACTIVATION_SET: u8 = 0x01;
-pub const METER_GET: u8 = 0x01;
-pub const METER_REPORT: u8 = 0x02;
 
 pub fn basic_set(value: u8) -> Vec<u8> {
     vec![CC_BASIC, BASIC_SET, value]
@@ -115,16 +113,6 @@ pub fn scene_activation_set(scene_id: u8, dimming_duration: u8) -> Vec<u8> {
         scene_id,
         dimming_duration,
     ]
-}
-
-pub fn meter_get() -> Vec<u8> {
-    vec![CC_METER, METER_GET, 0x00]
-}
-
-pub fn meter_report(meter_type: u8, value: &[u8]) -> Vec<u8> {
-    let mut data = vec![CC_METER, METER_REPORT, meter_type];
-    data.extend_from_slice(value);
-    data
 }
 
 /// Host-side Z-Wave builder operations that are not Serial API commands.
@@ -252,11 +240,6 @@ mod tests {
         assert_eq!(switch_binary_set(false), [0x25, 0x01, 0x00]);
         assert_eq!(switch_multilevel_report(0x32), [0x26, 0x03, 0x32]);
         assert_eq!(scene_activation_set(1, 0), [0x2B, 0x01, 0x01, 0x00]);
-        assert_eq!(meter_get(), [0x32, 0x01, 0x00]);
-        assert_eq!(
-            meter_report(0x01, &[0x21, 0x01]),
-            [0x32, 0x02, 0x01, 0x21, 0x01]
-        );
     }
 
     #[test]

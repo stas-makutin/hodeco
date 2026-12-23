@@ -10,6 +10,7 @@
 
 use super::size::{self, SizeParts, SizeUnit};
 use super::time::{self, TimeUnit};
+use super::widgets;
 use crate::theme::{UiTheme, palette};
 use egui::{ComboBox, DragValue, RichText, TextEdit, Ui};
 use hodeco_contract::domain::{ParamDef, ParamError, ParamType, ParamValues};
@@ -256,11 +257,13 @@ impl ParamEdit {
                         )
                         .on_hover_text(text);
                     }
-                    if ui
+                    let reset = ui
                         .add_enabled(field_changed, egui::Button::new("Reset").small())
-                        .on_hover_text("Reset to the loaded value")
-                        .clicked()
-                    {
+                        .on_hover_text("Reset to the loaded value");
+                    if field_changed {
+                        widgets::record_auto_focus_response(ui, &reset);
+                    }
+                    if reset.clicked() {
                         self.reset_to_previous();
                         changed = true;
                     }
@@ -278,7 +281,11 @@ impl ParamEdit {
 
     fn draft_ui(&mut self, ui: &mut Ui) -> bool {
         match (&mut self.draft, self.def.kind) {
-            (Draft::Bool(value), ParamType::Bool) => ui.checkbox(value, "Enabled").changed(),
+            (Draft::Bool(value), ParamType::Bool) => {
+                let response = ui.checkbox(value, "Enabled");
+                widgets::record_auto_focus_response(ui, &response);
+                response.changed()
+            }
             (Draft::Int(value), ParamType::Int) => {
                 let min = self.def.min.as_ref().and_then(Value::as_i64);
                 let max = self.def.max.as_ref().and_then(Value::as_i64);
@@ -295,9 +302,10 @@ impl ParamEdit {
                         .range(0..=u64::MAX)
                         .speed(1.0),
                 );
+                widgets::record_auto_focus_response(ui, &response);
                 let original_unit = duration.unit;
                 let mut unit = original_unit;
-                ComboBox::from_id_salt(("param-duration-unit", &self.def.name))
+                let unit_response = ComboBox::from_id_salt(("param-duration-unit", &self.def.name))
                     .selected_text(unit.suffix())
                     .width(60.0)
                     .show_ui(ui, |ui| {
@@ -305,6 +313,7 @@ impl ParamEdit {
                             ui.selectable_value(&mut unit, candidate, candidate.suffix());
                         }
                     });
+                widgets::record_auto_focus_response(ui, &unit_response.response);
                 duration.unit = unit;
                 response.changed() || unit != original_unit
             }
@@ -314,9 +323,10 @@ impl ParamEdit {
                         .range(0..=u64::MAX)
                         .speed(1.0),
                 );
+                widgets::record_auto_focus_response(ui, &response);
                 let original_unit = size.unit;
                 let mut unit = original_unit;
-                ComboBox::from_id_salt(("param-size-unit", &self.def.name))
+                let unit_response = ComboBox::from_id_salt(("param-size-unit", &self.def.name))
                     .selected_text(unit.suffix())
                     .width(64.0)
                     .show_ui(ui, |ui| {
@@ -324,12 +334,13 @@ impl ParamEdit {
                             ui.selectable_value(&mut unit, candidate, candidate.suffix());
                         }
                     });
+                widgets::record_auto_focus_response(ui, &unit_response.response);
                 size.unit = unit;
                 response.changed() || unit != original_unit
             }
             (Draft::Text(text), ParamType::String) if !self.def.enum_values.is_empty() => {
                 let mut changed = false;
-                ComboBox::from_id_salt(("param-enum", &self.def.name))
+                let response = ComboBox::from_id_salt(("param-enum", &self.def.name))
                     .selected_text(text.clone())
                     .show_ui(ui, |ui| {
                         for option in &self.def.enum_values {
@@ -342,6 +353,7 @@ impl ParamEdit {
                             }
                         }
                     });
+                widgets::record_auto_focus_response(ui, &response.response);
                 changed
             }
             (Draft::Json(text), ParamType::Json) => {
@@ -351,6 +363,7 @@ impl ParamEdit {
                         .hint_text("JSON")
                         .desired_width(width),
                 );
+                widgets::record_auto_focus_response(ui, &response);
                 crate::ui::widgets::scroll_on_focus(&response);
                 response.changed()
             }
@@ -368,6 +381,7 @@ impl ParamEdit {
                         .hint_text(hint)
                         .desired_width(width),
                 );
+                widgets::record_auto_focus_response(ui, &response);
                 crate::ui::widgets::scroll_on_focus(&response);
                 response.changed()
             }
@@ -470,13 +484,17 @@ fn display_value(value: &Value) -> String {
 fn spin_i64(ui: &mut Ui, value: &mut i64, min: Option<i64>, max: Option<i64>) -> bool {
     let min = min.unwrap_or(i64::MIN);
     let max = max.unwrap_or(i64::MAX);
-    ui.add(DragValue::new(value).range(min..=max)).changed()
+    let response = ui.add(DragValue::new(value).range(min..=max));
+    widgets::record_auto_focus_response(ui, &response);
+    response.changed()
 }
 
 fn spin_u64(ui: &mut Ui, value: &mut u64, min: Option<u64>, max: Option<u64>) -> bool {
     let min = min.unwrap_or(0);
     let max = max.unwrap_or(u64::MAX);
-    ui.add(DragValue::new(value).range(min..=max)).changed()
+    let response = ui.add(DragValue::new(value).range(min..=max));
+    widgets::record_auto_focus_response(ui, &response);
+    response.changed()
 }
 
 #[derive(Debug, Clone, Default)]

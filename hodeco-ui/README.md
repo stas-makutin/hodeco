@@ -31,21 +31,27 @@ the gateway over one WebSocket and covers:
 - Message history with a virtualized, gateway-filtered table and offset-window
   paging over the full retained history.
 - A Send message builder driven by the static protocol crate definitions.
-- Things with a compact searchable/grouped list (including Collapse all/Expand
-  all location groups), searchable multi-select scope filtering with inline
-  removable chips, and status view, formatted latest values, keyboard
-  property table with Tab/Shift+Tab handoff between the list and the typed
-  Write value control, schema-typed writes (including labeled enum dropdowns)
-  and action inputs with unit/range hints and separate unit labels, property
-  log, navigation-tree form editor
-  with typed codec parameters (including the configuration Integer/Enum
-  options editor) and labeled enum codes, node-info filling with enum hints,
-  Save that keeps the current editor position and scroll anchor,
-  editable shared-location dropdown, scope picker, capability ordering,
-  protocol-aware binding fields, Edit JSON toggle, invalid raw fallback, and a
-  live Events ring buffer (up to 3,000 entries) for property, event, and status
-  notifications with message links. Demo mode includes a large catalog for
-  paging and scrolling.
+- Things with a compact searchable list (an optional **Group by location**
+  checkbox, off by default, groups locations including `No location` with a
+  **Collapse all**/**Expand all** button when enabled), searchable multi-select
+  scope filtering with inline removable chips, and a detail view with a fixed
+  header (summary, scopes, history limits, compact bindings with runtime status,
+  and **Poll all**/**Edit**/**History log**/**Delete** actions), **Properties**,
+  **Actions**, and **Events** tabs, a merged resizable latest-property table
+  with no paging and filter chips (**All**, **Writable**, **Readable**,
+  **History log**, **No value**) plus search/source filters and an auto-sized
+  context pane holding typed schema writes (including labeled enum dropdowns),
+  **Poll**, **Write**, and **Clear selection** (drag the splitter to resize or
+  double-click it to fit content), a compact aligned events table, schema-typed
+  action inputs with unit/range hints and separate unit labels, property log,
+  navigation-tree form editor with typed codec parameters (including the
+  configuration Integer/Enum options editor) and labeled enum codes, node-info
+  filling with enum hints, Save that keeps the current editor position and
+  scroll anchor, editable shared-location dropdown, scope picker, capability
+  ordering, protocol-aware binding fields, Edit JSON toggle, invalid raw
+  fallback, and a live Events ring buffer (up to 3,000 entries) for property,
+  event, and status notifications with message links. Demo mode includes a
+  large catalog for scrolling and property filtering.
 - Tasks, schedules, commands, and runs, including command, message, delay,
   task-toggle, thing-write, and thing-invoke actions, labels, filtering, collapsible run details, skipped-next
   reasons, the run feed, per-task history with trigger ID/type/outcome/period
@@ -53,11 +59,17 @@ the gateway over one WebSocket and covers:
 - State collectors with target/probe editors (including the probe **Save to
   history log** checkbox), a navigation tree for large collectors,
   optimistic-update matching driven by per-field checkboxes from the Z-Wave
-  layout, a fast latest-values view with per-point polls, and a per-collector
-  raw record log with device, source, and time-window filters.
+  layout, a fast latest-values view with a **Show** filter (**All**, **States
+  only**, **Things only**) and a searchable **Collector** filter, plus
+  per-point polls, and a per-collector raw record log with device, source, and
+  time-window filters.
 - Message links from run actions and message triggers back into the Messages
   list.
 - Configuration, server details, and a console.
+- App-wide Tab/Shift+Tab keyboard navigation through a visual focus chain with
+  page-level wrap-around; lists with row controls continue from the selected
+  row through following rows before leaving the list, and interactive chips
+  draw a visible focus ring.
 - Theme switch, banners, toasts, and reconnect handling.
 
 **Inspect**
@@ -87,8 +99,8 @@ cargo run --bin hodeco-ui -- --gateway-url ws://127.0.0.1:8180/api/ws
 
 ## Build the web bundle
 
-The web build uses `cargo`, `wasm-bindgen`, and optionally `wasm-opt`; Trunk is
-not required.
+The web build uses `cargo`, `wasm-bindgen`, optionally `wasm-opt`, and (on
+Linux/macOS) the `gzip` CLI; Trunk is not required.
 
 Prerequisites:
 
@@ -96,6 +108,9 @@ Prerequisites:
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130
 ```
+
+Use the `wasm-bindgen` version matching `hodeco-ui/Cargo.lock` (currently
+`0.2.130`).
 
 Install Binaryen if you want the smaller production WASM. The scripts find
 `wasm-opt` on `PATH`, or accept an explicit path:
@@ -143,11 +158,12 @@ hodeco-ui_bg.wasm.br
 hodeco-ui_bg.wasm.gz
 ```
 
-`.gz` sidecars are generated with the native gzip implementation. `.br`
-sidecars are generated when the `brotli` CLI or Python's `brotli` module is
-available. Raw assets are always kept as a fallback for clients that accept
-neither encoding. Licenses are not copied into `dist/`; release packages include
-the application and third-party notices at the package level.
+`.gz` sidecars use .NET `GZipStream` on PowerShell and the `gzip` CLI on
+Linux/macOS. `.br` sidecars are generated when the `brotli` CLI or Python's
+`brotli` module is available. Raw assets are always kept as a fallback for
+clients that accept neither encoding. Licenses are not copied into `dist/`;
+release packages include the application and third-party notices at the package
+level.
 
 Point the gateway at the output:
 
@@ -170,6 +186,10 @@ For local testing:
 
 ```powershell
 .\scripts\serve-web.ps1
+```
+
+```sh
+./scripts/serve-web.sh
 ```
 
 The page is served at `http://127.0.0.1:8080` by a plain static file server, so
@@ -425,8 +445,9 @@ Deferred:
 
 ## Tests and gallery
 
+From the repository root:
+
 ```powershell
-cd ..
 cargo test -p hodeco-codec -p hodeco-zwave -p hodeco-zigbee --all-features
 cd hodeco-ui
 cargo test --all-targets

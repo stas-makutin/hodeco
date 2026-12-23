@@ -47,7 +47,7 @@ use crate::service_main;
 
 const SERVICE_NAME: PCWSTR = w!("Hodeco Service");
 const DISPLAY_NAME: &str = "Hodeco Service";
-const DESCRIPTION: &str = "Hodeco - Home devices HTTP gateway service";
+const DESCRIPTION: &str = "Hodeco - Z-Wave and ZigBee gateway service";
 
 static SERVICE_HANDLE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static EVENT_LOG_HANDLE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());

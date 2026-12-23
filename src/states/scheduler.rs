@@ -6,7 +6,7 @@ use crate::services::ServiceError;
 use crate::services::zwave::TxOutcome;
 use crate::states::runtime::{StateSelection, TxAttemptOutcome};
 use chrono::{DateTime, TimeDelta, Utc};
-use hodeco_contract::domain::{ServiceRef, ServiceState, StatePollReason};
+use hodeco_contract::domain::{ServiceKey, ServiceRef, ServiceState, StatePollReason};
 use hodeco_zwave::state as zwave;
 use std::time::Duration;
 use tokio::task::JoinSet;
@@ -95,7 +95,37 @@ fn next_wait(
     (earliest - now).to_std().unwrap_or(MIN_IDLE_WAIT)
 }
 
+/// Releases an active poll attempt if the task panics or is aborted before it
+/// reaches the normal `finish_attempt` path.
+struct AttemptCleanup<'a> {
+    state: &'a AppState,
+    service: &'a ServiceKey,
+    attempt_id: u64,
+}
+
+impl Drop for AttemptCleanup<'_> {
+    fn drop(&mut self) {
+        if self
+            .state
+            .state_runtime
+            .attempt_is_active(self.service, self.attempt_id)
+        {
+            self.state.state_runtime.finish_attempt(
+                self.service,
+                self.attempt_id,
+                TxAttemptOutcome::Cancelled,
+                Utc::now(),
+            );
+        }
+    }
+}
+
 async fn send_selection(state: &AppState, selection: StateSelection, cancel: &CancellationToken) {
+    let _attempt_cleanup = AttemptCleanup {
+        state,
+        service: &selection.service,
+        attempt_id: selection.attempt_id,
+    };
     let service_ref = ServiceRef::from(&selection.service);
     let reason = if selection.manual {
         StatePollReason::Manual

@@ -163,8 +163,10 @@ cargo check -p hodeco-contract --target wasm32-unknown-unknown
 
 ### Build the web UI
 
-The UI is a separate workspace. Install the `wasm32` target and a matching
-`wasm-bindgen` CLI, then run the platform script:
+The UI is a separate workspace. Install the `wasm32` target and a `wasm-bindgen`
+CLI matching the version in `hodeco-ui/Cargo.lock` (currently `0.2.130`). The
+shell build also uses the `gzip` CLI; PowerShell uses .NET compression. Then run
+the platform script:
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -342,10 +344,12 @@ prefers names when it writes files. User-defined catalog IDs remain strings,
 and runtime IDs remain UUIDs.
 
 The included UI is an egui app compiled to WASM. It covers Networks (with
-Services and Discovery sub-tabs), message history, Things (values, writes,
-actions, logs, and live events), state collectors and latest values, tasks,
-schedules, commands, runs, configuration, server details, and a console, plus a
-protocol builder and a demo/fixture mode that works without a gateway. The browser connects to
+Services and Discovery sub-tabs), message history, Things (Properties, Actions,
+and Events tabs over typed values/writes/actions, logs, and live events), state
+collectors and latest values (with All/States only/Things only and collector
+filters), tasks, schedules, commands, runs, configuration, server details, and a
+console, plus a protocol builder and a demo/fixture mode that works without a
+gateway. The browser connects to
 `ws(s)://<page-host><page-directory>/api/ws` by default; use `?gateway_url=`
 for a remote gateway or a different reverse-proxy prefix.
 
@@ -421,8 +425,9 @@ Applications with a short response deadline read `states.latest` once and parse
 the raw payload locally. Successful outgoing commands matched by a probe's
 `updates` rules can also update the cache as `optimistic` values. In the UI, the
 **Log** action opens a log scoped to one collector with device, source, and time
-window filters, and the Latest table can poll one exact target/probe/device
-point.
+window filters. The **Latest** view can show all probes, user collectors only,
+or Thing collectors only, filter to one collector or Thing, and poll one exact
+target/probe/device point.
 
 State collectors are Z-Wave-only today. Secure Z-Wave devices such as locks
 and garage openers are not supported yet. See [States](wiki/States.md) for the

@@ -24,7 +24,9 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         "Console",
         Some("Raw JSON API diagnostics"),
         |ui| {
-            if ui.button("Clear history").clicked() {
+            let clear = ui.button("Clear history");
+            widgets::record_focus_response(ui, &clear);
+            if clear.clicked() {
                 app.console.entries.clear();
                 app.console.expand_id = None;
                 app.console.error = None;
@@ -46,7 +48,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.label(RichText::new("Method").strong());
         let previous_method = app.console.method.clone();
-        ComboBox::from_id_salt("console-method")
+        let method_response = ComboBox::from_id_salt("console-method")
             .selected_text(app.console.method.clone())
             .width(260.0)
             .show_ui(ui, |ui| {
@@ -60,29 +62,32 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                     );
                 }
             });
+        widgets::record_focus_response(ui, &method_response.response);
         if app.console.method != previous_method {
             app.console.params = example_json(&app.console.method);
             app.console.error = None;
         }
         ui.add_space(12.0);
-        if ui
-            .add_enabled(
-                live && !app.console.pending,
-                egui::Button::new(if app.console.pending {
-                    "Waiting…"
-                } else {
-                    "Send"
-                }),
-            )
-            .clicked()
-        {
+        let send_enabled = live && !app.console.pending;
+        let send = ui.add_enabled(
+            send_enabled,
+            egui::Button::new(if app.console.pending {
+                "Waiting…"
+            } else {
+                "Send"
+            }),
+        );
+        if send_enabled {
+            widgets::record_focus_response(ui, &send);
+        }
+        if send.clicked() {
             app.send_console_request();
         }
-        if ui
+        let example = ui
             .button("Example")
-            .on_hover_text("Load params generated from the hodeco-contract types")
-            .clicked()
-        {
+            .on_hover_text("Load params generated from the hodeco-contract types");
+        widgets::record_focus_response(ui, &example);
+        if example.clicked() {
             app.console.params = example_json(&app.console.method);
             app.console.error = None;
         }
@@ -115,13 +120,14 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 .color(palette.muted),
         );
     });
-    ui.add(
+    let params_response = ui.add(
         TextEdit::multiline(&mut app.console.params)
             .desired_width(f32::INFINITY)
             .desired_rows(9)
             .font(egui::TextStyle::Monospace)
             .code_editor(),
     );
+    widgets::record_focus_response(ui, &params_response);
     if let Some(error) = &app.console.error {
         ui.add_space(4.0);
         ui.label(RichText::new(error).color(palette.red));
@@ -196,6 +202,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                         }
                     }
                 });
+                widgets::record_focus_response(ui, &response.header_response);
                 if Some(entry.id) == expand_id {
                     expand_rect = Some(response.header_response.rect);
                 }

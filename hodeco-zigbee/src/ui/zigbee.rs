@@ -48,11 +48,6 @@ pub fn field_offset(command_id: u16, field_name: &str) -> Option<usize> {
     bundled().field_offset(command_id, field_name)
 }
 
-/// Byte offset of the ZCL payload field in a canonical EZSP frame.
-pub fn message_contents_offset(command_id: u16) -> Option<usize> {
-    bundled().field_offset_by_role(command_id, FieldRole::Payload)
-}
-
 /// Raw parameter bytes for each field in the command's request layout (or
 /// response layout for incoming-only callbacks). Used by the builder to
 /// restore structured fields from a decoded frame.
@@ -1548,18 +1543,6 @@ mod tests {
             field_offset(EZSP_INCOMING_MESSAGE_HANDLER, "sender"),
             Some(19)
         );
-    }
-
-    #[test]
-    fn locates_message_contents_in_fixed_layouts() {
-        assert_eq!(message_contents_offset(EZSP_SEND_UNICAST), Some(21));
-        assert_eq!(message_contents_offset(EZSP_SEND_BROADCAST), Some(21));
-        assert_eq!(message_contents_offset(EZSP_SEND_MULTICAST), Some(20));
-        assert_eq!(
-            message_contents_offset(EZSP_INCOMING_MESSAGE_HANDLER),
-            Some(24)
-        );
-        assert_eq!(message_contents_offset(EZSP_MESSAGE_SENT_HANDLER), Some(22));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 [Unit]
-Description=Hodeco - Home devices HTTP gateway service
+Description=Hodeco - Z-Wave and ZigBee gateway service
 Documentation=https://github.com/stas-makutin/hodeco
 After=network.target
 

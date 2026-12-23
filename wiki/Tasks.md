@@ -292,9 +292,8 @@ metadata/history.
 
 ## Actions
 
-Actions run sequentially. There are six kinds: command, message, delay,
-task enabled, Thing write, and Thing invoke. The first four are unchanged; the
-Thing actions are described below.
+Actions run sequentially. The six kinds are command, message, delay, task
+enabled, Thing write, and Thing invoke.
 
 ### Run a command
 

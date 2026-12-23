@@ -25,20 +25,6 @@ use hodeco_codec::parsed::{
 };
 use std::collections::BTreeMap;
 
-pub fn serial_command_name(command: u8) -> Option<String> {
-    let definitions = definitions::bundled();
-    definitions
-        .serial_command(command)
-        .map(|definition| definition.name.to_string())
-}
-
-pub fn command_class_name(class: u8) -> Option<String> {
-    let definitions = definitions::bundled();
-    definitions
-        .command_class(class)
-        .map(|definition| definition.name.to_string())
-}
-
 /// Decodes a Z-Wave payload. The result is intended for display and never
 /// fails; malformed sections are reported through `issues`.
 pub fn decode(payload: &[u8]) -> DecodeResult {
@@ -3246,11 +3232,19 @@ mod tests {
 
     #[test]
     fn definitions_supply_command_names() {
+        let definitions = definitions::bundled();
         assert_eq!(
-            serial_command_name(SERIAL_GET_VERSION).as_deref(),
+            definitions
+                .serial_command(SERIAL_GET_VERSION)
+                .map(|definition| definition.name),
             Some("ZW_GET_VERSION")
         );
-        assert_eq!(command_class_name(CC_METER).as_deref(), Some("METER"));
-        assert_eq!(serial_command_name(0xfe), None);
+        assert_eq!(
+            definitions
+                .command_class(CC_METER)
+                .map(|definition| definition.name),
+            Some("METER")
+        );
+        assert!(definitions.serial_command(0xfe).is_none());
     }
 }

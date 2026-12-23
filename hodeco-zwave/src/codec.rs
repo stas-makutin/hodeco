@@ -591,20 +591,30 @@ pub fn compile_property(
     match codec_id {
         "onOff" => {
             plan.responses.push(zw_response(0x25, 0x03, None));
+            // Devices may answer Switch Binary Get with Basic Report and may
+            // report state changes with Basic Report.
+            plan.responses.push(zw_response(0x20, 0x03, None));
             if read {
                 plan.request = Some(zw_request(0x25, 0x02, &[]));
             }
             if write {
                 plan.updates.push(zw_request(0x25, 0x01, &[]));
+                // Basic Set is a common control path for switch devices.
+                plan.updates.push(zw_request(0x20, 0x01, &[]));
             }
         }
         "multilevelSwitch" => {
             plan.responses.push(zw_response(0x26, 0x03, None));
+            // Devices may answer Switch Multilevel Get with Basic Report and
+            // may report state changes with Basic Report.
+            plan.responses.push(zw_response(0x20, 0x03, None));
             if read {
                 plan.request = Some(zw_request(0x26, 0x02, &[]));
             }
             if write {
                 plan.updates.push(zw_request(0x26, 0x01, &[]));
+                // Basic Set is a common control path for switch devices.
+                plan.updates.push(zw_request(0x20, 0x01, &[]));
             }
         }
         "binarySensor" => {
@@ -952,11 +962,14 @@ pub fn decode_property(
         command.command_class,
         command.command,
     ) {
-        ("onOff", 0x25, 0x03) => p.first().map(|v| json!(*v != 0)),
-        ("onOff", 0x25, 0x01) => p.first().map(|v| json!(*v != 0)),
-        ("multilevelSwitch", 0x26, 0x03) | ("multilevelSwitch", 0x26, 0x01) => {
-            p.first().map(|v| json!((*v).min(99)))
-        }
+        ("onOff", 0x25, 0x03)
+        | ("onOff", 0x25, 0x01)
+        | ("onOff", 0x20, 0x03)
+        | ("onOff", 0x20, 0x01) => p.first().map(|v| json!(*v != 0)),
+        ("multilevelSwitch", 0x26, 0x03)
+        | ("multilevelSwitch", 0x26, 0x01)
+        | ("multilevelSwitch", 0x20, 0x03)
+        | ("multilevelSwitch", 0x20, 0x01) => p.first().map(|v| json!((*v).min(99))),
         ("binarySensor", 0x30, 0x03) => p.first().map(|v| json!(*v != 0)),
         ("multilevelSensor", 0x31, 0x05) => {
             let sensor_type = params_u64(&resolved, "sensorType")? as u8;
@@ -1812,5 +1825,77 @@ mod tests {
         let (nodes, parsed) = outgoing_command(&frame).unwrap();
         assert_eq!(nodes, vec![5]);
         assert_eq!(parsed.params, vec![0xff]);
+    }
+
+    #[test]
+    fn switch_codecs_accept_basic_reports_and_sets() {
+        let params = BTreeMap::new();
+        for (codec, native_report, native_set) in [
+            ("onOff", (0x25, 0x03), (0x25, 0x01)),
+            ("multilevelSwitch", (0x26, 0x03), (0x26, 0x01)),
+        ] {
+            let plan = compile_property(codec, &params).unwrap();
+            let responses: Vec<(u8, u8)> = plan
+                .responses
+                .iter()
+                .map(|response| {
+                    let hodeco_contract::domain::StateResponse::ZWave(response) = response;
+                    (response.command_class, response.command)
+                })
+                .collect();
+            assert_eq!(responses, vec![native_report, (0x20, 0x03)]);
+            let updates: Vec<(u8, u8)> = plan
+                .updates
+                .iter()
+                .map(|update| {
+                    let hodeco_contract::domain::StateRequest::ZWave(update) = update;
+                    (update.command_class, update.command)
+                })
+                .collect();
+            assert_eq!(updates, vec![native_set, (0x20, 0x01)]);
+        }
+
+        let basic_report = |value: u8| ZWaveCommand {
+            command_class: 0x20,
+            command: 0x03,
+            params: vec![value],
+        };
+        let basic_set = |value: u8| ZWaveCommand {
+            command_class: 0x20,
+            command: 0x01,
+            params: vec![value],
+        };
+        assert_eq!(
+            decode_property("onOff", &params, &basic_report(0x00)),
+            Some(json!(false))
+        );
+        assert_eq!(
+            decode_property("onOff", &params, &basic_report(0xff)),
+            Some(json!(true))
+        );
+        assert_eq!(
+            decode_property("onOff", &params, &basic_set(0xff)),
+            Some(json!(true))
+        );
+        assert_eq!(
+            decode_property("onOff", &params, &basic_set(0x00)),
+            Some(json!(false))
+        );
+        assert_eq!(
+            decode_property("multilevelSwitch", &params, &basic_report(0x00)),
+            Some(json!(0))
+        );
+        assert_eq!(
+            decode_property("multilevelSwitch", &params, &basic_report(0x32)),
+            Some(json!(50))
+        );
+        assert_eq!(
+            decode_property("multilevelSwitch", &params, &basic_report(0xff)),
+            Some(json!(99))
+        );
+        assert_eq!(
+            decode_property("multilevelSwitch", &params, &basic_set(0x2a)),
+            Some(json!(42))
+        );
     }
 }

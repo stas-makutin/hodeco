@@ -56,15 +56,13 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         app.messages.clear_selection();
         app.messages.invalidate_search();
     }
-    // The list owns keyboard navigation once armed. Clear any egui widget focus
-    // so arrow keys cannot be consumed by focus navigation before the list sees
-    // them. Search fields re-arm themselves when clicked.
-    if app.messages.list_keyboard
-        && !has_dialog
-        && !ui.ctx().any_popup_open()
-        && ui.ctx().memory(|memory| memory.focused()).is_some()
-    {
-        ui.ctx().memory_mut(|memory| memory.stop_text_input());
+    // If focus moved to another control, stop treating the list as the
+    // keyboard owner. The list region itself keeps focus while navigated.
+    if app.messages.list_keyboard && !has_dialog && !ui.ctx().any_popup_open() {
+        let focused = ui.ctx().memory(|memory| memory.focused());
+        if focused.is_some() && focused != app.messages.list_focus_id {
+            app.messages.list_keyboard = false;
+        }
     }
     let f3 = if !has_dialog {
         ui.input_mut(|input| {
@@ -88,17 +86,25 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         None
     };
 
+    let mut header_focus = Vec::new();
     widgets::page_header(ui, theme, "Messages", Some(&subtitle), |ui| {
-        if ui.add_enabled(live, egui::Button::new("Refresh")).clicked() {
+        let refresh = ui.add_enabled(live, egui::Button::new("Refresh"));
+        if live {
+            header_focus.push(refresh.id);
+        }
+        if refresh.clicked() {
             app.refresh_messages();
         }
-        if ui
-            .add_enabled(live, egui::Button::new("Send message"))
-            .clicked()
-        {
+        let send = ui.add_enabled(live, egui::Button::new("Send message"));
+        if live {
+            header_focus.push(send.id);
+        }
+        if send.clicked() {
             app.open_builder(None);
         }
     });
+    header_focus.reverse();
+    widgets::record_focus_ids(ui, header_focus);
 
     let mut search_changed = false;
     let mut mode_changed = false;
@@ -110,7 +116,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     let mut search_id = None;
     ui.horizontal(|ui| {
         let mut mode = app.messages.search_mode;
-        ComboBox::from_id_salt("message-search-mode")
+        let mode_response = ComboBox::from_id_salt("message-search-mode")
             .selected_text(mode.label())
             .width(112.0)
             .show_ui(ui, |ui| {
@@ -118,6 +124,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                     ui.selectable_value(&mut mode, candidate, candidate.label());
                 }
             });
+        widgets::record_focus_response(ui, &mode_response.response);
         if mode != app.messages.search_mode {
             app.messages.search_mode = mode;
             if mode.is_binary() {
@@ -159,6 +166,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             }
         }
         if let Some(search_id) = search_id {
+            widgets::record_focus_id(ui.ctx(), search_id);
             if widgets::search_tab_to_list_keyboard(ui, search_id) {
                 app.messages.list_keyboard = true;
             } else if app.messages.list_keyboard
@@ -168,9 +176,13 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 ui.memory_mut(|memory| memory.request_focus(search_id));
             }
         }
-        if !app.messages.search.is_empty() && ui.small_button("Clear").clicked() {
-            app.messages.search.clear();
-            clear_search = true;
+        if !app.messages.search.is_empty() {
+            let clear = ui.small_button("Clear");
+            widgets::record_focus_response(ui, &clear);
+            if clear.clicked() {
+                app.messages.search.clear();
+                clear_search = true;
+            }
         }
         let options_count = app.messages.options.count();
         let options_label = if options_count == 0 {
@@ -182,18 +194,21 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         if options_count > 0 {
             options = options.fill(palette.accent.gamma_multiply(0.25));
         }
-        open_options = ui
+        let options_response = ui
             .add(options)
-            .on_hover_text("Additional search conditions ANDed with the search text")
-            .clicked();
-        find_next |= ui
+            .on_hover_text("Additional search conditions ANDed with the search text");
+        widgets::record_focus_response(ui, &options_response);
+        open_options = options_response.clicked();
+        let find_response = ui
             .button("Find")
-            .on_hover_text("Find the next match in the filtered messages (F3)")
-            .clicked();
-        find_previous = ui
+            .on_hover_text("Find the next match in the filtered messages (F3)");
+        widgets::record_focus_response(ui, &find_response);
+        find_next |= find_response.clicked();
+        let find_previous_response = ui
             .button("Find previous")
-            .on_hover_text("Find the previous match (Shift+F3)")
-            .clicked();
+            .on_hover_text("Find the previous match (Shift+F3)");
+        widgets::record_focus_response(ui, &find_previous_response);
+        find_previous = find_previous_response.clicked();
         let (status_text, status_color, status_tooltip) =
             if let Some(error) = &app.messages.search_error {
                 (
@@ -231,7 +246,9 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             } else {
                 format!("Filters ({filter_count})")
             };
-            open_filters = ui.button(label).clicked();
+            let response = ui.button(label);
+            widgets::record_focus_response(ui, &response);
+            open_filters = response.clicked();
         });
     });
     if mode_changed {
@@ -277,7 +294,9 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             &notice.title,
             notice.detail.as_deref(),
             |ui| {
-                if ui.button("Dismiss").clicked() {
+                let response = ui.button("Dismiss");
+                widgets::record_focus_response(ui, &response);
+                if response.clicked() {
                     dismiss = true;
                 }
             },
@@ -296,14 +315,18 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             "Could not load messages",
             Some(&message),
             |ui| {
-                if ui.button("Retry").clicked() {
+                let response = ui.button("Retry");
+                widgets::record_focus_response(ui, &response);
+                if response.clicked() {
                     app.refresh_messages();
                 }
             },
         );
     }
 
+    widgets::suspend_focus_chain(ui.ctx());
     ui_context(app, ui);
+    widgets::resume_focus_chain(ui.ctx());
 
     egui::CentralPanel::default().show(ui, |ui| {
         if app.messages.messages.is_empty() {
@@ -329,7 +352,9 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 );
                 if filter_count > 0 {
                     ui.vertical_centered(|ui| {
-                        if ui.button("Clear filters").clicked() {
+                        let response = ui.button("Clear filters");
+                        widgets::record_focus_response(ui, &response);
+                        if response.clicked() {
                             app.clear_filters();
                         }
                     });
@@ -356,6 +381,10 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             .max(1.0);
         let list_focus =
             widgets::list_region(ui, theme, "messages-list", app.messages.list_keyboard);
+        app.messages.list_focus_id = Some(list_focus.id);
+        if list_focus.focused {
+            app.messages.list_keyboard = true;
+        }
         if list_nav.is_some() {
             app.messages.list_keyboard = true;
         }
@@ -528,10 +557,9 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                                 ui.label(message.payload.len().to_string());
                             });
                             row.col(|ui| {
-                                ui.add(
-                                    egui::Label::new(model::message_summary(&services, &message))
-                                        .truncate(),
-                                );
+                                let summary =
+                                    app.messages.summary_cache.summary(&services, &message);
+                                ui.add(egui::Label::new(summary).truncate());
                             });
                             if !compact {
                                 row.col(|ui| {
@@ -605,6 +633,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             }
         }
     });
+    widgets::append_deferred_focus_chains(ui.ctx());
 }
 
 #[derive(Debug, Clone)]
@@ -677,7 +706,9 @@ fn filter_chips(app: &mut App, ui: &mut Ui, theme: UiTheme) {
     let mut remove = None;
     let mut clear = false;
     ui.horizontal(|ui| {
-        if ui.small_button("Clear filters").clicked() {
+        let response = ui.small_button("Clear filters");
+        widgets::record_focus_response(ui, &response);
+        if response.clicked() {
             clear = true;
         }
         ui.label(
@@ -715,7 +746,10 @@ fn filter_chips(app: &mut App, ui: &mut Ui, theme: UiTheme) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 for (index, (label, action)) in chips.iter().enumerate().take(end).skip(start) {
-                    if widgets::removable_chip(ui, theme, label, Tone::Info) {
+                    let response =
+                        widgets::removable_chip_button_response(ui, theme, label, Tone::Info);
+                    widgets::record_focus_response(ui, &response);
+                    if response.clicked() {
                         remove = Some((index, action.clone()));
                     }
                 }
@@ -793,30 +827,41 @@ fn ui_context(app: &mut App, ui: &mut Ui) {
                     if view == MessageView::Parsed && !has_parser {
                         continue;
                     }
-                    if ui
-                        .add(egui::Button::selectable(
-                            app.messages.view == view,
-                            view.label(),
-                        ))
-                        .clicked()
-                    {
+                    let response = ui.add(egui::Button::selectable(
+                        app.messages.view == view,
+                        view.label(),
+                    ));
+                    widgets::record_focus_response(ui, &response);
+                    if response.clicked() {
+                        ui.memory_mut(|memory| memory.request_focus(response.id));
                         app.messages.view = view;
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Close").on_hover_text("Close context").clicked() {
+                    let mut right_focus = Vec::new();
+                    let close = ui.button("Close").on_hover_text("Close context");
+                    right_focus.push(close.id);
+                    if close.clicked() {
                         app.messages.clear_selection();
                         app.messages.invalidate_search();
                     }
-                    if ui.button("Expand").clicked() {
+                    let expand = ui.button("Expand");
+                    right_focus.push(expand.id);
+                    if expand.clicked() {
                         app.open_message(message.id);
                     }
-                    use_action = use_payload_menu(ui, live, !message.payload.as_slice().is_empty());
-                    widgets::copy_with_feedback(
+                    let (action, payload_menu) =
+                        use_payload_menu_response(ui, live, !message.payload.as_slice().is_empty());
+                    use_action = action;
+                    right_focus.push(payload_menu.id);
+                    let (_, copy_payload) = widgets::copy_with_feedback_response(
                         ui,
                         &hex::spaced_hex(message.payload.as_slice()),
                         "Copy payload",
                     );
+                    right_focus.push(copy_payload.id);
+                    right_focus.reverse();
+                    widgets::record_focus_ids(ui, right_focus);
                 });
             });
             ui.separator();
@@ -860,37 +905,46 @@ pub(crate) enum UsePayloadAction {
 }
 
 pub(crate) fn use_payload_menu(ui: &mut Ui, live: bool, has_payload: bool) -> UsePayloadAction {
+    use_payload_menu_response(ui, live, has_payload).0
+}
+
+pub(crate) fn use_payload_menu_response(
+    ui: &mut Ui,
+    live: bool,
+    has_payload: bool,
+) -> (UsePayloadAction, egui::Response) {
     let mut action = UsePayloadAction::None;
-    ui.menu_button("Use payload", |ui| {
-        if ui
-            .add_enabled(live && has_payload, egui::Button::new("Send again…"))
-            .on_hover_text("Open the Send message dialog with this payload")
-            .clicked()
-        {
-            action = UsePayloadAction::SendAgain;
-            ui.close();
-        }
-        ui.separator();
-        if ui
-            .add_enabled(has_payload, egui::Button::new("Add to filters…"))
-            .on_hover_text("Start a new payload condition from this message in Filters")
-            .clicked()
-        {
-            action = UsePayloadAction::AddFilter;
-            ui.close();
-        }
-        if ui
-            .add_enabled(has_payload, egui::Button::new("Add to search options…"))
-            .on_hover_text("Start a new payload condition from this message in Search options")
-            .clicked()
-        {
-            action = UsePayloadAction::AddSearchOption;
-            ui.close();
-        }
-    })
-    .response
-    .on_hover_text("Use this message payload as a source for another action");
-    action
+    let response = ui
+        .menu_button("Use payload", |ui| {
+            if ui
+                .add_enabled(live && has_payload, egui::Button::new("Send again…"))
+                .on_hover_text("Open the Send message dialog with this payload")
+                .clicked()
+            {
+                action = UsePayloadAction::SendAgain;
+                ui.close();
+            }
+            ui.separator();
+            if ui
+                .add_enabled(has_payload, egui::Button::new("Add to filters…"))
+                .on_hover_text("Start a new payload condition from this message in Filters")
+                .clicked()
+            {
+                action = UsePayloadAction::AddFilter;
+                ui.close();
+            }
+            if ui
+                .add_enabled(has_payload, egui::Button::new("Add to search options…"))
+                .on_hover_text("Start a new payload condition from this message in Search options")
+                .clicked()
+            {
+                action = UsePayloadAction::AddSearchOption;
+                ui.close();
+            }
+        })
+        .response
+        .on_hover_text("Use this message payload as a source for another action");
+    (action, response)
 }
 
 /// Builds a new payload-condition editor from a selected message's raw bytes.
@@ -3509,7 +3563,7 @@ fn hex_header(
                 );
             },
         );
-        ComboBox::from_id_salt("hex-text-encoding")
+        let encoding_response = ComboBox::from_id_salt("hex-text-encoding")
             .selected_text(RichText::new(selected.label()).monospace().size(14.0))
             .width(160.0)
             .show_ui(ui, |ui| {
@@ -3519,6 +3573,7 @@ fn hex_header(
             })
             .response
             .on_hover_text("Text decoding for the right-hand column");
+        widgets::record_focus_response(ui, &encoding_response);
     });
     (selected != encoding).then_some(selected)
 }

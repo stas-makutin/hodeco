@@ -1,6 +1,7 @@
 //! Tab views and modal dialogs.
 
 use super::App;
+use crate::ui::widgets;
 use egui::Ui;
 
 pub(crate) mod builder;
@@ -24,15 +25,18 @@ pub(crate) mod things;
 
 impl App {
     pub(super) fn ui_networks_area(&mut self, ui: &mut Ui) {
+        let record_focus = self.focus_chain_enabled();
         ui.horizontal(|ui| {
             for tab in super::NetworksTab::ALL {
-                if ui
-                    .add(egui::Button::selectable(
-                        self.networks_tab == tab,
-                        tab.label(),
-                    ))
-                    .clicked()
-                {
+                let response = ui.add(egui::Button::selectable(
+                    self.networks_tab == tab,
+                    tab.label(),
+                ));
+                if record_focus {
+                    widgets::record_focus_response(ui, &response);
+                }
+                if response.clicked() {
+                    ui.memory_mut(|memory| memory.request_focus(response.id));
                     self.networks_tab = tab;
                     if tab == super::NetworksTab::Networks {
                         self.ensure_networks_loaded();
@@ -49,12 +53,15 @@ impl App {
     }
 
     pub(super) fn ui_tasks_area(&mut self, ui: &mut Ui) {
+        let record_focus = self.focus_chain_enabled();
         ui.horizontal(|ui| {
             for tab in super::TasksTab::ALL {
-                if ui
-                    .add(egui::Button::selectable(self.tasks_tab == tab, tab.label()))
-                    .clicked()
-                {
+                let response = ui.add(egui::Button::selectable(self.tasks_tab == tab, tab.label()));
+                if record_focus {
+                    widgets::record_focus_response(ui, &response);
+                }
+                if response.clicked() {
+                    ui.memory_mut(|memory| memory.request_focus(response.id));
                     self.request_tasks_tab(tab);
                 }
             }
@@ -90,15 +97,18 @@ impl App {
     }
 
     pub(super) fn ui_states_area(&mut self, ui: &mut Ui) {
+        let record_focus = self.focus_chain_enabled();
         ui.horizontal(|ui| {
             for tab in super::StatesTab::ALL {
-                if ui
-                    .add(egui::Button::selectable(
-                        self.states_tab == tab,
-                        tab.label(),
-                    ))
-                    .clicked()
-                {
+                let response = ui.add(egui::Button::selectable(
+                    self.states_tab == tab,
+                    tab.label(),
+                ));
+                if record_focus {
+                    widgets::record_focus_response(ui, &response);
+                }
+                if response.clicked() {
+                    ui.memory_mut(|memory| memory.request_focus(response.id));
                     self.request_states_tab(tab);
                 }
             }

@@ -1403,6 +1403,7 @@ pub struct MessagesUi {
     pub options: MessageFilters,
     pub options_draft: FilterDraft,
     pub pending_notifications: HashMap<Uuid, PendingNotification>,
+    pub summary_cache: model::MessageSummaryCache,
     pub notification_due_at: Option<Instant>,
     pub batch_in_flight: Vec<Uuid>,
     pub batch_in_flight_state_ids: HashSet<Uuid>,
@@ -1424,6 +1425,7 @@ pub struct MessagesUi {
     /// logical rather than egui's widget focus: context-panel controls may own
     /// widget focus while the arrow keys still drive the message list.
     pub list_keyboard: bool,
+    pub list_focus_id: Option<egui::Id>,
     pub at_bottom: bool,
 }
 
@@ -1456,6 +1458,7 @@ impl Default for MessagesUi {
             options: MessageFilters::default(),
             options_draft: FilterDraft::default(),
             pending_notifications: HashMap::new(),
+            summary_cache: model::MessageSummaryCache::default(),
             notification_due_at: None,
             batch_in_flight: Vec::new(),
             batch_in_flight_state_ids: HashSet::new(),
@@ -1468,6 +1471,7 @@ impl Default for MessagesUi {
             window_offset: 0,
             window_loading: false,
             list_keyboard: false,
+            list_focus_id: None,
             at_bottom: true,
         }
     }
@@ -1897,6 +1901,10 @@ pub struct App {
     pub(crate) dialog: Option<Dialog>,
     pub(crate) pending_tab: Option<Tab>,
     pub(crate) toasts: Vec<ToastEntry>,
+    /// Visual-order focus chain for the current main view. Built each frame by
+    /// the active view and used to implement wrap-around Tab/Shift+Tab
+    /// navigation independent of widget creation order.
+    pub(crate) focus_chain: Vec<egui::Id>,
 
     pub(crate) last_error: Option<String>,
     pub(crate) last_loaded: Option<DateTime<Utc>>,
@@ -1956,6 +1964,7 @@ impl App {
             dialog: None,
             pending_tab: None,
             toasts: Vec::new(),
+            focus_chain: Vec::new(),
             last_error: None,
             last_loaded: None,
             protocol_mismatch: false,
@@ -2591,6 +2600,7 @@ impl App {
         self.states.editor = None;
         self.states_tab = tab;
         if tab == StatesTab::Latest {
+            self.ensure_things_loaded();
             self.refresh_states_latest();
             self.latest_poll_at = Some(Instant::now() + Duration::from_secs(1));
         } else {
@@ -2599,8 +2609,10 @@ impl App {
     }
 
     pub(crate) fn open_states_latest(&mut self, state_id: &str) {
+        self.states.latest_kind = views::states::StateLatestKind::All;
         self.states.latest_state_filter = Some(state_id.to_string());
         self.states_tab = StatesTab::Latest;
+        self.ensure_things_loaded();
         self.refresh_states_latest();
         self.latest_poll_at = Some(Instant::now() + Duration::from_secs(1));
     }
@@ -2747,6 +2759,20 @@ impl App {
         probe_id: &str,
         device: &str,
     ) {
+        if let Some(thing_id) = state_id
+            .strip_prefix("things/")
+            .filter(|thing_id| !thing_id.is_empty())
+        {
+            self.rpc(
+                RequestTag::ThingsPoll,
+                Method::ThingsPoll,
+                json!({
+                    "id": thing_id,
+                    "properties": [probe_id],
+                }),
+            );
+            return;
+        }
         self.rpc(
             RequestTag::StatePoll,
             Method::StatesPoll,
@@ -2830,6 +2856,14 @@ impl App {
         }
         self.things.selected = Some(key);
         self.things.detail = None;
+        self.things.detail_tab = views::things::ThingDetailTab::default();
+        self.things.detail_tab_button_ids = [None; 3];
+        self.things.detail_header_focus_ids.clear();
+        self.things.detail_header_first_focus_id = None;
+        self.things.detail_header_last_focus_id = None;
+        self.things.detail_content_first_focus_id = None;
+        self.things.detail_pane_height = None;
+        self.things.detail_pane_content = None;
         self.things.detail_error = None;
         self.things.detail_loading = false;
         self.things.delete_error = None;
@@ -2852,11 +2886,10 @@ impl App {
         self.things.latest_filter = views::things::ThingLatestFilter::default();
         self.things.latest_search.clear();
         self.things.latest_source = None;
-        self.things.latest_page = 0;
         self.things.latest_property = None;
-        self.things.latest_prev_button_id = None;
-        self.things.latest_next_button_id = None;
         self.things.latest_write_control_id = None;
+        self.things.latest_primary_control_id = None;
+        self.things.latest_scroll_to_pane_control = false;
         self.things.confirm_purge_log = None;
         if let Some(id) = id {
             self.fetch_thing_detail(id);
@@ -4751,6 +4784,7 @@ impl App {
         self.catalog_params.clear();
         self.pending_tab = None;
         self.toasts.clear();
+        self.focus_chain.clear();
         self.last_error = None;
         self.last_loaded = None;
         self.protocol_mismatch = false;
@@ -5145,6 +5179,30 @@ impl App {
                 self.things.statuses.remove(&id);
                 self.things.latest.remove(&id);
                 self.things.infos.remove(&id);
+                let state_id = format!("things/{id}");
+                let removed_points = self
+                    .states
+                    .latest
+                    .iter()
+                    .any(|point| point.state_id == state_id);
+                self.states
+                    .latest
+                    .retain(|point| point.state_id != state_id);
+                if removed_points {
+                    self.states.latest_selected = None;
+                }
+                if self.states.latest_state_filter.as_deref() == Some(state_id.as_str()) {
+                    self.states.latest_state_filter = None;
+                }
+                self.states.log.retain(|record| record.state_id != state_id);
+                if self
+                    .states
+                    .context
+                    .as_ref()
+                    .is_some_and(|record| record.state_id == state_id)
+                {
+                    self.states.context = None;
+                }
                 if self.things.selected.as_deref() == Some(id.as_str()) {
                     self.things.clear_selection_state();
                 }
@@ -5392,10 +5450,14 @@ impl App {
                             self.states.latest_loading = false;
                             self.states.latest_error = None;
                             self.states.latest = model::state_latest_points(latest);
-                            self.states.latest_selected = self
-                                .states
-                                .latest_selected
-                                .filter(|index| *index < self.states.latest.len());
+                            let visible = views::states::latest_visible_indices(
+                                &self.states.latest,
+                                self.states.latest_kind,
+                                self.states.latest_state_filter.as_deref(),
+                            )
+                            .len();
+                            self.states.latest_selected =
+                                self.states.latest_selected.filter(|index| *index < visible);
                         }
                         Err(error) => {
                             self.states.latest_loading = false;
@@ -6987,6 +7049,68 @@ impl App {
         }
     }
 
+    pub(crate) fn focus_chain_enabled(&self) -> bool {
+        if self.dialog.is_some() {
+            return false;
+        }
+        match self.tab {
+            Tab::Networks | Tab::Messages | Tab::Configuration | Tab::Server | Tab::Console => true,
+            Tab::Things => match self.things_tab {
+                ThingsTab::Things => self.things.editor.is_none() && !self.things.log_open,
+                ThingsTab::Events => true,
+            },
+            Tab::Tasks => match self.tasks_tab {
+                TasksTab::Tasks => self.tasks.editor.is_none() && self.tasks.history.is_none(),
+                TasksTab::Schedules => {
+                    self.schedules.editor.is_none()
+                        && self.schedules.defaults_editor.is_none()
+                        && self.schedules.location_dialog.is_none()
+                }
+                TasksTab::Commands => self.commands.editor.is_none(),
+                TasksTab::Runs => true,
+            },
+            Tab::States => match self.states_tab {
+                StatesTab::Collectors => self.states.editor.is_none(),
+                StatesTab::Latest => true,
+            },
+        }
+    }
+
+    fn handle_focus_chain_tab(&mut self, ctx: &Context, chain: &[egui::Id]) {
+        if chain.is_empty() || self.dialog.is_some() || ctx.any_popup_open() {
+            return;
+        }
+        let focused = ctx.memory(|memory| memory.focused());
+        let next = if ctx
+            .input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab))
+        {
+            match focused {
+                Some(id) => chain
+                    .iter()
+                    .position(|candidate| *candidate == id)
+                    .map(|index| chain[(index + chain.len() - 1) % chain.len()])
+                    .unwrap_or(chain[chain.len() - 1]),
+                None => chain[chain.len() - 1],
+            }
+        } else if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+            match focused {
+                Some(id) => chain
+                    .iter()
+                    .position(|candidate| *candidate == id)
+                    .map(|index| chain[(index + 1) % chain.len()])
+                    .unwrap_or(chain[0]),
+                None => chain[0],
+            }
+        } else {
+            return;
+        };
+        ctx.memory_mut(|memory| {
+            memory.stop_text_input();
+            memory.move_focus(egui::FocusDirection::None);
+            memory.request_focus(next);
+        });
+    }
+
     fn handle_shortcuts(&mut self, ctx: &Context) {
         let pressed = ctx.input(|input| {
             Tab::ALL
@@ -7001,6 +7125,10 @@ impl App {
     fn ui_top_bar(&mut self, ui: &mut Ui) {
         let theme = self.theme;
         let palette = palette(theme);
+        let chain_enabled = self.focus_chain_enabled();
+        let mut tab_focus_ids = Vec::new();
+        let mut connection_focus_id = None;
+        let mut theme_focus_id = None;
         egui::Frame::new()
             .fill(palette.panel)
             .inner_margin(Margin::symmetric(12, 7))
@@ -7014,10 +7142,11 @@ impl App {
                     );
                     ui.add_space(10.0);
                     for tab in Tab::ALL {
-                        if ui
-                            .add(egui::Button::selectable(self.tab == tab, tab.label()))
-                            .clicked()
-                        {
+                        let response =
+                            ui.add(egui::Button::selectable(self.tab == tab, tab.label()));
+                        tab_focus_ids.push(response.id);
+                        if response.clicked() {
+                            ui.memory_mut(|memory| memory.request_focus(response.id));
                             self.request_tab(tab);
                         }
                     }
@@ -7027,11 +7156,10 @@ impl App {
                             UiTheme::Dark => "Light",
                             UiTheme::Light => "Dark",
                         };
-                        if ui
-                            .button(theme_label)
-                            .on_hover_text("Switch theme")
-                            .clicked()
-                        {
+                        let theme_response = ui.button(theme_label).on_hover_text("Switch theme");
+                        theme_focus_id = Some(theme_response.id);
+                        if theme_response.clicked() {
+                            ui.memory_mut(|memory| memory.request_focus(theme_response.id));
                             self.theme = self.theme.other();
                         }
                         let color = crate::theme::phase_color(self.theme, self.gateway.phase());
@@ -7046,13 +7174,24 @@ impl App {
                                 ui.selectable_label(false, RichText::new(label).color(color))
                             })
                             .inner;
+                        connection_focus_id = Some(response.id);
                         if response.clicked() {
+                            ui.memory_mut(|memory| memory.request_focus(response.id));
                             self.open_connect_dialog();
                         }
                         response.on_hover_text("Change connection");
                     });
                 });
             });
+        if chain_enabled {
+            widgets::record_focus_ids(ui, tab_focus_ids);
+            if let Some(id) = connection_focus_id {
+                widgets::record_focus_id(ui.ctx(), id);
+            }
+            if let Some(id) = theme_focus_id {
+                widgets::record_focus_id(ui.ctx(), id);
+            }
+        }
     }
 
     fn ui_banners(&mut self, ui: &mut Ui) {
@@ -7263,6 +7402,9 @@ impl eframe::App for App {
             std::sync::atomic::Ordering::Relaxed,
         );
         self.apply_theme_if_needed(ui.ctx());
+        let previous_focus_chain = std::mem::take(&mut self.focus_chain);
+        self.handle_focus_chain_tab(ui.ctx(), &previous_focus_chain);
+        widgets::begin_focus_chain(ui.ctx(), self.focus_chain_enabled());
         self.handle_shortcuts(ui.ctx());
         self.poll_message_requests(Instant::now());
 
@@ -7288,6 +7430,7 @@ impl eframe::App for App {
             .map(|entry| entry.toast.clone())
             .collect();
         widgets::show_toasts(ui.ctx(), self.theme, &toasts);
+        self.focus_chain = widgets::finish_focus_chain(ui.ctx());
     }
 }
 
@@ -9019,6 +9162,125 @@ mod tests {
     }
 
     #[test]
+    fn state_latest_filters_states_and_things() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::States;
+        demo.app.request_states_tab(StatesTab::Latest);
+        for _ in 0..200 {
+            let _ = demo.run(Vec::new());
+            let has_state = demo
+                .app
+                .states
+                .latest
+                .iter()
+                .any(|point| point.state_id == "dashboard");
+            let has_thing = demo
+                .app
+                .states
+                .latest
+                .iter()
+                .any(|point| point.state_id == "things/hallway-dimmer");
+            let has_thing_entry = demo
+                .app
+                .things
+                .things
+                .iter()
+                .any(|entry| entry.id.as_deref() == Some("hallway-dimmer"));
+            if has_state && has_thing && has_thing_entry {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let total = demo.app.states.latest.len();
+        assert!(
+            demo.app
+                .states
+                .latest
+                .iter()
+                .any(|point| point.state_id == "dashboard"),
+            "demo state collector rows did not load"
+        );
+        assert!(
+            demo.app
+                .states
+                .latest
+                .iter()
+                .any(|point| point.state_id == "things/hallway-dimmer"),
+            "demo thing collector rows did not load"
+        );
+
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "Things only").center());
+        let _ = demo.run(Vec::new());
+        assert_eq!(
+            demo.app.states.latest_kind,
+            views::states::StateLatestKind::Things
+        );
+        let visible = views::states::latest_visible_indices(
+            &demo.app.states.latest,
+            demo.app.states.latest_kind,
+            None,
+        );
+        assert!(!visible.is_empty() && visible.len() < total);
+        assert!(visible.iter().all(|&index| {
+            views::states::is_thing_collector_id(&demo.app.states.latest[index].state_id)
+        }));
+
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "States only").center());
+        let _ = demo.run(Vec::new());
+        assert_eq!(
+            demo.app.states.latest_kind,
+            views::states::StateLatestKind::States
+        );
+        let visible = views::states::latest_visible_indices(
+            &demo.app.states.latest,
+            demo.app.states.latest_kind,
+            None,
+        );
+        assert!(!visible.is_empty() && visible.len() < total);
+        assert!(visible.iter().all(|&index| {
+            !views::states::is_thing_collector_id(&demo.app.states.latest[index].state_id)
+        }));
+
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "Things only").center());
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "All things").center());
+        let output = demo.run(Vec::new());
+        let thing_label = "Thing: Attic dimmer (Attic) · attic-dimmer";
+        demo.click(text_rect(&output, thing_label).center());
+        for _ in 0..100 {
+            let _ = demo.run(Vec::new());
+            if demo.app.states.latest_state_filter.as_deref() == Some("things/attic-dimmer")
+                && !demo.app.states.latest.is_empty()
+                && demo
+                    .app
+                    .states
+                    .latest
+                    .iter()
+                    .all(|point| point.state_id == "things/attic-dimmer")
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            demo.app.states.latest_state_filter.as_deref(),
+            Some("things/attic-dimmer")
+        );
+        assert!(!demo.app.states.latest.is_empty());
+        assert!(
+            demo.app
+                .states
+                .latest
+                .iter()
+                .all(|point| point.state_id == "things/attic-dimmer")
+        );
+    }
+
+    #[test]
     fn trigger_payload_filter_recognizes_only_on_demand() {
         let mut demo = DemoUi::new();
         demo.wait_until_ready();
@@ -9450,7 +9712,7 @@ mod tests {
             "selected network details should show the controller version when available"
         );
         assert!(
-            output_text_contains(&output, "not available in 0.8.0"),
+            output_text_contains(&output, "Network actions are not available yet"),
             "deferred network actions must be noted"
         );
         assert!(
@@ -9699,26 +9961,54 @@ mod tests {
         let output = demo.run(Vec::new());
         demo.click(text_rect(&output, "Search things…").center());
         let _ = demo.run(Vec::new());
-        assert!(demo.ctx.memory(|memory| memory.focused()).is_some());
+        let search_focus = demo.ctx.memory(|memory| memory.focused());
+        assert!(search_focus.is_some());
+        let search_index = demo
+            .app
+            .focus_chain
+            .iter()
+            .position(|id| Some(*id) == search_focus)
+            .expect("search field must be in the Things focus chain");
+        assert!(
+            search_index > 0 && Some(demo.app.focus_chain[0]) != search_focus,
+            "the focus chain starts with the top bar"
+        );
 
-        // Tab returns from the search field to the list, so arrows navigate it.
-        let _ = demo.run(vec![key_event(egui::Key::Tab)]);
-        let _ = demo.run(Vec::new());
+        // Tab follows search -> filter chips -> sort -> group -> scope -> list.
+        let list_id = demo
+            .app
+            .things
+            .thing_list_focus_id
+            .expect("thing list focus id");
+        let mut guard = 0;
+        while demo.ctx.memory(|memory| memory.focused()) != Some(list_id) && guard < 32 {
+            let _ = demo.run(vec![key_event(egui::Key::Tab)]);
+            let _ = demo.run(Vec::new());
+            guard += 1;
+        }
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            Some(list_id),
+            "Tab must eventually reach the thing list"
+        );
         let _ = demo.run(vec![key_event(egui::Key::ArrowDown)]);
         assert_eq!(
             demo.app.things.selected.as_deref(),
             Some("hallway-thermostat")
         );
 
-        // Shift+Tab from the list lands back in the search field.
-        let _ = demo.run(vec![egui::Event::Key {
-            key: egui::Key::Tab,
-            physical_key: Some(egui::Key::Tab),
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::SHIFT,
-        }]);
-        let _ = demo.run(Vec::new());
+        // Shift+Tab walks back through the same chain to the search field.
+        let mut guard = 0;
+        while demo.ctx.memory(|memory| memory.focused()) != search_focus && guard < 32 {
+            let _ = demo.run(vec![shift_tab_event()]);
+            let _ = demo.run(Vec::new());
+            guard += 1;
+        }
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            search_focus,
+            "Shift+Tab must walk back to the search field"
+        );
         let _ = demo.run(vec![egui::Event::Text("hall".to_string())]);
         assert_eq!(demo.app.things.search, "hall");
     }
@@ -9929,7 +10219,7 @@ mod tests {
     }
 
     #[test]
-    fn demo_thing_property_status_table_columns_are_resizable() {
+    fn demo_thing_properties_table_merges_status_columns_and_resizes() {
         let mut demo = DemoUi::new();
         demo.wait_until_ready();
         demo.app.tab = Tab::Things;
@@ -9949,32 +10239,34 @@ mod tests {
         demo.app.things.latest_filter = views::things::ThingLatestFilter::All;
         demo.app.things.latest_source = None;
         demo.app.things.latest_search.clear();
-        demo.app.things.latest_page = 0;
         demo.app.things.latest_property = None;
 
-        let pointer = egui::pos2(900.0, 400.0);
-        let mut output = demo.run(vec![egui::Event::PointerMoved(pointer)]);
-        for _ in 0..40 {
-            output = demo.run(vec![egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: egui::vec2(0.0, -240.0),
-                phase: egui::TouchPhase::Move,
-                source: egui::MouseWheelSource::Wheel,
-                modifiers: egui::Modifiers::NONE,
-            }]);
+        let output = demo.run(Vec::new());
+        for title in [
+            "Property",
+            "Value",
+            "Source",
+            "Binding",
+            "Poll",
+            "Last observed",
+            "Next poll",
+            "Error",
+            "Ops",
+        ] {
+            let header = text_rect(&output, title);
+            assert!(
+                header.left() >= 0.0 && header.right() <= 1280.0,
+                "property table header {title:?} must be visible in the default layout: {header:?}"
+            );
         }
         assert!(
-            !text_rects(&output, "Property status").is_empty(),
-            "property status section did not scroll into view"
+            text_rects(&output, "Property status").is_empty(),
+            "the separate property status table must be removed"
         );
-        let binding_header = text_rect(&output, "Binding");
-        let property_header = text_rects(&output, "Property")
-            .into_iter()
-            .find(|rect| (rect.top() - binding_header.top()).abs() < 5.0)
-            .expect("property status Property header");
 
+        let binding_header = text_rect(&output, "Binding");
         let start = egui::pos2(binding_header.left() - 4.0, binding_header.center().y);
-        let end = egui::pos2(start.x + 70.0, start.y);
+        let end = egui::pos2(start.x + 60.0, start.y);
         let _ = demo.run(vec![egui::Event::PointerMoved(start)]);
         let _ = demo.run(vec![egui::Event::PointerButton {
             pos: start,
@@ -9992,8 +10284,8 @@ mod tests {
         let output = demo.run(Vec::new());
         let binding_after = text_rect(&output, "Binding");
         assert!(
-            binding_after.left() > binding_header.left() + 30.0,
-            "property status columns must be resizable: before={binding_header:?} after={binding_after:?} property={property_header:?}"
+            binding_after.left() > binding_header.left() + 25.0,
+            "merged property columns must be resizable: before={binding_header:?} after={binding_after:?}"
         );
     }
 
@@ -10113,7 +10405,7 @@ mod tests {
     }
 
     #[test]
-    fn demo_things_property_tab_order_scrolls_write_value_and_uses_page_buttons() {
+    fn demo_things_property_keyboard_tab_shift_tab_and_escape() {
         let mut demo = DemoUi::new();
         demo.wait_until_ready();
         demo.app.tab = Tab::Things;
@@ -10122,24 +10414,9 @@ mod tests {
         demo.app.things.latest_filter = views::things::ThingLatestFilter::All;
         demo.app.things.latest_source = None;
         demo.app.things.latest_search.clear();
-        demo.app.things.latest_page = 0;
         demo.app.things.latest_property = Some("config_12".to_string());
         let _ = demo.run(Vec::new());
         let _ = demo.run(Vec::new());
-        let initial_write_id = demo
-            .app
-            .things
-            .latest_write_control_id
-            .expect("write control for config_12");
-        let write_before = demo
-            .ctx
-            .read_response(initial_write_id)
-            .expect("write control response")
-            .rect;
-        assert!(
-            write_before.top() > 800.0,
-            "expected the write control below the fold before Tab: {write_before:?}"
-        );
 
         let list_id = views::things::thing_latest_list_focus_id("basement-controller");
         demo.ctx.memory_mut(|memory| {
@@ -10148,103 +10425,42 @@ mod tests {
         });
         let _ = demo.run(Vec::new());
         assert_eq!(demo.ctx.memory(|memory| memory.focused()), Some(list_id));
-        let list_rect = demo
-            .ctx
-            .read_response(list_id)
-            .expect("property list focus rect")
-            .rect;
-        let prev_id = demo
-            .app
-            .things
-            .latest_prev_button_id
-            .expect("prev page button id");
-        let prev_rect = demo
-            .ctx
-            .read_response(prev_id)
-            .expect("prev page button rect")
-            .rect;
-        assert!(
-            list_rect.bottom() <= prev_rect.top() + 0.5,
-            "the property list focus border must stay within the table: list={list_rect:?} prev={prev_rect:?}"
-        );
-
-        let _ = demo.run(vec![key_event(egui::Key::Tab)]);
-        let next_id = demo
-            .app
-            .things
-            .latest_next_button_id
-            .expect("next page button id");
-        assert!(demo.app.things.latest_prev_button_id.is_some());
-        assert_eq!(
-            demo.ctx.memory(|memory| memory.focused()),
-            Some(next_id),
-            "Tab from the property list must stop on the enabled page button first"
-        );
-        let mut next_visible = false;
-        for _ in 0..60 {
-            let output = demo.run(Vec::new());
-            if text_rects(&output, "Next")
-                .into_iter()
-                .any(|rect| rect.top() >= 0.0 && rect.bottom() <= 800.0)
-            {
-                next_visible = true;
-                break;
-            }
-        }
-        assert!(
-            next_visible,
-            "the focused page button must be scrolled into view"
-        );
 
         let _ = demo.run(vec![key_event(egui::Key::Tab)]);
         let write_id = demo
             .app
             .things
             .latest_write_control_id
-            .expect("write control id");
+            .expect("write control for config_12");
         assert_eq!(
             demo.ctx.memory(|memory| memory.focused()),
             Some(write_id),
-            "Tab from the last page button must move to Write value"
+            "Tab on a selected property row must focus Write value itself"
         );
-        let mut previous = None;
-        let mut write_after = None;
-        for _ in 0..60 {
+        let mut write_visible = false;
+        for _ in 0..80 {
             let output = demo.run(Vec::new());
-            if let Some(rect) = text_rects(&output, "Write value").into_iter().next() {
-                if previous.is_some_and(|previous: egui::Rect| {
-                    (previous.center() - rect.center()).length() < 0.1
-                }) {
-                    write_after = Some(rect);
-                    break;
-                }
-                previous = Some(rect);
+            if text_rects(&output, "Write value")
+                .into_iter()
+                .any(|rect| rect.top() >= 0.0 && rect.bottom() <= 800.0)
+            {
+                write_visible = true;
+                break;
             }
         }
-        let write_after = write_after.expect("Write value did not scroll into view");
         assert!(
-            write_after.top() >= 0.0 && write_after.bottom() <= 800.0,
-            "Write value was not scrolled into view: {write_after:?}"
-        );
-        assert!(
-            write_after.top() < write_before.top() - 100.0,
-            "expected the detail scroller to move up: before={write_before:?} after={write_after:?}"
+            write_visible,
+            "the focused write control must be scrolled into view"
         );
 
         let _ = demo.run(vec![shift_tab_event()]);
         assert_eq!(
             demo.ctx.memory(|memory| memory.focused()),
-            Some(next_id),
-            "Shift+Tab from Write value must return to the last page button"
-        );
-        let _ = demo.run(vec![shift_tab_event()]);
-        assert_eq!(
-            demo.ctx.memory(|memory| memory.focused()),
             Some(list_id),
-            "Shift+Tab from the page button must return to the property list"
+            "Shift+Tab from Write value must return to the property list"
         );
         let mut selected_visible = false;
-        for _ in 0..60 {
+        for _ in 0..80 {
             let output = demo.run(Vec::new());
             if text_rects(&output, "Config parameter 12")
                 .into_iter()
@@ -10259,77 +10475,368 @@ mod tests {
             "returning to the property list must scroll the selected row into view"
         );
 
-        // On a middle page both Prev and Next are enabled and appear in order
-        // between the property row and Write value (and in reverse order on
-        // Shift+Tab).
-        demo.app.things.latest_page = 1;
-        let (info, latest) = match &demo.app.things.detail {
-            Some(views::things::ThingDetail::Valid(info)) => (
-                info.clone(),
-                demo.app
-                    .things
-                    .latest
-                    .get(&info.id)
-                    .cloned()
-                    .unwrap_or_default(),
-            ),
-            _ => panic!("basement controller detail"),
-        };
-        let (names, page) = demo.app.things.paged_latest_property_names(&info, &latest);
-        assert_eq!(page, 1);
-        let writable = names
-            .iter()
-            .find(|name| {
-                info.properties.get(*name).is_some_and(|property| {
-                    property
-                        .ops
-                        .contains(&hodeco_contract::domain::CodecOp::Write)
-                })
-            })
-            .cloned()
-            .expect("writable property on page 2");
-        demo.app.things.latest_property = Some(writable);
+        let selected_before = demo.app.things.latest_property.clone();
+        let _ = demo.run(vec![key_event(egui::Key::Enter)]);
+        assert_eq!(
+            demo.app.things.latest_property, selected_before,
+            "Enter on a selected property row must be a no-op"
+        );
+        assert_eq!(demo.ctx.memory(|memory| memory.focused()), Some(list_id));
+
+        // Escape from inside the write control also clears the property pane.
+        let _ = demo.run(vec![key_event(egui::Key::Tab)]);
         let _ = demo.run(Vec::new());
+        assert_eq!(demo.ctx.memory(|memory| memory.focused()), Some(write_id));
+        let _ = demo.run(vec![key_event(egui::Key::Escape)]);
         let _ = demo.run(Vec::new());
-        let list_id = views::things::thing_latest_list_focus_id("basement-controller");
+        assert_eq!(
+            demo.app.things.latest_property, None,
+            "Escape must clear the selected property"
+        );
+        let output = demo.run(Vec::new());
+        assert!(
+            text_rects(&output, "Write value").is_empty(),
+            "Escape must close the property details pane"
+        );
+    }
+
+    #[test]
+    fn demo_things_read_only_property_tab_handoff_and_row_click_toggle() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        open_demo_thing(&mut demo, "office-sensor");
+        demo.app.things.latest_search = "battery".to_string();
+        demo.app.things.latest_property = None;
+        let _ = demo.run(Vec::new());
+        let list_id = views::things::thing_latest_list_focus_id("office-sensor");
         demo.ctx.memory_mut(|memory| {
             memory.stop_text_input();
             memory.request_focus(list_id);
         });
         let _ = demo.run(Vec::new());
+        let _ = demo.run(vec![key_event(egui::Key::ArrowDown)]);
+        assert_eq!(demo.app.things.latest_property.as_deref(), Some("battery"));
+        let _ = demo.run(Vec::new());
         let _ = demo.run(vec![key_event(egui::Key::Tab)]);
-        let prev_id_now = demo.app.things.latest_prev_button_id.expect("prev button");
-        let next_id_now = demo.app.things.latest_next_button_id.expect("next button");
-        assert_eq!(
-            demo.ctx.memory(|memory| memory.focused()),
-            Some(prev_id_now),
-            "the first Tab stop on a middle page is Prev"
-        );
-        let _ = demo.run(vec![key_event(egui::Key::Tab)]);
-        assert_eq!(
-            demo.ctx.memory(|memory| memory.focused()),
-            Some(next_id_now),
-            "the second page stop is Next"
-        );
-        let _ = demo.run(vec![key_event(egui::Key::Tab)]);
-        let write_id = demo
+        let primary_id = demo
             .app
             .things
-            .latest_write_control_id
-            .expect("write control id");
-        assert_eq!(demo.ctx.memory(|memory| memory.focused()), Some(write_id));
-        let _ = demo.run(vec![shift_tab_event()]);
-        assert_eq!(
-            demo.ctx.memory(|memory| memory.focused()),
-            Some(next_id_now)
-        );
-        let _ = demo.run(vec![shift_tab_event()]);
-        assert_eq!(
-            demo.ctx.memory(|memory| memory.focused()),
-            Some(prev_id_now)
-        );
+            .latest_primary_control_id
+            .expect("read-only primary control");
+        assert!(demo.app.things.latest_write_control_id.is_none());
+        assert_eq!(demo.ctx.memory(|memory| memory.focused()), Some(primary_id));
         let _ = demo.run(vec![shift_tab_event()]);
         assert_eq!(demo.ctx.memory(|memory| memory.focused()), Some(list_id));
+
+        // Clicking a selected property row toggles the pane closed.
+        open_demo_thing(&mut demo, "hallway-dimmer");
+        demo.app.things.latest_search = "level".to_string();
+        demo.app.things.latest_property = None;
+        let output = demo.run(Vec::new());
+        let level = text_rects(&output, "Level")
+            .into_iter()
+            .min_by(|left, right| left.top().total_cmp(&right.top()))
+            .expect("Level row");
+        demo.click(level.center());
+        let _ = demo.run(Vec::new());
+        assert_eq!(demo.app.things.latest_property.as_deref(), Some("level"));
+        let _ = demo.run(Vec::new());
+        demo.click(level.center());
+        let _ = demo.run(Vec::new());
+        assert_eq!(demo.app.things.latest_property, None);
+        let output = demo.run(Vec::new());
+        assert!(text_rects(&output, "Write value").is_empty());
+    }
+
+    #[test]
+    fn demo_thing_events_tab_lists_declared_events() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        open_demo_thing(&mut demo, "hallway-dimmer");
+        let output = demo.run(Vec::new());
+        let events_tab = text_rects(&output, "Events")
+            .into_iter()
+            .max_by(|left, right| left.top().total_cmp(&right.top()))
+            .expect("thing detail Events tab");
+        demo.click(events_tab.center());
+        let output = demo.run(Vec::new());
+        assert_eq!(
+            demo.app.things.detail_tab,
+            views::things::ThingDetailTab::Events
+        );
+        for title in ["Event", "Binding", "Codec", "Field", "Type", "Constraints"] {
+            assert!(
+                !text_rects(&output, title).is_empty(),
+                "events table header {title:?} is missing"
+            );
+        }
+        assert!(!text_rects(&output, "Scene activation").is_empty());
+        assert!(!text_rects(&output, "centralScene").is_empty());
+        assert!(!text_rects(&output, "key *").is_empty());
+        assert!(!text_rects(&output, "scene *").is_empty());
+        assert!(!text_rects(&output, "enum").is_empty());
+        assert!(!text_rects(&output, "integer").is_empty());
+        assert!(output_text_contains(
+            &output,
+            "pressed, released, held, pressed2, pressed3"
+        ));
+        assert!(output_text_contains(&output, "1..255"));
+    }
+
+    #[test]
+    fn demo_thing_detail_tab_order_and_header_layout() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        open_demo_thing(&mut demo, "hallway-dimmer");
+        let output = demo.run(Vec::new());
+        let poll = text_rect(&output, "Poll all");
+        let edit = text_rect(&output, "Edit");
+        let log = text_rect(&output, "History log");
+        let delete = text_rects(&output, "Delete")
+            .into_iter()
+            .max_by(|left, right| left.top().total_cmp(&right.top()))
+            .expect("header Delete action");
+        assert!(
+            poll.left() < edit.left() && edit.left() < log.left() && log.left() < delete.left(),
+            "header actions must follow visual left-to-right order: {poll:?} {edit:?} {log:?} {delete:?}"
+        );
+        assert!(
+            delete.right() > 1180.0,
+            "header actions should stay right aligned: delete={delete:?}"
+        );
+        let header_ids = demo.app.things.detail_header_focus_ids.clone();
+        assert_eq!(header_ids.len(), 4);
+
+        let actions = text_rect(&output, "Actions");
+        demo.click(actions.center());
+        let _ = demo.run(Vec::new());
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            demo.app.things.detail_tab_button_ids[1]
+        );
+        let _ = demo.run(vec![key_event(egui::Key::Tab)]);
+        let first_action_control = demo
+            .app
+            .things
+            .detail_content_first_focus_id
+            .expect("first action control");
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            Some(first_action_control),
+            "Tab from the active Actions tab must enter the visible action controls"
+        );
+        let _ = demo.run(vec![shift_tab_event()]);
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            demo.app.things.detail_tab_button_ids[1],
+            "Shift+Tab from the first action control must return to its tab"
+        );
+        let _ = demo.run(vec![shift_tab_event()]);
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            demo.app.things.detail_tab_button_ids[0],
+            "Shift+Tab from the active tab must move to the previous tab"
+        );
+        let _ = demo.run(vec![shift_tab_event()]);
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            demo.app.things.thing_list_focus_id,
+            "Shift+Tab from the first tab must return to the thing list"
+        );
+
+        let events_id = demo.app.things.detail_tab_button_ids[2].expect("events tab");
+        demo.ctx
+            .memory_mut(|memory| memory.request_focus(events_id));
+        let _ = demo.run(Vec::new());
+        let _ = demo.run(vec![key_event(egui::Key::Tab)]);
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            Some(header_ids[0]),
+            "Tab from Events must enter the thing header actions"
+        );
+        for next in &header_ids[1..] {
+            let _ = demo.run(vec![key_event(egui::Key::Tab)]);
+            assert_eq!(demo.ctx.memory(|memory| memory.focused()), Some(*next));
+        }
+        let first_chain_id = demo.app.focus_chain[0];
+        let _ = demo.run(vec![key_event(egui::Key::Tab)]);
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            Some(first_chain_id),
+            "Tab from the last header action must wrap to the top navigation"
+        );
+        let _ = demo.run(vec![shift_tab_event()]);
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            Some(*header_ids.last().expect("last header action")),
+            "Shift+Tab from the first top tab must wrap to the last thing control"
+        );
+    }
+
+    #[test]
+    fn demo_thing_properties_tab_and_thing_list_tab_order() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        open_demo_thing(&mut demo, "hallway-dimmer");
+        let output = demo.run(Vec::new());
+        let properties = text_rect(&output, "Properties");
+        demo.click(properties.center());
+        let _ = demo.run(Vec::new());
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            demo.app.things.detail_tab_button_ids[0]
+        );
+        let first_focus = demo
+            .app
+            .things
+            .detail_content_first_focus_id
+            .expect("first property toolbar focus");
+        let _ = demo.run(vec![key_event(egui::Key::Tab)]);
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            Some(first_focus),
+            "Tab from the active Properties tab must focus the first property toolbar control"
+        );
+        let _ = demo.run(vec![shift_tab_event()]);
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            demo.app.things.detail_tab_button_ids[0],
+            "Shift+Tab from the first property toolbar control must return to its tab"
+        );
+        let _ = demo.run(vec![key_event(egui::Key::Tab)]);
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            Some(first_focus)
+        );
+        let mut guard = 0;
+        while !demo.ctx.text_edit_focused() && guard < 16 {
+            let _ = demo.run(vec![key_event(egui::Key::Tab)]);
+            let _ = demo.run(Vec::new());
+            guard += 1;
+        }
+        assert!(
+            demo.ctx.text_edit_focused(),
+            "Tab must reach the property Search input"
+        );
+
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "Search things…").center());
+        let _ = demo.run(Vec::new());
+        let list_id = demo
+            .app
+            .things
+            .thing_list_focus_id
+            .expect("thing list focus id");
+        let mut guard = 0;
+        while demo.ctx.memory(|memory| memory.focused()) != Some(list_id) && guard < 32 {
+            let _ = demo.run(vec![key_event(egui::Key::Tab)]);
+            let _ = demo.run(Vec::new());
+            guard += 1;
+        }
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            Some(list_id),
+            "Tab must reach the thing list"
+        );
+        let _ = demo.run(vec![key_event(egui::Key::Tab)]);
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            demo.app.things.detail_tab_button_ids[0],
+            "Tab from the thing list must enter the active detail tab"
+        );
+    }
+
+    #[test]
+    fn demo_thing_property_columns_fit_dates_and_pane_fits_content() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        open_demo_thing(&mut demo, "hallway-dimmer");
+        demo.app.things.latest_search = "level".to_string();
+        demo.app.things.latest_property = Some("level".to_string());
+        for _ in 0..6 {
+            let _ = demo.run(Vec::new());
+        }
+        let status = demo
+            .app
+            .things
+            .statuses
+            .get("hallway-dimmer")
+            .and_then(|status| status.properties.iter().find(|row| row.name == "level"))
+            .cloned()
+            .expect("level status row");
+        let output = demo.run(Vec::new());
+        if let Some(observed) = status.last_observed {
+            let text = crate::model::format_datetime(observed);
+            assert!(
+                output_text_contains(&output, &text),
+                "Last observed timestamp was truncated: {text}"
+            );
+        }
+        if let Some(next) = status.next_poll {
+            let text = crate::model::format_datetime(next);
+            assert!(
+                output_text_contains(&output, &text),
+                "Next poll timestamp was truncated: {text}"
+            );
+        }
+        assert!(demo.app.things.detail_pane_height.is_none());
+        let (content_name, height) = demo
+            .app
+            .things
+            .detail_pane_content
+            .clone()
+            .expect("measured pane content height");
+        assert_eq!(content_name, "level");
+        assert!(
+            (120.0..260.0).contains(&height),
+            "the details pane should fit its content instead of keeping the old fixed height: {height}"
+        );
+        assert!(
+            text_rects(&output, "Write value")
+                .into_iter()
+                .any(|rect| rect.top() >= 0.0 && rect.bottom() <= 800.0),
+            "the auto-sized pane must show the write control without scrolling"
+        );
+    }
+
+    #[test]
+    fn demo_things_selects_first_visible_thing_when_none_selected() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        for _ in 0..200 {
+            let _ = demo.run(Vec::new());
+            if demo.app.things.things.len() >= 5 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        demo.app.things.selected = None;
+        demo.app.things.detail = None;
+        let first = demo
+            .app
+            .things
+            .filtered_entries()
+            .first()
+            .map(|entry| entry.key.clone())
+            .expect("filtered thing rows");
+        let _ = demo.run(Vec::new());
+        assert_eq!(
+            demo.app.things.selected.as_deref(),
+            Some(first.as_str()),
+            "opening the Things tab with no selection must select the first visible thing"
+        );
     }
 
     #[test]
@@ -10669,6 +11176,12 @@ mod tests {
         }
         demo.app.things.latest_search = "level".to_string();
         let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "Actions").center());
+        let output = demo.run(Vec::new());
+        assert_eq!(
+            demo.app.things.detail_tab,
+            views::things::ThingDetailTab::Actions
+        );
         assert!(!text_rects(&output, "Set level").is_empty());
         assert!(!text_rects(&output, "Toggle").is_empty());
         assert!(!text_rects(&output, "Takes no input.").is_empty());
@@ -10676,6 +11189,9 @@ mod tests {
             !text_rects(&output, "integer · percent (%) · 0..99").is_empty(),
             "the set-level action input explains its integer percent schema"
         );
+        let output = demo.run(Vec::new());
+        demo.click(text_rect(&output, "Properties").center());
+        let _ = demo.run(Vec::new());
         let output = demo.run(Vec::new());
         demo.click(text_rect(&output, "Level").center());
         let output = demo.run(Vec::new());
@@ -11110,6 +11626,11 @@ mod tests {
         let output = demo.run(Vec::new());
         assert!(!text_rects(&output, "Hallway dimmer").is_empty());
         assert!(!text_rects(&output, "Level").is_empty());
+        assert!(!text_rects(&output, "Scopes").is_empty());
+        assert!(!text_rects(&output, "Bindings").is_empty());
+        assert!(!text_rects(&output, "Properties").is_empty());
+        assert!(!text_rects(&output, "Actions").is_empty());
+        assert!(!text_rects(&output, "Events").is_empty());
 
         demo.app.open_thing_log("hallway-dimmer");
         for _ in 0..100 {
@@ -12110,6 +12631,63 @@ mod tests {
         assert!(
             text_rects(&output, "Add condition").is_empty(),
             "conditions cannot be added without an event data schema"
+        );
+    }
+    #[test]
+    fn demo_thing_detail_lists_follow_configuration_order() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        open_demo_thing(&mut demo, "hallway-dimmer");
+        if let Some(views::things::ThingDetail::Valid(info)) = &mut demo.app.things.detail {
+            info.property_order = ["energy", "power", "switch", "level"]
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            info.action_order = ["toggle", "setLevel"]
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            info.event_order = ["alarm", "scene"].into_iter().map(str::to_string).collect();
+            if let Some(mut alarm) = info.events.get("scene").cloned() {
+                alarm.title = Some("Alarm event".to_string());
+                alarm.description = None;
+                info.events.insert("alarm".to_string(), alarm);
+            }
+        }
+        let output = demo.run(Vec::new());
+        let energy = text_rect(&output, "Energy");
+        let level = text_rect(&output, "Level");
+        assert!(
+            energy.top() < level.top(),
+            "properties must follow propertyOrder: energy={energy:?} level={level:?}"
+        );
+
+        let actions = text_rects(&output, "Actions")
+            .into_iter()
+            .max_by(|left, right| left.top().total_cmp(&right.top()))
+            .expect("Actions tab");
+        demo.click(actions.center());
+        let output = demo.run(Vec::new());
+        let toggle = text_rect(&output, "Toggle");
+        let set_level = text_rect(&output, "Set level");
+        assert!(
+            toggle.top() < set_level.top(),
+            "actions must follow actionOrder: toggle={toggle:?} set level={set_level:?}"
+        );
+
+        let events = text_rects(&output, "Events")
+            .into_iter()
+            .max_by(|left, right| left.top().total_cmp(&right.top()))
+            .expect("Events tab");
+        demo.click(events.center());
+        let output = demo.run(Vec::new());
+        let alarm = text_rect(&output, "Alarm event");
+        let scene = text_rect(&output, "Scene activation");
+        assert!(
+            alarm.top() < scene.top(),
+            "events must follow eventOrder: alarm={alarm:?} scene={scene:?}"
         );
     }
 }

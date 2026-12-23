@@ -637,7 +637,7 @@ pub struct StateRuntime {
     wake: Notify,
     /// Serializes full recompiles so a slower compile cannot install an older
     /// catalog snapshot after a newer one.
-    reconfigure: AsyncMutex<()>,
+    reconfigure: Arc<AsyncMutex<()>>,
 }
 
 impl StateRuntime {
@@ -689,7 +689,7 @@ impl StateRuntime {
             compiled: RwLock::new(compiled),
             inner: Mutex::new(inner),
             wake: Notify::new(),
-            reconfigure: AsyncMutex::new(()),
+            reconfigure: Arc::new(AsyncMutex::new(())),
         }
     }
 
@@ -697,10 +697,11 @@ impl StateRuntime {
         self.compiled.read().clone()
     }
 
-    /// Starts one full catalog recompile. The guard serializes callers so each
-    /// compile reads a snapshot only after the previous one was installed.
-    pub async fn begin_reconfigure(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.reconfigure.lock().await
+    /// Starts one full catalog recompile. The owned guard can move into the
+    /// blocking compile closure, so cancelling the async caller cannot release
+    /// serialization while an older compile is still running.
+    pub async fn begin_reconfigure_owned(self: &Arc<Self>) -> tokio::sync::OwnedMutexGuard<()> {
+        self.reconfigure.clone().lock_owned().await
     }
 
     pub fn wake(&self) {

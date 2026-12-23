@@ -222,8 +222,9 @@ cargo check -p hodeco-contract --target wasm32-unknown-unknown
 ### Build the web UI
 
 The UI is a separate workspace under `hodeco-ui/`. The build needs the
-`wasm32-unknown-unknown` target and a `wasm-bindgen` CLI version that matches
-`hodeco-ui/Cargo.lock`:
+`wasm32-unknown-unknown` target, a `wasm-bindgen` CLI version that matches
+`hodeco-ui/Cargo.lock` (currently `0.2.130`), and on Linux/macOS the `gzip` CLI
+(PowerShell uses .NET compression):
 
 ```sh
 rustup target add wasm32-unknown-unknown

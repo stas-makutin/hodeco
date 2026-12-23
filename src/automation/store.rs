@@ -4,11 +4,14 @@
 //! memory and the relevant YAML file; callers validate cross-file references
 //! before replacing a catalog.
 
+use crate::config::store::SaveGate;
 use crate::config::{CatalogPaths, ConfigError, save_yaml};
 use crate::things::InvalidThingEntry;
 use hodeco_contract::config::{CommandsFile, SchedulesFile, StatesFile, TasksFile};
+#[cfg(test)]
+use hodeco_contract::domain::ServiceRef;
 use hodeco_contract::domain::{
-    ActionKind, CommandDefinition, Location, ScheduleDefinition, ServiceRef, StateDefinition,
+    ActionKind, CommandDefinition, Location, ScheduleDefinition, StateDefinition,
     StateHistoryConfig, TaskDefinition, TaskTrigger, ThingDefinition,
 };
 use hodeco_schedule::ScheduleContext;
@@ -100,6 +103,7 @@ impl AutomationSnapshot {
     }
 
     /// Returns states that reference a service accepted by `matches`.
+    #[cfg(test)]
     pub fn states_using_service(
         &self,
         mut matches: impl FnMut(&ServiceRef) -> bool,
@@ -113,6 +117,7 @@ impl AutomationSnapshot {
 
     /// Returns tasks whose message triggers or message actions reference a
     /// service accepted by `matches`.
+    #[cfg(test)]
     pub fn tasks_using_service(&self, mut matches: impl FnMut(&ServiceRef) -> bool) -> Vec<String> {
         self.tasks
             .values()
@@ -208,10 +213,31 @@ pub fn task_references_capability(
     })
 }
 
+struct SaveGates {
+    tasks: Arc<SaveGate>,
+    schedules: Arc<SaveGate>,
+    commands: Arc<SaveGate>,
+    states: Arc<SaveGate>,
+    things: Arc<SaveGate>,
+}
+
+impl SaveGates {
+    fn new() -> Self {
+        Self {
+            tasks: SaveGate::new(),
+            schedules: SaveGate::new(),
+            commands: SaveGate::new(),
+            states: SaveGate::new(),
+            things: SaveGate::new(),
+        }
+    }
+}
+
 pub struct AutomationStore {
     paths: CatalogPaths,
     data: RwLock<Arc<AutomationSnapshot>>,
     mutation: AsyncMutex<()>,
+    save_gates: SaveGates,
 }
 
 impl AutomationStore {
@@ -220,6 +246,7 @@ impl AutomationStore {
             paths,
             data: RwLock::new(Arc::new(snapshot)),
             mutation: AsyncMutex::new(()),
+            save_gates: SaveGates::new(),
         }
     }
 
@@ -276,7 +303,12 @@ impl AutomationStore {
         let file = TasksFile {
             tasks: self.snapshot().tasks.values().cloned().collect(),
         };
-        save_catalog(self.paths.tasks.clone(), file).await
+        save_catalog(
+            self.save_gates.tasks.clone(),
+            self.paths.tasks.clone(),
+            file,
+        )
+        .await
     }
 
     pub async fn save_schedules(&self) -> Result<(), ConfigError> {
@@ -286,21 +318,36 @@ impl AutomationStore {
             timezone: snapshot.timezone.clone(),
             schedules: snapshot.schedules.values().cloned().collect(),
         };
-        save_catalog(self.paths.schedules.clone(), file).await
+        save_catalog(
+            self.save_gates.schedules.clone(),
+            self.paths.schedules.clone(),
+            file,
+        )
+        .await
     }
 
     pub async fn save_commands(&self) -> Result<(), ConfigError> {
         let file = CommandsFile {
             commands: self.snapshot().commands.values().cloned().collect(),
         };
-        save_catalog(self.paths.commands.clone(), file).await
+        save_catalog(
+            self.save_gates.commands.clone(),
+            self.paths.commands.clone(),
+            file,
+        )
+        .await
     }
 
     pub async fn save_states(&self) -> Result<(), ConfigError> {
         let file = StatesFile {
             states: self.snapshot().states.values().cloned().collect(),
         };
-        save_catalog(self.paths.states.clone(), file).await
+        save_catalog(
+            self.save_gates.states.clone(),
+            self.paths.states.clone(),
+            file,
+        )
+        .await
     }
 
     pub async fn save_things(&self) -> Result<(), ConfigError> {
@@ -309,15 +356,25 @@ impl AutomationStore {
             snapshot.things.values().cloned(),
             &snapshot.invalid_things,
         );
-        save_catalog(self.paths.things.clone(), value).await
+        save_catalog(
+            self.save_gates.things.clone(),
+            self.paths.things.clone(),
+            value,
+        )
+        .await
     }
 }
 
-async fn save_catalog<T>(path: std::path::PathBuf, value: T) -> Result<(), ConfigError>
+async fn save_catalog<T>(
+    gate: Arc<SaveGate>,
+    path: std::path::PathBuf,
+    value: T,
+) -> Result<(), ConfigError>
 where
     T: serde::Serialize + Send + 'static,
 {
-    tokio::task::spawn_blocking(move || save_yaml(&path, &value))
+    let revision = gate.next_revision();
+    tokio::task::spawn_blocking(move || gate.write(revision, || save_yaml(&path, &value)))
         .await
         .map_err(|error| ConfigError::Task(error.to_string()))?
 }
@@ -326,7 +383,8 @@ where
 mod tests {
     use super::*;
     use hodeco_contract::domain::{
-        MessageAction, MessageActionPayload, ScheduleTrigger, StateTarget, TaskAction, TaskTrigger,
+        MessageAction, MessageActionPayload, ScheduleTrigger, ServiceRef, StateTarget, TaskAction,
+        TaskTrigger,
     };
     use hodeco_contract::utils::Base64Bytes;
     use std::path::PathBuf;

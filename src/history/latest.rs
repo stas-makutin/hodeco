@@ -11,18 +11,24 @@ use crate::history::HistoryError;
 use crate::history::states::{decode_record_from, encode_record};
 use hodeco_contract::domain::StateRecord;
 use hodeco_contract::utils::FileMode;
+use parking_lot::Mutex;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAGIC: &[u8; 4] = b"HLAT";
 const VERSION: u8 = 1;
 const MAX_RECORDS: usize = 1_000_000;
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct LatestStore {
     states_root: PathBuf,
     things_root: PathBuf,
     file_mode: Option<FileMode>,
+    closed: AtomicBool,
+    /// Guards the final rename/remove against close, so an old blocked write
+    /// cannot replace a newer snapshot after shutdown began.
+    commit_gate: Mutex<()>,
 }
 
 impl LatestStore {
@@ -31,7 +37,16 @@ impl LatestStore {
             states_root,
             things_root,
             file_mode,
+            closed: AtomicBool::new(false),
+            commit_gate: Mutex::new(()),
         }
+    }
+
+    /// Stops ordinary writes/removes from committing. Shutdown persistence uses
+    /// the `*_final` variants after calling this.
+    pub fn close(&self) {
+        let _gate = self.commit_gate.lock();
+        self.closed.store(true, Ordering::Release);
     }
 
     /// Maps a public state collector ID to its directory:
@@ -118,6 +133,20 @@ impl LatestStore {
 
     /// Atomically writes a collector snapshot (sorted deterministically).
     pub fn write(&self, state_id: &str, records: &[StateRecord]) -> Result<(), HistoryError> {
+        self.write_inner(state_id, records, false)
+    }
+
+    /// Writes during final shutdown after [`close`](Self::close).
+    pub fn write_final(&self, state_id: &str, records: &[StateRecord]) -> Result<(), HistoryError> {
+        self.write_inner(state_id, records, true)
+    }
+
+    fn write_inner(
+        &self,
+        state_id: &str,
+        records: &[StateRecord],
+        allow_closed: bool,
+    ) -> Result<(), HistoryError> {
         let mut sorted: Vec<&StateRecord> = records.iter().collect();
         sorted.sort_by(|a, b| {
             (&a.target_id, &a.probe_id, &a.device).cmp(&(&b.target_id, &b.probe_id, &b.device))
@@ -128,7 +157,7 @@ impl LatestStore {
         std::fs::create_dir_all(&dir)?;
         let temp = dir.join(format!("latest.tmp-{}", uuid::Uuid::new_v4()));
         let target = dir.join("latest.bin");
-        let result = (|| -> Result<(), std::io::Error> {
+        let prepared = (|| -> Result<(), std::io::Error> {
             let mut file = std::fs::File::create(&temp)?;
             file.write_all(&encoded)?;
             file.sync_all()?;
@@ -136,9 +165,18 @@ impl LatestStore {
             if let Some(mode) = self.file_mode {
                 let _ = crate::utils::set_file_mode(&temp, mode);
             }
-            std::fs::rename(&temp, &target)
+            Ok(())
         })();
-        if let Err(error) = result {
+        if let Err(error) = prepared {
+            let _ = std::fs::remove_file(&temp);
+            return Err(HistoryError::Io(error));
+        }
+        let _gate = self.commit_gate.lock();
+        if self.closed.load(Ordering::Acquire) && !allow_closed {
+            let _ = std::fs::remove_file(&temp);
+            return Ok(());
+        }
+        if let Err(error) = std::fs::rename(&temp, &target) {
             let _ = std::fs::remove_file(&temp);
             return Err(HistoryError::Io(error));
         }
@@ -146,6 +184,18 @@ impl LatestStore {
     }
 
     pub fn remove(&self, state_id: &str) -> Result<(), HistoryError> {
+        self.remove_inner(state_id, false)
+    }
+
+    pub fn remove_final(&self, state_id: &str) -> Result<(), HistoryError> {
+        self.remove_inner(state_id, true)
+    }
+
+    fn remove_inner(&self, state_id: &str, allow_closed: bool) -> Result<(), HistoryError> {
+        let _gate = self.commit_gate.lock();
+        if self.closed.load(Ordering::Acquire) && !allow_closed {
+            return Ok(());
+        }
         let path = self.latest_path(state_id);
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(()),
@@ -328,6 +378,25 @@ mod tests {
             .write("things/dimmer", std::slice::from_ref(&second))
             .unwrap();
         assert_eq!(store.load("things/dimmer").unwrap(), vec![second]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn closed_store_skips_ordinary_writes_but_allows_final_pass() {
+        let dir = std::env::temp_dir().join(format!("hodeco-latest-closed-{}", Uuid::new_v4()));
+        let store = LatestStore::new(dir.join("states"), dir.join("things"), None);
+        let rec = record("abc");
+        store.close();
+        store.write("abc", std::slice::from_ref(&rec)).unwrap();
+        assert!(!store.latest_path("abc").exists());
+        store
+            .write_final("abc", std::slice::from_ref(&rec))
+            .unwrap();
+        assert!(store.latest_path("abc").is_file());
+        store.remove("abc").unwrap();
+        assert!(store.latest_path("abc").is_file());
+        store.remove_final("abc").unwrap();
+        assert!(!store.latest_path("abc").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -141,6 +141,8 @@ Z-Wave property codecs include `onOff`, `multilevelSwitch`,
 `association`, `associationGroupName`, and `associationGroupCommands`. Actions
 include `multilevelSwitchSet` (integer 0..99 percent input, where 99
 represents full/100% on the wire) and `multilevelSwitchToggle` (no input).
+`onOff` and `multilevelSwitch` also accept Basic Report (0x20/0x03) as a
+response and match outgoing Basic Set (0x20/0x01) frames as optimistic updates.
 Events include `centralScene`, which
 subscribes to COMMAND_CLASS_CENTRAL_SCENE (0x5B) NOTIFICATION (0x03); it has no
 codec parameters and decodes a flat data object
@@ -320,46 +322,66 @@ Thing updates that invalidate existing task conditions/values are rejected. See
 
 ## UI
 
-The **Things** tab has **Things** and **Events** sections.
+The **Things** tab has **Things** and **Events** sub-tabs.
 
 - **Things**: compact virtualized searchable list with status badges, filter
   chips, a searchable multi-select scope filter (case-insensitive OR across
   selected scopes, combined with search/status filters using AND, with removable
-  chips inline beside Clear), sorting, collapsible location groups (including
-  `No location`) with a `Collapse all`/`Expand all` toggle, and invalid error
-  rows; a detail
-  monitor/control view with filter chips, search, source filter, paged
-  keyboard-navigable latest-property table (Up/Down/Home/End, PageUp/PageDown;
-  Tab from a selected writable property follows the visible control order:
-  `Write value` on a single page, or `Prev`/`Next` first when multiple pages
-  exist, and Shift+Tab reverses the same order; focused controls are scrolled
-  into view; the property search hands Tab to the list),
-  selection and context pane, typed write/poll controls with schema unit/range
-  hints (select a property row to open its typed `Write value` control), typed action inputs, actions/events, binding/property runtime
-  status, a navigation-tree form editor (General, Bindings, Properties, Actions,
-  Events, History log) with typed schema-parameter editors (including the
-  configuration Integer/Enum options editor with editable option values and
+  chips inline beside Clear), sorting, an optional **Group by location**
+  checkbox (off by default; groups include `No location`, with a **Collapse
+  all**/**Expand all** button when grouping is enabled), and invalid error rows;
+  a detail monitor/control view with a fixed header (title, ID, location, state,
+  **Poll all**/**Edit**/**History log**/**Delete** actions, description, scopes,
+  history limits, and compact bindings with runtime status), then **Properties**,
+  **Actions**, and **Events** tabs. The Properties tab has filter chips (**All**,
+  **Writable**, **Readable**, **History log**, **No value**), search, source
+  filter, and **Clear filters** above a resizable, full-height horizontally
+  scrolling merged table of property definition, latest value, and runtime
+  status columns: `Property`, `Value`, `Source`, `Binding`, `Poll`,
+  `Last observed`, `Next poll`, `Error`, and `Ops` (Ops is hidden when the pane
+  is too narrow). The property list has no pages and follows message-list
+  keyboard rules: Up/Down/PageUp/PageDown/Home/End navigate, clicking a selected
+  row toggles it off, Enter is a no-op, and Escape clears the selection.
+  Selecting a row opens an auto-sized, resizable bottom pane with property
+  details, **Poll**, **Write** (below the typed `Write value` control), and
+  **Clear selection**; drag the splitter to resize or double-click it to fit
+  content. Tab from the selected row focuses Write value (or Poll for a
+  read-only property; Clear selection when the gateway is not ready), Shift+Tab
+  from that primary control returns to the list with the row still selected, and
+  both the focused control and selected row are scrolled into view. The Actions
+  tab renders each action in its own control group with typed inputs, and the
+  Events tab is a compact table of declared events with aligned nested value
+  fields in the same row (`Event`, `Binding`, and `Codec` columns plus nested
+  `Field`, `Type`, and `Constraints` columns; required fields are marked with
+  `*`). Opening the Things view with no selection selects the first visible
+  thing automatically, capabilities follow
+  `propertyOrder`/`actionOrder`/`eventOrder`, and Tab/Shift+Tab follow the
+  page's visual focus chain and wrap around. The **Edit** action opens a
+  full-page editor with a navigation-tree form (General, Bindings, Properties,
+  Actions, Events, History log) and typed schema-parameter editors (including
+  the configuration Integer/Enum options editor with editable option values and
   labels), a task-label-style scope picker, node-info filling that marks
   enumerated parameters and hints at adding options, Save that keeps the current
-  editor position and scroll anchor, an editable location dropdown with shared location options,
-  protocol-aware binding address fields, Up/Down capability ordering persisted
-  as `propertyOrder`/`actionOrder`/`eventOrder`, property duplication (clones a
-  property with a unique key), title-derived IDs, an **Edit JSON** toggle,
-  invalid raw fallback, and a full-page **Thing history log** with
-  property, period, and source filters, paging, selection/context pane, purge,
-  and message navigation. A Z-Wave binding exposes **Request node info**,
-  which sends `ZW_REQUEST_NODE_INFO`, shows the supported command classes from
+  editor position and scroll anchor, an editable location dropdown with shared
+  location options, protocol-aware binding address fields, Up/Down capability
+  ordering persisted as `propertyOrder`/`actionOrder`/`eventOrder`, property
+  duplication (clones a property with a unique key), title-derived IDs, an
+  **Edit JSON** toggle, invalid raw fallback, and a full-page **Thing history
+  log** with property, period, and source filters, paging, selection/context
+  pane, purge, and message navigation. A Z-Wave binding exposes **Request node
+  info**, which sends `ZW_REQUEST_NODE_INFO`, shows the supported command
+  classes from
   the node information frame, and can fill missing properties/actions/events
   from those classes (with conservative parameter/group defaults). When the
   node supports the metadata commands, probing also queries association group
   names and configuration parameter details/names best-effort; failure of those
   optional queries depends on device support and leaves the basic node-info
-  fill usable. The binding detail and the Properties/Actions/Events overviews
-  expose the fill buttons. ZigBee node discovery is deferred with ZigBee Thing
+  fill usable. The binding detail and the editor's Properties/Actions/Events
+  sections expose the fill buttons. ZigBee node discovery is deferred with ZigBee Thing
   codecs (it will need ZDO Simple Descriptor queries for endpoints/clusters).
   The demo fixture includes a large catalog with ready,
   partial, unavailable, and invalid things plus a large multi-property
-  controller for exercising paging and scrolling.
+  controller for exercising scrolling and property filtering.
 - **Events**: a live in-memory ring buffer (up to 3,000 entries) of
   `thingPropertyChanged`, `thingEvent`, and `thingStatusChanged` notifications
   shown oldest-to-newest with auto-follow only while the list is at the bottom

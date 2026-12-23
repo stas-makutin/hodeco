@@ -30,7 +30,7 @@ const WRITER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 /// permit forever; every frame write is bounded.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub async fn handle(socket: WebSocket, state: AppState) {
+pub async fn handle(socket: WebSocket, state: AppState, server_shutdown: CancellationToken) {
     let (sink, stream) = socket.split();
     let (outgoing, outgoing_rx) = mpsc::channel(OUTGOING_QUEUE_CAPACITY);
     let (close_tx, close_rx) = watch::channel::<Option<CloseFrame>>(None);
@@ -52,6 +52,7 @@ pub async fn handle(socket: WebSocket, state: AppState) {
         &close_tx,
         &last_activity,
         &cancel,
+        &server_shutdown,
     )
     .await;
     drop(outgoing);
@@ -82,6 +83,7 @@ async fn read_loop(
     close_tx: &watch::Sender<Option<CloseFrame>>,
     last_activity: &AtomicU64,
     cancel: &CancellationToken,
+    server_shutdown: &CancellationToken,
 ) {
     let mut events = state.events.subscribe();
     let mut resync = state.resync.subscribe();
@@ -90,6 +92,10 @@ async fn read_loop(
     loop {
         tokio::select! {
             _ = cancel.cancelled() => return,
+            _ = server_shutdown.cancelled() => {
+                request_close(close_tx, 1001, "server shutting down");
+                return;
+            }
             _ = state.cancel.cancelled() => {
                 request_close(close_tx, 1001, "server shutting down");
                 return;
@@ -135,7 +141,18 @@ async fn read_loop(
                     Message::Close(_) => return,
                     Message::Ping(_) | Message::Pong(_) => continue,
                 };
-                let (response, restart) = request_text(state, &mut session, &text).await;
+                let (response, restart) = tokio::select! {
+                    biased;
+                    _ = server_shutdown.cancelled() => {
+                        request_close(close_tx, 1001, "server shutting down");
+                        return;
+                    }
+                    _ = state.cancel.cancelled() => {
+                        request_close(close_tx, 1001, "server shutting down");
+                        return;
+                    }
+                    result = request_text(state, &mut session, &text) => result,
+                };
                 let response = match response {
                     Ok(response) => response,
                     Err(error) => {

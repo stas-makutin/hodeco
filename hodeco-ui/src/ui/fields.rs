@@ -48,10 +48,13 @@ pub fn previous_hint(ui: &mut Ui, theme: UiTheme, changed: bool, previous: impl 
                 text.clone()
             });
         }
-        reset = ui
+        let response = ui
             .add_enabled(changed, Button::new("Reset").small())
-            .on_hover_text("Reset to the loaded value")
-            .clicked();
+            .on_hover_text("Reset to the loaded value");
+        if changed {
+            widgets::record_auto_focus_response(ui, &response);
+        }
+        reset = response.clicked();
     });
     reset
 }
@@ -115,6 +118,7 @@ fn text_impl(
                 edit = edit.font(TextStyle::Monospace);
             }
             let response = ui.add(edit);
+            widgets::record_auto_focus_response(ui, &response);
             widgets::scroll_on_focus(&response);
         },
     )
@@ -155,6 +159,7 @@ pub fn text_opt(
                     .hint_text(hint)
                     .desired_width(width),
             );
+            widgets::record_auto_focus_response(ui, &response);
             widgets::scroll_on_focus(&response);
         },
     )
@@ -236,11 +241,12 @@ pub fn multiline(
         Some(&previous),
         |previous| previous.clone(),
         |ui, value| {
-            ui.add(
+            let response = ui.add(
                 TextEdit::multiline(value)
                     .desired_rows(rows)
                     .desired_width(width),
             );
+            widgets::record_auto_focus_response(ui, &response);
         },
     )
 }
@@ -279,6 +285,7 @@ pub fn checkbox_with_hover(
         },
         |ui, value| {
             let response = ui.checkbox(value, label);
+            widgets::record_auto_focus_response(ui, &response);
             if let Some(hover) = hover {
                 response.on_hover_text(hover);
             }
@@ -307,15 +314,17 @@ pub fn optional_number<T: Copy + PartialEq + Display + egui::emath::Numeric>(
     ui.horizontal(|ui| {
         let before = state;
         let response = ui.checkbox(&mut state.0, label);
+        widgets::record_auto_focus_response(ui, &response);
         if let Some(hover) = hover {
             response.on_hover_text(hover);
         }
         if state.0 {
-            ui.add(
+            let response = ui.add(
                 DragValue::new(&mut state.1)
                     .range(range.clone())
                     .speed(speed),
             );
+            widgets::record_auto_focus_response(ui, &response);
         }
         if state != before {
             changed = true;
@@ -361,6 +370,7 @@ pub fn optional_size(
     ui.horizontal(|ui| {
         let before = state.clone();
         let response = ui.checkbox(&mut state.0, label);
+        widgets::record_auto_focus_response(ui, &response);
         if let Some(hover) = hover {
             response.on_hover_text(hover);
         }
@@ -443,6 +453,7 @@ pub fn optional_duration(
     ui.horizontal(|ui| {
         let before = state.clone();
         let response = ui.checkbox(&mut state.0, label);
+        widgets::record_auto_focus_response(ui, &response);
         if let Some(hover) = hover {
             response.on_hover_text(hover);
         }
@@ -482,6 +493,7 @@ pub fn size_control(ui: &mut Ui, value: &mut String, minimum_bytes: u64) -> bool
                 .hint_text("100 KiB")
                 .desired_width(160.0),
         );
+        widgets::record_auto_focus_response(ui, &response);
         return response.changed();
     };
     let mut changed = false;
@@ -492,9 +504,10 @@ pub fn size_control(ui: &mut Ui, value: &mut String, minimum_bytes: u64) -> bool
                 .range(minimum..=u64::MAX)
                 .speed(1.0),
         );
+        widgets::record_auto_focus_response(ui, &response);
         let original_unit = parts.unit;
         let mut unit = parts.unit;
-        ComboBox::from_id_salt(ui.next_auto_id())
+        let unit_response = ComboBox::from_id_salt(ui.next_auto_id())
             .selected_text(unit.suffix())
             .width(64.0)
             .show_ui(ui, |ui| {
@@ -502,6 +515,7 @@ pub fn size_control(ui: &mut Ui, value: &mut String, minimum_bytes: u64) -> bool
                     ui.selectable_value(&mut unit, candidate, candidate.suffix());
                 }
             });
+        widgets::record_auto_focus_response(ui, &unit_response.response);
         let mut clamped = false;
         if minimum_bytes > 0 && parts.amount.saturating_mul(unit.bytes()) < minimum_bytes {
             parts.amount = minimum_bytes.div_ceil(unit.bytes()).max(1);
@@ -562,7 +576,8 @@ macro_rules! drag_field {
                 Some(&previous),
                 |previous| previous.to_string(),
                 |ui, value| {
-                    ui.add(DragValue::new(value).range(range.clone()).speed(speed));
+                    let response = ui.add(DragValue::new(value).range(range.clone()).speed(speed));
+                    widgets::record_auto_focus_response(ui, &response);
                 },
             )
         }

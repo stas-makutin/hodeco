@@ -36,7 +36,9 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                 "The file was written. Restart the gateway to apply: {fields}."
             )),
             |ui| {
-                if ui.button("Restart gateway").clicked() {
+                let response = ui.button("Restart gateway");
+                widgets::record_focus_response(ui, &response);
+                if response.clicked() {
                     app.dialog = Some(Dialog::ConfirmRestart);
                 }
             },
@@ -53,40 +55,51 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     }
     let dirty = app.config_ui.dirty;
     let saving = app.config_ui.saving;
+    let mut header_focus = Vec::new();
     widgets::page_header(
         ui,
         theme,
         "Configuration",
         Some("Persisted gateway configuration; saving never restarts the gateway"),
         |ui| {
-            if ui
-                .add_enabled(
-                    ready && dirty && !saving,
-                    egui::Button::new(if saving { "Saving…" } else { "Save" }),
-                )
-                .clicked()
-            {
+            let save_enabled = ready && dirty && !saving;
+            let save = ui.add_enabled(
+                save_enabled,
+                egui::Button::new(if saving { "Saving…" } else { "Save" }),
+            );
+            if save_enabled {
+                header_focus.push(save.id);
+            }
+            if save.clicked() {
                 app.save_config_draft();
             }
-            if ui
-                .add_enabled(dirty && !saving, egui::Button::new("Discard"))
-                .clicked()
-            {
+            let discard_enabled = dirty && !saving;
+            let discard = ui.add_enabled(discard_enabled, egui::Button::new("Discard"));
+            if discard_enabled {
+                header_focus.push(discard.id);
+            }
+            if discard.clicked() {
                 app.discard_config_draft();
             }
-            if ui
-                .add_enabled(live && !dirty && !saving, egui::Button::new("Refresh"))
-                .on_hover_text("Reload the persisted configuration")
-                .clicked()
-            {
+            let refresh_enabled = live && !dirty && !saving;
+            let refresh = ui
+                .add_enabled(refresh_enabled, egui::Button::new("Refresh"))
+                .on_hover_text("Reload the persisted configuration");
+            if refresh_enabled {
+                header_focus.push(refresh.id);
+            }
+            if refresh.clicked() {
                 app.refresh_config();
             }
             if let Some(config) = &app.config {
                 let json = crate::model::pretty_json(config);
-                widgets::copy_with_feedback(ui, &json, "Copy JSON");
+                let (_, copy) = widgets::copy_with_feedback_response(ui, &json, "Copy JSON");
+                header_focus.push(copy.id);
             }
         },
     );
+    header_focus.reverse();
+    widgets::record_focus_ids(ui, header_focus);
 
     let Some(config) = app.config.clone() else {
         if live {
@@ -123,12 +136,15 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             "Task engine",
             "State engine",
         ] {
-            if ui.link(title).clicked() {
+            let response = ui.link(title);
+            widgets::record_focus_response(ui, &response);
+            if response.clicked() {
                 jump_to = Some(title);
             }
         }
     });
     ui.add_space(4.0);
+    widgets::set_auto_focus_recording(ui.ctx(), true);
     egui::ScrollArea::vertical()
         .id_salt("configuration-scroll")
         .auto_shrink([false, false])
@@ -297,7 +313,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                         ui.label(field_label(theme, "Archive"));
                         let archive_changed = draft.log.archive != config.log.archive;
                         ui.horizontal(|ui| {
-                            changed |= ComboBox::from_id_salt("config-log-archive")
+                            let archive_response = ComboBox::from_id_salt("config-log-archive")
                                 .selected_text(archive_label(draft.log.archive))
                                 .show_ui(ui, |ui| {
                                     let mut changed = false;
@@ -316,9 +332,12 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                                         )
                                         .changed();
                                     changed
-                                })
-                                .inner
-                                .unwrap_or(false);
+                                });
+                            widgets::record_auto_focus_response(
+                                ui,
+                                &archive_response.response,
+                            );
+                            changed |= archive_response.inner.unwrap_or(false);
                             if previous_hint(
                                 ui,
                                 theme,
@@ -786,6 +805,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             });
 
         });
+    widgets::set_auto_focus_recording(ui.ctx(), false);
 
     if changed {
         app.config_ui.saved = false;
@@ -800,10 +820,18 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
 
 fn section(ui: &mut Ui, _theme: UiTheme, title: &str, jump: bool, body: impl FnOnce(&mut Ui)) {
     ui.add_space(4.0);
+    let id_salt = ("config-section", title);
+    let header_id = ui
+        .scope_id()
+        .with(egui::IdSalt::new("child"))
+        .with(egui::IdSalt::new(id_salt));
+    widgets::record_focus_id(ui.ctx(), header_id);
     let response = egui::CollapsingHeader::new(RichText::new(title).size(15.0).strong())
+        .id_salt(id_salt)
         .default_open(true)
         .open(jump.then_some(true))
         .show(ui, body);
+    debug_assert_eq!(response.header_response.id, header_id);
     if jump {
         ui.scroll_to_rect(response.header_response.rect, Some(egui::Align::TOP));
     }
@@ -917,6 +945,7 @@ fn number_row(
     if let Ok(mut number) = value.trim().parse::<u64>() {
         ui.horizontal(|ui| {
             let response = ui.add(DragValue::new(&mut number).range(0..=max).speed(1.0));
+            widgets::record_auto_focus_response(ui, &response);
             if response.changed() {
                 *value = number.to_string();
                 *changed = true;
@@ -933,6 +962,7 @@ fn number_row(
                     .desired_width(180.0)
                     .font(TextStyle::Monospace),
             );
+            widgets::record_auto_focus_response(ui, &response);
             widgets::scroll_on_focus(&response);
             *changed |= response.changed();
             if previous_hint(ui, theme, value.trim() != previous.trim(), &previous) {
@@ -961,6 +991,7 @@ fn octal_row(
                 .desired_width(120.0)
                 .font(TextStyle::Monospace),
         );
+        widgets::record_auto_focus_response(ui, &response);
         widgets::scroll_on_focus(&response);
         if response.changed() {
             let filtered: String = value
@@ -991,7 +1022,7 @@ fn corrupt_row(
 ) {
     ui.label(field_label(theme, label));
     ui.horizontal(|ui| {
-        let selection_changed = ComboBox::from_id_salt(id_salt)
+        let response = ComboBox::from_id_salt(id_salt)
             .selected_text(corrupt_label(*value))
             .show_ui(ui, |ui| {
                 let mut changed = false;
@@ -1002,9 +1033,9 @@ fn corrupt_row(
                     .selectable_value(value, CorruptPolicy::Fail, "Fail")
                     .changed();
                 changed
-            })
-            .inner
-            .unwrap_or(false);
+            });
+        widgets::record_auto_focus_response(ui, &response.response);
+        let selection_changed = response.inner.unwrap_or(false);
         *changed |= selection_changed;
         if previous_hint(ui, theme, *value != previous, corrupt_label(previous)) {
             *value = previous;

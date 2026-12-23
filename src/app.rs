@@ -100,20 +100,53 @@ fn emit_message_trim(state: &AppState) {
     }
 }
 
-async fn persist_dirty_latest(state: &AppState, context: &'static str) {
+/// Re-queues latest-snapshot IDs if the async caller is cancelled or dropped
+/// while the blocking write is still in flight.
+struct DirtyLatestGuard {
+    runtime: Arc<StateRuntime>,
+    state_ids: Vec<String>,
+    armed: bool,
+}
+
+impl DirtyLatestGuard {
+    fn new(runtime: Arc<StateRuntime>, state_ids: Vec<String>) -> Self {
+        Self {
+            runtime,
+            state_ids,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for DirtyLatestGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.runtime
+                .mark_dirty_states(std::mem::take(&mut self.state_ids));
+        }
+    }
+}
+
+async fn persist_dirty_latest(state: &AppState, context: &'static str, final_pass: bool) {
     let dirty = state.state_runtime.drain_dirty_latest();
     if dirty.is_empty() {
         return;
     }
     let remaining_ids: Vec<String> = dirty.iter().map(|(state_id, _)| state_id.clone()).collect();
+    let mut guard = DirtyLatestGuard::new(state.state_runtime.clone(), remaining_ids);
     let store = state.latest_store.clone();
     let failed = match tokio::task::spawn_blocking(move || {
         let mut failed = Vec::new();
         for (state_id, records) in dirty {
-            let result = if records.is_empty() {
-                store.remove(&state_id)
-            } else {
-                store.write(&state_id, &records)
+            let result = match (final_pass, records.is_empty()) {
+                (true, true) => store.remove_final(&state_id),
+                (true, false) => store.write_final(&state_id, &records),
+                (false, true) => store.remove(&state_id),
+                (false, false) => store.write(&state_id, &records),
             };
             if let Err(error) = result {
                 warn!(state = %state_id, error = %error, context, "unable to persist latest snapshot");
@@ -127,12 +160,14 @@ async fn persist_dirty_latest(state: &AppState, context: &'static str) {
         Ok(failed) => failed,
         Err(error) => {
             warn!(error = %error, context, "latest snapshot persistence task failed");
-            remaining_ids
+            // Leave the guard armed so every drained ID is retried.
+            return;
         }
     };
     if !failed.is_empty() {
         state.state_runtime.mark_dirty_states(failed);
     }
+    guard.disarm();
 }
 
 async fn flush_histories(state: &AppState) {
@@ -141,8 +176,11 @@ async fn flush_histories(state: &AppState) {
     let message_history = state.message_history.clone();
     let task_history = state.history.clone();
     let state_history = state.state_history.clone();
+    let live_store = state.store.clone();
     if let Err(error) = tokio::task::spawn_blocking(move || {
-        match message_history.expire_pending(Utc::now()) {
+        match message_history.expire_pending(Utc::now(), |id| {
+            live_store.get(id).map(|message| message.state)
+        }) {
             Ok(()) => {}
             Err(error) => warn!(error = %error, "unable to expire pending messages"),
         }
@@ -170,7 +208,7 @@ async fn latest_persistence_loop(state: AppState, cancel: CancellationToken) {
     loop {
         tokio::select! {
             _ = cancel.cancelled() => break,
-            _ = tick.tick() => persist_dirty_latest(&state, "scheduled").await,
+            _ = tick.tick() => persist_dirty_latest(&state, "scheduled", false).await,
         }
     }
 }
@@ -698,7 +736,11 @@ pub async fn run(
         }
     }
 
+    let requested_stop = cancel_token.is_cancelled();
     state.shutting_down.store(true, Ordering::SeqCst);
+    // Cancel descendants on every shutdown path, including early task errors,
+    // so WebSockets, timers, and serial services stop before stores close.
+    cancel_token.cancel();
     // Let serial services finish their final records without waiting for a
     // gateway consumer that is already stopping. The drain below persists them.
     state.store.stop_events();
@@ -746,29 +788,43 @@ pub async fn run(
         Ok(()) => {}
         Err(error) => warn!(error = %error, "final message history task failed during shutdown"),
     }
-    // Flush dirty latest snapshots before closing state history.
-    persist_dirty_latest(&state, "shutdown").await;
+    // Flush dirty latest snapshots before closing state history. Close the
+    // store first so an aborted persistence writer cannot commit afterward.
+    state.latest_store.close();
+    persist_dirty_latest(&state, "shutdown", true).await;
     let message_history = state.message_history.clone();
     let task_history = state.history.clone();
     let state_history = state.state_history.clone();
+    let message_task = tokio::task::spawn_blocking(move || message_history.shutdown());
+    let task_task = tokio::task::spawn_blocking(move || task_history.shutdown());
+    let state_task = tokio::task::spawn_blocking(move || state_history.shutdown());
     let (message_result, task_result, state_result) = tokio::join!(
-        tokio::task::spawn_blocking(move || message_history.shutdown()),
-        tokio::task::spawn_blocking(move || task_history.shutdown()),
-        tokio::task::spawn_blocking(move || state_history.shutdown()),
+        tokio::time::timeout(SHUTDOWN_TIMEOUT, message_task),
+        tokio::time::timeout(SHUTDOWN_TIMEOUT, task_task),
+        tokio::time::timeout(SHUTDOWN_TIMEOUT, state_task),
     );
     match message_result {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(error))) => {
+            warn!(error = %error, "unable to flush message history during shutdown")
+        }
+        Ok(Err(error)) => {
+            warn!(error = %error, "message history task failed during shutdown")
+        }
+        Err(_) => warn!("message history shutdown timed out"),
+    }
+    match task_result {
         Ok(Ok(())) => {}
-        Ok(Err(error)) => warn!(error = %error, "unable to flush message history during shutdown"),
-        Err(error) => warn!(error = %error, "message history task failed during shutdown"),
+        Ok(Err(error)) => warn!(error = %error, "task history shutdown task failed"),
+        Err(_) => warn!("task history shutdown timed out"),
     }
-    if let Err(error) = task_result {
-        warn!(error = %error, "task history shutdown task failed");
-    }
-    if let Err(error) = state_result {
-        warn!(error = %error, "state history shutdown task failed");
+    match state_result {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => warn!(error = %error, "state history task failed during shutdown"),
+        Err(_) => warn!("state history shutdown timed out"),
     }
 
-    if cancel_token.is_cancelled() {
+    if requested_stop {
         Ok(if state.restart_requested.load(Ordering::SeqCst) {
             ShutdownReason::Restart
         } else {

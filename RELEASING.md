@@ -46,7 +46,9 @@ UI. It runs on pushes to `master` or `main`; update the branch filter in
 ## Release checklist
 
 1. Update both workspace versions listed above, add the release notes to
-   `CHANGELOG.md`, and refresh version references in `README.md` and the wiki.
+   `CHANGELOG.md`, and refresh version references in the wiki
+   (`wiki/Home.md`, `wiki/HTTP-API.md`) and the example in
+   `packaging/nfpm.yaml`.
 2. Regenerate the third-party notices so the shipped files show the current
    workspace versions:
 
@@ -87,9 +89,9 @@ UI. It runs on pushes to `master` or `main`; update the branch filter in
    release workflow.
 
 6. Watch the **Release** workflow. It validates the versions, runs formatting for
-   both workspaces, backend and protocol-UI clippy and tests, and the wasm
-   contract check, builds the web UI once, and then builds every target in
-   parallel. The final job takes
+   both workspaces, backend, protocol-UI, and UI clippy and tests (installing
+   Linux UI build dependencies), and the wasm contract check, builds the web UI
+   once, and then builds every target in parallel. The final job takes
    the `CHANGELOG.md` section whose heading matches the tag version (for example
    `## <version> - <date>` for `v<version>`), uses it as the GitHub release notes,
    and attaches all archives, packages, and `SHA256SUMS`. The workflow fails if

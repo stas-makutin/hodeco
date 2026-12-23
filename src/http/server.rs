@@ -28,6 +28,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 use tower_http::compression::CompressionLayer;
 use tower_http::timeout::TimeoutBody;
@@ -35,7 +36,14 @@ use tower_http::timeout::TimeoutBody;
 pub const RPC_BODY_LIMIT: usize = 512 * 1024;
 
 const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(5);
+const WEBSOCKET_SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(6);
 const HTTP1_BUFFER_SIZE: usize = 64 * 1024;
+
+#[derive(Clone)]
+struct WsRuntime {
+    shutdown: CancellationToken,
+    tasks: TaskTracker,
+}
 
 #[derive(Clone, Copy)]
 struct HttpLimits {
@@ -48,6 +56,14 @@ struct HttpLimits {
 struct RemoteAddr(SocketAddr);
 
 pub fn router(state: AppState) -> Router {
+    let ws_runtime = WsRuntime {
+        shutdown: state.cancel.clone(),
+        tasks: TaskTracker::new(),
+    };
+    router_with_ws(state, ws_runtime)
+}
+
+fn router_with_ws(state: AppState, ws_runtime: WsRuntime) -> Router {
     let limits = HttpLimits {
         max_header_bytes: state.config.http_server.max_header_bytes as usize,
         read_timeout: state.config.http_server.read_timeout.as_std(),
@@ -60,6 +76,7 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/hooks/{task}", get(hook_handler).post(hook_handler))
         .layer(DefaultBodyLimit::max(RPC_BODY_LIMIT))
+        .layer(Extension(ws_runtime))
         .with_state(state.clone());
 
     Router::new()
@@ -137,7 +154,11 @@ pub async fn serve(state: AppState, cancel: CancellationToken) -> Result<(), App
     let local = listener.local_addr()?;
     info!(address = %local, "http server listening");
 
-    let app = router(state);
+    let ws_runtime = WsRuntime {
+        shutdown: cancel.clone(),
+        tasks: TaskTracker::new(),
+    };
+    let app = router_with_ws(state, ws_runtime.clone());
     let max_connections = if config.max_connections == 0 {
         Semaphore::MAX_PERMITS
     } else {
@@ -147,121 +168,148 @@ pub async fn serve(state: AppState, cancel: CancellationToken) -> Result<(), App
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let mut connections = JoinSet::new();
 
-    loop {
-        tokio::select! {
-            _ = cancel.cancelled() => {
-                shutting_down.store(true, Ordering::SeqCst);
-                break;
-            }
-            result = connections.join_next(), if !connections.is_empty() => {
-                if let Some(Err(error)) = result {
-                    debug!(error = %error, "http connection task failed");
+    'serve: loop {
+        let permit = loop {
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    shutting_down.store(true, Ordering::SeqCst);
+                    break 'serve;
                 }
+                result = connections.join_next(), if !connections.is_empty() => {
+                    log_connection_result(result);
+                }
+                permit = semaphore.clone().acquire_owned() => break permit,
             }
-            permit = semaphore.clone().acquire_owned() => {
-                let permit = match permit {
-                    Ok(permit) => permit,
-                    Err(_) => break,
-                };
+        };
+        let permit = match permit {
+            Ok(permit) => permit,
+            Err(_) => {
+                shutting_down.store(true, Ordering::SeqCst);
+                break 'serve;
+            }
+        };
 
-                let accepted = tokio::select! {
+        let accepted = loop {
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    shutting_down.store(true, Ordering::SeqCst);
+                    break 'serve;
+                }
+                result = connections.join_next(), if !connections.is_empty() => {
+                    log_connection_result(result);
+                }
+                result = listener.accept() => break result,
+            }
+        };
+        let (stream, remote) = match accepted {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                drop(permit);
+                warn!(error = %error, "http connection accept failed");
+                tokio::select! {
                     _ = cancel.cancelled() => {
                         shutting_down.store(true, Ordering::SeqCst);
+                        break 'serve;
+                    }
+                    _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                }
+                continue;
+            }
+        };
+        if let Err(error) = stream.set_nodelay(true) {
+            debug!(error = %error, "unable to enable TCP_NODELAY");
+        }
+
+        let activity = ConnectionActivity::new();
+        let request_activity = activity.clone();
+        let permit_slot = PermitSlot::new(permit);
+        let request_permit = permit_slot.clone();
+        let remote_addr = RemoteAddr(remote);
+        let service = app
+            .clone()
+            .map_request(move |mut request: Request<Incoming>| {
+                request_activity.touch();
+                request.extensions_mut().insert(request_permit.clone());
+                request.extensions_mut().insert(remote_addr.clone());
+                request.map(Body::new)
+            });
+        let hyper_service = TowerToHyperService::new(service);
+        let header_read_timeout = config.read_header_timeout.as_std();
+        let idle_timeout = config.idle_timeout.as_std();
+        let max_header_bytes = config.max_header_bytes as usize;
+        let mut shutdown = shutdown_rx.clone();
+
+        connections.spawn(async move {
+            let _connection_permit = permit_slot;
+            let io = TokioIo::new(stream);
+            let mut builder = auto::Builder::new(TokioExecutor::new());
+            builder
+                .http1()
+                .timer(TokioTimer::new())
+                .header_read_timeout(Some(header_read_timeout))
+                .max_buf_size(max_header_bytes.max(HTTP1_BUFFER_SIZE));
+            builder
+                .http2()
+                .timer(TokioTimer::new())
+                .max_header_list_size(u32::try_from(max_header_bytes).unwrap_or(u32::MAX));
+
+            let connection = builder.serve_connection_with_upgrades(io, hyper_service);
+            tokio::pin!(connection);
+
+            let mut idle_timer = tokio::time::interval(
+                idle_timeout
+                    .min(Duration::from_secs(1))
+                    .max(Duration::from_millis(50)),
+            );
+            idle_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut idle_shutdown = false;
+            let mut shutdown_requested = false;
+
+            loop {
+                tokio::select! {
+                    result = connection.as_mut() => {
+                        if let Err(error) = result {
+                            debug!(error = %error, "http connection failed");
+                        }
                         break;
                     }
-                    result = listener.accept() => result,
-                };
-                let (stream, remote) = match accepted {
-                    Ok(accepted) => accepted,
-                    Err(error) => {
-                        warn!(error = %error, "http connection accept failed");
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                        continue;
-                    }
-                };
-                if let Err(error) = stream.set_nodelay(true) {
-                    debug!(error = %error, "unable to enable TCP_NODELAY");
-                }
-
-                let activity = ConnectionActivity::new();
-                let request_activity = activity.clone();
-                let permit_slot = PermitSlot::new(permit);
-                let request_permit = permit_slot.clone();
-                let remote_addr = RemoteAddr(remote);
-                let service = app.clone().map_request(move |mut request: Request<Incoming>| {
-                    request_activity.touch();
-                    request.extensions_mut().insert(request_permit.clone());
-                    request.extensions_mut().insert(remote_addr.clone());
-                    request.map(Body::new)
-                });
-                let hyper_service = TowerToHyperService::new(service);
-                let header_read_timeout = config.read_header_timeout.as_std();
-                let idle_timeout = config.idle_timeout.as_std();
-                let max_header_bytes = config.max_header_bytes as usize;
-                let mut shutdown = shutdown_rx.clone();
-
-                connections.spawn(async move {
-                    let _connection_permit = permit_slot;
-                    let io = TokioIo::new(stream);
-                    let mut builder = auto::Builder::new(TokioExecutor::new());
-                    builder
-                        .http1()
-                        .timer(TokioTimer::new())
-                        .header_read_timeout(Some(header_read_timeout))
-                        .max_buf_size(max_header_bytes.max(HTTP1_BUFFER_SIZE));
-                    builder
-                        .http2()
-                        .timer(TokioTimer::new())
-                        .max_header_list_size(u32::try_from(max_header_bytes).unwrap_or(u32::MAX));
-
-                    let connection = builder.serve_connection_with_upgrades(io, hyper_service);
-                    tokio::pin!(connection);
-
-                    let mut idle_timer = tokio::time::interval(
-                        idle_timeout
-                            .min(Duration::from_secs(1))
-                            .max(Duration::from_millis(50)),
-                    );
-                    idle_timer.set_missed_tick_behavior(
-                        tokio::time::MissedTickBehavior::Delay,
-                    );
-                    let mut idle_shutdown = false;
-                    let mut shutdown_requested = false;
-
-                    loop {
-                        tokio::select! {
-                            result = connection.as_mut() => {
-                                if let Err(error) = result {
-                                    debug!(error = %error, "http connection failed");
-                                }
-                                break;
-                            }
-                            changed = shutdown.changed() => {
-                                if !shutdown_requested {
-                                    shutdown_requested = true;
-                                    if changed.is_err() || *shutdown.borrow() {
-                                        connection.as_mut().graceful_shutdown();
-                                    }
-                                }
-                            }
-                            _ = idle_timer.tick() => {
-                                if !idle_shutdown && activity.elapsed() >= idle_timeout {
-                                    idle_shutdown = true;
-                                    connection.as_mut().graceful_shutdown();
-                                }
+                    changed = shutdown.changed() => {
+                        if !shutdown_requested {
+                            shutdown_requested = true;
+                            if changed.is_err() || *shutdown.borrow() {
+                                connection.as_mut().graceful_shutdown();
                             }
                         }
                     }
-                });
+                    _ = idle_timer.tick() => {
+                        if !idle_shutdown && activity.elapsed() >= idle_timeout {
+                            idle_shutdown = true;
+                            connection.as_mut().graceful_shutdown();
+                        }
+                    }
+                }
             }
-        }
+        });
     }
 
     let _ = shutdown_tx.send(true);
+    ws_runtime.tasks.close();
     drain_connections(&mut connections, SHUTDOWN_GRACE_PERIOD).await;
+    if tokio::time::timeout(WEBSOCKET_SHUTDOWN_GRACE_PERIOD, ws_runtime.tasks.wait())
+        .await
+        .is_err()
+    {
+        warn!("websocket shutdown grace period elapsed");
+    }
 
     info!("http server stopped");
     Ok(())
+}
+
+fn log_connection_result(result: Option<Result<(), tokio::task::JoinError>>) {
+    if let Some(Err(error)) = result {
+        debug!(error = %error, "http connection task failed");
+    }
 }
 
 async fn drain_connections(connections: &mut JoinSet<()>, grace: Duration) {
@@ -399,10 +447,11 @@ async fn rpc_handler(State(state): State<AppState>, headers: HeaderMap, body: By
 
 async fn websocket_handler(
     State(state): State<AppState>,
+    Extension(ws_runtime): Extension<WsRuntime>,
     permit_slot: Option<Extension<PermitSlot>>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
-    if state.is_shutting_down() {
+    if state.is_shutting_down() || ws_runtime.shutdown.is_cancelled() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
 
@@ -414,12 +463,20 @@ async fn websocket_handler(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
 
+    let shutdown = ws_runtime.shutdown.clone();
+    let tasks = ws_runtime.tasks.clone();
     upgrade
         .max_message_size(RPC_BODY_LIMIT)
         .max_frame_size(RPC_BODY_LIMIT)
         .on_upgrade(move |socket| async move {
-            let _permit = permit;
-            ws::handle(socket, state).await;
+            if state.is_shutting_down() || shutdown.is_cancelled() {
+                return;
+            }
+            let task_shutdown = shutdown.clone();
+            tasks.spawn(async move {
+                let _permit = permit;
+                ws::handle(socket, state, task_shutdown).await;
+            });
         })
 }
 

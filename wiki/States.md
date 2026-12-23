@@ -186,19 +186,27 @@ collector also has its own full-page **History log** view:
   back to an exact byte prefix. Saving an existing collector keeps the editor
   open; creating a new collector returns to the list.
 - **Latest** — one row per runtime probe (a target address plus a probe
-  definition). A searchable state filter narrows the
-  table. The Age column uses compact units such as `13h 3m` or `1d 7h`. The
-  Action column is visible in the default layout, and the table scrolls
-  horizontally when the window is too narrow for all columns. The row **Poll**
-  action queues an immediate poll for that exact state/target/probe/device
-  point, not for the whole collector. While the view is open it refreshes
-  silently once per second so age and next-poll estimates stay current.
-  Selecting a row opens a resizable context pane with the same Summary, Hex,
-  Parsed, and JSON views as Messages. The pane shows the state record ID and the
-  linked message ID separately. In the Latest pane the record ID opens the
-  record in the state history log; in the history log pane it is plain text because the pane is
-  already showing that record. The message ID opens the message in the Messages
-  list.
+  definition), including Thing-owned `things/<id>` collectors. A **Show** filter
+  selects **All**, **States only**, or **Things only**, and a searchable
+  **Collector** filter (choices filtered to the active Show choice) narrows the
+  table to one user collector or one Thing. The any-option label follows the
+  Show choice (**All collectors**, **All states**, **All things**), and Things
+  are labelled with their title/location and ID (`Thing: <title> (<location>) ·
+  <id>` or `Thing: <id>`). Changing either filter clears the selected row and
+  context pane and refreshes; a filtered view shows `X of Y probes · E errors`
+  and an empty result displays `No matching state values`. The Age column uses
+  compact units such as `13h 3m` or `1d 7h`. The Action column is visible in the
+  default layout, and the table scrolls horizontally when the window is too
+  narrow for all columns. The row **Poll** action queues an immediate poll for
+  that exact state/target/probe/device point, not for the whole collector.
+  Thing-owned points poll through `things.poll`; `states.poll` remains for user
+  collectors. While the view is open it refreshes silently once per second so
+  age and next-poll estimates stay current. Selecting a row opens a resizable
+  context pane with the same Summary, Hex, Parsed, and JSON views as Messages.
+  The pane shows the state record ID and the linked message ID separately. In
+  the Latest pane the record ID opens the record in the state history log; in
+  the history log pane it is plain text because the pane is already showing that
+  record. The message ID opens the message in the Messages list.
 - **History log** — opened from a collector row and scoped to that collector. The page
   has a keyboard-selectable table of saved records. The device filter accepts
   multiple addresses, and there are source and fixed time-window filters.
@@ -220,9 +228,12 @@ states.status      runtime state without log rows
 states.latest      fast current values from memory
 states.log         paged record history
 states.findRecord  locate one record for exact navigation
-states.poll        queue an immediate refresh
+states.poll        queue an immediate refresh for user collectors
 states.purgeLog
 ```
+
+Thing-owned points are polled through `things.poll`; `states.poll` remains for
+user collectors.
 
 `states.latest` is the fast read path. It returns `states`, `services`, and
 `probes` tables plus a `points` array with one entry per runtime point, and never
@@ -260,7 +271,8 @@ filter report. There is no `next` cursor; `offset` selects the window. Unknown
 `states.findRecord` takes one record UUID plus the same single-`stateId` filters
 and returns the same tables plus `record`, `index`, and `total`, or just `total`
 when the record is not found. `states.status` also accepts `things/<thing-id>`
-IDs; `states.poll` remains single-collector user metadata.
+IDs; `states.poll` remains for user collectors, while Thing property points use
+`things.poll`.
 
 State records are raw frames. Applications parse the payload locally. The UI
 can render a decoded summary for display without changing the stored bytes.

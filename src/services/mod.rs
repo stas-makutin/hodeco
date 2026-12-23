@@ -82,7 +82,7 @@ pub(crate) struct ServiceCore {
     sender: mpsc::Sender<Outgoing>,
     status: watch::Receiver<ServiceStatus>,
     cancel: CancellationToken,
-    join: Mutex<Option<JoinHandle<()>>>,
+    joins: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl ServiceCore {
@@ -106,10 +106,15 @@ impl ServiceCore {
             detail: None,
         });
         let cancel = parent_cancel.child_token();
-        let join = tokio::spawn(run(receiver, status_tx, cancel.clone()));
+        let mut joins = vec![tokio::spawn(run(receiver, status_tx, cancel.clone()))];
 
         if let Some(status_events) = status_events {
-            forward_status(key.clone(), status.clone(), status_events, cancel.clone());
+            joins.push(forward_status(
+                key.clone(),
+                status.clone(),
+                status_events,
+                cancel.clone(),
+            ));
         }
 
         Self {
@@ -118,7 +123,7 @@ impl ServiceCore {
             sender,
             status,
             cancel,
-            join: Mutex::new(Some(join)),
+            joins: Mutex::new(joins),
         }
     }
 
@@ -144,8 +149,8 @@ impl ServiceCore {
 
     pub(crate) async fn stop(&self) {
         self.cancel.cancel();
-        let join = self.join.lock().take();
-        stop_task(join).await;
+        let joins = std::mem::take(&mut *self.joins.lock());
+        stop_tasks(joins).await;
     }
 
     pub(crate) fn cancel(&self) {
@@ -309,19 +314,27 @@ pub(crate) async fn purge(receiver: &mut mpsc::Receiver<Outgoing>, recorder: &Me
     }
 }
 
-/// Waits for a service loop to stop, aborting it if cancellation does not
-/// finish within the shutdown budget.
-pub(crate) async fn stop_task(join: Option<JoinHandle<()>>) {
-    let Some(mut join) = join else {
+/// Waits for all service tasks to stop, aborting any that do not finish within
+/// the shared shutdown budget.
+pub(crate) async fn stop_tasks(mut joins: Vec<JoinHandle<()>>) {
+    if joins.is_empty() {
         return;
-    };
-    if tokio::time::timeout(SERVICE_STOP_TIMEOUT, &mut join)
-        .await
-        .is_err()
+    }
+    if tokio::time::timeout(SERVICE_STOP_TIMEOUT, async {
+        for join in &mut joins {
+            let _ = join.await;
+        }
+    })
+    .await
+    .is_err()
     {
         warn!("service task did not stop in time; aborting it");
-        join.abort();
-        let _ = join.await;
+        for join in &joins {
+            join.abort();
+        }
+        for join in &mut joins {
+            let _ = join.await;
+        }
     }
 }
 
@@ -367,7 +380,7 @@ pub(crate) fn forward_status(
     mut status: watch::Receiver<ServiceStatus>,
     events: broadcast::Sender<StatusEvent>,
     cancel: CancellationToken,
-) {
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         let _ = events.send((key.clone(), status.borrow().clone()));
         loop {
@@ -381,7 +394,7 @@ pub(crate) fn forward_status(
                 }
             }
         }
-    });
+    })
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -2,13 +2,47 @@ use super::{ConfigError, save, save_yaml};
 use hodeco_contract::config::{Config, ServiceConfig, ServicesFile};
 use parking_lot::{Mutex, MutexGuard};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::Mutex as AsyncMutex;
+
+/// Serializes atomic write-back and remembers the latest requested revision.
+/// The gate is shared with blocking save tasks so a cancelled request cannot
+/// let an older snapshot overwrite a newer one.
+#[derive(Default)]
+pub(crate) struct SaveGate {
+    lock: Mutex<()>,
+    revision: AtomicU64,
+}
+
+impl SaveGate {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub(crate) fn next_revision(&self) -> u64 {
+        self.revision.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
+    }
+
+    pub(crate) fn write(
+        &self,
+        revision: u64,
+        write: impl FnOnce() -> Result<(), ConfigError>,
+    ) -> Result<(), ConfigError> {
+        let _guard = self.lock.lock();
+        if self.revision.load(Ordering::Acquire) != revision {
+            return Ok(());
+        }
+        write()
+    }
+}
 
 /// Owns the core configuration and serializes write-back operations.
 pub struct ConfigStore {
     path: Option<PathBuf>,
     config: Mutex<Config>,
     mutation: AsyncMutex<()>,
+    save_gate: Arc<SaveGate>,
 }
 
 impl ConfigStore {
@@ -19,6 +53,7 @@ impl ConfigStore {
             path,
             config: Mutex::new(config),
             mutation: AsyncMutex::new(()),
+            save_gate: SaveGate::new(),
         }
     }
 
@@ -47,8 +82,10 @@ impl ConfigStore {
             return Ok(());
         };
         let config = self.snapshot();
+        let gate = self.save_gate.clone();
+        let revision = gate.next_revision();
 
-        tokio::task::spawn_blocking(move || save(&path, &config))
+        tokio::task::spawn_blocking(move || gate.write(revision, || save(&path, &config)))
             .await
             .map_err(|error| ConfigError::Task(error.to_string()))?
     }
@@ -65,6 +102,7 @@ pub struct ServicesStore {
     path: Option<PathBuf>,
     services: Mutex<Vec<ServiceConfig>>,
     mutation: AsyncMutex<()>,
+    save_gate: Arc<SaveGate>,
 }
 
 impl ServicesStore {
@@ -73,6 +111,7 @@ impl ServicesStore {
             path,
             services: Mutex::new(services),
             mutation: AsyncMutex::new(()),
+            save_gate: SaveGate::new(),
         }
     }
 
@@ -104,7 +143,9 @@ impl ServicesStore {
             return Ok(());
         };
         let file = self.file();
-        tokio::task::spawn_blocking(move || save_yaml(&path, &file))
+        let gate = self.save_gate.clone();
+        let revision = gate.next_revision();
+        tokio::task::spawn_blocking(move || gate.write(revision, || save_yaml(&path, &file)))
             .await
             .map_err(|error| ConfigError::Task(error.to_string()))?
     }
@@ -126,6 +167,22 @@ mod tests {
 
         store.replace(parse_str("httpServer:\n  port: 9002\n").unwrap());
         assert_eq!(store.snapshot().http_server.port, 9002);
+    }
+
+    #[test]
+    fn save_gate_skips_superseded_revisions() {
+        let gate = SaveGate::new();
+        let first = gate.next_revision();
+        let second = gate.next_revision();
+        let mut writes = 0;
+        gate.write(first, || panic!("stale revision must not write"))
+            .unwrap();
+        gate.write(second, || {
+            writes += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(writes, 1);
     }
 
     #[test]

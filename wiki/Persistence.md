@@ -212,7 +212,7 @@ migration: old `messages.log` and `*.tlog` files are left untouched and are neve
 read. Configure the new directories and keep the old files for reference or
 delete them manually after you no longer need them.
 
-hodeco 0.7.x and 0.8.0 write segment format version `4`; 0.6.x wrote version `3`, and
+hodeco 0.7.x and 0.8.x write segment format version `4`; 0.6.x wrote version `3`, and
 releases up to 0.5.3 wrote version `2`. Older `.hseg` files are not migrated.
 With `history.onCorrupt: ignore` they are skipped with a warning and a new
 segment is created; with `fail`, startup stops until the old history directories

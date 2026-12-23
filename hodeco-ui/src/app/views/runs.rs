@@ -354,7 +354,9 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             memory.stop_text_input();
         });
     }
+    widgets::suspend_focus_chain(ui.ctx());
     run_context(app, ui);
+    widgets::resume_focus_chain(ui.ctx());
 
     let task_options: Vec<(String, String)> = app
         .tasks
@@ -382,7 +384,11 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             )
         }),
         |ui| {
-            if ui.add_enabled(live, egui::Button::new("Refresh")).clicked() {
+            let refresh = ui.add_enabled(live, egui::Button::new("Refresh"));
+            if live {
+                widgets::record_focus_response(ui, &refresh);
+            }
+            if refresh.clicked() {
                 app.refresh_runs();
             }
         },
@@ -390,7 +396,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
 
     ui.horizontal_wrapped(|ui| {
         ui.label("Task");
-        egui::ComboBox::from_id_salt("runs-task-filter")
+        let task_filter = egui::ComboBox::from_id_salt("runs-task-filter")
             .selected_text(
                 app.runs
                     .filter_task
@@ -417,8 +423,9 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                     }
                 }
             });
+        widgets::record_focus_response(ui, &task_filter.response);
         ui.label("Trigger");
-        egui::ComboBox::from_id_salt("runs-type-filter")
+        let type_filter = egui::ComboBox::from_id_salt("runs-type-filter")
             .selected_text(
                 app.runs
                     .filter_type
@@ -443,8 +450,9 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                     }
                 }
             });
+        widgets::record_focus_response(ui, &type_filter.response);
         ui.label("Outcome");
-        egui::ComboBox::from_id_salt("runs-outcome-filter")
+        let outcome_filter = egui::ComboBox::from_id_salt("runs-outcome-filter")
             .selected_text(
                 app.runs
                     .filter_outcome
@@ -469,6 +477,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                     }
                 }
             });
+        widgets::record_focus_response(ui, &outcome_filter.response);
         ui.label("Period");
         if widgets::period_combo(ui, "runs-period", &mut app.runs.period_hours) {
             app.refresh_runs();
@@ -476,15 +485,15 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
         if app.runs.loading {
             ui.spinner();
         }
-        if app.runs.pending_new > 0
-            && ui
-                .button(format!("{} new run(s)", app.runs.pending_new))
-                .clicked()
-        {
-            app.runs.pending_new = 0;
-            app.runs.scroll_anchor = None;
-            app.runs.scroll_to_bottom = true;
-            app.runs.at_bottom = true;
+        if app.runs.pending_new > 0 {
+            let response = ui.button(format!("{} new run(s)", app.runs.pending_new));
+            widgets::record_focus_response(ui, &response);
+            if response.clicked() {
+                app.runs.pending_new = 0;
+                app.runs.scroll_anchor = None;
+                app.runs.scroll_to_bottom = true;
+                app.runs.at_bottom = true;
+            }
         }
         if app.runs.loading_older || app.runs.loading_newer {
             ui.spinner();
@@ -566,6 +575,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     let mut first_visible_index = None;
     let mut last_visible_index = None;
     let mut action_focus_id = None;
+    let mut row_focus = Vec::new();
     let list_height = ui.available_height();
     let height_changed = (app.runs.list_height - list_height).abs() > 0.5;
     app.runs.list_height = list_height;
@@ -603,6 +613,9 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
     if nav.is_some() && !list_focus.focused {
         ui.ctx()
             .memory_mut(|memory| memory.request_focus(list_focus.id));
+    }
+    if total > 0 {
+        widgets::record_focus_id(ui.ctx(), list_focus.id);
     }
     let focus_row_actions = cancel_available && widgets::list_tab_pressed(ui, list_focus.id);
     if list_focus.focused
@@ -778,6 +791,9 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
                                         )
                                     })
                                     .inner;
+                                if !cancelling {
+                                    row_focus.push((index, response.id));
+                                }
                                 if !cancelling && selected == Some(index) {
                                     action_focus_id = Some(response.id);
                                 }
@@ -822,6 +838,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             });
         }
     }
+    widgets::record_row_focus_controls(ui, selected, &row_focus);
 
     app.runs.visible_rows = first_visible_index
         .zip(last_visible_index)
@@ -856,6 +873,7 @@ pub(crate) fn ui(app: &mut App, ui: &mut Ui) {
             "Runs that match the current task, trigger, and period appear here.",
         );
     }
+    widgets::append_deferred_focus_chains(ui.ctx());
 }
 
 fn run_context(app: &mut App, ui: &mut Ui) {
@@ -884,6 +902,7 @@ fn run_context(app: &mut App, ui: &mut Ui) {
                 .inner_margin(egui::Margin::symmetric(12, 8)),
         )
         .show(ui, |ui| {
+            widgets::set_auto_focus_recording(ui.ctx(), true);
             widgets::allow_text_selection(ui);
             ui.painter().rect_filled(ui.max_rect(), 0.0, palette.panel);
             ui.add_space(4.0);
@@ -901,37 +920,43 @@ fn run_context(app: &mut App, ui: &mut Ui) {
                     );
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .button("Close")
-                        .on_hover_text("Close run detail")
-                        .clicked()
-                    {
+                    let mut right_focus = Vec::new();
+                    let close_response = ui.button("Close").on_hover_text("Close run detail");
+                    right_focus.push(close_response.id);
+                    if close_response.clicked() {
                         close = true;
                     }
                     ui.add_space(18.0);
-                    if ui
+                    let refresh_response = ui
                         .button("Refresh")
-                        .on_hover_text("Refresh the selected run detail")
-                        .clicked()
-                    {
+                        .on_hover_text("Refresh the selected run detail");
+                    right_focus.push(refresh_response.id);
+                    if refresh_response.clicked() {
                         refresh = true;
                     }
                     if let Some(run) = &selected_running {
                         let cancelling = app.runs.cancelling.contains(&run.id);
-                        if ui
+                        let cancel_response = ui
                             .add_enabled(!cancelling, egui::Button::new("Cancel run"))
-                            .on_hover_text("Stop this run and skip its remaining next tasks")
-                            .clicked()
-                        {
+                            .on_hover_text("Stop this run and skip its remaining next tasks");
+                        if !cancelling {
+                            right_focus.push(cancel_response.id);
+                        }
+                        if cancel_response.clicked() {
                             cancel = Some((run.task_id.clone(), run.id));
                         }
                     }
                     if selected_running.is_none()
                         && let Some(detail) = &app.runs.detail
-                        && ui.button("Copy JSON").clicked()
                     {
-                        ui.ctx().copy_text(model::pretty_json(detail));
+                        let copy = ui.button("Copy JSON");
+                        right_focus.push(copy.id);
+                        if copy.clicked() {
+                            ui.ctx().copy_text(model::pretty_json(detail));
+                        }
                     }
+                    right_focus.reverse();
+                    widgets::record_focus_ids(ui, right_focus);
                 });
             });
             ui.separator();
@@ -957,6 +982,7 @@ fn run_context(app: &mut App, ui: &mut Ui) {
                 egui::Stroke::new(1.0, palette.border),
                 egui::StrokeKind::Inside,
             );
+            widgets::set_auto_focus_recording(ui.ctx(), false);
         });
     if let Some(id) = detail_actions.locate_message {
         app.locate_message(id);
@@ -1420,11 +1446,11 @@ fn action_header_text(action: &RunAction, index: usize) -> String {
 }
 
 fn message_id_link(ui: &mut Ui, id: uuid::Uuid, actions: &mut RunDetailActions) {
-    if ui
+    let link = ui
         .link(RichText::new(id.to_string()).monospace())
-        .on_hover_text("Show in messages")
-        .clicked()
-    {
+        .on_hover_text("Show in messages");
+    widgets::record_auto_focus_response(ui, &link);
+    if link.clicked() {
         actions.locate_message = Some(id);
     }
 }
@@ -1454,9 +1480,12 @@ fn output_block(
         ui.label(RichText::new(label).strong().small());
         if let Some(bytes) = output
             && !bytes.as_slice().is_empty()
-            && ui.small_button("Copy").clicked()
         {
-            ui.ctx().copy_text(bytes_display(bytes.as_slice()));
+            let copy = ui.small_button("Copy");
+            widgets::record_auto_focus_response(ui, &copy);
+            if copy.clicked() {
+                ui.ctx().copy_text(bytes_display(bytes.as_slice()));
+            }
         }
     });
     match output {
@@ -1839,10 +1868,12 @@ pub(crate) fn detail_ui(ui: &mut Ui, run: &TaskRun, app: &App) -> RunDetailActio
                         Some(parent) => {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(parent.to_string()).monospace());
-                                if let Some(task_id) = run_task_id(app, parent)
-                                    && ui.small_button("Show parent run").clicked()
-                                {
-                                    actions.open_run = Some((task_id, parent));
+                                if let Some(task_id) = run_task_id(app, parent) {
+                                    let response = ui.small_button("Show parent run");
+                                    widgets::record_auto_focus_response(ui, &response);
+                                    if response.clicked() {
+                                        actions.open_run = Some((task_id, parent));
+                                    }
                                 }
                             });
                         }
@@ -1954,7 +1985,9 @@ pub(crate) fn detail_ui(ui: &mut Ui, run: &TaskRun, app: &App) -> RunDetailActio
                                     .color(palette.muted),
                             )
                             .on_hover_text(next.run_id.to_string());
-                            if ui.small_button("Show run").clicked() {
+                            let response = ui.small_button("Show run");
+                            widgets::record_auto_focus_response(ui, &response);
+                            if response.clicked() {
                                 actions.open_run = Some((next.task_id.clone(), next.run_id));
                             }
                         });

@@ -350,15 +350,27 @@ impl MessageHistory {
         Ok(Some(bits))
     }
 
-    pub fn expire_pending(&self, now: DateTime<Utc>) -> Result<(), HistoryError> {
+    pub fn expire_pending(
+        &self,
+        now: DateTime<Utc>,
+        live_state: impl Fn(Uuid) -> Option<MessageState>,
+    ) -> Result<(), HistoryError> {
         let timeout =
             TimeDelta::from_std(self.pending_timeout).unwrap_or_else(|_| TimeDelta::zero());
         let expired: Vec<StoredPending> = {
             let mut pending = self.pending.lock();
             let ids: Vec<Uuid> = pending
                 .iter()
-                .filter(|(_, entry)| now - entry.message.time >= timeout)
-                .map(|(id, _)| *id)
+                .filter_map(|(id, entry)| {
+                    if now - entry.message.time < timeout {
+                        return None;
+                    }
+                    // A terminal transition already queued in the live store
+                    // must not be replaced by a timeout record.
+                    let terminal =
+                        live_state(*id).is_some_and(|state| state != MessageState::OutgoingPending);
+                    (!terminal).then_some(*id)
+                })
                 .collect();
             ids.into_iter()
                 .filter_map(|id| pending.remove(&id))
@@ -1508,6 +1520,34 @@ mod tests {
     }
 
     #[test]
+    fn expire_pending_keeps_a_message_with_a_terminal_live_state() {
+        let config = config("timeout-race", 1024 * 1024, 64 * 1024);
+        let history = MessageHistory::open(
+            &config,
+            None,
+            hodeco_contract::config::CorruptPolicy::Ignore,
+        )
+        .unwrap();
+        let old = Utc::now() - TimeDelta::seconds(120);
+        let pending = message(old, MessageState::OutgoingPending, b"x");
+        history.append(&new_event(pending.clone())).unwrap();
+        history
+            .expire_pending(Utc::now(), |_| Some(MessageState::Outgoing))
+            .unwrap();
+        assert_eq!(history.pending.lock().len(), 1);
+
+        let mut terminal = pending.clone();
+        terminal.state = MessageState::Outgoing;
+        history.append(&state_event(terminal)).unwrap();
+        assert_eq!(
+            history.get(pending.id).unwrap().unwrap().state,
+            MessageState::Outgoing
+        );
+        assert_eq!(history.pending.lock().len(), 0);
+        std::fs::remove_dir_all(config.dir).unwrap();
+    }
+
+    #[test]
     fn pending_messages_time_out_and_flush_on_shutdown() {
         let config = config("timeout", 1024 * 1024, 64 * 1024);
         let history = MessageHistory::open(
@@ -1519,7 +1559,9 @@ mod tests {
         let old = Utc::now() - TimeDelta::seconds(120);
         let pending = message(old, MessageState::OutgoingPending, b"x");
         history.append(&new_event(pending.clone())).unwrap();
-        history.expire_pending(Utc::now()).unwrap();
+        history
+            .expire_pending(Utc::now(), |_| Some(MessageState::OutgoingPending))
+            .unwrap();
         assert_eq!(
             history.get(pending.id).unwrap().unwrap().state,
             MessageState::OutgoingTimedOut

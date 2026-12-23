@@ -142,23 +142,31 @@ fn list_ui(app: &mut App, ui: &mut Ui) {
         .selected
         .filter(|index| *index < commands.len());
 
+    let mut header_focus = Vec::new();
     widgets::page_header(
         ui,
         theme,
         "Commands",
         Some(&format!("{} configured", total)),
         |ui| {
-            if ui.add_enabled(live, egui::Button::new("Refresh")).clicked() {
+            let refresh = ui.add_enabled(live, egui::Button::new("Refresh"));
+            if live {
+                header_focus.push(refresh.id);
+            }
+            if refresh.clicked() {
                 app.refresh_commands();
             }
-            if ui
-                .add_enabled(ready, egui::Button::new("Add command"))
-                .clicked()
-            {
+            let add = ui.add_enabled(ready, egui::Button::new("Add command"));
+            if ready {
+                header_focus.push(add.id);
+            }
+            if add.clicked() {
                 app.open_command_editor(None);
             }
         },
     );
+    header_focus.reverse();
+    widgets::record_focus_ids(ui, header_focus);
     let list_id = widgets::list_focus_id(ui, "commands-list");
     let mut search_id = None;
     ui.horizontal(|ui| {
@@ -168,6 +176,7 @@ fn list_ui(app: &mut App, ui: &mut Ui) {
                 .desired_width(360.0),
         );
         search_id = Some(response.id);
+        widgets::record_focus_response(ui, &response);
         widgets::search_tab_to_list(ui, response.id, list_id);
         if app.commands.loading {
             ui.spinner();
@@ -200,6 +209,7 @@ fn list_ui(app: &mut App, ui: &mut Ui) {
     }
     let action_row = controls.action_row;
     let mut action_focus_id = None;
+    let mut row_focus = Vec::new();
     let activate = if controls.activate {
         controls
             .selected
@@ -267,6 +277,9 @@ fn list_ui(app: &mut App, ui: &mut Ui) {
             row.col(|ui| {
                 ui.horizontal(|ui| {
                     let edit = ui.add_enabled(ready, egui::Button::new("Edit").small());
+                    if ready {
+                        row_focus.push((index, edit.id));
+                    }
                     if index == action_row {
                         action_focus_id = Some(edit.id);
                     }
@@ -274,15 +287,18 @@ fn list_ui(app: &mut App, ui: &mut Ui) {
                         app.open_command_editor(Some(command.clone()));
                     }
                     let blocked = !info.used_by.is_empty();
-                    if ui
-                        .add_enabled(ready && !blocked, egui::Button::new("Delete").small())
+                    let delete_enabled = ready && !blocked;
+                    let delete = ui
+                        .add_enabled(delete_enabled, egui::Button::new("Delete").small())
                         .on_hover_text(if blocked {
                             "Remove the command from its tasks first"
                         } else {
                             "Delete command"
-                        })
-                        .clicked()
-                    {
+                        });
+                    if delete_enabled {
+                        row_focus.push((index, delete.id));
+                    }
+                    if delete.clicked() {
                         app.commands.confirm_delete = Some(command.id.clone());
                     }
                 });
@@ -305,6 +321,7 @@ fn list_ui(app: &mut App, ui: &mut Ui) {
         ui.memory_mut(|memory| memory.request_focus(id));
     }
     app.commands.selected = controls.selected;
+    widgets::record_row_focus_controls(ui, controls.selected, &row_focus);
     if let Some(command) = activate {
         app.open_command_editor(Some(command));
     }

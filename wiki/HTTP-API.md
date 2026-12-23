@@ -39,7 +39,7 @@ A successful response looks like:
   "i": "1",
   "q": "server.info",
   "p": {
-    "version": "0.8.3",
+    "version": "0.8.4",
     "apiVersion": "1.0",
     "startedAt": "2026-01-01T12:00:00Z"
   }
