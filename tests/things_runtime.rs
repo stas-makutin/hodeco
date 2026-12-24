@@ -77,6 +77,7 @@ fn thing(id: &str, node: u8) -> ThingDefinition {
         description: String::new(),
         location: None,
         scopes: Vec::new(),
+        metadata: Default::default(),
         history: None,
         bindings: BTreeMap::from([(
             "main".to_string(),

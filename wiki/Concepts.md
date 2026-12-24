@@ -24,7 +24,7 @@ configured or how you talk to it.
 | **Service** | One controller connection. A service has an `alias` (a short name such as `ZW`), a `protocol` (`zwave` or `zigbee`), a `transport` (`serial` today), an `entry` (the serial port), and protocol parameters. |
 | **Controller** | The physical stick or adapter behind a service. |
 | **Device or node** | A home device that the controller can reach. Z-Wave calls them nodes; ZigBee also uses nodes, with endpoints on top. |
-| **Thing** | A protocol-agnostic device model in `things.yaml` with named bindings, typed properties, actions, and events. Things compile onto the state and task engines; one generated state collector stores their latest values and opt-in logs. |
+| **Thing** | A protocol-agnostic device model in `things.yaml` with named bindings, typed properties, actions, events, and optional metadata. Things compile onto the state and task engines; one generated state collector stores their latest values and opt-in logs. |
 | **Network** | A read-only derived view of one configured service. Its network ID is the service alias, or `protocol/transport/entry` when unaliased. |
 | **Message** | One frame or event in either direction, with metadata and a decoded view. Message history is what the Messages view and `messages.*` API operate on. |
 | **Discovery** | A serial-port scan. hodeco probes the available ports with the selected protocol and reports which ones respond, so you can pick an entry for a service. It does not pair devices. |
@@ -69,7 +69,7 @@ the paths in sync.
 | `services.yaml` | One entry per controller. This is where the serial port and protocol parameters live. |
 | `commands.yaml` | External executables that tasks can run. |
 | `states.yaml` | Background state collectors and their target groups, probes, and logs. |
-| `things.yaml` | Protocol-agnostic Things with bindings, typed properties, actions, events, scopes, and history limits. |
+| `things.yaml` | Protocol-agnostic Things with bindings, typed properties, actions, events, scopes, metadata, and history limits. |
 | `schedules.yaml` | Shared location/timezone defaults and reusable recurrence definitions. |
 | `tasks.yaml` | Triggers, actions, limits, and next rules for your automation. |
 

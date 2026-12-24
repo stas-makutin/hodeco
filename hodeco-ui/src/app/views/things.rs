@@ -22,8 +22,10 @@ use hodeco_contract::api::things::{
     ThingStatusRow, ThingSummary, ThingsCatalogResult,
 };
 use hodeco_contract::domain::{
-    CodecDef, CodecKind, CodecOp, Message, MessageState, ParamDef, ParamType, SchemaType,
-    ServiceRef, StateSource, ThingState, UnitDef, ValueSchema,
+    CodecDef, CodecKind, CodecOp, MAX_THING_METADATA_KEY_LEN, MAX_THING_METADATA_KEYS,
+    MAX_THING_METADATA_VALUE_LEN, Message, MessageState, ParamDef, ParamType, SchemaType,
+    ServiceRef, StateSource, ThingMetadata, ThingState, UnitDef, ValueSchema,
+    validate_thing_metadata,
 };
 use hodeco_contract::utils::{HumanDuration, id_from_name};
 use hodeco_zwave::node_info::{self, ConfigurationParameterInfo, NodeInfo, NodeInfoEvent};
@@ -222,16 +224,18 @@ pub(crate) enum ThingSection {
     Properties,
     Actions,
     Events,
+    Metadata,
     History,
 }
 
 impl ThingSection {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::General,
         Self::Bindings,
         Self::Properties,
         Self::Actions,
         Self::Events,
+        Self::Metadata,
         Self::History,
     ];
 
@@ -242,6 +246,7 @@ impl ThingSection {
             Self::Properties => "Properties",
             Self::Actions => "Actions",
             Self::Events => "Events",
+            Self::Metadata => "Metadata",
             Self::History => "History log",
         }
     }
@@ -254,6 +259,109 @@ pub(crate) enum ThingNav {
     Property(String),
     Action(String),
     Event(String),
+    Metadata(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ThingMetadataRow {
+    pub id: u64,
+    pub key: String,
+    pub value: String,
+    /// Loaded key/value pair for an existing entry; `None` for entries added
+    /// in this editor session.
+    pub baseline: Option<(String, String)>,
+}
+
+fn metadata_rows_from_map(
+    metadata: &ThingMetadata,
+    baseline: Option<&ThingMetadata>,
+    next_id: &mut u64,
+) -> Vec<ThingMetadataRow> {
+    metadata
+        .iter()
+        .map(|(key, value)| {
+            let id = *next_id;
+            *next_id = next_id.wrapping_add(1);
+            ThingMetadataRow {
+                id,
+                key: key.clone(),
+                value: value.clone(),
+                baseline: baseline.and_then(|previous| {
+                    previous
+                        .get(key)
+                        .map(|previous_value| (key.clone(), previous_value.clone()))
+                }),
+            }
+        })
+        .collect()
+}
+
+pub(crate) fn metadata_rows_to_map(rows: &[ThingMetadataRow]) -> ThingMetadata {
+    let mut map = ThingMetadata::new();
+    for row in rows {
+        let key = row.key.trim();
+        if key.is_empty() && row.value.is_empty() {
+            continue;
+        }
+        if key.is_empty() {
+            continue;
+        }
+        // Keep the entered row position; if a key was edited to duplicate an
+        // earlier one the validation error blocks saving anyway.
+        map.insert(key.to_string(), row.value.clone());
+    }
+    map
+}
+
+pub(crate) fn metadata_rows_signature(rows: &[ThingMetadataRow]) -> Vec<(String, String)> {
+    rows.iter()
+        .filter(|row| !(row.key.trim().is_empty() && row.value.is_empty()))
+        .map(|row| (row.key.trim().to_string(), row.value.clone()))
+        .collect()
+}
+
+/// Per-row validation errors plus section-level errors.
+fn metadata_rows_validation_errors(
+    rows: &[ThingMetadataRow],
+) -> (BTreeMap<u64, String>, Vec<String>) {
+    let mut row_errors = BTreeMap::new();
+    let mut section_errors = Vec::new();
+    let mut seen: BTreeMap<String, u64> = BTreeMap::new();
+    let mut count = 0usize;
+    for row in rows {
+        let key = row.key.trim();
+        if key.is_empty() && row.value.is_empty() {
+            continue;
+        }
+        count += 1;
+        let mut error = None;
+        if key.is_empty() {
+            error = Some("Key is required.".to_string());
+        } else if key.chars().count() > MAX_THING_METADATA_KEY_LEN {
+            error = Some(format!(
+                "Key must be at most {MAX_THING_METADATA_KEY_LEN} characters."
+            ));
+        } else if key.chars().any(char::is_control) {
+            error = Some("Key must not contain control characters.".to_string());
+        } else if row.value.chars().count() > MAX_THING_METADATA_VALUE_LEN {
+            error = Some(format!(
+                "Value must be at most {MAX_THING_METADATA_VALUE_LEN} characters."
+            ));
+        } else if seen.contains_key(key) {
+            error = Some(format!("Duplicate key '{key}'."));
+        } else {
+            seen.insert(key.to_string(), row.id);
+        }
+        if let Some(error) = error {
+            row_errors.insert(row.id, error);
+        }
+    }
+    if count > MAX_THING_METADATA_KEYS {
+        section_errors.push(format!(
+            "At most {MAX_THING_METADATA_KEYS} metadata entries are allowed."
+        ));
+    }
+    (row_errors, section_errors)
 }
 
 #[derive(Debug, Clone)]
@@ -278,6 +386,7 @@ pub(crate) struct ThingEditor {
     expanded_properties: bool,
     expanded_actions: bool,
     expanded_events: bool,
+    expanded_metadata: bool,
     reveal_nav: bool,
     pub poll_text: BTreeMap<String, String>,
     pub history_size_text: String,
@@ -290,6 +399,9 @@ pub(crate) struct ThingEditor {
     pub location_text: String,
     pub scope_search: String,
     pub scope_picker_was_open: bool,
+    pub metadata_rows: Vec<ThingMetadataRow>,
+    pub next_metadata_row_id: u64,
+    pub(crate) metadata_scroll_pending: bool,
 }
 
 impl ThingEditor {
@@ -319,6 +431,12 @@ impl ThingEditor {
             .map(format_size_bytes)
             .unwrap_or_else(|| "10 MiB".to_string());
         let location_text = draft.location.clone().unwrap_or_default();
+        let mut next_metadata_row_id = 0;
+        let metadata_rows = metadata_rows_from_map(
+            &draft.metadata,
+            Some(&draft.metadata),
+            &mut next_metadata_row_id,
+        );
         let text = model::pretty_json(&draft);
         Self {
             original_id,
@@ -336,6 +454,7 @@ impl ThingEditor {
             expanded_properties: true,
             expanded_actions: true,
             expanded_events: true,
+            expanded_metadata: true,
             reveal_nav: false,
             poll_text,
             history_size_text,
@@ -348,6 +467,9 @@ impl ThingEditor {
             location_text,
             scope_search: String::new(),
             scope_picker_was_open: false,
+            metadata_rows,
+            next_metadata_row_id,
+            metadata_scroll_pending: false,
         }
     }
 
@@ -405,6 +527,7 @@ impl ThingEditor {
                     expanded_properties: true,
                     expanded_actions: true,
                     expanded_events: true,
+                    expanded_metadata: true,
                     reveal_nav: false,
                     poll_text: BTreeMap::new(),
                     history_size_text: String::new(),
@@ -417,6 +540,9 @@ impl ThingEditor {
                     location_text: String::new(),
                     scope_search: String::new(),
                     scope_picker_was_open: false,
+                    metadata_rows: Vec::new(),
+                    next_metadata_row_id: 0,
+                    metadata_scroll_pending: false,
                 }
             }
         }
@@ -425,8 +551,21 @@ impl ThingEditor {
     pub fn is_dirty(&self) -> bool {
         if self.raw_mode || self.draft.is_none() {
             self.text.trim() != self.baseline_text.trim()
+        } else if self.draft.as_ref() != self.baseline.as_ref() {
+            true
         } else {
-            self.draft.as_ref() != self.baseline.as_ref()
+            let baseline_signature: Vec<(String, String)> = self
+                .baseline
+                .as_ref()
+                .map(|definition| {
+                    definition
+                        .metadata
+                        .iter()
+                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            metadata_rows_signature(&self.metadata_rows) != baseline_signature
         }
     }
 
@@ -441,6 +580,7 @@ impl ThingEditor {
         let expanded_properties = self.expanded_properties;
         let expanded_actions = self.expanded_actions;
         let expanded_events = self.expanded_events;
+        let expanded_metadata = self.expanded_metadata;
         let reveal_nav = self.reveal_nav;
         let node_probe = self.node_probe.clone();
         let mut next = Self::from_draft(Some(saved.id.clone()), false, saved, raw_mode);
@@ -450,6 +590,7 @@ impl ThingEditor {
         next.expanded_properties = expanded_properties;
         next.expanded_actions = expanded_actions;
         next.expanded_events = expanded_events;
+        next.expanded_metadata = expanded_metadata;
         next.reveal_nav = reveal_nav;
         next.node_probe = node_probe;
         next.error = None;
@@ -485,6 +626,12 @@ impl ThingEditor {
             if !seen_scopes.insert(scope.to_lowercase()) {
                 return Err(format!("duplicate scope '{scope}'"));
             }
+        }
+        if let Some(error) = validate_thing_metadata(&definition.metadata)
+            .into_iter()
+            .next()
+        {
+            return Err(error);
         }
         for (name, property) in &definition.properties {
             if !definition.bindings.contains_key(&property.binding) {
@@ -524,16 +671,28 @@ impl ThingEditor {
         if !self.invalid_fields.is_empty() {
             return Err("one or more fields contain invalid values".to_string());
         }
+        let (row_errors, section_errors) = metadata_rows_validation_errors(&self.metadata_rows);
+        if let Some(error) = section_errors
+            .first()
+            .or_else(|| row_errors.values().next())
+        {
+            return Err(error.clone());
+        }
         definition.scopes = definition
             .scopes
             .iter()
             .map(|scope| scope.trim().to_string())
             .collect();
+        definition.metadata = metadata_rows_to_map(&self.metadata_rows);
         Self::basic_validation(&definition, self.is_new)?;
         Ok(definition)
     }
 
     fn sync_raw_from_draft(&mut self) {
+        let metadata = metadata_rows_to_map(&self.metadata_rows);
+        if let Some(draft) = &mut self.draft {
+            draft.metadata = metadata;
+        }
         if let Some(draft) = &self.draft {
             self.text = model::pretty_json(draft);
         }
@@ -547,6 +706,14 @@ impl ThingEditor {
         let id_auto = self.id_auto;
         let mut editor = Self::from_draft(self.original_id.clone(), self.is_new, definition, false);
         editor.id_auto = id_auto;
+        let baseline_metadata = baseline.as_ref().map(|definition| &definition.metadata);
+        let mut next_id = 0;
+        editor.metadata_rows = editor
+            .draft
+            .as_ref()
+            .map(|draft| metadata_rows_from_map(&draft.metadata, baseline_metadata, &mut next_id))
+            .unwrap_or_default();
+        editor.next_metadata_row_id = next_id;
         editor.baseline = baseline;
         editor.baseline_text = baseline_text;
         editor.error = self.error.clone();
@@ -566,6 +733,10 @@ impl ThingEditor {
             ThingNav::Property(key) => draft.properties.contains_key(key),
             ThingNav::Action(key) => draft.actions.contains_key(key),
             ThingNav::Event(key) => draft.events.contains_key(key),
+            ThingNav::Metadata(key) => self
+                .metadata_rows
+                .iter()
+                .any(|row| row.key.trim() == key.as_str()),
         };
         if valid {
             return;
@@ -575,11 +746,13 @@ impl ThingEditor {
             ThingNav::Property(_) => ThingSection::Properties,
             ThingNav::Action(_) => ThingSection::Actions,
             ThingNav::Event(_) => ThingSection::Events,
+            ThingNav::Metadata(_) => ThingSection::Metadata,
             ThingNav::Section(section) => section,
         });
     }
 
     fn select_nav(&mut self, nav: ThingNav) {
+        let metadata_row = matches!(nav, ThingNav::Metadata(_));
         if self.nav != nav {
             self.nav = nav;
             self.nav_scroll_revision = self.nav_scroll_revision.wrapping_add(1);
@@ -589,8 +762,12 @@ impl ThingEditor {
                 ThingNav::Property(_) => self.expanded_properties = true,
                 ThingNav::Action(_) => self.expanded_actions = true,
                 ThingNav::Event(_) => self.expanded_events = true,
+                ThingNav::Metadata(_) => self.expanded_metadata = true,
                 ThingNav::Section(_) => {}
             }
+        }
+        if metadata_row {
+            self.metadata_scroll_pending = true;
         }
     }
 
@@ -1036,6 +1213,7 @@ fn definition_from_info(info: &ThingInfo) -> ThingDefinition {
         description: info.description.clone(),
         location: info.location.clone(),
         scopes: info.scopes.clone(),
+        metadata: info.metadata.clone(),
         history: info.history.clone(),
         bindings: info.bindings.clone(),
         properties: info
@@ -1203,12 +1381,16 @@ impl ThingEventEntry {
 
 fn format_event_data(value: &Value) -> String {
     match value {
-        Value::Object(map) if map.is_empty() => "—".to_string(),
-        Value::Object(map) => map
-            .iter()
-            .map(|(name, value)| format!("{name}: {}", format_event_value(value)))
-            .collect::<Vec<_>>()
-            .join(", "),
+        Value::Object(map) if map.is_empty() => "-".to_string(),
+        Value::Object(map) => {
+            let mut entries: Vec<_> = map.iter().collect();
+            entries.sort_by_key(|(name, _)| name.as_str());
+            entries
+                .into_iter()
+                .map(|(name, value)| format!("{name}: {}", format_event_value(value)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
         Value::Array(items) if items.is_empty() => "—".to_string(),
         Value::Array(items) => items
             .iter()
@@ -1282,16 +1464,23 @@ pub(crate) enum ThingDetailTab {
     Properties,
     Actions,
     Events,
+    Metadata,
 }
 
 impl ThingDetailTab {
-    pub const ALL: [Self; 3] = [Self::Properties, Self::Actions, Self::Events];
+    pub const ALL: [Self; 4] = [
+        Self::Properties,
+        Self::Actions,
+        Self::Events,
+        Self::Metadata,
+    ];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Properties => "Properties",
             Self::Actions => "Actions",
             Self::Events => "Events",
+            Self::Metadata => "Metadata",
         }
     }
 
@@ -1300,6 +1489,7 @@ impl ThingDetailTab {
             Self::Properties => 0,
             Self::Actions => 1,
             Self::Events => 2,
+            Self::Metadata => 3,
         }
     }
 }
@@ -1331,6 +1521,116 @@ impl ThingPropertyColumn {
             Self::Ops => "Ops",
         }
     }
+
+    /// Compact default width that still fits the header/timestamp/source text
+    /// at the default 1280px window. Extra table width is distributed using
+    /// [`Self::extra_weight`] instead of being soaked up by the last column.
+    fn base_width(self) -> f32 {
+        match self {
+            Self::Property => 166.0,
+            Self::Value => 78.0,
+            Self::Source => 74.0,
+            Self::Binding => 52.0,
+            Self::Poll => 44.0,
+            Self::LastObserved => 126.0,
+            Self::NextPoll => 126.0,
+            Self::Error => 38.0,
+            Self::Ops => 44.0,
+        }
+    }
+
+    fn min_width(self) -> f32 {
+        match self {
+            Self::Property => 95.0,
+            Self::Value => 60.0,
+            Self::Source => 55.0,
+            Self::Binding => 42.0,
+            Self::Poll => 38.0,
+            Self::LastObserved => 110.0,
+            Self::NextPoll => 110.0,
+            Self::Error => 34.0,
+            Self::Ops => 40.0,
+        }
+    }
+
+    /// Width at which the column's typical content is fully visible. Extra
+    /// table space fills these targets in priority order before expanding the
+    /// flexible columns.
+    fn preferred_width(self) -> f32 {
+        match self {
+            Self::Property => 220.0,
+            Self::Value => 95.0,
+            Self::Source => 100.0,
+            Self::Binding => 60.0,
+            Self::Poll => 48.0,
+            Self::LastObserved => 126.0,
+            Self::NextPoll => 126.0,
+            Self::Error => 220.0,
+            Self::Ops => 136.0,
+        }
+    }
+
+    /// Share of any extra horizontal space left after columns reach their
+    /// preferred widths. Property names and sources grow most; timestamp
+    /// columns stay fixed because their content has a fixed width.
+    fn extra_weight(self) -> f32 {
+        match self {
+            Self::Property => 8.0,
+            Self::Value => 2.0,
+            Self::Source => 3.0,
+            Self::Binding => 1.0,
+            Self::Poll => 0.0,
+            Self::LastObserved => 0.0,
+            Self::NextPoll => 0.0,
+            Self::Error => 1.0,
+            Self::Ops => 0.0,
+        }
+    }
+}
+
+/// Initial column widths for the property table. The returned widths plus the
+/// table's item spacing fill `available_width` when it is at least the base
+/// width, and fall back to the base widths (horizontal scrolling) when narrow.
+fn thing_property_column_widths(
+    columns: &[ThingPropertyColumn],
+    available_width: f32,
+    spacing: f32,
+) -> Vec<f32> {
+    let gaps = spacing * columns.len().saturating_sub(1) as f32;
+    let budget = (available_width - gaps).max(0.0);
+    let mut widths: Vec<f32> = columns.iter().map(|column| column.base_width()).collect();
+    let mut extra = (budget - widths.iter().sum::<f32>()).max(0.0);
+    // Fill compact columns to their readable widths first. Ops goes first
+    // because its label is otherwise truncated as soon as the window widens,
+    // while Property/Source can still grow from the weighted remainder.
+    for column in [
+        ThingPropertyColumn::Ops,
+        ThingPropertyColumn::Property,
+        ThingPropertyColumn::Source,
+        ThingPropertyColumn::Value,
+        ThingPropertyColumn::Poll,
+        ThingPropertyColumn::Binding,
+        ThingPropertyColumn::Error,
+    ] {
+        let Some(index) = columns.iter().position(|candidate| *candidate == column) else {
+            continue;
+        };
+        let boost = (column.preferred_width() - widths[index])
+            .max(0.0)
+            .min(extra);
+        widths[index] += boost;
+        extra -= boost;
+    }
+    let total_weight: f32 = columns.iter().map(|column| column.extra_weight()).sum();
+    if total_weight > 0.0 {
+        for (width, column) in widths.iter_mut().zip(columns) {
+            *width += extra * column.extra_weight() / total_weight;
+        }
+    }
+    for (width, column) in widths.iter_mut().zip(columns) {
+        *width = width.max(column.min_width());
+    }
+    widths
 }
 
 fn thing_property_columns(available_width: f32) -> Vec<ThingPropertyColumn> {
@@ -1368,7 +1668,7 @@ pub(crate) struct ThingsUi {
     pub selected: Option<String>,
     pub detail: Option<ThingDetail>,
     pub detail_tab: ThingDetailTab,
-    pub detail_tab_button_ids: [Option<egui::Id>; 3],
+    pub detail_tab_button_ids: [Option<egui::Id>; 4],
     pub detail_header_focus_ids: Vec<egui::Id>,
     pub detail_header_first_focus_id: Option<egui::Id>,
     pub detail_header_last_focus_id: Option<egui::Id>,
@@ -1417,6 +1717,9 @@ pub(crate) struct ThingsUi {
     pub latest_write_control_id: Option<egui::Id>,
     pub latest_primary_control_id: Option<egui::Id>,
     pub latest_scroll_to_pane_control: bool,
+    /// Body height of the property table in the last frame, used to keep the
+    /// selected row visible when the details pane opens or is resized.
+    pub latest_list_height: f32,
     pub events: VecDeque<ThingEventEntry>,
     pub event_thing_filter: Option<String>,
     pub event_type_filter: Option<ThingEventKind>,
@@ -1444,7 +1747,7 @@ impl ThingsUi {
         // reconciled against the reloaded list (and its detail re-fetched).
         self.detail = None;
         self.detail_tab = ThingDetailTab::default();
-        self.detail_tab_button_ids = [None; 3];
+        self.detail_tab_button_ids = [None; 4];
         self.detail_header_focus_ids.clear();
         self.detail_header_first_focus_id = None;
         self.detail_header_last_focus_id = None;
@@ -1489,6 +1792,7 @@ impl ThingsUi {
         self.latest_write_control_id = None;
         self.latest_primary_control_id = None;
         self.latest_scroll_to_pane_control = false;
+        self.latest_list_height = 0.0;
         self.events.clear();
         self.event_thing_filter = None;
         self.event_type_filter = None;
@@ -1662,7 +1966,7 @@ impl ThingsUi {
         self.selected = None;
         self.detail = None;
         self.detail_tab = ThingDetailTab::default();
-        self.detail_tab_button_ids = [None; 3];
+        self.detail_tab_button_ids = [None; 4];
         self.detail_header_focus_ids.clear();
         self.detail_header_first_focus_id = None;
         self.detail_header_last_focus_id = None;
@@ -1700,6 +2004,7 @@ impl ThingsUi {
         self.latest_write_control_id = None;
         self.latest_primary_control_id = None;
         self.latest_scroll_to_pane_control = false;
+        self.latest_list_height = 0.0;
     }
 
     pub fn clear_log_selection(&mut self) {
@@ -3828,6 +4133,10 @@ pub(crate) fn thing_latest_list_focus_id(id: &str) -> egui::Id {
     egui::Id::unique(("thing-latest-list-focus", id))
 }
 
+pub(crate) fn thing_metadata_list_focus_id(id: &str) -> egui::Id {
+    egui::Id::unique(("thing-metadata-list-focus", id))
+}
+
 fn detail_valid_ui(
     app: &mut App,
     ui: &mut Ui,
@@ -4058,7 +4367,7 @@ fn detail_valid_ui(
     );
 
     ui.add_space(6.0);
-    let mut tab_ids = [None; 3];
+    let mut tab_ids = [None; 4];
     ui.horizontal(|ui| {
         for tab in ThingDetailTab::ALL {
             let response = ui
@@ -4107,6 +4416,11 @@ fn detail_valid_ui(
             events_tab_ui(ui, theme, info, &units);
             (Vec::new(), None)
         }
+        ThingDetailTab::Metadata => {
+            let ids = metadata_tab_ui(ui, theme, info);
+            let first = ids.first().copied();
+            (ids, first)
+        }
     };
     app.things.detail_content_first_focus_id = content_first_focus;
     if app.focus_chain_enabled() {
@@ -4124,6 +4438,12 @@ fn detail_valid_ui(
         }
         if let Some(id) = tab_ids[2] {
             widgets::record_focus_id(ui.ctx(), id);
+        }
+        if let Some(id) = tab_ids[3] {
+            widgets::record_focus_id(ui.ctx(), id);
+        }
+        if app.things.detail_tab == ThingDetailTab::Metadata {
+            widgets::record_focus_ids(ui, content_focus_ids.iter().copied());
         }
         widgets::record_focus_ids(ui, header_focus_ids.iter().copied());
     }
@@ -4395,6 +4715,8 @@ fn properties_tab_ui(
     let list_height = pane_height
         .map(|height| (available_height - height - splitter_height).max(80.0))
         .unwrap_or(available_height);
+    let height_changed = (app.things.latest_list_height - list_height).abs() > 0.5;
+    app.things.latest_list_height = list_height;
 
     let mut clicked_property: Option<String> = None;
     let mut clear_property = false;
@@ -4464,17 +4786,22 @@ fn properties_tab_ui(
                 }
             }
 
+            let spacing = ui.spacing().item_spacing.x;
             let columns = thing_property_columns(ui.available_width());
             let show_ops = columns.contains(&ThingPropertyColumn::Ops);
-            let table_width = ui
+            let layout_width = ui
                 .available_width()
                 .max(if show_ops { 770.0 } else { 690.0 });
+            let widths = thing_property_column_widths(&columns, layout_width, spacing);
+            let table_width = (widths.iter().sum::<f32>()
+                + spacing * columns.len().saturating_sub(1) as f32)
+                .max(layout_width);
             let selected_index = app
                 .things
                 .latest_property
                 .as_deref()
                 .and_then(|selected| names.iter().position(|name| name == selected));
-            let scroll_to_selected = keyboard_moved.is_some() || return_to_list;
+            let scroll_to_selected = keyboard_moved.is_some() || return_to_list || height_changed;
 
             egui::ScrollArea::horizontal()
                 .id_salt(("thing-latest-horizontal", &info.id))
@@ -4487,22 +4814,13 @@ fn properties_tab_ui(
                         (list_height - THING_LATEST_HEADER_HEIGHT - ui.spacing().scroll.bar_width)
                             .max(60.0);
                     let mut table = TableBuilder::new(ui)
-                        .id_salt(("thing-latest-table", &info.id))
+                        .id_salt("thing-latest-table-v3")
                         .striped(true)
                         .resizable(true)
                         .sense(egui::Sense::hover())
                         .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-                    for column in &columns {
-                        if property_column_is_last(*column, show_ops) {
-                            let at_least = match column {
-                                ThingPropertyColumn::Ops => 60.0,
-                                ThingPropertyColumn::Error => 45.0,
-                                _ => 60.0,
-                            };
-                            table = table.column(Column::remainder().at_least(at_least).clip(true));
-                        } else {
-                            table = table.column(property_column_def(*column));
-                        }
+                    for (column, width) in columns.iter().zip(widths) {
+                        table = table.column(property_column_def(*column, width));
                     }
                     if scroll_to_selected && let Some(index) = selected_index {
                         table = table.scroll_to_row(index, None);
@@ -4898,26 +5216,10 @@ fn properties_tab_ui(
     focus_ids
 }
 
-fn property_column_def(column: ThingPropertyColumn) -> Column {
-    match column {
-        ThingPropertyColumn::Property => Column::initial(130.0).at_least(95.0).clip(true),
-        ThingPropertyColumn::Value => Column::initial(95.0).at_least(65.0).clip(true),
-        ThingPropertyColumn::Source => Column::initial(68.0).at_least(55.0).clip(true),
-        ThingPropertyColumn::Binding => Column::initial(52.0).at_least(42.0).clip(true),
-        ThingPropertyColumn::Poll => Column::initial(45.0).at_least(38.0),
-        ThingPropertyColumn::LastObserved => Column::initial(135.0).at_least(110.0).clip(true),
-        ThingPropertyColumn::NextPoll => Column::initial(135.0).at_least(110.0).clip(true),
-        ThingPropertyColumn::Error => Column::initial(55.0).at_least(40.0).clip(true),
-        ThingPropertyColumn::Ops => Column::initial(78.0).at_least(60.0).clip(true),
-    }
-}
-
-fn property_column_is_last(column: ThingPropertyColumn, show_ops: bool) -> bool {
-    if show_ops {
-        column == ThingPropertyColumn::Ops
-    } else {
-        column == ThingPropertyColumn::Error
-    }
+fn property_column_def(column: ThingPropertyColumn, width: f32) -> Column {
+    Column::initial(width)
+        .at_least(column.min_width())
+        .clip(true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4934,10 +5236,20 @@ fn property_cell_ui(
     match column {
         ThingPropertyColumn::Property => {
             let title = property.title.as_deref().unwrap_or(name);
+            let full = if title != name {
+                format!("{title}\n{name}")
+            } else {
+                title.to_string()
+            };
             ui.vertical(|ui| {
-                ui.label(RichText::new(title).strong());
+                ui.add(egui::Label::new(RichText::new(title).strong()).truncate())
+                    .on_hover_text(&full);
                 if title != name {
-                    ui.label(RichText::new(name).small().color(palette.muted));
+                    ui.add(
+                        egui::Label::new(RichText::new(name).small().color(palette.muted))
+                            .truncate(),
+                    )
+                    .on_hover_text(&full);
                 }
             });
         }
@@ -4953,10 +5265,15 @@ fn property_cell_ui(
         }
         ThingPropertyColumn::Source => {
             if let Some(value) = latest_value {
-                ui.label(
-                    RichText::new(value.source.label())
-                        .color(crate::theme::source_color(Some(value.source), palette)),
-                );
+                let label = value.source.label();
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(label)
+                            .color(crate::theme::source_color(Some(value.source), palette)),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(label);
             } else {
                 ui.label(RichText::new("-").color(palette.muted));
             }
@@ -5015,6 +5332,103 @@ fn format_poll_interval(millis: Option<u64>) -> String {
     millis
         .map(|millis| HumanDuration::from_millis(millis).to_string())
         .unwrap_or_else(|| "manual".to_string())
+}
+
+fn metadata_tab_ui(ui: &mut Ui, theme: crate::theme::UiTheme, info: &ThingInfo) -> Vec<egui::Id> {
+    let palette = palette(theme);
+    if info.metadata.is_empty() {
+        ui.label(RichText::new("No metadata.").color(palette.muted));
+        return Vec::new();
+    }
+    widgets::allow_text_selection(ui);
+    let count = info.metadata.len();
+    ui.label(
+        RichText::new(format!(
+            "{count} metadata entr{}",
+            if count == 1 { "y" } else { "ies" }
+        ))
+        .small()
+        .color(palette.muted),
+    );
+    ui.add_space(4.0);
+    let height = ui.available_height().max(120.0);
+    let width = ui.available_width();
+    let list_id = thing_metadata_list_focus_id(&info.id);
+    let list_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, height));
+    let focus = widgets::list_focus_with_rect(ui, theme, list_id, list_rect, false, false, false);
+    let list_hovered = ui.rect_contains_pointer(list_rect);
+    let clicked_list = list_hovered && ui.input(|input| input.pointer.primary_clicked());
+    if clicked_list {
+        ui.memory_mut(|memory| memory.request_focus(list_id));
+    }
+    let page = ((height - 26.0).max(60.0) * 0.8).max(60.0);
+    let scroll_delta = match widgets::list_nav(ui, focus.focused || clicked_list, list_hovered) {
+        Some(ListNav::Up) => 36.0,
+        Some(ListNav::Down) => -36.0,
+        Some(ListNav::PageUp) => page,
+        Some(ListNav::PageDown) => -page,
+        Some(ListNav::Home) => 1.0e9,
+        Some(ListNav::End) => -1.0e9,
+        _ => 0.0,
+    };
+    let mut applied_scroll = false;
+    egui::ScrollArea::horizontal()
+        .id_salt("thing-metadata-horizontal")
+        .max_height(height)
+        .auto_shrink([false, true])
+        .show_focus_scroll(ui, |ui| {
+            ui.set_min_width(width);
+            let table = TableBuilder::new(ui)
+                .id_salt("thing-metadata-table")
+                .striped(true)
+                .resizable(true)
+                .sense(egui::Sense::hover())
+                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                .column(Column::initial(260.0).at_least(100.0).clip(true))
+                .column(Column::remainder().at_least(180.0).clip(true));
+            table
+                .max_scroll_height((height - 26.0).max(60.0))
+                .min_scrolled_height(0.0)
+                .auto_shrink([false, false])
+                .header(26.0, |mut header| {
+                    header.col(|ui| {
+                        ui.label(RichText::new("Key").strong());
+                    });
+                    header.col(|ui| {
+                        ui.label(RichText::new("Value").strong());
+                    });
+                })
+                .body(|body| {
+                    body.rows(32.0, count, |mut row| {
+                        let index = row.index();
+                        let Some((key, value)) = info.metadata.get_index(index) else {
+                            return;
+                        };
+                        row.col(|ui| {
+                            if !applied_scroll && scroll_delta != 0.0 {
+                                ui.scroll_with_delta(egui::vec2(0.0, scroll_delta));
+                                applied_scroll = true;
+                            }
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(key).monospace().color(palette.muted),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(key);
+                        });
+                        row.col(|ui| {
+                            if value.is_empty() {
+                                ui.label(RichText::new("(empty)").italics().color(palette.muted));
+                            } else {
+                                ui.add(egui::Label::new(RichText::new(value)).truncate())
+                                    .on_hover_text(value);
+                            }
+                        });
+                    });
+                });
+        });
+    vec![list_id]
 }
 
 fn actions_tab_ui(
@@ -6589,16 +7003,30 @@ fn thing_nav_tree(ui: &mut Ui, editor: &mut ThingEditor) {
             (name, codec)
         })
         .collect();
+    let metadata_items: Vec<(String, String)> = editor
+        .metadata_rows
+        .iter()
+        .filter_map(|row| {
+            let key = row.key.trim();
+            (!key.is_empty()).then(|| (key.to_string(), row.value.clone()))
+        })
+        .collect();
 
     let mut clicked = None;
     let mut reveal = editor.reveal_nav;
     for section in ThingSection::ALL {
         let nav = ThingNav::Section(section);
+        let metadata_count = editor
+            .metadata_rows
+            .iter()
+            .filter(|row| !(row.key.trim().is_empty() && row.value.is_empty()))
+            .count();
         let (count, open) = match section {
             ThingSection::Bindings => (Some(bindings.len()), editor.expanded_bindings),
             ThingSection::Properties => (Some(properties.len()), editor.expanded_properties),
             ThingSection::Actions => (Some(actions.len()), editor.expanded_actions),
             ThingSection::Events => (Some(events.len()), editor.expanded_events),
+            ThingSection::Metadata => (Some(metadata_count), editor.expanded_metadata),
             ThingSection::General | ThingSection::History => (None, false),
         };
         let response = widgets::nav_section(
@@ -6621,6 +7049,7 @@ fn thing_nav_tree(ui: &mut Ui, editor: &mut ThingEditor) {
                 }
                 ThingSection::Actions => editor.expanded_actions = !editor.expanded_actions,
                 ThingSection::Events => editor.expanded_events = !editor.expanded_events,
+                ThingSection::Metadata => editor.expanded_metadata = !editor.expanded_metadata,
                 ThingSection::General | ThingSection::History => {}
             }
         }
@@ -6633,6 +7062,7 @@ fn thing_nav_tree(ui: &mut Ui, editor: &mut ThingEditor) {
             ThingSection::Properties => editor.expanded_properties,
             ThingSection::Actions => editor.expanded_actions,
             ThingSection::Events => editor.expanded_events,
+            ThingSection::Metadata => editor.expanded_metadata,
             ThingSection::General | ThingSection::History => false,
         };
         if !open_now {
@@ -6643,6 +7073,7 @@ fn thing_nav_tree(ui: &mut Ui, editor: &mut ThingEditor) {
             ThingSection::Properties => &properties,
             ThingSection::Actions => &actions,
             ThingSection::Events => &events,
+            ThingSection::Metadata => &metadata_items,
             ThingSection::General | ThingSection::History => continue,
         };
         for (name, hint) in items {
@@ -6651,6 +7082,7 @@ fn thing_nav_tree(ui: &mut Ui, editor: &mut ThingEditor) {
                 ThingSection::Properties => ThingNav::Property(name.clone()),
                 ThingSection::Actions => ThingNav::Action(name.clone()),
                 ThingSection::Events => ThingNav::Event(name.clone()),
+                ThingSection::Metadata => ThingNav::Metadata(name.clone()),
                 ThingSection::General | ThingSection::History => continue,
             };
             let label = if name.trim().is_empty() {
@@ -6662,7 +7094,7 @@ fn thing_nav_tree(ui: &mut Ui, editor: &mut ThingEditor) {
                 ui,
                 1,
                 &label,
-                Some(hint),
+                (!hint.is_empty()).then_some(hint.as_str()),
                 editor.nav == item_nav,
                 &format!("{label} · {hint}"),
             );
@@ -6719,7 +7151,7 @@ fn thing_detail_actions(ui: &mut Ui, editor: &mut ThingEditor, ctx: &ThingEditor
                 add_event(editor, ctx, Some(&key));
             }
         }
-        ThingNav::Section(_) => {}
+        ThingNav::Metadata(_) | ThingNav::Section(_) => {}
     }
 }
 
@@ -7677,6 +8109,236 @@ fn thing_general_section(
                 ui.end_row();
             });
     });
+}
+
+fn thing_metadata_section(ui: &mut Ui, theme: crate::theme::UiTheme, editor: &mut ThingEditor) {
+    let palette = palette(theme);
+    if editor.draft.is_none() {
+        return;
+    }
+    let (row_errors, section_errors) = metadata_rows_validation_errors(&editor.metadata_rows);
+    let baseline_metadata = editor
+        .baseline
+        .as_ref()
+        .map(|definition| definition.metadata.clone())
+        .unwrap_or_default();
+    let baseline_signature: Vec<(String, String)> = baseline_metadata
+        .iter()
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let metadata_changed = metadata_rows_signature(&editor.metadata_rows) != baseline_signature;
+    let selected_key = match &editor.nav {
+        ThingNav::Metadata(key) => Some(key.clone()),
+        _ => None,
+    };
+    let scroll_to_selected = editor.metadata_scroll_pending;
+    let mut scrolled_to_selected = false;
+    let mut reset_clicked = false;
+    let mut add_clicked = false;
+    let mut remove_id = None;
+
+    widgets::control_group_fill(ui, "Metadata", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(
+                    "Key/value pairs for external services such as Yandex or Alexa (names, localizations).",
+                )
+                .small()
+                .color(palette.muted),
+            );
+            if metadata_changed {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button("Reset metadata")
+                        .on_hover_text("Restore the loaded metadata entries")
+                        .clicked()
+                    {
+                        reset_clicked = true;
+                    }
+                });
+            }
+        });
+        ui.add_space(4.0);
+
+        if editor.metadata_rows.is_empty() {
+            ui.label(
+                RichText::new("No metadata entries.")
+                    .small()
+                    .color(palette.muted),
+            );
+        }
+
+        for row in editor.metadata_rows.iter_mut() {
+            let row_id = row.id;
+            let row_error = row_errors.get(&row_id);
+            let previous_key = row.baseline.as_ref().map(|(key, _)| key.as_str());
+            let previous_value = row.baseline.as_ref().map(|(_, value)| value.as_str());
+            let selected = selected_key.as_deref() == Some(row.key.trim());
+            let stroke = if selected {
+                egui::Stroke::new(1.0, palette.accent)
+            } else {
+                egui::Stroke::new(1.0, palette.border)
+            };
+            let frame_response = egui::Frame::new()
+                .fill(palette.panel)
+                .stroke(stroke)
+                .corner_radius(4)
+                .inner_margin(egui::Margin::symmetric(8, 6))
+                .show(ui, |ui| {
+                    let frame_width = ui.available_width().max(240.0);
+                    ui.set_min_width(frame_width);
+                    let spacing = ui.spacing().item_spacing.x;
+                    let remove_width = 84.0;
+                    let content_width = (frame_width - remove_width - spacing).max(180.0);
+                    ui.horizontal_top(|ui| {
+                        if ui
+                            .add_sized(
+                                [remove_width, ui.spacing().interact_size.y.max(20.0)],
+                                egui::Button::new("Remove").small(),
+                            )
+                            .on_hover_text("Remove this metadata entry")
+                            .clicked()
+                        {
+                            remove_id = Some(row_id);
+                        }
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(content_width, 0.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_min_width(content_width);
+                                ui.set_max_width(content_width);
+                                let label_width = 48.0;
+                                let field_width =
+                                    (content_width - label_width - spacing).max(140.0);
+                                let row_height = ui.spacing().interact_size.y.max(24.0);
+                                ui.horizontal(|ui| {
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(label_width, row_height),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.set_min_width(label_width);
+                                            ui.set_max_width(label_width);
+                                            widgets::field_label(ui, theme, "Key");
+                                        },
+                                    );
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(field_width, row_height),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.set_min_width(field_width);
+                                            ui.set_max_width(field_width);
+                                            fields::text_opt_fit(
+                                                ui,
+                                                theme,
+                                                &mut row.key,
+                                                previous_key,
+                                                "e.g. alexa.name",
+                                                field_width,
+                                            );
+                                        },
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(label_width, row_height),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.set_min_width(label_width);
+                                            ui.set_max_width(label_width);
+                                            widgets::field_label(ui, theme, "Value");
+                                        },
+                                    );
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(field_width, row_height),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.set_min_width(field_width);
+                                            ui.set_max_width(field_width);
+                                            fields::text_opt_fit(
+                                                ui,
+                                                theme,
+                                                &mut row.value,
+                                                previous_value,
+                                                "e.g. Hallway dimmer",
+                                                field_width,
+                                            );
+                                        },
+                                    );
+                                });
+                                if let Some(error) = row_error {
+                                    ui.label(RichText::new(error).small().color(palette.red));
+                                }
+                            },
+                        );
+                    });
+                });
+            if selected && scroll_to_selected {
+                frame_response
+                    .response
+                    .scroll_to_me(Some(egui::Align::Center));
+                scrolled_to_selected = true;
+            }
+            ui.add_space(4.0);
+        }
+        if scroll_to_selected && (scrolled_to_selected || selected_key.is_some()) {
+            editor.metadata_scroll_pending = false;
+        }
+
+        for error in &section_errors {
+            ui.label(RichText::new(error).small().color(palette.red));
+        }
+
+        let count = editor
+            .metadata_rows
+            .iter()
+            .filter(|row| !(row.key.trim().is_empty() && row.value.is_empty()))
+            .count();
+        let at_limit = count >= MAX_THING_METADATA_KEYS;
+        ui.horizontal(|ui| {
+            let add = ui
+                .add_enabled(!at_limit, egui::Button::new("+ Add entry"))
+                .on_disabled_hover_text("Maximum number of metadata entries reached");
+            if add.clicked() {
+                add_clicked = true;
+            }
+            ui.label(
+                RichText::new(format!("{count} / {MAX_THING_METADATA_KEYS} entries"))
+                    .small()
+                    .color(palette.muted),
+            );
+        });
+    });
+
+    if let Some(row_id) = remove_id {
+        editor.metadata_rows.retain(|row| row.id != row_id);
+    }
+    if add_clicked
+        && editor
+            .metadata_rows
+            .iter()
+            .filter(|row| !(row.key.trim().is_empty() && row.value.is_empty()))
+            .count()
+            < MAX_THING_METADATA_KEYS
+    {
+        let id = editor.next_metadata_row_id;
+        editor.next_metadata_row_id = editor.next_metadata_row_id.wrapping_add(1);
+        editor.metadata_rows.push(ThingMetadataRow {
+            id,
+            key: String::new(),
+            value: String::new(),
+            baseline: None,
+        });
+    }
+    if reset_clicked {
+        editor.metadata_rows = metadata_rows_from_map(
+            &baseline_metadata,
+            Some(&baseline_metadata),
+            &mut editor.next_metadata_row_id,
+        );
+    }
+    if let Some(draft) = editor.draft.as_mut() {
+        draft.metadata = metadata_rows_to_map(&editor.metadata_rows);
+    }
 }
 
 fn thing_history_section(ui: &mut Ui, theme: crate::theme::UiTheme, editor: &mut ThingEditor) {
@@ -9127,11 +9789,13 @@ fn thing_detail_content(
         ThingNav::Section(ThingSection::Events) => {
             thing_capability_overview(ui, theme, editor, ctx, CodecKind::Event)
         }
+        ThingNav::Section(ThingSection::Metadata) => thing_metadata_section(ui, theme, editor),
         ThingNav::Section(ThingSection::History) => thing_history_section(ui, theme, editor),
         ThingNav::Binding(key) => thing_binding_detail(ui, theme, editor, ctx, &key),
         ThingNav::Property(key) => thing_property_detail(ui, theme, editor, ctx, &key),
         ThingNav::Action(key) => thing_action_detail(ui, theme, editor, ctx, &key),
         ThingNav::Event(key) => thing_event_detail(ui, theme, editor, ctx, &key),
+        ThingNav::Metadata(_) => thing_metadata_section(ui, theme, editor),
     }
 }
 
@@ -9300,7 +9964,6 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
             probe.tick(Instant::now());
         }
         editor.reconcile_nav();
-        let nav_key = editor.nav_scroll_revision;
         ui.horizontal_top(|ui| {
             ui.set_min_width(ui.available_width());
             let nav_height = ui.available_height();
@@ -9328,6 +9991,7 @@ fn editor_ui(app: &mut App, ui: &mut Ui) {
                         ui.separator();
                     }
                     let scroll_height = ui.available_height();
+                    let nav_key = editor.nav_scroll_revision;
                     egui::ScrollArea::vertical()
                         .id_salt(("thing-editor-scroll", nav_key))
                         .max_height(scroll_height)
@@ -10528,6 +11192,7 @@ mod tests {
             title: "Hallway dimmer".to_string(),
             location: Some("Hallway".to_string()),
             scopes: vec!["lighting".to_string()],
+            metadata: Default::default(),
             networks: vec!["ZW".to_string()],
             properties: vec!["level".to_string()],
             actions: vec!["toggle".to_string()],
@@ -10652,6 +11317,128 @@ mod tests {
     }
 
     #[test]
+    fn thing_editor_metadata_rows_validate_and_round_trip() {
+        let definition = ThingDefinition {
+            id: "lamp".to_string(),
+            title: "Lamp".to_string(),
+            metadata: ThingMetadata::from([
+                ("alexa.name".to_string(), "Lamp".to_string()),
+                ("empty".to_string(), String::new()),
+            ]),
+            ..ThingDefinition::default()
+        };
+        let mut editor =
+            ThingEditor::from_draft(Some("lamp".to_string()), false, definition, false);
+        assert_eq!(editor.metadata_rows.len(), 2);
+        assert!(!editor.is_dirty());
+
+        let blank_id = editor.next_metadata_row_id;
+        editor.next_metadata_row_id += 1;
+        editor.metadata_rows.push(ThingMetadataRow {
+            id: blank_id,
+            key: String::new(),
+            value: String::new(),
+            baseline: None,
+        });
+        assert!(!editor.is_dirty(), "blank rows are ignored");
+        assert_eq!(editor.parse().unwrap().metadata.len(), 2);
+
+        let new_id = editor.next_metadata_row_id;
+        editor.next_metadata_row_id += 1;
+        editor.metadata_rows.push(ThingMetadataRow {
+            id: new_id,
+            key: " yandex.name ".to_string(),
+            value: String::new(),
+            baseline: None,
+        });
+        assert!(editor.is_dirty());
+        let parsed = editor.parse().expect("trimmed metadata key");
+        assert_eq!(
+            parsed.metadata.get("yandex.name").map(String::as_str),
+            Some("")
+        );
+        assert_eq!(parsed.metadata.len(), 3);
+        assert_eq!(
+            parsed.metadata.keys().cloned().collect::<Vec<_>>(),
+            vec!["alexa.name", "empty", "yandex.name"],
+            "metadata order must follow the editor row order"
+        );
+
+        let orphan_id = editor.next_metadata_row_id;
+        editor.next_metadata_row_id += 1;
+        editor.metadata_rows.push(ThingMetadataRow {
+            id: orphan_id,
+            key: String::new(),
+            value: "orphan".to_string(),
+            baseline: None,
+        });
+        assert!(editor.parse().unwrap_err().contains("Key is required"));
+        editor.metadata_rows.retain(|row| row.id != orphan_id);
+
+        let duplicate_id = editor.next_metadata_row_id;
+        editor.next_metadata_row_id += 1;
+        editor.metadata_rows.push(ThingMetadataRow {
+            id: duplicate_id,
+            key: "alexa.name".to_string(),
+            value: "Other".to_string(),
+            baseline: None,
+        });
+        assert!(editor.parse().unwrap_err().contains("Duplicate key"));
+        editor.metadata_rows.retain(|row| row.id != duplicate_id);
+
+        editor.sync_raw_from_draft();
+        assert!(editor.text.contains("\"yandex.name\""), "{}", editor.text);
+        editor.raw_mode = true;
+        editor
+            .sync_draft_from_raw()
+            .expect("JSON metadata round trip");
+        let round_tripped = editor.parse().expect("round tripped definition");
+        assert_eq!(round_tripped.metadata.len(), 3);
+        assert_eq!(
+            round_tripped
+                .metadata
+                .get("yandex.name")
+                .map(String::as_str),
+            Some("")
+        );
+        assert_eq!(editor.metadata_rows.len(), 3);
+
+        editor.raw_mode = true;
+        editor.text = r#"{
+            "id": "lamp",
+            "title": "Lamp",
+            "metadata": {
+                "z.key": "1",
+                "a.key": "2",
+                "m.key": "3"
+            }
+        }"#
+        .to_string();
+        editor
+            .sync_draft_from_raw()
+            .expect("manual JSON metadata order");
+        assert_eq!(
+            editor
+                .metadata_rows
+                .iter()
+                .map(|row| row.key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["z.key", "a.key", "m.key"],
+            "manually entered JSON order must survive loading into the editor"
+        );
+        assert_eq!(
+            editor
+                .parse()
+                .expect("parsed definition")
+                .metadata
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec!["z.key", "a.key", "m.key"]
+        );
+    }
+
+    #[test]
     fn invalid_thing_editor_opens_raw_fallback_when_shape_is_unparseable() {
         let invalid = InvalidThingInfo {
             id: "broken".to_string(),
@@ -10695,6 +11482,7 @@ mod tests {
             description: String::new(),
             location: None,
             scopes: Vec::new(),
+            metadata: Default::default(),
             history: None,
             bindings: BTreeMap::new(),
             properties,
@@ -10757,6 +11545,112 @@ mod tests {
         ui.latest_search = "p0".to_string();
         let searched = ui.filtered_latest_property_names(&info, &latest);
         assert!(searched.iter().all(|name| name.contains("p0")));
+    }
+
+    #[test]
+    fn property_column_widths_fill_space_and_grow_name_and_source() {
+        let default_columns = thing_property_columns(812.0);
+        assert!(default_columns.contains(&ThingPropertyColumn::Ops));
+        let default_widths = thing_property_column_widths(&default_columns, 812.0, 8.0);
+        let default_total: f32 =
+            default_widths.iter().sum::<f32>() + 8.0 * (default_columns.len() - 1) as f32;
+        assert!(
+            (default_total - 812.0).abs() < 0.01,
+            "default property columns must fit the default pane: total={default_total}"
+        );
+        let width_of = |columns: &[ThingPropertyColumn], widths: &[f32], column| {
+            widths[columns
+                .iter()
+                .position(|candidate| *candidate == column)
+                .unwrap()]
+        };
+        assert!(
+            width_of(
+                &default_columns,
+                &default_widths,
+                ThingPropertyColumn::Property
+            ) >= 160.0
+        );
+        assert!(
+            width_of(
+                &default_columns,
+                &default_widths,
+                ThingPropertyColumn::Source
+            ) >= 72.0,
+            "Source must fit labels such as Unsolicited without resizing"
+        );
+        assert!(
+            width_of(
+                &default_columns,
+                &default_widths,
+                ThingPropertyColumn::LastObserved
+            ) >= 123.0
+        );
+        assert!(
+            width_of(
+                &default_columns,
+                &default_widths,
+                ThingPropertyColumn::NextPoll
+            ) >= 123.0
+        );
+
+        let wide_columns = thing_property_columns(1400.0);
+        let wide_widths = thing_property_column_widths(&wide_columns, 1400.0, 8.0);
+        let wide_total: f32 =
+            wide_widths.iter().sum::<f32>() + 8.0 * (wide_columns.len() - 1) as f32;
+        assert!((wide_total - 1400.0).abs() < 0.01);
+        let wide_property = width_of(&wide_columns, &wide_widths, ThingPropertyColumn::Property);
+        let wide_source = width_of(&wide_columns, &wide_widths, ThingPropertyColumn::Source);
+        let wide_error = width_of(&wide_columns, &wide_widths, ThingPropertyColumn::Error);
+        let wide_ops = width_of(&wide_columns, &wide_widths, ThingPropertyColumn::Ops);
+        assert!(
+            wide_property > 166.0 + 100.0,
+            "extra table width must grow the property name column: {wide_property}"
+        );
+        assert!(
+            wide_source > 74.0 + 30.0,
+            "extra table width must grow the Source column: {wide_source}"
+        );
+        assert!(
+            wide_error >= 200.0,
+            "the Error column must fit typical error messages once space allows: {wide_error}"
+        );
+        assert!(
+            wide_error < 320.0,
+            "the Error column must not soak up all extra width: {wide_error}"
+        );
+        assert!(
+            wide_ops >= 136.0,
+            "the Ops column must fit 'read, write, observe' once space allows: {wide_ops}"
+        );
+        assert_eq!(
+            width_of(
+                &wide_columns,
+                &wide_widths,
+                ThingPropertyColumn::LastObserved
+            ),
+            126.0,
+            "timestamp columns keep their compact fixed width"
+        );
+
+        // Ops is filled before the remaining space is split with Property, so
+        // the last column is readable well before the table gets huge.
+        let medium_columns = thing_property_columns(1000.0);
+        let medium_widths = thing_property_column_widths(&medium_columns, 1000.0, 8.0);
+        let medium_ops = width_of(&medium_columns, &medium_widths, ThingPropertyColumn::Ops);
+        let medium_property = width_of(
+            &medium_columns,
+            &medium_widths,
+            ThingPropertyColumn::Property,
+        );
+        assert!(
+            medium_ops >= 136.0,
+            "Ops must be readable before Property takes unlimited extra space: {medium_ops}"
+        );
+        assert!(
+            medium_property <= 220.0,
+            "Property must reach its readable width before Ops is squeezed: {medium_property}"
+        );
     }
 
     #[test]
@@ -10895,6 +11789,7 @@ mod tests {
                 title: id.to_string(),
                 location: location.map(str::to_string),
                 scopes: Vec::new(),
+                metadata: Default::default(),
                 networks: vec!["ZW".to_string()],
                 properties: Vec::new(),
                 actions: Vec::new(),
@@ -10980,6 +11875,7 @@ mod tests {
                 title: id.to_string(),
                 location: None,
                 scopes: scopes.iter().map(|scope| (*scope).to_string()).collect(),
+                metadata: Default::default(),
                 networks: vec!["ZW".to_string()],
                 properties: Vec::new(),
                 actions: Vec::new(),
@@ -11148,6 +12044,7 @@ mod tests {
                 title: title.to_string(),
                 location: location.map(str::to_string),
                 scopes: Vec::new(),
+                metadata: Default::default(),
                 networks: vec!["ZW".to_string()],
                 properties: (0..properties).map(|i| format!("p{i}")).collect(),
                 actions: Vec::new(),
@@ -11260,6 +12157,7 @@ mod tests {
                 title: title.to_string(),
                 location: None,
                 scopes: scopes.iter().map(|scope| (*scope).to_string()).collect(),
+                metadata: Default::default(),
                 networks: vec!["ZW".to_string()],
                 properties: Vec::new(),
                 actions: Vec::new(),
@@ -11741,6 +12639,7 @@ mod tests {
             description: String::new(),
             location: None,
             scopes: Vec::new(),
+            metadata: Default::default(),
             history: None,
             bindings: BTreeMap::new(),
             properties,

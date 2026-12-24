@@ -458,6 +458,9 @@ things:
     title: Hallway dimmer
     location: Hallway
     scopes: [home, lighting]
+    metadata:
+      alexa.name: Hallway dimmer
+      alexa.name.ru: Диммер в коридоре
     bindings:
       main: { network: ZW, node: 3 }
     properties:
@@ -485,7 +488,9 @@ at least one property sets `history: true`, and zero limits are rejected when a
 property enables history. A missing network in `things.yaml` is a valid unresolved
 binding at startup; `things.add`/`things.update` still reject unknown networks.
 Invalid Thing entries load per-item and remain visible/editable in the API and UI
-without stopping startup. See [Things](Things) for semantics, codecs, and bulk
+without stopping startup. Optional Thing `metadata` is a string key/value map
+for service-specific data (Yandex/Alexa names, localizations) and is omitted from
+saved YAML when empty. See [Things](Things) for semantics, codecs, and bulk
 control.
 
 ## How changes take effect

@@ -326,6 +326,7 @@ pub fn thing_summary(id: &str, definition: &ThingDefinition) -> ThingSummary {
         title: definition.title.clone(),
         location: definition.location.clone(),
         scopes: definition.scopes.clone(),
+        metadata: definition.metadata.clone(),
         networks,
         properties: definition.ordered_property_keys(),
         actions: definition.ordered_action_keys(),
@@ -401,6 +402,7 @@ pub fn thing_info(id: &str, definition: &ThingDefinition) -> ThingInfo {
         description: definition.description.clone(),
         location: definition.location.clone(),
         scopes: definition.scopes.clone(),
+        metadata: definition.metadata.clone(),
         history: definition
             .history
             .as_ref()

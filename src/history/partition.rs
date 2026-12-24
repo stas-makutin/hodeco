@@ -742,12 +742,73 @@ fn read_summaries_file(
 }
 
 fn read_summary_body(
-    file: &mut impl std::io::Read,
+    file: &mut (impl Read + Seek),
     length: usize,
 ) -> Result<Option<RunSummary>, HistoryError> {
-    let mut body = vec![0_u8; length];
-    file.read_exact(&mut body)?;
-    Ok(crate::history::codec::decode_summary("", &body).ok())
+    // Summary pages need the core, trigger kind, and action/next counts. Read
+    // block headers incrementally and skip payload bodies instead of loading
+    // the whole record, which can contain large command output and payloads.
+    use crate::history::codec;
+    let mut remaining = length;
+    if remaining < 2 {
+        return Ok(None);
+    }
+    let mut count = [0_u8; 2];
+    file.read_exact(&mut count)?;
+    remaining -= 2;
+    let block_count = u16::from_le_bytes(count) as usize;
+    let mut core = None;
+    let mut trigger_kind = None;
+    let mut action_count = 0_u32;
+    let mut next_count = 0_u32;
+    for _ in 0..block_count {
+        if remaining < 5 {
+            // Tolerate a corrupt trailing block once the summary is readable.
+            if core.is_some() && trigger_kind.is_some() {
+                break;
+            }
+            return Ok(None);
+        }
+        let mut header = [0_u8; 5];
+        file.read_exact(&mut header)?;
+        remaining -= 5;
+        let kind = header[0];
+        let block_length = u32::from_le_bytes(header[1..5].try_into().unwrap()) as usize;
+        if block_length > remaining {
+            if core.is_some() && trigger_kind.is_some() {
+                break;
+            }
+            return Ok(None);
+        }
+        if kind == codec::RUN_CORE && core.is_none() {
+            let mut block = vec![0_u8; block_length];
+            file.read_exact(&mut block)?;
+            core = Some(block);
+        } else if kind == codec::NEXT_TASKS && block_length >= 2 {
+            let mut length = [0_u8; 2];
+            file.read_exact(&mut length)?;
+            file.seek_relative((block_length - 2) as i64)?;
+            next_count = u32::from(u16::from_le_bytes(length));
+        } else {
+            file.seek_relative(block_length as i64)?;
+        }
+        if codec::is_action_block(kind) {
+            action_count = action_count.saturating_add(1);
+        }
+        if codec::is_trigger_block(kind) {
+            trigger_kind.get_or_insert(kind);
+        }
+        remaining -= block_length;
+    }
+    let (Some(core), Some(trigger_kind)) = (core, trigger_kind) else {
+        return Ok(None);
+    };
+    let Ok(mut summary) = codec::decode_summary_core("", &core, trigger_kind) else {
+        return Ok(None);
+    };
+    summary.action_count = action_count;
+    summary.next_count = next_count;
+    Ok(Some(summary))
 }
 
 fn read_segment_rows(

@@ -224,6 +224,9 @@ pub fn validate_thing_definition(
             errors.push(format!("duplicate scope '{scope}'"));
         }
     }
+    errors.extend(hodeco_contract::domain::validate_thing_metadata(
+        &definition.metadata,
+    ));
 
     let networks: std::collections::BTreeMap<String, u16> = services
         .iter()
@@ -684,6 +687,7 @@ things:
             "description:",
             "location:",
             "scopes:",
+            "metadata:",
             "history:",
             "actions:",
             "events:",
@@ -719,6 +723,90 @@ things:
         assert!(text.contains("history: true"), "{text}");
         assert!(text.contains("maxSize:"), "{text}");
         assert!(text.contains("maxRows:"), "{text}");
+    }
+
+    #[test]
+    fn metadata_round_trips_and_is_validated() {
+        let services = vec![ServiceConfig {
+            alias: Some("ZW".into()),
+            protocol: 1,
+            transport: 1,
+            entry: "COM4".into(),
+            params: Default::default(),
+        }];
+        let catalog = parse_things_text(
+            r#"
+things:
+  - id: lamp
+    title: Lamp
+    metadata:
+      alexa.name: Hallway lamp
+      empty.value: ""
+    bindings:
+      main: { network: ZW, node: 3 }
+    properties:
+      switch:
+        binding: main
+        codec: onOff
+"#,
+            &services,
+        )
+        .unwrap();
+        assert_eq!(catalog.valid.len(), 1, "{:?}", catalog.invalid);
+        assert_eq!(
+            catalog.valid[0]
+                .metadata
+                .get("alexa.name")
+                .map(String::as_str),
+            Some("Hallway lamp")
+        );
+        assert_eq!(
+            catalog.valid[0]
+                .metadata
+                .get("empty.value")
+                .map(String::as_str),
+            Some("")
+        );
+        let text = serde_yaml_ng::to_string(&things_file_value(catalog.valid, &[])).unwrap();
+        assert!(text.contains("metadata:"), "{text}");
+        let reparsed = parse_things_text(&text, &services).unwrap();
+        assert_eq!(reparsed.valid.len(), 1, "{:?}", reparsed.invalid);
+        assert_eq!(
+            reparsed.valid[0]
+                .metadata
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec!["alexa.name", "empty.value"],
+            "saved metadata must preserve entry order"
+        );
+
+        let invalid = parse_things_text(
+            r#"
+things:
+  - id: bad-metadata
+    title: Bad metadata
+    metadata:
+      " padded": value
+    bindings:
+      main: { network: ZW, node: 3 }
+    properties:
+      switch:
+        binding: main
+        codec: onOff
+"#,
+            &services,
+        )
+        .unwrap();
+        assert!(invalid.valid.is_empty());
+        assert!(
+            invalid.invalid[0]
+                .errors
+                .iter()
+                .any(|error| error.contains("whitespace")),
+            "{:?}",
+            invalid.invalid[0].errors
+        );
     }
 
     #[test]

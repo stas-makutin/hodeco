@@ -234,13 +234,7 @@ impl MessageHistory {
                         return Ok(false);
                     }
                     let meta = decode_message_meta(body)?;
-                    bits.push(filter.matches_parts(
-                        meta.protocol,
-                        meta.transport,
-                        meta.entry,
-                        meta.state,
-                        meta.payload,
-                    ));
+                    bits.push(filter_matches_meta(filter, &meta));
                     seen += 1;
                     Ok(true)
                 })?;
@@ -254,13 +248,7 @@ impl MessageHistory {
                 .read_window_rows(seen, (current_rows - seen) as usize)?;
             for (_, body) in tail {
                 let meta = decode_message_meta(&body)?;
-                bits.push(filter.matches_parts(
-                    meta.protocol,
-                    meta.transport,
-                    meta.entry,
-                    meta.state,
-                    meta.payload,
-                ));
+                bits.push(filter_matches_meta(filter, &meta));
             }
         }
         if self.generation.load(Ordering::Acquire) != generation {
@@ -326,13 +314,7 @@ impl MessageHistory {
             }
             for (_, body) in tail {
                 let meta = decode_message_meta(&body)?;
-                Arc::make_mut(&mut entry.bits).push(filter.matches_parts(
-                    meta.protocol,
-                    meta.transport,
-                    meta.entry,
-                    meta.state,
-                    meta.payload,
-                ));
+                Arc::make_mut(&mut entry.bits).push(filter_matches_meta(filter, &meta));
             }
             entry.rows = rows;
         }
@@ -1262,6 +1244,16 @@ struct MessageMeta<'a> {
     time: DateTime<Utc>,
     state: MessageState,
     payload: &'a [u8],
+}
+
+fn filter_matches_meta(filter: &MessageFilter, meta: &MessageMeta<'_>) -> bool {
+    filter.matches_parts(
+        meta.protocol,
+        meta.transport,
+        meta.entry,
+        meta.state,
+        meta.payload,
+    )
 }
 
 fn decode_message_meta(body: &[u8]) -> Result<MessageMeta<'_>, HistoryError> {

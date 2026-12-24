@@ -63,7 +63,7 @@ use hodeco_contract::domain::{
     ScheduleDefinition, ScheduleInfo, ScheduleTrigger, ServiceInfo, ServiceRef, ServiceState,
     ServiceStatus, SolarEvent, StateDefinition, StateInfo, StateProbe, StateRecord, StateSource,
     StateTarget, StateZWaveCommand, StateZWaveResponse, TaskAction, TaskDefinition, TaskInfo,
-    TaskRun, TaskTrigger, ThingState, TriggerRef, TriggerType,
+    TaskRun, TaskTrigger, ThingMetadata, ThingState, TriggerRef, TriggerType,
 };
 use hodeco_contract::utils::{Base64Bytes, HumanDuration, id_from_name};
 use hodeco_schedule::ScheduleContext;
@@ -4326,6 +4326,7 @@ fn build_demo_thing(
             .iter()
             .map(|scope| (*scope).to_string())
             .collect(),
+        metadata: ThingMetadata::new(),
         history,
         bindings,
         properties,
@@ -4460,6 +4461,11 @@ fn demo_things(now: DateTime<Utc>) -> DemoThings {
         description: "Wall dimmer in the hallway".to_string(),
         location: Some("Hallway".to_string()),
         scopes: vec!["home".to_string(), "lighting".to_string()],
+        metadata: ThingMetadata::from([
+            ("alexa.name".to_string(), "Hallway dimmer".to_string()),
+            ("alexa.name.ru".to_string(), "Диммер в коридоре".to_string()),
+            ("yandex.name".to_string(), "Hallway dimmer".to_string()),
+        ]),
         history: Some(demo_history()),
         bindings: BTreeMap::from([
             ("main".to_string(), demo_binding("ZW", 3, None)),
@@ -4557,6 +4563,7 @@ fn demo_things(now: DateTime<Utc>) -> DemoThings {
         description: "Temperature and battery sensor in the office".to_string(),
         location: Some("Office".to_string()),
         scopes: vec!["climate".to_string()],
+        metadata: ThingMetadata::new(),
         history: Some(demo_history()),
         bindings: BTreeMap::from([("main".to_string(), demo_binding("ZW", 5, None))]),
         properties: BTreeMap::from([
@@ -4597,6 +4604,7 @@ fn demo_things(now: DateTime<Utc>) -> DemoThings {
         description: "Z-Wave thermostat controlling hallway heating".to_string(),
         location: Some("Hallway".to_string()),
         scopes: vec!["climate".to_string()],
+        metadata: ThingMetadata::new(),
         history: Some(demo_history()),
         bindings: BTreeMap::from([("main".to_string(), demo_binding("ZW", 7, None))]),
         properties: BTreeMap::from([
@@ -4649,6 +4657,7 @@ fn demo_things(now: DateTime<Utc>) -> DemoThings {
         description: "Z-Wave energy meter for the kitchen circuit".to_string(),
         location: Some("Kitchen".to_string()),
         scopes: vec!["energy".to_string()],
+        metadata: ThingMetadata::new(),
         history: Some(demo_history()),
         bindings: BTreeMap::from([("main".to_string(), demo_binding("ZW", 9, None))]),
         properties: BTreeMap::from([
@@ -4952,6 +4961,7 @@ fn demo_things(now: DateTime<Utc>) -> DemoThings {
             "lighting".to_string(),
             "configuration".to_string(),
         ],
+        metadata: ThingMetadata::new(),
         history: Some(demo_history()),
         bindings: BTreeMap::from([
             ("main".to_string(), demo_binding("ZW", 231, None)),

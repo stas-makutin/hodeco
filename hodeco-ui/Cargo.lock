@@ -1234,18 +1234,19 @@ checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
 name = "hodeco-codec"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "hodeco-contract"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "base64",
  "bytes",
  "chrono",
+ "indexmap",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1255,7 +1256,7 @@ dependencies = [
 
 [[package]]
 name = "hodeco-schedule"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -1265,7 +1266,7 @@ dependencies = [
 
 [[package]]
 name = "hodeco-ui"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -1294,7 +1295,7 @@ dependencies = [
 
 [[package]]
 name = "hodeco-zigbee"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "hodeco-codec",
  "hodeco-contract",
@@ -1302,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "hodeco-zwave"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "hodeco-codec",
  "hodeco-contract",
@@ -1476,6 +1477,8 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.1",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -2746,6 +2749,8 @@ version = "1.0.154"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
 dependencies = [
+ "foldhash 0.2.0",
+ "indexmap",
  "itoa",
  "memchr",
  "serde",

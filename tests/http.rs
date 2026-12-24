@@ -3324,6 +3324,7 @@ async fn things_catalog_networks_and_crud_round_trip() {
         "title": "Hallway dimmer",
         "location": "Hallway",
         "scopes": ["home", "lighting"],
+        "metadata": { "alexa.name": "Hallway dimmer", "empty": "" },
         "bindings": { "main": { "network": "ZW", "node": 3 } },
         "properties": {
             "level": {
@@ -3336,17 +3337,47 @@ async fn things_catalog_networks_and_crud_round_trip() {
             "toggle": { "binding": "main", "codec": "multilevelSwitchToggle" }
         }
     });
-    assert_eq!(rpc_json(&state, "things.add", definition).await, json!({}));
+    assert_eq!(
+        rpc_json(&state, "things.add", definition.clone()).await,
+        json!({})
+    );
 
     let listed = rpc_json(&state, "things.list", json!({})).await;
     assert_eq!(listed["things"][0]["id"], "hallway-dimmer");
     assert_eq!(listed["things"][0]["networks"], json!(["ZW"]));
     assert_eq!(listed["things"][0]["properties"], json!(["level"]));
+    assert_eq!(
+        listed["things"][0]["metadata"],
+        json!({ "alexa.name": "Hallway dimmer", "empty": "" })
+    );
 
     let got = rpc_json(&state, "things.get", json!({"id": "hallway-dimmer"})).await;
+    assert_eq!(
+        got["metadata"],
+        json!({ "alexa.name": "Hallway dimmer", "empty": "" })
+    );
     assert_eq!(got["properties"]["level"]["schema"]["type"], "integer");
     assert_eq!(got["properties"]["level"]["schema"]["unit"], "percent");
     assert_eq!(got["actions"]["toggle"]["input"], Value::Null);
+
+    let mut updated = definition;
+    updated["metadata"] = json!({ "yandex.name": "Hallway", "empty": "" });
+    assert_eq!(rpc_json(&state, "things.update", updated).await, json!({}));
+    let updated_got = rpc_json(&state, "things.get", json!({"id": "hallway-dimmer"})).await;
+    assert_eq!(
+        updated_got["metadata"],
+        json!({ "yandex.name": "Hallway", "empty": "" })
+    );
+    assert_eq!(
+        updated_got["metadata"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec!["yandex.name".to_string(), "empty".to_string()],
+        "metadata entry order must survive RPC update/get"
+    );
 
     let status = rpc_json(&state, "things.status", json!({})).await;
     assert_eq!(status["things"][0]["id"], "hallway-dimmer");

@@ -715,6 +715,56 @@ mod tests {
     }
 
     #[test]
+    fn summary_pages_keep_counts_and_skip_large_action_bodies() {
+        let (history, tasks, root) = open("summary-large", config());
+        let limits = tasks.get("task").unwrap();
+        let base = Utc::now();
+        let mut run = run("task", base);
+        run.actions.push(hodeco_contract::domain::RunAction {
+            id: "capture".to_string(),
+            started_at: base,
+            finished_at: base,
+            status: hodeco_contract::domain::ActionOutcome::Succeeded,
+            command: Some(hodeco_contract::domain::RunCommandAction {
+                command_id: "meter".to_string(),
+                executable: "meter".to_string(),
+                args: Vec::new(),
+                exit_code: Some(0),
+                stdout: Some(hodeco_contract::utils::Base64Bytes::from(vec![
+                    0xAB;
+                    32 * 1024
+                ])),
+                output_truncated: false,
+            }),
+            message: None,
+            delay: None,
+            task_enabled: None,
+            thing_write: None,
+            thing_invoke: None,
+            error: None,
+        });
+        run.next_tasks
+            .push(hodeco_contract::domain::NextTaskRecord {
+                task_id: "child".to_string(),
+                run_id: Uuid::new_v4(),
+                rule: hodeco_contract::domain::NextConditionCode::Always,
+                selector_exit_code: None,
+            });
+        append(&history, &run, &encode_run(&run).unwrap(), limits);
+
+        let params = TasksHistoryParams {
+            task_ids: vec!["task".to_string()],
+            ..Default::default()
+        };
+        let result = history.list_with_feed_sync(&params, Vec::new()).unwrap();
+        assert_eq!(result.runs.len(), 1);
+        assert_eq!(result.runs[0].id, run.summary.id);
+        assert_eq!(result.runs[0].action_count, 1);
+        assert_eq!(result.runs[0].next_count, 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn purge_and_orphan_cleanup_remove_directories() {
         let (history, tasks, root) = open("purge", config());
         let limits = tasks.get("task").unwrap();

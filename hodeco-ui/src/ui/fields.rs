@@ -165,6 +165,62 @@ pub fn text_opt(
     )
 }
 
+/// Compact single-line text field with an optional previous value and a Reset
+/// button that stays inline. The loaded value is shown in the Reset tooltip
+/// instead of a separate `was:` label so the field and button always fit even
+/// in narrow columns.
+pub fn text_opt_fit(
+    ui: &mut Ui,
+    _theme: UiTheme,
+    value: &mut String,
+    previous: Option<&str>,
+    hint: &str,
+    width: f32,
+) -> bool {
+    let previous = previous.map(str::to_string);
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        let before = value.clone();
+        let response = ui.add(
+            TextEdit::singleline(value)
+                .hint_text(hint)
+                .desired_width((width - 72.0).max(80.0)),
+        );
+        widgets::record_auto_focus_response(ui, &response);
+        widgets::scroll_on_focus(&response);
+        if *value != before {
+            changed = true;
+        }
+        let changed_from_previous = previous
+            .as_deref()
+            .is_some_and(|previous| value.as_str() != previous);
+        let tooltip = match previous.as_deref() {
+            Some(previous) => format!(
+                "Reset to the loaded value: {}",
+                if previous.is_empty() {
+                    "(empty)"
+                } else {
+                    previous
+                }
+            ),
+            None => "Reset to the loaded value".to_string(),
+        };
+        let response = ui
+            .add_enabled(changed_from_previous, Button::new("Reset").small())
+            .on_hover_text(tooltip);
+        if changed_from_previous {
+            widgets::record_auto_focus_response(ui, &response);
+        }
+        if response.clicked()
+            && let Some(previous) = &previous
+        {
+            *value = previous.clone();
+            changed = true;
+        }
+    });
+    changed
+}
+
 /// Monospace single-line text field with previous value and Reset.
 pub fn mono_text(
     ui: &mut Ui,

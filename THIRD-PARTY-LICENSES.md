@@ -13,10 +13,10 @@ and `LICENSE-APACHE` for the project's own license texts.
 
 - MIT License (169)
 - Apache License 2.0 (4)
+- zlib License (2)
 - BSD 3-Clause "New" or "Revised" License (1)
 - Mozilla Public License 2.0 (1)
 - Unicode License v3 (1)
-- zlib License (1)
 
 ## License texts
 
@@ -2762,7 +2762,7 @@ SOFTWARE.
 
 Used by:
 
-- hodeco 0.8.4
+- hodeco 0.8.5
 
 ```
 MIT License
@@ -2793,11 +2793,11 @@ SOFTWARE.
 
 Used by:
 
-- hodeco-codec 0.8.4
-- hodeco-contract 0.8.4
-- hodeco-schedule 0.8.4
-- hodeco-zigbee 0.8.4
-- hodeco-zwave 0.8.4
+- hodeco-codec 0.8.5
+- hodeco-contract 0.8.5
+- hodeco-schedule 0.8.5
+- hodeco-zigbee 0.8.5
+- hodeco-zwave 0.8.5
 - chrono-tz 0.10.4 ([source](https://github.com/chronotope/chrono-tz))
 - chrono 0.4.45 ([source](https://github.com/chronotope/chrono))
 - windows-core 0.58.0 ([source](https://github.com/microsoft/windows-rs))
@@ -3950,5 +3950,33 @@ freely, subject to the following restrictions:
 
 3. This notice may not be removed or altered from any source distribution.
 
+```
+
+### zlib License
+
+Used by:
+
+- foldhash 0.2.0 ([source](https://github.com/orlp/foldhash))
+
+```
+Copyright (c) 2024 Orson Peters
+
+This software is provided 'as-is', without any express or implied warranty. In
+no event will the authors be held liable for any damages arising from the use of
+this software.
+
+Permission is granted to anyone to use this software for any purpose, including
+commercial applications, and to alter it and redistribute it freely, subject to
+the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not claim
+    that you wrote the original software. If you use this software in a product,
+    an acknowledgment in the product documentation would be appreciated but is
+    not required.
+
+2. Altered source versions must be plainly marked as such, and must not be
+    misrepresented as being the original software.
+
+3. This notice may not be removed or altered from any source distribution.
 ```
 

@@ -1,9 +1,10 @@
 # Things
 
 Things are protocol-agnostic device models. A Thing has a title, optional
-location/scopes, named protocol bindings, and typed capabilities (properties,
-actions, and events). hodeco compiles Things onto the existing state collector
-and task engines instead of running a second runtime, and exposes them through
+location, scopes, and metadata, named protocol bindings, and typed capabilities
+(properties, actions, and events). hodeco compiles Things onto the existing
+state collector and task engines instead of running a second runtime, and
+exposes them through
 the `things.*` and `networks.*` RPC methods, WebSocket events, and the **Things**
 tab in the UI.
 
@@ -24,6 +25,9 @@ things:
     description: Ceiling dimmer
     location: Hallway
     scopes: [home, lighting]
+    metadata:
+      alexa.name: Hallway dimmer
+      alexa.name.ru: Диммер в коридоре
     bindings:
       main:
         network: ZW
@@ -68,6 +72,7 @@ things:
 | `description` | no | Free text. |
 | `location` | no | Room/area label. |
 | `scopes` | no | Lowercase unique metadata tokens (up to 32, 32 chars each); filterable in `things.list`, no auth enforcement currently. |
+| `metadata` | no | Opaque ordered string key/value map for service-specific data (for example Yandex/Alexa names and localizations). Up to 1024 keys; keys are non-empty, must not have leading/trailing whitespace, max 128 chars, and cannot contain control characters; values may be empty and are at most 2048 chars. Keys are case-sensitive and entry order is preserved. Omitted from YAML and API responses when empty. |
 | `bindings` | if capabilities exist | Named targets, unique per Thing. |
 | `properties` / `actions` / `events` | no | Capability maps keyed by `[a-z][a-zA-Z0-9_]{0,63}`; names must be unique across all three sections. |
 | `history` | no | Optional log limits (`maxSize`, `maxRows`, defaults 10 MiB / 10,000 rows); allowed only when a property has `history: true`. An unused block or zero limit with a history property is rejected. |
@@ -78,6 +83,14 @@ boolean (opt-in, default false), required `binding` and `codec`, optional
 `params`. Action fields: optional `title`/`description`, required `binding`,
 `codec`, optional `params`. Event fields are the same. Effective schemas are
 derived from the codec and params, never duplicated in `things.yaml`.
+
+Thing `metadata` is stored on the Thing definition, included in `things.add`,
+`things.update`, `things.get`, and `things.list` (as `metadata` on the Thing
+summary), and edited in the Thing editor's **Metadata** section. The read-only
+Thing detail view shows it in a **Metadata** tab after **Events**. Both views
+keep entries in their entered order and use resizable columns. Entries are
+omitted from YAML and API payloads when the map is empty; the gateway itself
+does not interpret metadata keys.
 
 ### Bindings and addresses
 

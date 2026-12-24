@@ -1662,6 +1662,7 @@ mod tests {
                     description: String::new(),
                     location: Some("Office".to_string()),
                     scopes: Vec::new(),
+                    metadata: Default::default(),
                     history: None,
                     bindings: std::collections::BTreeMap::from([(
                         "main".to_string(),
@@ -1694,6 +1695,7 @@ mod tests {
                         description: String::new(),
                         location: None,
                         scopes: Vec::new(),
+                        metadata: Default::default(),
                         history: None,
                         bindings: std::collections::BTreeMap::from([(
                             "main".to_string(),

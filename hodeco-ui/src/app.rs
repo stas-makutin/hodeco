@@ -2857,7 +2857,7 @@ impl App {
         self.things.selected = Some(key);
         self.things.detail = None;
         self.things.detail_tab = views::things::ThingDetailTab::default();
-        self.things.detail_tab_button_ids = [None; 3];
+        self.things.detail_tab_button_ids = [None; 4];
         self.things.detail_header_focus_ids.clear();
         self.things.detail_header_first_focus_id = None;
         self.things.detail_header_last_focus_id = None;
@@ -2890,6 +2890,7 @@ impl App {
         self.things.latest_write_control_id = None;
         self.things.latest_primary_control_id = None;
         self.things.latest_scroll_to_pane_control = false;
+        self.things.latest_list_height = 0.0;
         self.things.confirm_purge_log = None;
         if let Some(id) = id {
             self.fetch_thing_detail(id);
@@ -8327,14 +8328,19 @@ mod tests {
         }
 
         fn run(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+            self.run_with_size(egui::vec2(1280.0, 800.0), events)
+        }
+
+        fn run_with_size(
+            &mut self,
+            size: egui::Vec2,
+            events: Vec<egui::Event>,
+        ) -> egui::FullOutput {
             use eframe::App as _;
 
             self.app.logic(&self.ctx, &mut self.frame);
             let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1280.0, 800.0),
-                )),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
                 events,
                 ..Default::default()
             };
@@ -10501,6 +10507,63 @@ mod tests {
     }
 
     #[test]
+    fn demo_things_opening_property_pane_keeps_lowest_selected_row_visible() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        open_demo_thing(&mut demo, "basement-controller");
+        demo.app.things.latest_filter = views::things::ThingLatestFilter::All;
+        demo.app.things.latest_source = None;
+        demo.app.things.latest_search.clear();
+        demo.app.things.latest_property = None;
+        for _ in 0..4 {
+            let _ = demo.run(Vec::new());
+        }
+        let output = demo.run(Vec::new());
+        let Some(views::things::ThingDetail::Valid(info)) = &demo.app.things.detail else {
+            panic!("basement controller detail");
+        };
+        let mut bottom_row: Option<(String, String, egui::Rect)> = None;
+        for (key, property) in &info.properties {
+            let title = property.title.as_deref().unwrap_or(key.as_str());
+            for rect in text_rects(&output, title) {
+                if rect.left() > 440.0 && rect.top() > 100.0 && rect.bottom() < 800.0 {
+                    let is_lower = bottom_row
+                        .as_ref()
+                        .is_none_or(|(_, _, best)| rect.center().y > best.center().y);
+                    if is_lower {
+                        bottom_row = Some((key.clone(), title.to_string(), rect));
+                    }
+                }
+            }
+        }
+        let (key, title, rect) = bottom_row.expect("lowest visible property row");
+        demo.click(rect.center());
+        let _ = demo.run(Vec::new());
+        assert_eq!(
+            demo.app.things.latest_property.as_deref(),
+            Some(key.as_str()),
+            "clicking the lowest visible property row must select it"
+        );
+        for _ in 0..4 {
+            let _ = demo.run(Vec::new());
+        }
+        let output = demo.run(Vec::new());
+        let clear = text_rect(&output, "Clear selection");
+        let row_visible = text_rects(&output, &title).into_iter().any(|candidate| {
+            candidate.left() > 440.0
+                && candidate.top() > 100.0
+                && candidate.bottom() <= clear.top() + 0.5
+        });
+        assert!(
+            row_visible,
+            "opening the property details pane must keep the selected bottom row visible above the pane (clear at {:?})",
+            clear
+        );
+    }
+
+    #[test]
     fn demo_things_read_only_property_tab_handoff_and_row_click_toggle() {
         let mut demo = DemoUi::new();
         demo.wait_until_ready();
@@ -10655,10 +10718,17 @@ mod tests {
             .memory_mut(|memory| memory.request_focus(events_id));
         let _ = demo.run(Vec::new());
         let _ = demo.run(vec![key_event(egui::Key::Tab)]);
+        let metadata_id = demo.app.things.detail_tab_button_ids[3].expect("metadata tab");
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            Some(metadata_id),
+            "Tab from Events must enter the Metadata tab"
+        );
+        let _ = demo.run(vec![key_event(egui::Key::Tab)]);
         assert_eq!(
             demo.ctx.memory(|memory| memory.focused()),
             Some(header_ids[0]),
-            "Tab from Events must enter the thing header actions"
+            "Tab from Metadata must enter the thing header actions"
         );
         for next in &header_ids[1..] {
             let _ = demo.run(vec![key_event(egui::Key::Tab)]);
@@ -10676,6 +10746,289 @@ mod tests {
             demo.ctx.memory(|memory| memory.focused()),
             Some(*header_ids.last().expect("last header action")),
             "Shift+Tab from the first top tab must wrap to the last thing control"
+        );
+    }
+
+    #[test]
+    fn demo_thing_detail_metadata_tab_and_editor_section() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        open_demo_thing(&mut demo, "hallway-dimmer");
+        let output = demo.run(Vec::new());
+        let metadata_tab = text_rects(&output, "Metadata")
+            .into_iter()
+            .max_by(|left, right| left.top().total_cmp(&right.top()))
+            .expect("Metadata detail tab");
+        demo.click(metadata_tab.center());
+        let output = demo.run(Vec::new());
+        assert_eq!(
+            demo.app.things.detail_tab,
+            views::things::ThingDetailTab::Metadata
+        );
+        assert!(!text_rects(&output, "3 metadata entries").is_empty());
+        let first_key = text_rect(&output, "alexa.name");
+        let second_key = text_rect(&output, "alexa.name.ru");
+        let third_key = text_rect(&output, "yandex.name");
+        assert!(
+            first_key.top() < second_key.top() && second_key.top() < third_key.top(),
+            "metadata entries must keep their entered order: {first_key:?} {second_key:?} {third_key:?}"
+        );
+        assert!(!text_rects(&output, "Диммер в коридоре").is_empty());
+
+        demo.app.open_thing_editor_current();
+        demo.app.things.editor.as_mut().expect("editor").nav =
+            views::things::ThingNav::Section(views::things::ThingSection::Metadata);
+        let output = demo.run(Vec::new());
+        assert!(text_rects(&output, "Entry 1").is_empty());
+        assert!(
+            text_rects(&output, "alexa.name")
+                .iter()
+                .any(|rect| rect.left() < 260.0),
+            "metadata keys must be listed as children in the editor navigation"
+        );
+        let key_text = text_rects(&output, "alexa.name")
+            .into_iter()
+            .find(|rect| rect.left() > 260.0)
+            .expect("key input text");
+        let value_text = text_rects(&output, "Hallway dimmer")
+            .into_iter()
+            .find(|rect| rect.left() > 260.0)
+            .expect("value input text");
+        assert!(
+            (key_text.left() - value_text.left()).abs() < 2.0,
+            "Key and Value inputs must be horizontally aligned: key={key_text:?} value={value_text:?}"
+        );
+        assert!(text_rects(&output, "Reset metadata").is_empty());
+        let compact = demo.run_with_size(egui::vec2(960.0, 600.0), Vec::new());
+        let remove = text_rects(&compact, "Remove");
+        assert!(!remove.is_empty(), "metadata Remove must be visible");
+        assert!(
+            remove.iter().all(|rect| rect.right() <= 960.0),
+            "metadata Remove buttons must not be clipped at the minimum window width: {remove:?}"
+        );
+        assert!(
+            text_rects(&compact, "Value")
+                .iter()
+                .any(|rect| rect.right() <= 960.0),
+            "metadata Value header must stay visible at the minimum window width"
+        );
+        demo.click(text_rect(&output, "+ Add entry").center());
+        let output = demo.run(Vec::new());
+        let _ = output;
+        {
+            let editor = demo.app.things.editor.as_ref().expect("editor");
+            assert_eq!(editor.metadata_rows.len(), 4);
+            assert!(!editor.is_dirty(), "blank new rows are ignored");
+        }
+        let editor = demo.app.things.editor.as_mut().expect("editor");
+        let new_row = editor.metadata_rows.last_mut().expect("new row");
+        new_row.key = "alexa.description".to_string();
+        new_row.value = "Hallway light".to_string();
+        let output = demo.run(Vec::new());
+        assert!(
+            !text_rects(&output, "Reset metadata").is_empty(),
+            "metadata changes must expose the section reset"
+        );
+        assert_eq!(
+            demo.app
+                .things
+                .editor
+                .as_ref()
+                .and_then(|editor| editor.draft.as_ref())
+                .and_then(|draft| draft.metadata.get("alexa.description"))
+                .map(String::as_str),
+            Some("Hallway light")
+        );
+        assert_eq!(
+            demo.app
+                .things
+                .editor
+                .as_ref()
+                .and_then(|editor| editor.draft.as_ref())
+                .map(|draft| draft.metadata.keys().cloned().collect::<Vec<_>>()),
+            Some(vec![
+                "alexa.name".to_string(),
+                "alexa.name.ru".to_string(),
+                "yandex.name".to_string(),
+                "alexa.description".to_string(),
+            ])
+        );
+        demo.click(text_rect(&output, "Reset metadata").center());
+        let _ = demo.run(Vec::new());
+        {
+            let editor = demo.app.things.editor.as_ref().expect("editor");
+            assert_eq!(editor.metadata_rows.len(), 3);
+            assert!(!editor.is_dirty());
+        }
+
+        // Changed metadata values keep the input and Reset inline at the
+        // minimum window width; the previous value lives in the Reset tooltip.
+        {
+            let editor = demo.app.things.editor.as_mut().expect("editor");
+            editor.metadata_rows[0].key = "alexa.title".to_string();
+            editor.metadata_rows[0].value = "Hallway".to_string();
+        }
+        let compact = demo.run_with_size(egui::vec2(960.0, 600.0), Vec::new());
+        assert!(
+            text_rects(&compact, "was: alexa.name").is_empty(),
+            "metadata fields must not render a separate was: label"
+        );
+        let key_value = text_rects(&compact, "alexa.title");
+        assert!(!key_value.is_empty(), "edited key must stay visible");
+        assert!(
+            key_value.iter().all(|rect| rect.right() <= 960.0),
+            "edited key must not be clipped: {key_value:?}"
+        );
+        let reset = text_rects(&compact, "Reset");
+        assert!(!reset.is_empty());
+        assert!(
+            reset.iter().all(|rect| rect.right() <= 960.0),
+            "Reset buttons must not be clipped: {reset:?}"
+        );
+    }
+
+    #[test]
+    fn demo_thing_detail_metadata_list_scrolls_with_keyboard() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        open_demo_thing(&mut demo, "hallway-dimmer");
+        if let Some(views::things::ThingDetail::Valid(info)) = demo.app.things.detail.as_mut() {
+            info.metadata.clear();
+            for index in 0..50usize {
+                info.metadata
+                    .insert(format!("key_{index:02}"), format!("value_{index:02}"));
+            }
+        }
+        demo.app.things.detail_tab = views::things::ThingDetailTab::Metadata;
+        let _ = demo.run(Vec::new());
+        let metadata_tab = demo.app.things.detail_tab_button_ids[3].expect("metadata tab");
+        demo.ctx
+            .memory_mut(|memory| memory.request_focus(metadata_tab));
+        let _ = demo.run(Vec::new());
+        let _ = demo.run(vec![key_event(egui::Key::Tab)]);
+        let list_id = views::things::thing_metadata_list_focus_id("hallway-dimmer");
+        assert_eq!(
+            demo.ctx.memory(|memory| memory.focused()),
+            Some(list_id),
+            "Tab from the Metadata tab must enter the metadata list"
+        );
+        let output = demo.run(Vec::new());
+        assert!(!text_rects(&output, "key_00").is_empty());
+        assert!(text_rects(&output, "key_49").is_empty());
+
+        let _ = demo.run(vec![key_event(egui::Key::End)]);
+        let mut found_last = false;
+        for _ in 0..80 {
+            let output = demo.run(Vec::new());
+            if text_rects(&output, "key_49")
+                .into_iter()
+                .any(|rect| rect.top() >= 0.0 && rect.bottom() <= 800.0)
+            {
+                found_last = true;
+                break;
+            }
+        }
+        assert!(
+            found_last,
+            "End must scroll the metadata list to its last row"
+        );
+
+        let _ = demo.run(vec![key_event(egui::Key::Home)]);
+        let mut found_first = false;
+        for _ in 0..80 {
+            let output = demo.run(Vec::new());
+            if text_rects(&output, "key_00")
+                .into_iter()
+                .any(|rect| rect.top() >= 0.0 && rect.bottom() <= 800.0)
+            {
+                found_first = true;
+                break;
+            }
+        }
+        assert!(
+            found_first,
+            "Home must scroll the metadata list back to row one"
+        );
+    }
+
+    #[test]
+    fn demo_editor_metadata_nav_selection_scrolls_selected_entry_into_view() {
+        let mut demo = DemoUi::new();
+        demo.wait_until_ready();
+        demo.app.tab = Tab::Things;
+        demo.app.request_things_tab(ThingsTab::Things);
+        open_demo_thing(&mut demo, "hallway-dimmer");
+        demo.app.open_thing_editor_current();
+        {
+            let editor = demo.app.things.editor.as_mut().expect("editor");
+            editor.metadata_rows.clear();
+            for index in 0..40u64 {
+                let key = format!("key_{index:02}");
+                let value = format!("value_{index:02}");
+                editor.metadata_rows.push(views::things::ThingMetadataRow {
+                    id: index,
+                    key: key.clone(),
+                    value: value.clone(),
+                    baseline: Some((key, value)),
+                });
+            }
+            editor.next_metadata_row_id = 40;
+            let metadata = views::things::metadata_rows_to_map(&editor.metadata_rows);
+            if let Some(draft) = editor.draft.as_mut() {
+                draft.metadata = metadata;
+                editor.baseline = Some(draft.clone());
+            }
+            editor.nav = views::things::ThingNav::Section(views::things::ThingSection::Metadata);
+        }
+        let output = demo.run(Vec::new());
+        let reset_rects = text_rects(&output, "Reset");
+        let resets: Vec<_> = reset_rects
+            .iter()
+            .filter(|rect| rect.left() > 260.0)
+            .collect();
+        assert!(!resets.is_empty());
+        let first_left = resets[0].left();
+        assert!(
+            resets
+                .iter()
+                .all(|rect| (rect.left() - first_left).abs() < 0.5),
+            "Reset buttons must stay aligned across metadata rows: {resets:?}"
+        );
+        let (nav_key, nav_item) = (0..40)
+            .rev()
+            .find_map(|index| {
+                let key = format!("key_{index:02}");
+                text_rects(&output, &key)
+                    .into_iter()
+                    .find(|rect| rect.left() < 240.0 && rect.bottom() <= 800.0)
+                    .map(|rect| (key, rect))
+            })
+            .expect("metadata key in nav tree");
+        assert!(
+            text_rects(&output, &nav_key)
+                .iter()
+                .all(|rect| rect.left() < 240.0),
+            "test target {nav_key} must start off-screen in the editor content"
+        );
+        demo.click(nav_item.center());
+        let mut selected = None;
+        for _ in 0..80 {
+            let output = demo.run(Vec::new());
+            selected = text_rects(&output, &nav_key)
+                .into_iter()
+                .find(|rect| rect.left() > 260.0);
+            if selected.is_some() {
+                break;
+            }
+        }
+        let selected = selected.expect("selected metadata row must be scrolled into view");
+        assert!(
+            selected.top() >= 0.0 && selected.bottom() <= 800.0,
+            "selecting a metadata key in the nav tree must scroll its editor row into view: {selected:?}"
         );
     }
 

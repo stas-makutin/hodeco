@@ -4567,6 +4567,7 @@ mod tests {
                 description: String::new(),
                 location: Some("Office".to_string()),
                 scopes: Vec::new(),
+                metadata: Default::default(),
                 history: None,
                 bindings: BTreeMap::from([(
                     "main".to_string(),

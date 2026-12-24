@@ -790,7 +790,10 @@ pub async fn run(
     }
     // Flush dirty latest snapshots before closing state history. Close the
     // store first so an aborted persistence writer cannot commit afterward.
-    state.latest_store.close();
+    let latest_store = state.latest_store.clone();
+    if let Err(error) = tokio::task::spawn_blocking(move || latest_store.close()).await {
+        warn!(error = %error, "latest snapshot close task failed");
+    }
     persist_dirty_latest(&state, "shutdown", true).await;
     let message_history = state.message_history.clone();
     let task_history = state.history.clone();

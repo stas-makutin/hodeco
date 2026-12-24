@@ -4,6 +4,34 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The API version is listed separately
 because it can stay compatible across releases.
 
+## 0.8.5 - 2026-12-23
+
+The API stays at `1.0`.
+
+### Added
+
+- **Thing metadata.** Things can carry an optional ordered string key/value map
+  (`metadata`) for service-specific data such as Yandex/Alexa names and
+  localizations. Entry order is preserved across YAML, JSON, and the UI, and
+  empty maps are omitted from saved YAML and API responses. Validation allows
+  up to 1024 entries: non-empty keys with no leading/trailing whitespace, at
+  most 128 characters without control characters, and values up to 2048
+  characters (empty values allowed). The Thing editor has a **Metadata**
+  section, and the read-only Thing detail view has a **Metadata** tab after
+  **Events**; both use resizable columns and ordered entries.
+
+### Removed
+
+- Unused `filter_chip` and `removable_chip_button` UI widget wrappers.
+
+### Fixed
+
+- **Task history summaries.** Stored run summaries now keep their per-run action
+  and next-task counts, so `tasks.history` and task status rows match the full
+  run. Listing pages read only block headers and the summary core instead of
+  loading each full record, keeping action output and trigger payloads off the
+  listing path.
+
 ## 0.8.4 - 2026-12-22
 
 The API stays at `1.0`.

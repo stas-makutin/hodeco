@@ -1828,17 +1828,6 @@ pub fn filter_chip_response(
     response
 }
 
-/// Compact toggleable filter chip. Returns true when clicked.
-pub fn filter_chip(
-    ui: &mut Ui,
-    theme: UiTheme,
-    selected: bool,
-    enabled: bool,
-    label: &str,
-) -> bool {
-    filter_chip_response(ui, theme, selected, enabled, label).clicked()
-}
-
 /// Removable filter chip rendered as a single button.
 ///
 /// This is one widget and therefore wraps correctly inside
@@ -1861,11 +1850,6 @@ pub fn removable_chip_button_response(
         .on_hover_text("Remove filter");
     paint_chip_focus(ui, &response, &palette(theme), 9);
     response
-}
-
-/// Removable filter chip button; returns true when clicked.
-pub fn removable_chip_button(ui: &mut Ui, theme: UiTheme, text: &str, tone: Tone) -> bool {
-    removable_chip_button_response(ui, theme, text, tone).clicked()
 }
 
 /// Width of a [`Ui::small_button`] with the given label, including padding.

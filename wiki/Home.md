@@ -105,16 +105,18 @@ The detailed version, including serial-port discovery and troubleshooting, is in
   snapshots, and keep per-state record logs; individual probes can opt out of
   logging with `history: false`.
 - **Models Things.** `things.yaml` describes protocol-agnostic devices with
-  typed properties, actions, events, scopes, and named bindings. Things compile
-  onto the state and task engines, support bulk writes with Z-Wave multicast
-  batching, and emit live property/event/status notifications.
+  typed properties, actions, events, scopes, optional ordered metadata, and
+  named bindings. Things compile onto the state and task engines, support bulk
+  writes with Z-Wave multicast batching, and emit live
+  property/event/status notifications.
 - **Streams events.** Subscribe to `messages`, `discovery`, `services`, `tasks`,
   `states`, and `things` over a WebSocket. Slow consumers get a clear `1013`
   close instead of silently falling behind.
 - **Ships its own UI.** The egui admin and diagnostics app is compiled to WASM
   and served by the same process. It includes Networks (with Services and
-  Discovery sub-tabs), message history, Things (values, writes, actions, logs,
-  and live Events), state collectors, tasks/schedules/commands/runs,
+  Discovery sub-tabs), message history, Things (values, writes, actions,
+  logs, Metadata tab and editor section, and live Events), state collectors,
+  tasks/schedules/commands/runs,
   configuration, a console, a static-definition protocol builder, and a demo
   mode that works without hardware.
 - **Runs as a service.** Windows service and systemd integration are built in,
@@ -165,7 +167,7 @@ was written.
 
 ## Project status
 
-The project is pre-1.0 (`0.8.4`). The API version is independent of the
+The project is pre-1.0 (`0.8.5`). The API version is independent of the
 crate version and is currently `1.0`. Z-Wave and ZigBee EZSP over serial are
 supported today. New protocols are added behind the same shared contract, so the
 API shape stays consistent as support grows.

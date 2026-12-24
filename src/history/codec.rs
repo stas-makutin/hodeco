@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 pub(crate) const RUN_CORE: u8 = 0x01;
 const CHAIN: u8 = 0x02;
+pub(crate) const NEXT_TASKS: u8 = 0x41;
 const TRIGGER_MESSAGE: u8 = 0x10;
 const TRIGGER_SCHEDULE: u8 = 0x11;
 const TRIGGER_HTTP: u8 = 0x12;
@@ -32,7 +33,6 @@ const ACTION_TASK_ENABLED: u8 = 0x33;
 const ACTION_THING_WRITE: u8 = 0x34;
 const ACTION_THING_INVOKE: u8 = 0x35;
 const SELECTOR_RESULT: u8 = 0x40;
-const NEXT_TASKS: u8 = 0x41;
 const NEXT_SKIPPED: u8 = 0x42;
 const ERROR: u8 = 0x50;
 
@@ -412,12 +412,15 @@ pub(crate) fn encode_run(run: &TaskRun) -> Result<Vec<u8>, HistoryError> {
     Ok(body.finish())
 }
 
-/// Decodes only `RUN_CORE` plus the trigger block kind.
+/// Decodes only `RUN_CORE`, the trigger block kind, and block counts without
+/// parsing action, selector, or trigger bodies.
 pub(crate) fn decode_summary(task_id: &str, body: &[u8]) -> Result<RunSummary, HistoryError> {
     let mut reader = Reader::new(body);
     let block_count = reader.u16()? as usize;
     let mut core = None;
     let mut trigger_kind = None;
+    let mut action_count = 0_u32;
+    let mut next_count = 0_u32;
     for _ in 0..block_count {
         let kind = reader.u8()?;
         let length = reader.u32()? as usize;
@@ -426,15 +429,19 @@ pub(crate) fn decode_summary(task_id: &str, body: &[u8]) -> Result<RunSummary, H
             core.get_or_insert(block);
         } else if is_trigger_block(kind) {
             trigger_kind.get_or_insert(kind);
-        }
-        if core.is_some() && trigger_kind.is_some() {
-            break;
+        } else if is_action_block(kind) {
+            action_count = action_count.saturating_add(1);
+        } else if kind == NEXT_TASKS && block.len() >= 2 {
+            next_count = u32::from(u16::from_le_bytes(block[..2].try_into().unwrap()));
         }
     }
     let core = core.ok_or_else(|| HistoryError::Corrupt("missing RUN_CORE".to_string()))?;
     let trigger_kind =
         trigger_kind.ok_or_else(|| HistoryError::Corrupt("missing trigger block".to_string()))?;
-    decode_core(task_id, core, trigger_kind)
+    let mut summary = decode_summary_core(task_id, core, trigger_kind)?;
+    summary.action_count = action_count;
+    summary.next_count = next_count;
+    Ok(summary)
 }
 
 pub(crate) fn decode_run(task_id: &str, body: &[u8]) -> Result<TaskRun, HistoryError> {
@@ -493,9 +500,8 @@ pub(crate) fn decode_run(task_id: &str, body: &[u8]) -> Result<TaskRun, HistoryE
                 }
                 trigger = Some(decode_trigger(k, block)?);
             }
-            ACTION_COMMAND | ACTION_MESSAGE | ACTION_DELAY | ACTION_TASK_ENABLED
-            | ACTION_THING_WRITE | ACTION_THING_INVOKE => {
-                actions.push(decode_action(kind, block)?);
+            k if is_action_block(k) => {
+                actions.push(decode_action(k, block)?);
             }
             SELECTOR_RESULT => {
                 if saw_selector {
@@ -554,6 +560,14 @@ pub(crate) fn decode_run(task_id: &str, body: &[u8]) -> Result<TaskRun, HistoryE
     })
 }
 
+pub(crate) fn decode_summary_core(
+    task_id: &str,
+    core: &[u8],
+    trigger_kind: u8,
+) -> Result<RunSummary, HistoryError> {
+    decode_core(task_id, core, trigger_kind)
+}
+
 fn decode_core(task_id: &str, body: &[u8], trigger_kind: u8) -> Result<RunSummary, HistoryError> {
     let mut reader = Reader::new(body);
     let id = reader.uuid()?;
@@ -600,7 +614,7 @@ fn decode_chain(body: &[u8]) -> Result<RunChain, HistoryError> {
     })
 }
 
-fn is_trigger_block(kind: u8) -> bool {
+pub(crate) fn is_trigger_block(kind: u8) -> bool {
     matches!(
         kind,
         TRIGGER_MESSAGE
@@ -610,6 +624,18 @@ fn is_trigger_block(kind: u8) -> bool {
             | TRIGGER_MANUAL
             | TRIGGER_THING_PROPERTY
             | TRIGGER_THING_EVENT
+    )
+}
+
+pub(crate) fn is_action_block(kind: u8) -> bool {
+    matches!(
+        kind,
+        ACTION_COMMAND
+            | ACTION_MESSAGE
+            | ACTION_DELAY
+            | ACTION_TASK_ENABLED
+            | ACTION_THING_WRITE
+            | ACTION_THING_INVOKE
     )
 }
 

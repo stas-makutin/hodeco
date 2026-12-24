@@ -4,7 +4,7 @@ use crate::api::error::ApiError;
 use crate::catalog::ProtocolId;
 use crate::domain::{
     BindingState, CodecDef, CodecOp, MessageOrder, MessageState, ServiceKey, ServiceState,
-    StateSource, ThingHistoryConfig, ThingState, UnitDef, ValueSchema,
+    StateSource, ThingHistoryConfig, ThingMetadata, ThingState, UnitDef, ValueSchema,
 };
 use crate::utils::{Size, is_false};
 use chrono::{DateTime, Utc};
@@ -164,6 +164,8 @@ pub struct ThingDefinition {
     pub location: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub scopes: Vec<String>,
+    #[serde(default, skip_serializing_if = "ThingMetadata::is_empty")]
+    pub metadata: ThingMetadata,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history: Option<ThingHistoryDefinition>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -204,6 +206,7 @@ impl ThingDefinition {
             description: self.description,
             location: self.location,
             scopes: self.scopes,
+            metadata: self.metadata,
             history: self.history.map(|h| h.to_domain()),
             bindings: self
                 .bindings
@@ -339,6 +342,8 @@ pub struct ThingInfo {
     pub location: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scopes: Vec<String>,
+    #[serde(default, skip_serializing_if = "ThingMetadata::is_empty")]
+    pub metadata: ThingMetadata,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<ThingHistoryDefinition>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -408,6 +413,8 @@ pub struct ThingSummary {
     pub location: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scopes: Vec<String>,
+    #[serde(default, skip_serializing_if = "ThingMetadata::is_empty")]
+    pub metadata: ThingMetadata,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub networks: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

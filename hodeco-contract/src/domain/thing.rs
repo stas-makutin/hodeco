@@ -12,6 +12,51 @@ pub const MAX_THING_WRITES: usize = 256;
 pub const MAX_THING_SCOPE_LEN: usize = 32;
 pub const MAX_THING_SCOPES: usize = 32;
 pub const MAX_CAPABILITY_KEY_LEN: usize = 64;
+pub const MAX_THING_METADATA_KEYS: usize = 1024;
+pub const MAX_THING_METADATA_KEY_LEN: usize = 128;
+pub const MAX_THING_METADATA_VALUE_LEN: usize = 2048;
+
+/// Ordered string key/value map used for Thing metadata. Entry order is
+/// meaningful and preserved across YAML, API JSON, and the UI.
+pub type ThingMetadata = indexmap::IndexMap<String, String>;
+
+/// Validates Thing metadata. Keys are case-sensitive trimmed strings; values
+/// are opaque strings and may be empty.
+pub fn validate_thing_metadata(metadata: &ThingMetadata) -> Vec<String> {
+    let mut errors = Vec::new();
+    if metadata.len() > MAX_THING_METADATA_KEYS {
+        errors.push(format!(
+            "at most {MAX_THING_METADATA_KEYS} metadata entries are allowed"
+        ));
+    }
+    for (key, value) in metadata {
+        if key.trim().is_empty() {
+            errors.push("metadata key must not be empty".to_string());
+            continue;
+        }
+        if key.trim() != key {
+            errors.push(format!(
+                "metadata key '{key}' must not have leading or trailing whitespace"
+            ));
+        }
+        if key.chars().count() > MAX_THING_METADATA_KEY_LEN {
+            errors.push(format!(
+                "metadata key '{key}' must be at most {MAX_THING_METADATA_KEY_LEN} characters"
+            ));
+        }
+        if key.chars().any(char::is_control) {
+            errors.push(format!(
+                "metadata key '{key}' must not contain control characters"
+            ));
+        }
+        if value.chars().count() > MAX_THING_METADATA_VALUE_LEN {
+            errors.push(format!(
+                "metadata value for '{key}' must be at most {MAX_THING_METADATA_VALUE_LEN} characters"
+            ));
+        }
+    }
+    errors
+}
 
 /// True when a scope token is lowercase letters, digits, `_`, or `-`.
 pub fn is_valid_scope_token(value: &str) -> bool {
@@ -126,6 +171,8 @@ pub struct ThingDefinition {
     pub location: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scopes: Vec<String>,
+    #[serde(default, skip_serializing_if = "ThingMetadata::is_empty")]
+    pub metadata: ThingMetadata,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<ThingHistoryConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -484,6 +531,114 @@ mod tests {
         assert!(text.contains("\"enumLabels\""), "{text}");
         let parsed: ValueSchema = serde_json::from_str(&text).unwrap();
         assert_eq!(parsed, schema);
+    }
+
+    #[test]
+    fn metadata_round_trips_and_is_omitted_when_empty() {
+        let mut thing = ThingDefinition {
+            id: "lamp".to_string(),
+            title: "Lamp".to_string(),
+            ..ThingDefinition::default()
+        };
+        let value = serde_json::to_value(&thing).unwrap();
+        assert!(value.get("metadata").is_none());
+
+        thing
+            .metadata
+            .insert("alexa.name".to_string(), "Hallway lamp".to_string());
+        thing
+            .metadata
+            .insert("empty.value".to_string(), String::new());
+        thing
+            .metadata
+            .insert("yandex.name".to_string(), "Hallway lamp".to_string());
+        let text = serde_json::to_string(&thing).unwrap();
+        assert!(text.contains("\"metadata\""), "{text}");
+        let parsed: ThingDefinition = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed.metadata, thing.metadata);
+        assert_eq!(
+            parsed.metadata.keys().cloned().collect::<Vec<_>>(),
+            vec!["alexa.name", "empty.value", "yandex.name"]
+        );
+        assert_eq!(parsed.metadata["empty.value"], "");
+
+        // The RPC/UI paths round-trip through serde_json::Value; metadata
+        // order must survive that intermediate representation too.
+        let value = serde_json::to_value(&thing).unwrap();
+        assert_eq!(
+            value["metadata"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec!["alexa.name", "empty.value", "yandex.name"]
+        );
+        let via_value: ThingDefinition = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            via_value.metadata.keys().cloned().collect::<Vec<_>>(),
+            vec!["alexa.name", "empty.value", "yandex.name"]
+        );
+    }
+
+    #[test]
+    fn validates_metadata_keys_values_and_limits() {
+        let mut metadata = ThingMetadata::new();
+        metadata.insert("alexa.name".to_string(), "Hallway dimmer".to_string());
+        metadata.insert("empty".to_string(), String::new());
+        assert!(validate_thing_metadata(&metadata).is_empty());
+
+        metadata.insert(" padded ".to_string(), "x".to_string());
+        assert!(
+            validate_thing_metadata(&metadata)
+                .iter()
+                .any(|error| error.contains("whitespace"))
+        );
+        metadata.shift_remove(" padded ");
+
+        metadata.insert(String::new(), "x".to_string());
+        assert!(
+            validate_thing_metadata(&metadata)
+                .iter()
+                .any(|error| error.contains("must not be empty"))
+        );
+        metadata.shift_remove("");
+
+        metadata.insert("bad\nkey".to_string(), "x".to_string());
+        assert!(
+            validate_thing_metadata(&metadata)
+                .iter()
+                .any(|error| error.contains("control characters"))
+        );
+        metadata.shift_remove("bad\nkey");
+
+        metadata.insert("k".repeat(MAX_THING_METADATA_KEY_LEN + 1), "x".to_string());
+        assert!(
+            validate_thing_metadata(&metadata)
+                .iter()
+                .any(|error| error.contains("at most"))
+        );
+        metadata.shift_remove(&"k".repeat(MAX_THING_METADATA_KEY_LEN + 1));
+
+        metadata.insert(
+            "long".to_string(),
+            "v".repeat(MAX_THING_METADATA_VALUE_LEN + 1),
+        );
+        assert!(
+            validate_thing_metadata(&metadata)
+                .iter()
+                .any(|error| error.contains("at most"))
+        );
+        metadata.shift_remove("long");
+
+        let too_many: ThingMetadata = (0..=MAX_THING_METADATA_KEYS)
+            .map(|index| (format!("key{index}"), String::new()))
+            .collect();
+        assert!(
+            validate_thing_metadata(&too_many)
+                .iter()
+                .any(|error| error.contains("at most"))
+        );
     }
 
     #[test]

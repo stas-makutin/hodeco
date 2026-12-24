@@ -39,7 +39,7 @@ A successful response looks like:
   "i": "1",
   "q": "server.info",
   "p": {
-    "version": "0.8.4",
+    "version": "0.8.5",
     "apiVersion": "1.0",
     "startedAt": "2026-01-01T12:00:00Z"
   }
@@ -244,7 +244,10 @@ and is optimized for sub-second integration reads. `things.status` reports overa
 `2` unresolved), and property runtime status including `lastObserved`,
 `nextPoll`, and `lastError`. `things.list` filters by `scopes` (any match) and
 `network`; unfiltered lists append invalid entries
-`{ id?, title?, valid:false, errors, index? }`.
+`{ id?, title?, valid:false, errors, index? }`. Thing definitions, `things.list`
+summaries, and `things.get` results include an optional ordered `metadata`
+string map; empty metadata is omitted from API responses and saved YAML. See
+[Things](Things) for the metadata limits and editor behavior.
 
 ```json
 {

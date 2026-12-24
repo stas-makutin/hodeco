@@ -6253,7 +6253,7 @@ mod tests {
             ui.set_max_width(100.0);
             let response = ui.horizontal_wrapped(|ui| {
                 for index in 0..10 {
-                    widgets::removable_chip_button(
+                    widgets::removable_chip_button_response(
                         ui,
                         crate::theme::UiTheme::Dark,
                         &format!("label-{index}"),

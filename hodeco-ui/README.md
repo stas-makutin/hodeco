@@ -37,21 +37,23 @@ the gateway over one WebSocket and covers:
   scope filtering with inline removable chips, and a detail view with a fixed
   header (summary, scopes, history limits, compact bindings with runtime status,
   and **Poll all**/**Edit**/**History log**/**Delete** actions), **Properties**,
-  **Actions**, and **Events** tabs, a merged resizable latest-property table
-  with no paging and filter chips (**All**, **Writable**, **Readable**,
-  **History log**, **No value**) plus search/source filters and an auto-sized
-  context pane holding typed schema writes (including labeled enum dropdowns),
-  **Poll**, **Write**, and **Clear selection** (drag the splitter to resize or
-  double-click it to fit content), a compact aligned events table, schema-typed
-  action inputs with unit/range hints and separate unit labels, property log,
+  **Actions**, **Events**, and **Metadata** tabs, a merged resizable
+  latest-property table with no paging and filter chips (**All**, **Writable**,
+  **Readable**, **History log**, **No value**) plus search/source filters and an
+  auto-sized context pane holding typed schema writes (including labeled enum
+  dropdowns), **Poll**, **Write**, and **Clear selection** (drag the splitter to
+  resize or double-click it to fit content), a compact aligned events table,
+  resizable key/value metadata columns, schema-typed action inputs with
+  unit/range hints and separate unit labels, property log,
   navigation-tree form editor with typed codec parameters (including the
   configuration Integer/Enum options editor) and labeled enum codes, node-info
   filling with enum hints, Save that keeps the current editor position and
   scroll anchor, editable shared-location dropdown, scope picker, capability
-  ordering, protocol-aware binding fields, Edit JSON toggle, invalid raw
-  fallback, and a live Events ring buffer (up to 3,000 entries) for property,
-  event, and status notifications with message links. Demo mode includes a
-  large catalog for scrolling and property filtering.
+  ordering, protocol-aware binding fields, an ordered **Metadata** section with
+  inline resets, Edit JSON toggle, invalid raw fallback, and a live Events ring
+  buffer (up to 3,000 entries) for property, event, and status notifications
+  with message links. Demo mode includes a large catalog for scrolling and
+  property filtering.
 - Tasks, schedules, commands, and runs, including command, message, delay,
   task-toggle, thing-write, and thing-invoke actions, labels, filtering, collapsible run details, skipped-next
   reasons, the run feed, per-task history with trigger ID/type/outcome/period

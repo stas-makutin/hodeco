@@ -73,10 +73,12 @@ value as `optimistic` until a report replaces it. State collectors are the
 low-level layer behind Things.
 
 **It models devices as Things.** `things.yaml` describes devices with typed
-properties, actions, events, scopes, and protocol bindings. Things compile onto
-the state collector and task engine, expose write/writeMany/invoke APIs (with
-Z-Wave SendDataMulti batching and optimistic updates), and keep per-thing latest
-snapshots and opt-in property logs under the fourth `things` data root.
+properties, actions, events, scopes, protocol bindings, and optional ordered
+metadata for service-specific data such as voice-assistant names and
+localizations. Things compile onto the state collector and task engine, expose
+write/writeMany/invoke APIs (with Z-Wave SendDataMulti batching and optimistic
+updates), and keep per-thing latest snapshots and opt-in property logs under
+the fourth `things` data root.
 
 **It streams events.** The UI and your own clients can subscribe over a
 WebSocket to messages, discovery, service state, task runs, state records, and
@@ -314,9 +316,10 @@ the process ID does not change.
 `networks.list` and `networks.get` are read-only views derived from configured
 services: a network ID is the service alias, or the canonical
 `protocol/transport/entry` key when unaliased. `things.*` manages the
-protocol-agnostic Things catalog, exposes the typed codec catalog, bulk
-`things.writeMany` with Z-Wave SendDataMulti batching, per-thing logs, and
-optimistic writes. See [Things](wiki/Things.md) for the model and recipes.
+protocol-agnostic Things catalog, exposes the typed codec catalog, optional
+ordered Thing metadata, bulk `things.writeMany` with Z-Wave SendDataMulti
+batching, per-thing logs, and optimistic writes. See
+[Things](wiki/Things.md) for the model and recipes.
 
 `messages.list` is the workhorse: a filtered, time-bounded window selected by
 `order`, `offset`, and `limit`, with metadata and ID filters and
@@ -345,7 +348,8 @@ and runtime IDs remain UUIDs.
 
 The included UI is an egui app compiled to WASM. It covers Networks (with
 Services and Discovery sub-tabs), message history, Things (Properties, Actions,
-and Events tabs over typed values/writes/actions, logs, and live events), state
+Events, and Metadata tabs over typed values/writes/actions, logs, editable
+metadata, and live events), state
 collectors and latest values (with All/States only/Things only and collector
 filters), tasks, schedules, commands, runs, configuration, server details, and a
 console, plus a protocol builder and a demo/fixture mode that works without a
@@ -460,7 +464,7 @@ The configuration is one core `config.yaml` plus six sibling catalogs.
 | `schedules.yaml` | Shared timezone/location and reusable schedules. |
 | `tasks.yaml` | Triggers, actions, next rules, and history settings. |
 | `states.yaml` | Background state collectors, target groups, probes, and per-state history. |
-| `things.yaml` | Protocol-agnostic Things with typed properties, actions, events, scopes, bindings, and history limits. |
+| `things.yaml` | Protocol-agnostic Things with typed properties, actions, events, scopes, metadata, bindings, and history limits. |
 
 A minimal `services.yaml` is enough to get started:
 
