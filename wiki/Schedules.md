@@ -1,16 +1,12 @@
 # Schedules
 
-A schedule answers one question: **when?** It is a reusable recurrence
-definition in `schedules.yaml`. A task's schedule trigger points at a schedule
-by ID, and the gateway computes occurrences in the server process. The browser
-only displays previews and next times.
+A schedule answers **when**. It is a reusable recurrence definition in `schedules.yaml`; a task's schedule trigger references it by ID. Occurrences are computed in the gateway process; the browser displays previews and next times.
 
-If you are new to schedules, start with the examples below. The field-by-field
-rules are grouped after them, and the UI workflow is at the end.
+Wire shapes are in [API Schedules](API-Schedules) and [API Types](API-Types#scheduledefinition). UI controls are in [Web UI → Schedules](Web-UI#schedules).
 
-## Three examples
+## Examples
 
-**Every weekday at 09:00:**
+**Every weekday at 09:00**
 
 ```yaml
 schedules:
@@ -20,7 +16,7 @@ schedules:
     days: [mon, tue, wed, thu, fri]
 ```
 
-**15 minutes before sunset, repeating twice:**
+**15 minutes before sunset with two repeats**
 
 ```yaml
 schedules:
@@ -30,7 +26,7 @@ schedules:
     repeatAt: [30m, 1h]
 ```
 
-**Every third day at 09:00:**
+**Every third day at 09:00**
 
 ```yaml
 schedules:
@@ -41,7 +37,7 @@ schedules:
     every: 3d
 ```
 
-A schedule with only `from` is a one-shot at that timestamp:
+**One-shot**
 
 ```yaml
 schedules:
@@ -61,21 +57,20 @@ triggers:
     maxRuns: 365
 ```
 
-`maxRuns` is optional and caps actual starts for that trigger. See
-[Tasks](Tasks) for the trigger side and run history.
+`maxRuns` is optional and caps actual starts for that trigger. See [Tasks](Tasks#schedule-trigger).
 
 ## Shared defaults
 
-`location` and `timezone` at the top of `schedules.yaml` are defaults for every
-schedule:
+Top-level `location` and `timezone` are defaults for every schedule:
 
 ```yaml
 location: [52.52, 13.405, 34]   # lat, lon, elevation m
 timezone: Europe/Berlin
 ```
 
-A schedule can override either one. The location is used for solar events, and
-the timezone is used for local times and date filters.
+A schedule can override either. Location is used for solar events; timezone for local times and date filters. Without a timezone hodeco uses the configured default, then the host timezone, then UTC. Clearing the shared location is rejected while any schedule needs it for solar events.
+
+## Fields
 
 ```yaml
 schedules:
@@ -91,19 +86,18 @@ schedules:
     repeatAt: [30m, 1h]
 ```
 
-## The fields
-
-| Field | What it does |
+| Field | Meaning |
 | --- | --- |
-| `id` | Immutable ASCII slug, unique in the catalog. |
+| `id` | Immutable slug `[a-z][a-z0-9_-]{0,63}`, unique in catalog. Generated from `name` on API add when empty. |
 | `name` | Display name. |
-| `timezone` | Optional IANA timezone. Falls back to the shared default, then the host timezone; if the host timezone cannot be detected, UTC is used. |
-| `location` | Optional `[lat, lon]` or `[lat, lon, elevation_m]` for solar events. |
-| `from`, `until` | Start and end of the schedule. `from` is required when you use `every`. `until` is exclusive. |
-| `at` | Fixed times, hourly minute marks, or solar events. |
+| `description` | Optional note. |
+| `timezone` | Optional IANA timezone; falls back to shared default, host timezone, then UTC. |
+| `location` | Optional `[lat, lon]` or `[lat, lon, elevation_m]` for solar events. Lat ±90, lon ±180, elevation -500..10000. |
+| `from`, `until` | Start/end of schedule. Required `from` when `every` is used; `until` exclusive. Date or timestamp. |
+| `at` | Fixed times, hourly minute marks, or solar events. One value or list. |
 | `every` | One base cadence. |
 | `days`, `months`, `years` | Date filters. |
-| `dayMatch` | `any` or `all` when several day rules are present. |
+| `dayMatch` | `any` (default) or `all` when several day rules are present. |
 | `allow`, `deny` | Inclusive local-time windows; `deny` wins. |
 | `except` | Dates and inclusive date ranges to skip. |
 | `jitter` | Deterministic ± offset applied to occurrences. |
@@ -111,111 +105,38 @@ schedules:
 
 ### `at`
 
-`at` accepts:
-
-- fixed times: `09:00`, `09:00:30`;
-- hourly minute marks: `:15`, meaning 15 minutes past every hour;
-- solar events: `sunrise`, `sunset`, `dawn`, `dusk`, `noon`, `nadir`;
-- signed offsets from a solar event: `sunset - 15m`, `sunrise + 30m`.
+- Fixed times: `09:00`, `09:00:30`.
+- Hourly minute mark: `:15` (15 minutes past every hour).
+- Solar events: `sunrise`, `sunset`, `dawn`, `dusk`, `noon`, `nadir`.
+- Signed solar offsets: `sunset - 15m`, `sunrise + 30m`.
 
 ### `every`
 
-`every` is a single base cadence. It accepts `s`, `m`, `h`, `d`, `w`, `mo`, and
-`y` units. The meaning depends on the unit:
+Accepts `s`, `m`, `h`, `d`, `w`, `mo`, `y` (and longer unit names).
 
-- **Calendar cadence** (`d`, `w`, `mo`, `y`) selects dates. It can be combined
-  with `at`, which selects the times on those dates. For example, `at: "09:00"`
-  with `every: 3d` means every third day at 09:00.
-- **Elapsed cadence** (`s`, `m`, `h`) is a continuous interval from `from`. It
-  cannot be combined with `at` or date filters. Use `repeatAt` for fixed offsets
-  after an At occurrence.
-
-`every` requires `from`. A date-only `from` means local midnight.
-
-Multiple base cadences are expressed as multiple schedules. A task may reference
-several schedule triggers.
+- **Calendar cadence** (`d`, `w`, `mo`, `y`) selects dates and can combine with `at`. `at: "09:00"` + `every: 3d` runs every third day at 09:00.
+- **Elapsed cadence** (`s`, `m`, `h`) is a continuous interval from `from`; cannot combine with `at` or date filters. Use `repeatAt` for fixed offsets after an At occurrence.
+- `every` requires `from`; date-only `from` means local midnight in the schedule timezone.
+- Multiple base cadences require multiple schedules; a task can reference several schedule triggers.
 
 ### Date filters
 
 `days` accepts:
 
-- weekdays (`mon`, `tue`, …);
-- month days `1..31`;
-- `last` for the last day of the month;
-- `lw` for the last weekday (Monday–Friday);
-- `Nw` for the weekday nearest day N;
-- nth or last weekday (`1mon`, `-2fri`).
+| Form | Example |
+| --- | --- |
+| Weekday | `mon`, `tuesday` |
+| Month day `1..31` | `15` |
+| Last day of month | `last` |
+| Last weekday (Mon–Fri) | `lw` |
+| Weekday nearest day N | `15w` |
+| Nth or last weekday | `1mon`, `-2fri`, `last mon` |
 
-`months` and `years` filter dates. When several day rules are present,
-`dayMatch: all` requires all of them; `any` is the default.
+`months` accepts `jan`..`dec` (or `1`..`12`); `years` filters years. When several day rules are present, `dayMatch: all` requires all; `any` allows any.
 
-### Windows and exceptions
+Negative nth positions count from the end of the month:
 
-- `allow` and `deny` are inclusive windows in the effective schedule timezone.
-  Windows may wrap around midnight. `deny` wins.
-- `except` accepts dates and inclusive date ranges. Occurrences whose local date
-  falls inside a range are skipped. The dates use the effective schedule
-  timezone.
-
-### Jitter
-
-`jitter` is a deterministic ± offset applied to base and repeat occurrences. It
-is seeded from the schedule, the base time, and the attempt index, and clamped
-to `from`/`until`. It does not make every occurrence random; the same schedule
-and attempt produce the same offset.
-
-### `from` and `until`
-
-`from` and `until` accept a date (local midnight) or a timestamp. `until` is
-exclusive. A date-only `from` means local midnight in the effective timezone.
-Dates are limited to years 1 through 9999, matching the `years` filter.
-
-### Solar events
-
-Solar events use NOAA-style calculations:
-
-- `dawn` and `dusk` are civil twilight.
-- Sunrise and sunset apply the observer elevation horizon-dip correction:
-  `dip_deg = 0.0293 * sqrt(elevation_m)`.
-- Polar events that do not exist are skipped.
-
-### Daylight saving time
-
-Nonexistent local times are skipped. Ambiguous local times use the first
-occurrence.
-
-## Repeats
-
-`repeatAt` adds extra occurrences after every base occurrence, including a
-from-only one-shot:
-
-```yaml
-repeatAt: [30m, 1h]
-```
-
-- It accepts one duration or a list. Omit it for no repeats.
-- Each duration is measured from the **base occurrence**, not from the previous
-  repeat. The example runs at the base, 30 minutes later, and 1 hour after the
-  base.
-- The number of extra runs equals the number of `repeatAt` entries. There is no
-  count or unlimited mode.
-- Offsets must be greater than zero, unique, and no more than 100 years. They
-  are applied in ascending order; `repeatIndex` is one-based.
-- Repeats are elapsed durations. `1d` here means 24 hours, not a calendar day.
-- A repeat that lands on or after the next base occurrence is skipped. The next
-  base occurrence then starts a new repeat sequence.
-- `until` stops repeats at its boundary.
-- Allow/deny windows suppress an attempt but do not change the remaining
-  offsets.
-
-For example, `at: "sunset"` with `repeatAt: [30m, 1h]` runs at sunset, 30
-minutes after sunset, and 1 hour after sunset.
-
-## Nth and last weekdays
-
-Negative positions count from the end of the month:
-
-| UI position | Stored value | Example |
+| UI position | Stored | Example |
 | --- | --- | --- |
 | 1st | `1mon` | first Monday |
 | 2nd | `2mon` | second Monday |
@@ -226,93 +147,66 @@ Negative positions count from the end of the month:
 | 4th-last | `-4mon` | fourth-to-last Monday |
 | 5th-last | `-5mon` | fifth-to-last Monday |
 
-`last monday` remains a textual alias for `-1mon`. If the month has fewer
-occurrences than requested, the rule does not match. `-1mon` means the last
-Monday specifically; `lw` means the last weekday (Monday–Friday), whichever it
-is.
+Validation accepts `1..=5` and `-5..=-1`; `0` is rejected. Missing occurrences mean no match. `last monday` is an alias for `-1mon`; `lw` is the last weekday whichever it is.
 
-## Previewing a schedule
+### Windows and exceptions
 
-`schedules.preview` returns draft occurrences for a schedule. It returns 20 by
-default and at most 100; `limit` is clamped to that range. The result includes
-skipped allow/deny candidates and their reasons, and repeat occurrences include
-a one-based `repeatIndex`.
+- `allow`/`deny` are inclusive windows `HH:MM~HH:MM` (or `from`/`to`) in the effective timezone. Windows may wrap midnight; `deny` wins.
+- `except` accepts dates and inclusive `from..to` ranges. An occurrence whose local date falls inside a range is skipped.
+- `from`/`until` accept `YYYY-MM-DD` (local midnight) or RFC 3339; `until` is exclusive. Years 1..9999.
 
-`schedules.list` returns the shared `defaults` (including the resolved host
-`systemTimezone` used when no schedule or default timezone is set) and the
-schedule definitions. `schedules.status` adds each schedule's next occurrence
-and `usedBy` task IDs.
+### Solar events and DST
+
+- NOAA-style calculations: `dawn`/`dusk` are civil twilight.
+- Sunrise/sunset apply observer elevation horizon dip: `dip_deg = 0.0293 * sqrt(elevation_m)`.
+- Polar events that do not exist are skipped.
+- Nonexistent local times (DST spring forward) are skipped; ambiguous local times use the first occurrence.
+
+### Jitter
+
+`jitter` is a deterministic ± offset applied to base and repeat occurrences. It is seeded from the schedule, base time, and attempt index, and clamped to `from`/`until`. The same schedule and attempt always produce the same offset.
+
+## Repeats
+
+`repeatAt` adds extra occurrences after every base occurrence, including from-only one-shots:
+
+```yaml
+repeatAt: [30m, 1h]
+```
+
+- One duration or list; omit for no repeats.
+- Each offset is measured from the base occurrence, not the previous repeat. The example runs at base, +30m, and +1h.
+- Number of extra runs equals number of entries; no count or unlimited mode.
+- Offsets must be > 0, unique, and at most 100 years. Applied ascending; `repeatIndex` is one-based.
+- Repeats are elapsed durations (`1d` = 24 hours, not a calendar day).
+- A repeat landing on or after the next base occurrence is skipped; the next base starts a new sequence.
+- `until` stops repeats at its boundary.
+- Allow/deny windows suppress an attempt but do not change remaining offsets.
+
+## Previewing and status
+
+| Method | Result |
+| --- | --- |
+| `schedules.list` | Shared `defaults` (including resolved `systemTimezone`) and schedule definitions. |
+| `schedules.status` | Each schedule's next occurrence and `usedBy` task IDs. |
+| `schedules.preview` | Draft occurrences; default 20, clamped 1..100; includes skipped allow/deny candidates with reasons and one-based `repeatIndex`. |
+| `schedules.solarPreview` | All six solar events for a date/location/timezone; absent polar events omit times. |
 
 ## Runtime behavior
 
-- Scheduler state is in memory only. On restart or task enable, the next future
-  occurrence is computed from the catalog, including any remaining `repeatAt`
-  occurrences for an active base. Occurrences more than five seconds overdue are
-  skipped rather than replayed after a suspend or clock jump.
-- `maxRuns` on a schedule trigger counts actual starts for that trigger in
-  memory. It resets on gateway restart, when the task is re-enabled, and when
-  its history is purged. It does not depend on task history files, so it still
-  works when task history is disabled.
-- Deletion is blocked while tasks still reference the schedule.
+- Scheduler state is memory-only. On restart or task enable, the next future occurrence is computed from the catalog, including remaining `repeatAt` occurrences of an active base.
+- Occurrences more than five seconds overdue are skipped rather than replayed after suspend/clock jump.
+- `maxRuns` counts actual starts per trigger in memory. It resets on gateway restart, task re-enable, and task history purge. It works without task history.
+- Deleting a schedule still referenced by a task is blocked with `scheduleInUse`.
 
-## Using the schedule editor
+## UI
 
-The schedules page exposes a **Defaults** editor for the shared `location` and
-`timezone`. Values set there apply to schedules that do not override them; use
-`[latitude, longitude]` or `[latitude, longitude, elevation]` for the location.
-Clearing the location is rejected while any schedule needs it for solar events.
-
-Timezone uses **Default / Custom**; Custom shows a searchable IANA picker inline
-with the radios. Location uses **None / Custom** in the Defaults dialog and
-**Default / Custom** in the schedule editor. The Defaults dialog Save button
-stays disabled until a setting changes.
-
-**Set location…** opens one shared two-pane dialog with coordinates on the left
-and a solar-event preview for a selectable date on the right. The two panes fill
-the dialog width. The same dialog is used from the Defaults editor and the
-schedule editor. When the schedule's location is **Default**, the button changes
-to **Set default location…** (or **Edit default location…**) and the dialog
-offers **Save default**. The normal schedule dialog also offers **Use as
-default**, which saves the coordinates as the shared schedule default and
-switches the current schedule to **Default**.
-
-The schedule editor uses a `YYYY-MM-DD` date field plus an optional **Time**
-checkbox with hour/minute/second controls for `from` and `until`. Date-only
-values use the selected schedule timezone; a checked time is interpreted in that
-timezone and converted to RFC 3339 for the API. Date fields normalize on Enter or
-focus loss, and invalid drafts are reported in the fixed editor header.
-
-Schedule jitter uses the common **Add jitter** row with a `±` number-plus-unit
-editor; the editor is disabled, not hidden, when jitter is off.
-
-The **Recurrence** section is always visible. There is no enable checkbox:
-leaving At and Every empty makes the schedule a one-shot at **From**. The section
-contains At rows, the Every base cadence, the Repeat block, day/month/year
-filters, and jitter.
-
-The editor exposes At entries, the Every base cadence, the Repeat block, days,
-months, years, and jitter as structured controls; raw JSON is not required.
-Fixed At times use hour/minute/second controls, solar offsets use a signed
-amount plus unit, and the every interval has amount/unit controls.
-
-Repeat has ordered **Repeat after** offset rows with add/remove controls. Its
-help text reads:
-
-> Each offset adds one extra run after every scheduled occurrence. Repeats that
-> land on or after the next scheduled occurrence are skipped; Until also stops
-> them.
-
-The special-day builder offers `1st…5th`, `Last`, and `2nd-last…5th-last`
-positions. Validation accepts `1..=5` and `-5..=-1` and rejects `0`.
-
-The schedule list shows the rule summary, next time, usage, and text actions.
-The editor is a full-page two-column form with an explicit Refresh button for
-the server-side preview.
+The Schedules page (under Tasks) covers shared defaults, the full-page structured schedule editor, the shared location/solar-preview dialog, preview refresh, repeat rows, special-day builder, and jitter controls. See [Web UI → Schedules](Web-UI#schedules).
 
 ## Related pages
 
-- [Tasks](Tasks) — how a task uses a schedule trigger and what a run does.
-- [Configuration](Configuration) — where `schedules.yaml` lives and how changes
-  are applied.
-- [HTTP API](HTTP-API) — `schedules.*`, `schedules.preview`, and
-  `schedules.solarPreview`.
+- [API Schedules](API-Schedules) — request/result shapes.
+- [Web UI](Web-UI#schedules) — schedule list, defaults, editor, and location dialog.
+- [Tasks](Tasks) — schedule triggers and run history.
+- [Configuration](Configuration#schedule-catalog-schedulesyaml) — `schedules.yaml` and defaults.
+- [API Types](API-Types#scheduledefinition) — schedule definition shape.

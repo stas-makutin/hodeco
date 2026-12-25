@@ -1,30 +1,26 @@
 # Logging
 
-hodeco writes two different things, for two different questions:
+hodeco writes two kinds of records for different questions:
 
-| File | Question it answers |
+| File | Answers |
 | --- | --- |
-| `hodeco.log` | What did the service do? Startup, configuration, HTTP, serial, and error events. |
-| `messages/*.hseg` | What did the devices say? The segmented frame history (with `.hidx` row checkpoints) that powers the message views. |
+| `hodeco.log` | What did the service do? Startup, configuration, HTTP, serial, and errors. |
+| `messages/*.hseg` | What did devices say? Segmented frame history that powers message views. |
 
-They have separate retention and rotation settings because they grow at very
-different rates. If you are troubleshooting, start with the table below.
+They have separate retention and rotation settings.
 
-## Which log should I look at?
+## Which log to check?
 
 | Symptom | Start with |
 | --- | --- |
-| The process will not start | `hodeco.log`, then stdout/stderr or the Event Log if the log file was never opened. |
-| The HTTP server is not listening | `hodeco.log` for the bind address and bind errors. |
-| A controller will not connect | `hodeco.log` for the serial open error, then check the port and permissions. |
-| Frames are missing or decode oddly | The Messages view first, then the message history directory for persistence issues. |
-| A task did not run or failed | The Runs view or `tasks.getRun`; `hodeco.log` may show spawn or configuration errors. |
-| History disappeared after a restart | [Persistence](Persistence) — message, task, state, and Thing history have different rules. |
+| Process will not start | `hodeco.log`, then stdout/stderr or Windows Event Log if the log file never opened. |
+| HTTP server not listening | `hodeco.log` for bind address and bind errors. |
+| Controller will not connect | `hodeco.log` for serial open error; check port and permissions. |
+| Frames missing or decode oddly | Messages view, then message history directory. |
+| Task did not run or failed | Runs view or `tasks.getRun`; `hodeco.log` may show spawn/config errors. |
+| History disappeared after restart | [Persistence](Persistence) — each history kind has different rules. |
 
 ## Operational log
-
-Operational logs go to the configured rotating file. The `log` section controls
-size and age limits, backup retention, and ZIP archiving:
 
 ```yaml
 log:
@@ -40,54 +36,39 @@ log:
 ```
 
 - `maxSize: 0` or `maxAge: 0 s` disables that rotation trigger.
-- Rotation is enabled only when retention is configured as well.
-- `archive: zip` compresses rotated files and is the default; set `archive: none`
-  to keep plain rotated files.
-- The `.deb` and `.rpm` packages install a stricter `config.yaml` with
-  `dirMode: "0750"` and `fileMode: "0640"`. The values above are the built-in
-  defaults used when no config file overrides them.
+- Rotation runs only when retention is configured.
+- `archive: zip` compresses rotated files; `archive: none` keeps plain rotated files.
+- Packages install `dirMode: "0750"` and `fileMode: "0640"`. The values above are built-in defaults.
 
-Log records are queued to a background Tokio task whose file I/O, rotation, and
-archiving use the blocking pool, so they never block request or serial tasks.
-The queue is bounded: if the writer cannot keep up, new records are dropped
-rather than stalling the gateway. Message-history appends, flushes,
-task/state-history reads and writes, and configuration write-back run on the
-blocking pool too. Starting, stopping, or restarting waits at most five seconds
-for the writer; a stuck filesystem cannot hold the service lifecycle.
+- Log records queue to a background task whose I/O, rotation, and archiving use the blocking pool, so they do not block request or serial tasks.
+- The queue is bounded; if the writer cannot keep up, new records are dropped instead of stalling the gateway.
+- Message-history appends/flushes, task/state-history reads/writes, and config write-back also run on the blocking pool.
+- Start/stop/restart waits at most 5 seconds for the writer.
 
-File log lines use a single-letter level and one space before the message:
+File lines use a single-letter level and one space before the message:
 
 ```text
 2026-01-01 12:00:00.000 I http server listening
 2026-01-01 12:00:01.000 W service retry scheduled
 ```
 
-Levels are `E` (error), `W` (warning), `I` (info), `D` (debug), and `T`
-(trace; accepted by the filter, but nothing emits trace records yet).
+Levels: `E` error, `W` warning, `I` info, `D` debug, `T` trace.
 
-The `RUST_LOG` environment variable selects how much is logged. It accepts a
-comma-separated list of bare levels and `target=level` directives, where a
-target is a crate or module path prefix such as `hodeco` or
-`hodeco::services::zwave`. Examples:
+`RUST_LOG` selects how much is logged. It accepts comma-separated bare levels and `target=level` directives where target is a crate/module prefix:
 
 ```text
-RUST_LOG=debug                # everything at debug or above
-RUST_LOG=warn,hodeco=debug    # warn globally, more detail from hodeco
-RUST_LOG=off,hodeco::http::ws=debug # debug only the WebSocket module
+RUST_LOG=debug
+RUST_LOG=warn,hodeco=debug
+RUST_LOG=off,hodeco::http::ws=debug
 ```
 
-When several directives match a module, the last one wins; `off` disables a
-target or the global default. Without `RUST_LOG`, or with an unparsable value,
-everything logs at `info`. The filter is re-read on every start and soft
-restart.
+Last matching directive wins; `off` disables a target or global default. Without `RUST_LOG` or with an unparsable value, everything logs at `info`. The filter is re-read on every start and soft restart.
 
-stdout/stderr and the Windows Event Log are reserved for initialization and
-fatal process failures. Linux does not use logrotate or stdout redirection for
-the application log.
+stdout/stderr and the Windows Event Log are reserved for initialization and fatal process failures. Linux does not use logrotate or stdout redirection for the application log.
 
-## History storage
+## History storage overview
 
-Message, task, state, and Thing history are covered by the `history` section:
+Message, task, state, and Thing history use the `history` section:
 
 ```yaml
 history:
@@ -112,38 +93,26 @@ history:
 ```
 
 - `messages.memorySize` bounds the live in-memory store.
-- `messages.historySize` bounds the retained on-disk segments.
-- `flushInterval` controls periodic `sync_data`; records are visible as soon as
-  they are written.
-- `onCorrupt` decides whether corrupt segments are skipped/truncated or treated
-  as a startup failure.
+- `messages.historySize` bounds retained on-disk segments.
+- `flushInterval` controls periodic `sync_data`; records are visible as soon as written.
+- `onCorrupt` skips/truncates corrupt data (`ignore`) or fails startup (`fail`).
 
-The message, task, state, and Thing history directories are the ones to keep if
-you want history and latest snapshots after an upgrade or a move. See [Persistence](Persistence) for the
-segment layout, retention, and crash behavior. The old `messageLog` and
-`taskLog` sections and their `messages.log` / `*.tlog` files are not read.
+Keep the four history directories to preserve history and latest snapshots across upgrades or moves. Layout, retention, snapshots, and crash behavior are in [Persistence](Persistence).
 
 ## Service logs
 
-When running as a Windows service, operational logs go to the configured log
-file and the Event Log is used for startup/configuration failures and log-writer
-errors.
-
-When running under systemd, initialization and fatal messages go to
-stdout/stderr, which systemd forwards to the journal; operational events still go
-to the application log file.
+- **Windows service:** operational logs go to the configured log file; Event Log records startup/configuration failures and log-writer errors.
+- **systemd:** initialization and fatal messages go to stdout/stderr (forwarded to the journal); operational events go to the application log file.
 
 ```sh
 journalctl -u hodeco
 ```
 
-The systemd unit uses `LogsDirectory=hodeco` and `StateDirectory=hodeco`, so
-`/var/log/hodeco` and `/var/lib/hodeco` are created with the service user's
-ownership when the service starts.
+The systemd unit uses `LogsDirectory=hodeco` and `StateDirectory=hodeco`, creating `/var/log/hodeco` and `/var/lib/hodeco` with service-user ownership.
 
 ## Related pages
 
-- [Configuration](Configuration) — the full `log` and `history` sections.
-- [Persistence](Persistence) — message, task, state, and Thing history on disk.
-- [Things](Things) — Thing collectors and their optional property logs.
+- [Configuration](Configuration#operational-log-log) — full `log` and `history` sections.
+- [Persistence](Persistence) — history layout, retention, snapshots.
+- [Things](Things#runtime-and-storage) — Thing collectors and property logs.
 - [Releases](Releases) — package layout and service management.

@@ -1,29 +1,24 @@
 # Releases
 
-Published builds are available on the [Releases page](../releases). The
-maintainer process is documented in [`RELEASING.md`](../blob/HEAD/RELEASING.md).
+Published builds are on the [Releases page](../releases). Maintainer process: [`RELEASING.md`](../blob/HEAD/RELEASING.md). This page helps pick a file, understand its contents, and upgrade without losing configuration.
 
-This page helps you pick the right file, understand what is inside it, and
-upgrade without losing your configuration.
-
-## Which file should I download?
+## Which file?
 
 | You have | Pick |
 | --- | --- |
 | Windows 10/11 x64 | `hodeco-<version>-windows-x86_64.zip` |
 | Windows on ARM | `hodeco-<version>-windows-aarch64.zip` |
-| A normal Linux x64 machine | `linux-x86_64.tar.gz`, or the `amd64.deb` |
-| A 64-bit Raspberry Pi or ARM server | `linux-aarch64.tar.gz`, or the `arm64.deb` |
-| A Raspberry Pi 1 / Zero / 32-bit Raspberry Pi OS (ARMv6) | `linux-armv6.tar.gz` |
-| A 32-bit ARMv7 Linux (for example Debian or Ubuntu armhf) | `linux-armv7.tar.gz`, or the `armhf.deb` |
-| A minimal container or older distro | `linux-x86_64-musl.tar.gz` or `linux-aarch64-musl.tar.gz` |
+| Normal Linux x64 | `linux-x86_64.tar.gz`, or `amd64.deb` |
+| 64-bit Raspberry Pi / ARM server | `linux-aarch64.tar.gz`, or `arm64.deb` |
+| Raspberry Pi 1 / Zero / 32-bit Raspberry Pi OS (ARMv6) | `linux-armv6.tar.gz` |
+| 32-bit ARMv7 Linux (Debian/Ubuntu armhf) | `linux-armv7.tar.gz`, or `armhf.deb` |
+| Minimal container or older distro | `linux-x86_64-musl.tar.gz` or `linux-aarch64-musl.tar.gz` |
 
-The `.tar.gz` files are portable archives. The `.deb`/`.rpm` files are
-system-wide packages with a conventional install layout.
+`.tar.gz` files are portable archives; `.deb`/`.rpm` are system-wide packages.
 
 ## Supported targets
 
-| Platform | Target | Portable archive | Package |
+| Platform | Target | Portable | Package |
 | --- | --- | --- | --- |
 | Windows x64 (static CRT) | `x86_64-pc-windows-msvc` | `.zip` | — |
 | Windows ARM64 (static CRT) | `aarch64-pc-windows-msvc` | `.zip` | — |
@@ -34,18 +29,14 @@ system-wide packages with a conventional install layout.
 | Linux ARMv7 (glibc) | `armv7-unknown-linux-gnueabihf` | `.tar.gz` | `.deb`, `.rpm` |
 | Linux ARMv6 (static) | `arm-unknown-linux-musleabihf` | `.tar.gz` | — |
 
-Windows builds link the MSVC C runtime statically and do not need the Visual
-C++ Redistributable. Musl builds are fully static and do not depend on the host
-glibc. Both are useful on machines without the usual runtime packages.
+- Windows builds link the MSVC C runtime statically; no Visual C++ Redistributable needed.
+- Musl builds are fully static and do not depend on host glibc.
+- ARMv6 is for Raspberry Pi 1, Zero, Zero W, and 32-bit Raspberry Pi OS (ARMv6 userland).
+- ARMv7 requires an ARMv7 userland (for example Debian/Ubuntu armhf) and will not run on ARMv6 systems.
 
-The ARMv6 build is the right choice for Raspberry Pi 1, Zero, Zero W, and
-32-bit Raspberry Pi OS, whose userland is ARMv6. The ARMv7 build requires an
-ARMv7 userland (for example Debian or Ubuntu armhf) and will not run on those
-ARMv6 systems.
+## After download
 
-## After you download
-
-For a portable archive, extract it and run the binary in the foreground:
+Portable archive:
 
 ```powershell
 # Windows
@@ -61,19 +52,16 @@ cd hodeco-<version>-linux-x86_64
 ./hodeco run --config config.yaml
 ```
 
-Then open <http://127.0.0.1:8180/>. [Getting Started](Getting-Started) has the
-first-run checklist and the serial-port setup.
+Then open <http://127.0.0.1:8180/>. First-run checklist and serial setup: [Getting Started](Getting-Started).
 
-Windows builds use the static MSVC CRT, so no Visual C++ Redistributable is
-required. To install the Windows service, run from an elevated prompt:
+Windows service from an elevated prompt:
 
 ```text
 hodeco install
 hodeco start
 ```
 
-The service runs as `LocalSystem`. An explicit `--config` path is converted to
-an absolute path during installation.
+Service runs as `LocalSystem`; explicit `--config` is converted to an absolute path at install.
 
 ## Archive contents
 
@@ -91,21 +79,15 @@ THIRD-PARTY-LICENSES.md
 THIRD-PARTY-LICENSES-UI.md
 ```
 
-The web assets are shipped raw plus Brotli and gzip sidecars. The raw files are
-the fallback for clients that accept neither encoding. Licenses are
-application-level files, not part of `site/`.
-
-The backend's default static directory is `./site` (resolved under
-`workingDir`) on Windows and `/usr/share/hodeco/site` on Linux. The Windows
-archive therefore works with the default working directory (the executable
-directory). Linux archives include a `config.yaml` that sets the working
-directory, logs, message/task/state/thing history, and static directory relative
-to the extracted folder. Run from that folder with `--config config.yaml`.
+- Web assets ship raw plus Brotli and gzip sidecars; raw files are fallback for clients accepting neither encoding.
+- Licenses are application-level files, not inside `site/`.
+- Default static dir: `./site` under `workingDir` on Windows; `/usr/share/hodeco/site` on Linux.
+- Windows archive works with default working directory (executable directory).
+- Linux archive config sets working directory, logs, history directories, and static directory relative to the extracted folder. Run from that folder with `--config config.yaml`.
 
 ## Packages
 
-For glibc Linux targets, the release also includes `.deb` and `.rpm` packages.
-They install:
+For glibc Linux targets, `.deb` and `.rpm` install:
 
 ```text
 /etc/hodeco/config.yaml
@@ -116,131 +98,63 @@ They install:
 /usr/share/doc/hodeco/
 ```
 
-The documentation directory contains the app licenses and both backend and
-frontend third-party notices (`THIRD-PARTY-LICENSES.md` and
-`THIRD-PARTY-LICENSES-UI.md`). The configuration file is installed as a package
-configuration file, so local edits survive upgrades. Runtime data lives under
-`/var/lib/hodeco/{messages,tasks,states,things}`. The runtime `entities.json`
-catalog and protocol JSON overrides were removed; device labels live in
-`things.yaml`, and protocol definitions are compiled into the protocol crates.
+- `/usr/share/doc/hodeco/` contains app licenses and both third-party notices (`THIRD-PARTY-LICENSES.md`, `THIRD-PARTY-LICENSES-UI.md`).
+- `/etc/hodeco/config.yaml` is a package config file; local edits survive upgrades.
+- Runtime data lives under `/var/lib/hodeco/{messages,tasks,states,things}`.
+- Device labels live in `things.yaml`; protocol definitions are compiled into protocol crates.
 
-Install with the normal package manager:
+Install:
 
 ```sh
 sudo apt install ./hodeco_<version>_amd64.deb
-# or
 sudo dnf install ./hodeco-<version>-1.x86_64.rpm
 ```
 
-RPM packages use the Fedora/RHEL dependency names (`glibc`, `libgcc`, and
-`systemd`). On distributions with different package names, use the static musl
-archive instead of the RPM.
+RPM uses Fedora/RHEL dependency names (`glibc`, `libgcc`, `systemd`). On distributions with different names, use a static musl archive.
 
-The package creates or repairs the `hodeco` system user and group, adds the
-account to `dialout`, `uucp`, and `plugdev` when those groups exist, and
-prepares `/etc/hodeco`, `/var/log/hodeco`, and the four runtime data
-directories under `/var/lib/hodeco` (`messages`, `tasks`, `states`, `things`)
-with the correct ownership. It enables `hodeco.service` and starts it on a fresh
-install. On an upgrade it stops the running service before replacing files and
-starts it again only if it had been running. While the package owns the unit,
-`hodeco install` and `hodeco uninstall` leave it alone; use the package manager
-instead.
+Package behavior:
+
+- Creates/repairs the `hodeco` system user/group, adds it to `dialout`, `uucp`, `plugdev` when present.
+- Prepares `/etc/hodeco`, `/var/log/hodeco`, and `/var/lib/hodeco/{messages,tasks,states,things}` ownership.
+- Enables and starts `hodeco.service` on fresh install; on upgrade stops running service, replaces files, restarts only if it was running.
+- Package-owned units are left alone by `hodeco install`/`uninstall`; use the package manager.
+- `/etc/hodeco` is group-writable by `hodeco` for config/catalog write-back.
+- Uninstalling stops/disables the unit but keeps `hodeco` user and data directories for reinstall.
 
 ```sh
 sudo systemctl status hodeco
 sudo systemctl restart hodeco
 ```
 
-`/etc/hodeco` is group-writable by `hodeco` so configuration and catalog
-write-back through the API works. Uninstalling stops and disables the unit but
-keeps the `hodeco` user and the data directories for a later reinstall.
-
-For a portable archive, register the systemd unit manually with
-`hodeco install`; see [Getting Started](Getting-Started). The default config
-path is `/etc/hodeco/config.yaml`.
+Portable archive service install: `hodeco install`; default config path `/etc/hodeco/config.yaml`; see [Getting Started](Getting-Started#install-as-a-service).
 
 ## Upgrading
 
-**With a package:** use the package manager as usual. The package stops the
-running service before replacing files and starts it again only if it had been
-running. `/etc/hodeco/config.yaml` is preserved, so local edits survive.
+**Packages:** use the package manager. It stops the running service, replaces files, restarts only if running. `/etc/hodeco/config.yaml` is preserved.
 
-**With a portable archive:** stop the old process or service, extract the new
-archive to a new directory, and copy over the files you want to keep:
+**Portable archive:**
 
-- `config.yaml` and the six catalogs (`services.yaml`, `tasks.yaml`,
-  `schedules.yaml`, `commands.yaml`, `states.yaml`, `things.yaml`);
-- the message history directory (`messages/` by default);
-- the task history directory (`tasks/` by default);
-- the state history directory (`states/` by default);
-- the thing history directory (`things/` by default).
+1. Stop the old process/service.
+2. Extract the new archive to a new directory.
+3. Copy `config.yaml` and the six catalogs (`services.yaml`, `tasks.yaml`, `schedules.yaml`, `commands.yaml`, `states.yaml`, `things.yaml`).
+4. Copy history directories if you want to preserve history and latest values: `messages/`, `tasks/`, `states/`, `things/`.
+5. Start the new binary with the same `--config`. Keep relative layout or switch to absolute paths before moving.
 
-Then start the new binary with the same `--config` path. If the config uses
-relative paths, keep the same directory layout, or switch to absolute paths
-before moving.
-
-**Upgrading to 0.8.0:** `states.log` and `states.findRecord` now require one
-`stateId` instead of `stateIds`; `things.yaml` is the sixth sibling catalog and
-`history.things.dir` is the fourth data root; runtime `zwave.json`,
-`zigbee.json`, and `entities.json` files are no longer read or packaged. Thing
-labels replace the entity catalog. Existing state `.hseg` logs remain readable under
-`history.states.dir`, while latest values now restore only from `latest.bin`
-snapshots (old logs are not scanned to backfill latest on startup).
-
-**From 0.6.x:** the JSON/WebSocket API is intentionally breaking. Requests and
-responses now use `{i,q,p}` / `{i,q,e}`; numeric error codes replace string
-codes; protocol/transport IDs and message rows are compact. Delete the old
-message, task, and state history directories before starting 0.7.0. The API
-version remains `1.0` but there is no wire compatibility with 0.6.x clients.
-
-Configuration is forward-compatible: 0.7.0 loads a 0.6.x `config.yaml` and
-catalogs unchanged. `states.yaml` continues to accept the old `type: zwave`
-probe tag, though 0.7 writes the untagged probe shape; do not expect a
-configuration rewritten by 0.7 to be read back by 0.6.x.
-
-**From 0.5.0, 0.5.1, or 0.5.2:** remove `stateEngine.requestGap` from
-`config.yaml`; unknown fields are rejected. Clients that read the `next` cursor
-from `messages.list`, `states.log`, or `tasks.history` must switch to `offset`
-windows and the returned `total`; `messages.find` reports an absolute `index`
-instead of `position`. The API version stays `1.0`.
-
-**From 0.5.3 to 0.6.x:** history segments moved to format version 3 with no
-migration. With the default `history.onCorrupt: ignore`, old segments are
-skipped and new history starts empty; delete the old message, task, and state
-history directories to reclaim the space. Use `history.onCorrupt: fail` if you
-would rather stop on old files and remove them intentionally. Task and state
-history no longer create `.hidx` sidecars; message history rebuilds missing ones
-automatically. Upgrading to 0.7.0 moves to format version 4 and also requires
-removing the old history directories, as described above.
-
-**From 0.3.x or older:** replace `messageLog` and `taskLog` with the `history`
-section. Old `messages.log` and `*.tlog` files are not migrated or read; keep
-them only for reference. See [Persistence](Persistence). API compatibility is
-tracked separately through `server.info.apiVersion`, currently `1.0`.
+For breaking changes and migration notes, see [`CHANGELOG.md`](../blob/HEAD/CHANGELOG.md). API compatibility is tracked by `server.info.apiVersion` (`1.0`).
 
 ## Portable archive notes
 
-The generated `log/` and history directories live next to the binary when using
-the Linux portable config. The portable `config.yaml` uses relative paths
-and is meant for foreground runs from the extracted directory.
-
-Use `linux-armv6` for Raspberry Pi 1/Zero and 32-bit Raspberry Pi OS, and
-`linux-armv7` for 32-bit ARMv7 systems with a glibc userland.
-
-For a systemd service, prefer the `.deb`/`.rpm` package. The ARMv6 build is
-portable-only; for it, use the installer below. If you must run the service
-from a portable directory, create a config with absolute paths and pass it to
-the installer:
+- Generated `log/` and history directories live next to the binary when using the Linux portable config.
+- Portable `config.yaml` uses relative paths and is for foreground runs from the extracted directory.
+- ARMv6 build is portable-only; use the manual installer for a systemd unit.
+- For a systemd unit from a portable directory, create a config with absolute paths and pass it to the installer:
 
 ```sh
 sudo ./hodeco install --config /path/to/config.yaml
 sudo hodeco start
 ```
 
-The installer uses the current executable path in the unit, so install from the
-location where the binary should remain. The service account must be able to
-traverse and write the configured working, log, message, task, state, and Thing
-history paths.
+The installer uses the current executable path in the unit, so install from the location where the binary should stay. The service account must traverse and write configured working, log, message, task, state, and Thing history paths.
 
 ## Verifying downloads
 
@@ -250,7 +164,7 @@ Each release includes `SHA256SUMS`:
 sha256sum --check SHA256SUMS
 ```
 
-On Windows, compare the output of:
+Windows:
 
 ```powershell
 Get-FileHash .\hodeco-<version>-windows-x86_64.zip -Algorithm SHA256
@@ -258,22 +172,19 @@ Get-FileHash .\hodeco-<version>-windows-x86_64.zip -Algorithm SHA256
 
 ## Versioning
 
-Release tags are `v<version>` and must match both workspace versions
-(`Cargo.toml` and `hodeco-ui/Cargo.toml`). Pre-release tags such as
-`v0.6.0-rc.1` are marked as pre-releases on GitHub. The GitHub release notes are
-the `CHANGELOG.md` section for the tag version. API compatibility is
-tracked separately through `server.info.apiVersion`, currently `1.0`.
+- Release tags are `v<version>` and must match workspace versions (`Cargo.toml` and `hodeco-ui/Cargo.toml`).
+- Pre-release tags such as `v0.6.0-rc.1` are marked pre-release on GitHub.
+- GitHub release notes are the matching `CHANGELOG.md` section.
+- API compatibility uses `server.info.apiVersion` (`1.0`).
 
 ## Release history
 
-The full dated history, including breaking changes and protocol notes, lives in
-[`CHANGELOG.md`](../blob/HEAD/CHANGELOG.md). Each tagged release uses the matching
-changelog section as its GitHub release notes.
+Full dated history, breaking changes, and protocol notes live in [`CHANGELOG.md`](../blob/HEAD/CHANGELOG.md). Each tagged release uses the matching changelog section as release notes.
 
 ## Related pages
 
 - [Getting Started](Getting-Started) — first run and service installation.
-- [Configuration](Configuration) — the files to keep across upgrades.
-- [Persistence](Persistence) — what survives a restart and what to back up.
-- [Things](Things) — the `things.yaml` catalog introduced in 0.8.0.
+- [Configuration](Configuration) — files to keep across upgrades.
+- [Persistence](Persistence) — what survives restart and what to back up.
+- [Things](Things) — `things.yaml` catalog.
 - [Development](Development) — building from source.

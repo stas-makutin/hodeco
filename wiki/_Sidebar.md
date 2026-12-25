@@ -7,6 +7,7 @@
 
 **Use it day to day**
 
+- [Web UI](Web-UI)
 - [Tasks](Tasks)
 - [Schedules](Schedules)
 - [Things](Things)
@@ -14,9 +15,17 @@
 - [Persistence](Persistence)
 - [Logging](Logging)
 
-**Integrate with it**
+**API Reference**
 
 - [HTTP API](HTTP-API)
+- [API Types](API-Types)
+- [API System](API-System)
+- [API Services](API-Services)
+- [API Messages](API-Messages)
+- [API States](API-States)
+- [API Things](API-Things)
+- [API Tasks](API-Tasks)
+- [API Schedules](API-Schedules)
 - [WebSocket](WebSocket)
 - [Protocol Metadata](Data-Files)
 

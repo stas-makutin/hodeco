@@ -1,41 +1,29 @@
 # WebSocket
 
-The WebSocket is the live transport for the UI and API clients. It carries the
-same RPC requests as `POST /api/rpc`, plus server-pushed notifications on the
-same connection. If you are building a dashboard or anything that should react
-to frames as they arrive, this is usually simpler than polling the HTTP API.
+`GET /api/ws` carries the same JSON RPC calls as `POST /api/rpc` plus server-pushed notifications. RPC requests and responses use the envelope in [HTTP API](HTTP-API#envelope); notifications use a different shape.
 
-Connect to `GET /api/ws` with `ws://` or `wss://`. The browser UI connects to
-`ws(s)://<page-host><page-directory>/api/ws` by default, for example
-`wss://host/hodeco/api/ws` when the UI is served at `/hodeco/`.
+Connect with `ws://` or `wss://`. The bundled UI uses `ws(s)://<page-host><page-directory>/api/ws`, for example `wss://host/hodeco/api/ws` when served at `/hodeco/`. Frame/message size limit is 512 KiB.
 
-## Connect and subscribe
+## RPC over WebSocket
 
-No events are delivered until the client subscribes. The envelope matches the
-HTTP RPC endpoint: a string `i`, a `q` method name, and an optional object of
-`p` params.
+- Send the same `{ i, q, p? }` JSON object as HTTP.
+- Responses have `{ i, q, p? }` or `{ i, q, e }`.
+- Text frames are JSON; binary frames are accepted when valid UTF-8 JSON.
+- Malformed requests return `{ "i": "", "q": "", "e": { "c": 1, "m": "..." } }` and keep the connection open.
+- `system.restart` returns its response and then closes the connection; reconnect after the restart.
+
+## Subscribe
+
+No notifications are delivered until the connection subscribes.
 
 ```json
-{"i":"1","q":"events.subscribe","p":{"topics":["messages","services"]}}
+{"i":"1","q":"events.subscribe","p":{"topics":["messages","things"]}}
 ```
 
-`events.unsubscribe` takes the same `topics` array. Valid topics are `messages`,
-`discovery`, `services`, `tasks`, `states`, and `things`. Unknown topics are
-returned in `p.invalid`; valid topics are still applied. Notifications have only `q` and
-`p`.
-
-A typical client does four things after connecting:
-
-1. Send `events.subscribe` with the topics you need.
-2. Load the current state with the list methods (`services.list`,
-   `messages.list`, `states.latest`, `things.list`, `tasks.list`).
-3. Consume notifications as they arrive.
-4. On reconnect, repeat from step 1.
-
-Subscribing does not replay missed events. The list methods are how you fill the
-gap.
-
-## What you receive
+- `events.subscribe` params: `{ topics: string[] }`; result `{ invalid?: string[] }`.
+- `events.unsubscribe` params: `{ topics: string[] }`; result `{ invalid?: string[] }`.
+- Unknown topics are returned in `invalid`; valid topics still apply.
+- Subscriptions are per connection and are lost on reconnect. There is no replay.
 
 | Topic | Notifications |
 | --- | --- |
@@ -46,102 +34,112 @@ gap.
 | `tasks` | `events.taskRunStarted`, `events.taskRunFinished`, `events.taskRunDropped` |
 | `things` | `events.thingPropertyChanged`, `events.thingEvent`, `events.thingStatusChanged` |
 
-The `messages` topic includes both application frames and raw ZigBee ASH link
-frames (ACK/NAK/RST/RSTACK/ERROR). Task message triggers ignore ASH link frames;
-only EZSP and other protocol data messages can start a task.
+## Notification envelope
 
-`events.messageNew` carries the compact message row `{i,t,service,s,p}` with
-an inline service reference whose protocol and transport are numeric.
-`events.messageStateChanged` is a delta `{i,t,s}`; apply it to the existing row
-without refetching the payload.
+```json
+{"q":"events.messageTrimmed","p":{"before":"2026-11-26T12:00:00Z","storeTotal":123456}}
+```
 
-`events.messageTrimmed` carries `{ before, storeTotal }` after history retention
-deletes old segments. `before` is the oldest retained message time; drop local
-rows older than it and replace the local total with `storeTotal`.
+Notifications contain only `q` and `p`; there is no `i`. Shared types are in [API Types](API-Types).
 
-`events.stateRecordNew` carries a full state record with raw payload, numeric
-source, a service reference with numeric protocol/transport, target, probe,
-device, and message ID. Records for Thing collectors use state ID
-`things/<thing-id>`.
-`events.stateTrimmed` carries `{ stateId, before, storeTotal }` after state-log
-retention removes old rows. Use `states.latest` for the current value and
-`states.log` for history (single `stateId` per call).
+## Messages
 
-`events.thingPropertyChanged` carries
-`{ thing, property, value, previous?, source, time, messageId? }` for decoded
-value changes. `previous` is omitted on the first observation without a restored
-value; a restored latest value that is unchanged does not emit; optimistic
-source `2` is emitted synchronously and a later same-value report is deduped.
-`messageId` is the originating message UUID when the record came from a message
-(polled, unsolicited, or optimistic write); it is omitted when no message
-exists. `events.thingEvent` carries
-`{ thing, event, data, time, messageId }` for decoded incoming device events
-matching a Thing event capability (no outgoing/optimistic events). Decode
-failures are ignored and `data` is always required, possibly `{}`.
-`events.thingStatusChanged` carries compact availability
-`{ thing, state, bindings:[{name,state}] }` with overall Thing state `0` ready /
-`1` partial / `2` unavailable and binding state `0` ready / `1` unavailable /
-`2` unresolved. It emits only on overall/binding transitions, with no initial
-startup burst or CRUD notifications; `things.status` remains authoritative for
-property timestamps and `lastError`. Scopes do not filter delivery.
+| Notification | Payload |
+| --- | --- |
+| `events.messageNew` | [Message](API-Types#message): `{ i, t, service: ServiceRef, s: MessageState, p: base64 }` |
+| `events.messageStateChanged` | `{ i: uuid, t: timestamp, s: MessageState }` |
+| `events.messageTrimmed` | `{ before: timestamp, storeTotal: integer }` |
 
-`events.taskRunStarted` carries `{ id, taskId, trigger:{id,type}, startedAt }`
-plus `delayedUntil` when the run starts with a Delay action.
+`messageNew` is emitted for finalized application frames and raw ZigBee ASH link frames. Task message triggers ignore ASH link frames. `messageStateChanged` is a delta; apply it to the existing row. `messageTrimmed` means rows older than `before` were removed; replace the local total with `storeTotal`.
 
-`events.taskRunFinished` carries a compact summary
-`{i,taskId,t,s,e,d?,trigger:{id,type},o,a,n,x?}`. Fetch `tasks.getRun` for full
-action output.
+## Discovery
 
-`events.taskRunDropped` carries `{ ids }` when the bounded in-memory run feed
-evicts rows or a task's feed rows are purged or removed.
+`events.discoveryStarted` and `events.discoveryFinished` carry [DiscoveryInfo](API-System#discoveryget).
 
-`events.serviceStateChanged` carries
-`{ service:{protocol,transport,entry}, status:{state,error?,detail?} }` and
-reports runtime state only; it never triggers a config reload. After
-reconnecting, refresh with `services.list` and `services.status` rather than
-assuming you missed nothing.
+## Services
+
+`events.serviceStateChanged` payload:
+
+```text
+{ service: ServiceKey, status: ServiceStatus }
+```
+
+Reports runtime state only; it does not reload configuration.
+
+## States
+
+| Notification | Payload |
+| --- | --- |
+| `events.stateRecordNew` | `StateRecord` |
+| `events.stateTrimmed` | `{ stateId: string, before: timestamp, storeTotal: integer }` |
+
+```text
+StateRecord = {
+  id: uuid, time: timestamp, stateId: string, targetId: string, probeId: string,
+  device: string, service: ServiceRef, source: StateSource,
+  messageId?: uuid, payload: base64
+}
+```
+
+Thing collectors use `stateId` `things/<thing-id>`. `stateTrimmed` reports removed old rows; use `states.latest` for current values.
+
+## Tasks
+
+```text
+events.taskRunStarted  = { id: uuid, taskId: string, trigger: { id, type: TriggerType },
+                           startedAt: timestamp, delayedUntil?: timestamp }
+events.taskRunFinished = {
+  i: uuid, taskId: string, t: timestamp, s: timestamp, e: timestamp, d?: timestamp,
+  trigger: { id, type: TriggerType }, o: RunOutcome, a: integer, n: integer, x?: string
+}
+events.taskRunDropped  = { ids: uuid[] }
+```
+
+- `taskRunFinished` fields: `t` time, `s` startedAt, `e` finishedAt, `d` delayedUntil, `o` outcome, `a` action count, `n` next count, `x` error. Fetch [`tasks.getRun`](API-Tasks#tasksgetrun) for full action output.
+- `taskRunDropped` fires when feed rows are evicted, purged, or their task is removed.
+
+## Things
+
+```text
+events.thingPropertyChanged = {
+  thing: string, property: string, value: any, previous?: any,
+  source: StateSource, time: timestamp, messageId?: uuid
+}
+events.thingEvent = {
+  thing: string, event: string, data: any, time: timestamp, messageId: uuid
+}
+events.thingStatusChanged = {
+  thing: string, state: ThingState,
+  bindings: { name: string, state: BindingState }[]
+}
+```
+
+- `thingPropertyChanged`: decoded value changes. `previous` is omitted when no prior value exists. Optimistic values (`source: 2`) emit synchronously; a later same-value report is deduplicated.
+- `thingEvent`: decoded incoming device events matching a Thing event capability; decode failures are ignored. `data` is always present and may be `{}`.
+- `thingStatusChanged`: emitted on overall/binding availability transitions only; no startup burst and no CRUD notifications. `things.status` remains authoritative for property timestamps and errors.
 
 ## Backpressure and liveness
 
-The gateway is explicit about clients that fall behind:
+- Each connection has a 256-message outgoing queue. Overflow closes with `1013` reason `slow consumer`.
+- A lagging server-side event stream closes with `1013` (`event stream lagged` or `event stream resync required`).
+- Server pings every 30 seconds; connections idle for 60 seconds close with `1001` (`idle timeout`).
+- Server shutdown closes with `1001` (`server shutting down`).
+- Response encoding failure closes with `1011` (`response encoding failed`).
+- Normal close uses `1000` (`connection closed`).
 
-- Each connection has a bounded outgoing queue of 256 messages. A slow consumer
-  is closed with code `1013`.
-- If the server-side event stream lags, the connection is also closed with
-  `1013`.
-- The server sends pings every 30 seconds and closes connections idle for
-  60 seconds.
+Treat any `1001`/`1013`/`1011` close as reconnect-and-resubscribe.
 
-Treat `1013` as a resubscribe signal, not a fatal error.
-
-## Reconnect recipe
+## Reconnect sequence
 
 1. Reconnect to `/api/ws`.
-2. Send `events.subscribe` with the topics you need.
-3. Refresh state with the list methods (`services.list`, `services.status`,
-   `messages.list`, `states.latest`, `states.status`, `things.list`,
-   `things.latest`, `things.status`, `tasks.status`), and discovery results if
-   relevant.
+2. Send `events.subscribe` with required topics.
+3. Refresh state with list/status methods: `services.list`, `services.status`, `messages.list`, `states.latest`, `states.status`, `things.list`, `things.latest`, `things.status`, `tasks.status`, and `discovery.get` when needed.
 4. Continue consuming notifications.
 
-This is exactly what the bundled UI does; keeping the same sequence in your own
-client avoids gaps after a restart or a slow-consumer close. The UI also treats
-a browser tab becoming visible again as a reconnect boundary, because a
-suspended tab can miss a close and any notifications sent while it was hidden.
-
-## Client checklist
-
-- Use one connection for both RPC calls and notifications.
-- Subscribe before you rely on events.
-- Treat `1013` and a dropped connection the same way: reconnect, resubscribe,
-  refresh.
-- Do not assume notifications are replayed.
-- Keep the list refresh bounded. Use the paging methods instead of loading the
-  entire history on every reconnect.
+The bundled UI also reconnects when a hidden browser tab becomes visible, because a suspended tab can miss the close frame.
 
 ## Related pages
 
-- [HTTP API](HTTP-API) — the request/response side and the RPC methods.
-- [Tasks](Tasks) — what task runs and outcomes mean.
-- [Things](Things) — the `things` topic and Thing property/event/status events.
-- [Persistence](Persistence) — why the run feed is volatile and history is not.
+- [HTTP API](HTTP-API) — envelope, errors, and all RPC methods.
+- [API Types](API-Types) — shared shapes and enums.
+- [Web UI](Web-UI) — how the bundled client uses the socket.
