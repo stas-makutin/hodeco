@@ -42,6 +42,7 @@ const HTTP1_BUFFER_SIZE: usize = 64 * 1024;
 #[derive(Clone)]
 struct WsRuntime {
     shutdown: CancellationToken,
+    force_shutdown: CancellationToken,
     tasks: TaskTracker,
 }
 
@@ -58,6 +59,7 @@ struct RemoteAddr(SocketAddr);
 pub fn router(state: AppState) -> Router {
     let ws_runtime = WsRuntime {
         shutdown: state.cancel.clone(),
+        force_shutdown: CancellationToken::new(),
         tasks: TaskTracker::new(),
     };
     router_with_ws(state, ws_runtime)
@@ -156,6 +158,7 @@ pub async fn serve(state: AppState, cancel: CancellationToken) -> Result<(), App
 
     let ws_runtime = WsRuntime {
         shutdown: cancel.clone(),
+        force_shutdown: CancellationToken::new(),
         tasks: TaskTracker::new(),
     };
     let app = router_with_ws(state, ws_runtime.clone());
@@ -256,12 +259,8 @@ pub async fn serve(state: AppState, cancel: CancellationToken) -> Result<(), App
             let connection = builder.serve_connection_with_upgrades(io, hyper_service);
             tokio::pin!(connection);
 
-            let mut idle_timer = tokio::time::interval(
-                idle_timeout
-                    .min(Duration::from_secs(1))
-                    .max(Duration::from_millis(50)),
-            );
-            idle_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let idle = activity.wait_for_idle(idle_timeout);
+            tokio::pin!(idle);
             let mut idle_shutdown = false;
             let mut shutdown_requested = false;
 
@@ -281,11 +280,9 @@ pub async fn serve(state: AppState, cancel: CancellationToken) -> Result<(), App
                             }
                         }
                     }
-                    _ = idle_timer.tick() => {
-                        if !idle_shutdown && activity.elapsed() >= idle_timeout {
-                            idle_shutdown = true;
-                            connection.as_mut().graceful_shutdown();
-                        }
+                    _ = &mut idle, if !idle_shutdown => {
+                        idle_shutdown = true;
+                        connection.as_mut().graceful_shutdown();
                     }
                 }
             }
@@ -299,7 +296,14 @@ pub async fn serve(state: AppState, cancel: CancellationToken) -> Result<(), App
         .await
         .is_err()
     {
-        warn!("websocket shutdown grace period elapsed");
+        warn!("websocket shutdown grace period elapsed; forcing remaining connections closed");
+        ws_runtime.force_shutdown.cancel();
+        if tokio::time::timeout(Duration::from_secs(1), ws_runtime.tasks.wait())
+            .await
+            .is_err()
+        {
+            warn!("websocket tasks did not stop after forced cancellation");
+        }
     }
 
     info!("http server stopped");
@@ -369,6 +373,16 @@ impl ConnectionActivity {
             .saturating_sub(Duration::from_millis(
                 self.inner.last_millis.load(Ordering::Relaxed),
             ))
+    }
+
+    async fn wait_for_idle(&self, timeout: Duration) {
+        loop {
+            let elapsed = self.elapsed();
+            if elapsed >= timeout {
+                return;
+            }
+            tokio::time::sleep(timeout - elapsed).await;
+        }
     }
 }
 
@@ -464,6 +478,7 @@ async fn websocket_handler(
     };
 
     let shutdown = ws_runtime.shutdown.clone();
+    let force_shutdown = ws_runtime.force_shutdown.clone();
     let tasks = ws_runtime.tasks.clone();
     upgrade
         .max_message_size(RPC_BODY_LIMIT)
@@ -475,7 +490,10 @@ async fn websocket_handler(
             let task_shutdown = shutdown.clone();
             tasks.spawn(async move {
                 let _permit = permit;
-                ws::handle(socket, state, task_shutdown).await;
+                tokio::select! {
+                    _ = force_shutdown.cancelled() => {}
+                    _ = ws::handle(socket, state, task_shutdown) => {}
+                }
             });
         })
 }

@@ -7,7 +7,7 @@ use crate::services::zwave::TxOutcome;
 use crate::states::runtime::{StateSelection, TxAttemptOutcome};
 use chrono::{DateTime, TimeDelta, Utc};
 use hodeco_contract::domain::{ServiceKey, ServiceRef, ServiceState, StatePollReason};
-use hodeco_zwave::state as zwave;
+use hodeco_zwave::{build_send_data, state as zwave};
 use std::time::Duration;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -176,7 +176,7 @@ async fn send_selection(state: &AppState, selection: StateSelection, cancel: &Ca
             outcome = TxAttemptOutcome::Cancelled;
             break;
         };
-        let Some(payload) = zwave::build_send_data(
+        let Some(payload) = build_send_data(
             node,
             command_class,
             command,

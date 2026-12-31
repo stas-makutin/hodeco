@@ -139,7 +139,7 @@ Meter scale by `type`:
 
 - Quote numeric keys. Keys must fit the selected size/signedness; labels must be non-empty; the map must be non-empty.
 - The resolved schema becomes an integer enum with matching `enumLabels` and the option-value range.
-- The UI shows a dropdown and validates writes against the options.
+- The UI shows a dropdown, validates writes against the options, and displays the option label for decoded values.
 - Use `options` only for a complete enumeration, not for numeric ranges with special values.
 
 ```yaml

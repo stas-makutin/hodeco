@@ -1,8 +1,9 @@
 //! Static protocol and transport metadata shared by the gateway and the UI.
 //!
 //! The gateway is the source of truth for runtime behavior; this module keeps
-//! the protocol, transport, and service parameter definitions in one place so
-//! the demo transport cannot drift from the real service.
+//! the supported protocol, transport, and service parameter definitions in one
+//! place so the gateway and UI use the same catalog data. The optional `demo`
+//! feature adds fixture-only HTTP/TCP entries enabled only by the UI workspace.
 
 use crate::domain::{ParamDef, ParamType, ProtocolInfo, TransportInfo};
 use serde::de::{self, Visitor};
@@ -19,17 +20,22 @@ pub const TRANSPORT_SERIAL: TransportId = 1;
 pub const PROTOCOL_ZWAVE_NAME: &str = "zwave";
 pub const PROTOCOL_ZIGBEE_NAME: &str = "zigbee";
 pub const TRANSPORT_SERIAL_NAME: &str = "serial";
-/// Demo-only HTTP protocol ID.
+/// Demo-only HTTP protocol ID, compiled only with the `demo` feature.
+#[cfg(feature = "demo")]
 pub const PROTOCOL_HTTP: ProtocolId = 3;
-/// Demo-only TCP transport ID.
+/// Demo-only TCP transport ID, compiled only with the `demo` feature.
+#[cfg(feature = "demo")]
 pub const TRANSPORT_TCP: TransportId = 2;
+#[cfg(feature = "demo")]
 pub const PROTOCOL_HTTP_NAME: &str = "http";
+#[cfg(feature = "demo")]
 pub const TRANSPORT_TCP_NAME: &str = "tcp";
 
 pub fn protocol_name(id: ProtocolId) -> Option<&'static str> {
     match id {
         PROTOCOL_ZWAVE => Some(PROTOCOL_ZWAVE_NAME),
         PROTOCOL_ZIGBEE => Some(PROTOCOL_ZIGBEE_NAME),
+        #[cfg(feature = "demo")]
         PROTOCOL_HTTP => Some(PROTOCOL_HTTP_NAME),
         _ => None,
     }
@@ -39,6 +45,7 @@ pub fn protocol_id(name: &str) -> Option<ProtocolId> {
     match name {
         PROTOCOL_ZWAVE_NAME => Some(PROTOCOL_ZWAVE),
         PROTOCOL_ZIGBEE_NAME => Some(PROTOCOL_ZIGBEE),
+        #[cfg(feature = "demo")]
         PROTOCOL_HTTP_NAME => Some(PROTOCOL_HTTP),
         _ => None,
     }
@@ -47,6 +54,7 @@ pub fn protocol_id(name: &str) -> Option<ProtocolId> {
 pub fn transport_name(id: TransportId) -> Option<&'static str> {
     match id {
         TRANSPORT_SERIAL => Some(TRANSPORT_SERIAL_NAME),
+        #[cfg(feature = "demo")]
         TRANSPORT_TCP => Some(TRANSPORT_TCP_NAME),
         _ => None,
     }
@@ -55,6 +63,7 @@ pub fn transport_name(id: TransportId) -> Option<&'static str> {
 pub fn transport_id(name: &str) -> Option<TransportId> {
     match name {
         TRANSPORT_SERIAL_NAME => Some(TRANSPORT_SERIAL),
+        #[cfg(feature = "demo")]
         TRANSPORT_TCP_NAME => Some(TRANSPORT_TCP),
         _ => None,
     }

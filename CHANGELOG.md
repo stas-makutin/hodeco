@@ -4,6 +4,46 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The API version is listed separately
 because it can stay compatible across releases.
 
+## 0.8.6 - 2026-12-31
+
+The API stays at `1.0`.
+
+### Changed
+
+- **Protocol boundary.** Demo-only HTTP/TCP protocol and transport catalog
+  entries are now behind the `demo` feature of `hodeco-contract`, enabled only
+  by the UI workspace, so the gateway and backend contract no longer expose
+  fixture-only protocols. `hodeco-zigbee` no longer depends on
+  `hodeco-contract`.
+- **Reconnect backoff.** Z-Wave and ZigBee serial services now wait for
+  `openAttemptsInterval` before reopening a port after a read/write failure
+  instead of retrying immediately.
+- **Async efficiency.** Idle HTTP connections use a single deadline timer
+  instead of per-second polling ticks, WebSocket upgrades are force-cancelled if
+  graceful shutdown exceeds its grace period, and message-store queue capacity
+  reservations are atomic across concurrent producers.
+- **Documentation and licenses.** Updated the API, configuration, Web UI, and
+  release wiki pages for current behavior, documented the contract `demo`
+  feature, corrected the UI static-asset path example, and refreshed the
+  license-generation template and notices.
+
+### Fixed
+
+- **Thing enum value display.** Thing property values and logs now display the
+  configured enum label for numeric configuration values after saving enum
+  options, instead of leaving the raw integer visible.
+- **UI text encoding.** Corrected corrupted en dash, ellipsis, arrow, and degree
+  characters in Send message placeholders/errors, task hex validation, and Thing
+  logs.
+- **Thing timer shutdown.** Debounced Thing property triggers re-check
+  cancellation after their sleep before firing during shutdown.
+
+### Removed
+
+- Removed the empty ZigBee `thing_codec_defs` stub, duplicate Z-Wave
+  serial-request and send-data compatibility helpers, duplicate ZigBee
+  layout-role lookup, and duplicated UI hex parsing helpers.
+
 ## 0.8.5 - 2026-12-23
 
 The API stays at `1.0`.

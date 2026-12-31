@@ -1491,6 +1491,9 @@ fn schedule_thing_property_trigger(
             _ = state.cancel.cancelled() => return,
             _ = tokio::time::sleep(duration) => {}
         }
+        if state.cancel.is_cancelled() || state.is_shutting_down() {
+            return;
+        }
         if !state.thing_timers.is_current(&key, generation) {
             return;
         }

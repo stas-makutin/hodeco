@@ -175,10 +175,37 @@ impl StoreInner {
     }
 }
 
+#[derive(Default)]
+struct EventQueue {
+    events: VecDeque<StoreEvent>,
+    reserved: usize,
+}
+
+struct EventReservation<'a> {
+    store: &'a MessageStore,
+    reserved: bool,
+    active: bool,
+}
+
+impl Drop for EventReservation<'_> {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        if self.reserved {
+            {
+                let mut queue = self.store.events.lock();
+                queue.reserved = queue.reserved.saturating_sub(1);
+            }
+            self.store.event_space.notify_waiters();
+        }
+    }
+}
+
 pub struct MessageStore {
     inner: RwLock<StoreInner>,
     max_bytes: u64,
-    events: Mutex<VecDeque<StoreEvent>>,
+    events: Mutex<EventQueue>,
     event_ready: Notify,
     event_space: Notify,
     accepting_events: AtomicBool,
@@ -189,7 +216,7 @@ impl MessageStore {
         Self {
             inner: RwLock::new(StoreInner::default()),
             max_bytes: max_bytes.max(MINIMUM_STORE_SIZE),
-            events: Mutex::new(VecDeque::new()),
+            events: Mutex::new(EventQueue::default()),
             event_ready: Notify::new(),
             event_space: Notify::new(),
             accepting_events: AtomicBool::new(true),
@@ -225,7 +252,7 @@ impl MessageStore {
     }
 
     fn pop_event(&self) -> Option<StoreEvent> {
-        let event = self.events.lock().pop_front();
+        let event = self.events.lock().events.pop_front();
         if event.is_some() {
             self.event_space.notify_waiters();
         }
@@ -233,11 +260,22 @@ impl MessageStore {
     }
 
     fn queue_event(&self, event: StoreEvent) {
-        self.events.lock().push_back(event);
+        self.events.lock().events.push_back(event);
         self.event_ready.notify_one();
     }
 
-    async fn wait_for_event_space(&self) {
+    fn queue_reserved_event(&self, event: StoreEvent, mut reservation: EventReservation<'_>) {
+        let mut queue = self.events.lock();
+        if reservation.reserved {
+            queue.reserved = queue.reserved.saturating_sub(1);
+        }
+        queue.events.push_back(event);
+        reservation.active = false;
+        drop(queue);
+        self.event_ready.notify_one();
+    }
+
+    async fn reserve_event_space(&self) -> EventReservation<'_> {
         loop {
             // `notify_waiters` does not store a permit, so the future must be
             // registered before the queue is checked. Otherwise a pop between
@@ -245,10 +283,23 @@ impl MessageStore {
             let notified = self.event_space.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if !self.accepting_events.load(Ordering::Acquire)
-                || self.events.lock().len() < EVENT_QUEUE_CAPACITY
             {
-                return;
+                let mut queue = self.events.lock();
+                if !self.accepting_events.load(Ordering::Acquire) {
+                    return EventReservation {
+                        store: self,
+                        reserved: false,
+                        active: true,
+                    };
+                }
+                if queue.events.len() + queue.reserved < EVENT_QUEUE_CAPACITY {
+                    queue.reserved += 1;
+                    return EventReservation {
+                        store: self,
+                        reserved: true,
+                        active: true,
+                    };
+                }
             }
             notified.await;
         }
@@ -263,14 +314,14 @@ impl MessageStore {
         payload: &[u8],
         state: MessageState,
     ) -> Message {
-        self.wait_for_event_space().await;
-        self.register(service, payload, state)
+        let reservation = self.reserve_event_space().await;
+        self.register_reserved(service, payload, state, reservation)
     }
 
     /// Updates a message state and waits for space in the gateway queue.
     pub async fn record_state(&self, id: Uuid, state: MessageState) -> Option<Message> {
-        self.wait_for_event_space().await;
-        self.update_state(id, state)
+        let reservation = self.reserve_event_space().await;
+        self.update_state_reserved(id, state, reservation)
     }
 
     fn len(&self) -> usize {
@@ -291,6 +342,26 @@ impl MessageStore {
     /// space. Service loops use [`record`](Self::record) so a slow history
     /// write applies backpressure; this form is for tests and fixtures.
     pub fn register(&self, service: &ServiceKey, payload: &[u8], state: MessageState) -> Message {
+        self.register_inner(service, payload, state, None)
+    }
+
+    fn register_reserved(
+        &self,
+        service: &ServiceKey,
+        payload: &[u8],
+        state: MessageState,
+        reservation: EventReservation<'_>,
+    ) -> Message {
+        self.register_inner(service, payload, state, Some(reservation))
+    }
+
+    fn register_inner(
+        &self,
+        service: &ServiceKey,
+        payload: &[u8],
+        state: MessageState,
+        reservation: Option<EventReservation<'_>>,
+    ) -> Message {
         let mut inner = self.inner.write();
 
         let entry_length = message_entry_length(payload.len());
@@ -352,10 +423,15 @@ impl MessageStore {
 
         drop(inner);
 
-        self.queue_event(StoreEvent::New {
+        let event = StoreEvent::New {
             key: service.clone(),
             message: message.clone(),
-        });
+        };
+        if let Some(reservation) = reservation {
+            self.queue_reserved_event(event, reservation);
+        } else {
+            self.queue_event(event);
+        }
         message
     }
 
@@ -363,6 +439,24 @@ impl MessageStore {
     /// space. Service loops use [`record_state`](Self::record_state); this
     /// form is for tests and fixtures.
     pub fn update_state(&self, id: Uuid, state: MessageState) -> Option<Message> {
+        self.update_state_inner(id, state, None)
+    }
+
+    fn update_state_reserved(
+        &self,
+        id: Uuid,
+        state: MessageState,
+        reservation: EventReservation<'_>,
+    ) -> Option<Message> {
+        self.update_state_inner(id, state, Some(reservation))
+    }
+
+    fn update_state_inner(
+        &self,
+        id: Uuid,
+        state: MessageState,
+        reservation: Option<EventReservation<'_>>,
+    ) -> Option<Message> {
         let (key, message) = {
             let mut inner = self.inner.write();
             let position = inner.position(&id)?;
@@ -382,10 +476,15 @@ impl MessageStore {
             (entry.key.clone(), entry.message.clone())
         };
 
-        self.queue_event(StoreEvent::StateChanged {
+        let event = StoreEvent::StateChanged {
             key,
             message: message.clone(),
-        });
+        };
+        if let Some(reservation) = reservation {
+            self.queue_reserved_event(event, reservation);
+        } else {
+            self.queue_event(event);
+        }
         Some(message)
     }
 
@@ -609,18 +708,20 @@ mod tests {
     fn filters_by_direction_protocol_transport_and_payload_bytes() {
         let store = MessageStore::new(1024 * 1024);
         let zwave = key("COM4");
-        let http = ServiceKey {
-            protocol: hodeco_contract::catalog::PROTOCOL_HTTP,
-            transport: hodeco_contract::catalog::TRANSPORT_TCP,
+        let other_protocol: ProtocolId = 42;
+        let other_transport: TransportId = 43;
+        let other = ServiceKey {
+            protocol: other_protocol,
+            transport: other_transport,
             entry: "127.0.0.1:8080".to_string(),
         };
         store.register(&zwave, b"Hello", MessageState::Incoming);
-        let outgoing = store.register(&http, b"world", MessageState::OutgoingPending);
+        let outgoing = store.register(&other, b"world", MessageState::OutgoingPending);
 
         let filter = MessageFilter {
             directions: vec![MessageDirection::Outgoing],
-            protocols: vec![hodeco_contract::catalog::PROTOCOL_HTTP],
-            transports: vec![hodeco_contract::catalog::TRANSPORT_TCP],
+            protocols: vec![other_protocol],
+            transports: vec![other_transport],
             payload: Some(PayloadExpr::anywhere(b"orl".to_vec())),
             ..Default::default()
         };
@@ -904,5 +1005,39 @@ mod tests {
             .await
             .expect("the recorder resumes after the gateway drains a row")
             .expect("the recorder task succeeds");
+    }
+
+    #[tokio::test]
+    async fn concurrent_recorders_reserve_queue_capacity_atomically() {
+        let store = std::sync::Arc::new(MessageStore::new(1024 * 1024));
+        let key = key("COM3");
+        for index in 0..EVENT_QUEUE_CAPACITY - 1 {
+            store.register(&key, &[index as u8], MessageState::Incoming);
+        }
+
+        let spawn_recorder = |store: std::sync::Arc<MessageStore>, key: ServiceKey| {
+            tokio::spawn(async move {
+                store.record(&key, &[0], MessageState::Incoming).await;
+            })
+        };
+        let first = spawn_recorder(store.clone(), key.clone());
+        let second = spawn_recorder(store.clone(), key);
+        tokio::task::yield_now().await;
+        assert_ne!(
+            first.is_finished(),
+            second.is_finished(),
+            "only one producer may take the last queue slot"
+        );
+
+        assert!(store.try_next_event().is_some());
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            if first.is_finished() {
+                second.await.unwrap();
+            } else {
+                first.await.unwrap();
+            }
+        })
+        .await
+        .expect("the waiting recorder resumes after the gateway drains a row");
     }
 }

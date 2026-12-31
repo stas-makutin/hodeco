@@ -11,10 +11,3 @@ pub mod definitions;
 #[cfg(feature = "ui")]
 #[path = "ui/zigbee.rs"]
 pub mod zigbee;
-
-use hodeco_contract::domain::CodecDef;
-
-/// ZigBee Thing codec catalog. Currently empty (Z-Wave codecs ship first).
-pub fn thing_codec_defs() -> Vec<CodecDef> {
-    Vec::new()
-}

@@ -123,10 +123,10 @@ you.
 | `arm-unknown-linux-musleabihf` | `ubuntu-24.04` | `.tar.gz` | — |
 
 Linux build jobs use the `ubuntu-24.04` runner image rather than
-`ubuntu-latest`. That image still carries the GNU ARM cross toolchains and keeps
-the glibc baseline of the Linux archives and packages aligned with earlier
-releases. Move the pin deliberately and recheck the glibc requirement before
-changing it.
+`ubuntu-latest` to keep the glibc baseline of the Linux archives and packages
+aligned with earlier releases. The workflow installs the GNU ARM cross
+toolchains it needs. Move the pin deliberately and recheck the glibc
+requirement before changing it.
 
 Portable archives are named `hodeco-<version>-<label>` and contain:
 

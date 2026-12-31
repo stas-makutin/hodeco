@@ -29,7 +29,7 @@ Unknown request fields are rejected.
 Success response:
 
 ```json
-{"i":"1","q":"server.info","p":{"version":"0.8.5","apiVersion":"1.0","startedAt":"2026-01-01T12:00:00Z"}}
+{"i":"1","q":"server.info","p":{"version":"0.8.6","apiVersion":"1.0","startedAt":"2026-01-01T12:00:00Z"}}
 ```
 
 `p` is omitted when the result is empty.
@@ -51,7 +51,7 @@ Error response (HTTP `200` for method-level errors):
 | Status | Cause |
 | --- | --- |
 | `400` | Malformed JSON or invalid request envelope; body is an `e` error response. |
-| `413` | Request body exceeds 512 KiB. |
+| `413` | Request body exceeds the RPC/WebSocket limit (512 KiB), or an HTTP hook body exceeds `taskEngine.maxTriggerPayloadSize`. |
 | `415` | Content type is not `application/json`. |
 | `503` | Server is shutting down (`/api/ws`, hooks). |
 
@@ -182,7 +182,7 @@ All request and response shapes are defined in the API reference pages.
 
 ## HTTP task hooks
 
-`GET|POST /api/hooks/{taskId}` starts the task's HTTP trigger.
+`GET|POST /api/hooks/{task}` starts the task's HTTP trigger.
 
 | Request | Result |
 | --- | --- |

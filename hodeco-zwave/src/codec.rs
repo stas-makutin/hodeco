@@ -4,13 +4,10 @@ use crate::catalog::{
     FAN_MODES, FAN_STATES, OPERATING_STATES, PROTECTION_STATES, SCENE_KEYS, THERMOSTAT_MODES,
     WEEKDAYS, find_codec, setpoint_type_code,
 };
-pub use crate::framing::{
-    FRAME_REQUEST, FRAME_SOF, SERIAL_APPLICATION_COMMAND_HANDLER, SERIAL_SEND_DATA,
-    SERIAL_SEND_DATA_MULTI, TX_OPTION_ACK, TX_OPTION_AUTO_ROUTE, TX_OPTIONS,
-};
 use crate::framing::{
+    SERIAL_APPLICATION_COMMAND_HANDLER, SERIAL_SEND_DATA, SERIAL_SEND_DATA_MULTI, TX_OPTIONS,
     build_send_data as framing_build_send_data,
-    build_send_data_multi as framing_build_send_data_multi,
+    build_send_data_multi as framing_build_send_data_multi, serial_request,
 };
 use hodeco_contract::api::things::{
     ThingActionInfo, ThingBindingDefinition, ThingEventInfo, ThingHistoryDefinition, ThingInfo,
@@ -1245,13 +1242,6 @@ pub fn build_send_data_multi(
     framing_build_send_data_multi(nodes, &data, TX_OPTIONS, callback_id).ok()
 }
 
-fn serial_request(payload: &[u8], command: u8) -> bool {
-    payload.len() >= 5
-        && payload[0] == FRAME_SOF
-        && payload[2] == FRAME_REQUEST
-        && payload[3] == command
-}
-
 fn unwrap_encapsulation(data: &[u8]) -> Option<ZWaveCommand> {
     if data.len() < 2 {
         return None;
@@ -1282,7 +1272,7 @@ pub fn incoming_command(payload: &[u8]) -> Option<(u8, ZWaveCommand)> {
 /// Like [`incoming_command`], also returning the Multi Channel source
 /// endpoint when the command is encapsulated.
 pub fn incoming_command_with_source(payload: &[u8]) -> Option<(u8, Option<u8>, ZWaveCommand)> {
-    if !serial_request(payload, SERIAL_APPLICATION_COMMAND_HANDLER) || payload.len() < 9 {
+    if !serial_request(payload, 5, SERIAL_APPLICATION_COMMAND_HANDLER) || payload.len() < 9 {
         return None;
     }
     let node = payload[5];
@@ -1300,13 +1290,13 @@ pub fn incoming_command_with_source(payload: &[u8]) -> Option<(u8, Option<u8>, Z
 
 /// Extracts nodes and command carried by an outgoing SendData/SendDataMulti frame.
 pub fn outgoing_command(payload: &[u8]) -> Option<(Vec<u8>, ZWaveCommand)> {
-    if serial_request(payload, SERIAL_SEND_DATA) && payload.len() >= 8 {
+    if serial_request(payload, 5, SERIAL_SEND_DATA) && payload.len() >= 8 {
         let node = payload[4];
         let data_len = payload[5] as usize;
         let data = payload.get(6..6 + data_len)?;
         return Some((vec![node], unwrap_encapsulation(data)?));
     }
-    if serial_request(payload, SERIAL_SEND_DATA_MULTI) && payload.len() >= 8 {
+    if serial_request(payload, 5, SERIAL_SEND_DATA_MULTI) && payload.len() >= 8 {
         let count = payload[4] as usize;
         if count == 0 {
             return None;

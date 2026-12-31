@@ -75,13 +75,6 @@ pub fn parameter_field_bytes(command_id: u16, params: &[u8]) -> Option<BTreeMap<
     Some(fields)
 }
 
-fn layout_field_by_role(layout: &[LayoutField], role: FieldRole) -> Option<&FieldDef> {
-    layout
-        .iter()
-        .filter_map(LayoutField::field)
-        .find(|field| field.role == role)
-}
-
 /// Decodes either a raw ASH link frame or a canonical EZSP frame.
 pub fn decode(payload: &[u8]) -> DecodeResult {
     if let Some(frame) = decode_link_frame(payload) {
@@ -329,12 +322,13 @@ fn decode_ezsp(payload: &[u8]) -> DecodeResult {
     }
 
     let mut nested_summary = None;
-    if let Some(payload_field) = layout_field_by_role(layout, FieldRole::Payload)
+    if let Some(payload_field) =
+        crate::definitions::layout_field_by_role(layout, FieldRole::Payload)
         && let Some(range) = decoded.ranges.get(payload_field.name).cloned()
         && range.start >= EZSP_HEADER_LEN
         && range.end <= payload.len()
     {
-        let cluster = layout_field_by_role(layout, FieldRole::Cluster)
+        let cluster = crate::definitions::layout_field_by_role(layout, FieldRole::Cluster)
             .and_then(|field| decoded.values.get(field.name))
             .and_then(|value| value.number)
             .map(|value| value as u16);

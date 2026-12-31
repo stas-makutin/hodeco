@@ -92,7 +92,7 @@ ServiceRef =
 ServiceKey = { protocol: ProtocolId, transport: TransportId, entry: string }
 ```
 
-Used in response `services` tables and `services.status` / `discovery`. Inputs accept numeric IDs or names for `protocol` and `transport`.
+Used in response `services` tables and as the composite service reference accepted on input. Inputs accept numeric IDs or names for `protocol` and `transport`.
 
 ## ServiceDefinition
 

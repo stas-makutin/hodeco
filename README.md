@@ -258,7 +258,7 @@ including timeouts, flow control, the open-attempt interval, `outgoingMaxTTL`,
 | Crate | What it does |
 | --- | --- |
 | `hodeco` | Backend server: HTTP/WebSocket API, service lifecycle, logging, message store, background state collectors, Things runtime, thing storage, and the serial services (Z-Wave and ZigBee EZSP). |
-| `hodeco-contract` | Shared wire types, method names, errors, configuration schema, parameter metadata, and the static protocol catalog. No Tokio or transport dependencies; builds for WASM. |
+| `hodeco-contract` | Shared wire types, method names, errors, configuration schema, parameter metadata, and the static protocol catalog. No Tokio or transport dependencies; builds for WASM. The UI enables its optional `demo` feature for fixture-only HTTP/TCP entries. |
 | `hodeco-schedule` | Pure calendar, solar, repeat, and jitter computation shared by the gateway scheduler and the UI preview/demo paths. |
 | `hodeco-ui` | egui admin and diagnostics frontend. Native and browser/WASM builds from the same code. |
 | `hodeco-codec` | UI-side codec primitives: hex helpers, semantic decode result types, and descriptor schema types. Linked only by the frontend and protocol `ui` features, never by the gateway. |

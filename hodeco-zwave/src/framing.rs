@@ -36,6 +36,15 @@ pub fn checksum(source: &[u8]) -> u8 {
     source.iter().fold(0xff, |result, byte| result ^ byte)
 }
 
+/// True when `payload` is at least `min_len` bytes and is a Serial API request
+/// for `command`. Link-level bytes and responses fail this check.
+pub(crate) fn serial_request(payload: &[u8], min_len: usize, command: u8) -> bool {
+    payload.len() >= min_len
+        && payload[0] == FRAME_SOF
+        && payload[2] == FRAME_REQUEST
+        && payload[3] == command
+}
+
 /// Builds a complete Serial API frame. `body` is the serial command followed by
 /// its data bytes. The frame type and body are validated by the shared builder.
 pub fn build_frame(frame_type: u8, body: &[u8]) -> Vec<u8> {

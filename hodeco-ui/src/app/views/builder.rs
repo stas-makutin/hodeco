@@ -1997,13 +1997,13 @@ fn show_zcl_composer(
     let mut direction_changed = false;
     ui.horizontal(|ui| {
         ui.label(RichText::new("ZCL sequence").strong());
-        widgets::numeric_input(ui, &mut dialog.zcl_sequence, "0ΓÇô255", 90.0, false);
+        widgets::numeric_input(ui, &mut dialog.zcl_sequence, "0–255", 90.0, false);
         ui.checkbox(
             &mut dialog.zcl_disable_default_response,
             "Disable default response",
         );
         direction_changed = ui
-            .checkbox(&mut dialog.zcl_direction_to_client, "Server ΓåÆ client")
+            .checkbox(&mut dialog.zcl_direction_to_client, "Server → client")
             .changed();
     });
     if direction_changed {
@@ -2820,7 +2820,7 @@ fn serial_field_widget(
         SerialFieldState::Text(text) => match field.kind {
             FieldType::Node => {
                 ui.horizontal(|ui| {
-                    widgets::numeric_input(ui, text, "1ΓÇô232, or 255 broadcast", 140.0, false);
+                    widgets::numeric_input(ui, text, "1–232, or 255 broadcast", 140.0, false);
                     if !known_nodes.is_empty() {
                         node_picker(ui, node_picker_id, known_nodes, text, false);
                     }
@@ -2910,7 +2910,7 @@ fn serial_field_widget(
 fn enum_widget(ui: &mut Ui, field: &FieldDef, value: &mut u8, context: &BTreeMap<String, u64>) {
     if field.values.is_empty() {
         let mut text = value.to_string();
-        if widgets::numeric_input(ui, &mut text, "0ΓÇô255", 120.0, false)
+        if widgets::numeric_input(ui, &mut text, "0–255", 120.0, false)
             && let Ok(parsed) = text.parse::<u8>()
         {
             *value = parsed;
@@ -2951,7 +2951,7 @@ fn editable_enum_widget(
         })
         .unwrap_or_else(|| match current {
             Some(value) => format!("Custom (0x{value:02x})"),
-            None => "CustomΓÇª".to_string(),
+            None => "Custom…".to_string(),
         });
     let mut picked = None;
     ui.horizontal(|ui| {
@@ -3030,7 +3030,7 @@ fn flags_widget(ui: &mut Ui, field: &FieldDef, value: &mut u8) {
 
     if options.is_empty() {
         let mut text = value.to_string();
-        if widgets::numeric_input(ui, &mut text, "0ΓÇô255", 120.0, false)
+        if widgets::numeric_input(ui, &mut text, "0–255", 120.0, false)
             && let Ok(parsed) = text.parse::<u8>()
         {
             *value = parsed;
@@ -3276,9 +3276,9 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                                     &mut dialog.node
                                 },
                                 if multi {
-                                    "1ΓÇô232, comma separated"
+                                    "1–232, comma separated"
                                 } else {
-                                    "1ΓÇô232"
+                                    "1–232"
                                 },
                                 if multi { 220.0 } else { 110.0 },
                                 multi,
@@ -3413,7 +3413,7 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                                                 widgets::numeric_input(
                                                     ui,
                                                     &mut dialog.value,
-                                                    "0ΓÇô255",
+                                                    "0–255",
                                                     110.0,
                                                     false,
                                                 );
@@ -3424,7 +3424,7 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                                                 widgets::numeric_input(
                                                     ui,
                                                     &mut dialog.scene_id,
-                                                    "0ΓÇô255",
+                                                    "0–255",
                                                     110.0,
                                                     false,
                                                 );
@@ -3433,7 +3433,7 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                                                 widgets::numeric_input(
                                                     ui,
                                                     &mut dialog.dimming,
-                                                    "0ΓÇô255",
+                                                    "0–255",
                                                     110.0,
                                                     false,
                                                 );
@@ -3567,7 +3567,7 @@ pub(crate) fn show(app: &mut App, ctx: &Context, dialog: &mut BuilderDialog) -> 
                             widgets::numeric_input(
                                 ui,
                                 &mut dialog.zigbee_sequence,
-                                "0ΓÇô255",
+                                "0–255",
                                 90.0,
                                 false,
                             );
@@ -3966,7 +3966,7 @@ fn parse_u8(text: &str, field: &str) -> Result<u8, String> {
     } else {
         text.parse::<u8>()
     };
-    parsed.map_err(|_| format!("invalid {field} '{text}' (expected 0ΓÇô255)"))
+    parsed.map_err(|_| format!("invalid {field} '{text}' (expected 0–255)"))
 }
 
 fn parse_bool(text: &str) -> Result<bool, String> {
@@ -4263,7 +4263,7 @@ mod tests {
 
     #[test]
     fn restores_thermostat_setpoint_fields() {
-        // Heating, size=2, Celsius, precision=1, value=20.0 ┬░C.
+        // Heating, size=2, Celsius, precision=1, value=20.0 °C.
         let command = [0x43, 0x01, 0x01, 0x22, 0x00, 0xC8];
         let frame = codec::build_send_data(5, &command, codec::TX_OPTION_ACK, 9).unwrap();
         let dialog =

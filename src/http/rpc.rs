@@ -51,7 +51,7 @@ use hodeco_contract::api::things::{
     ThingsStatusParams, ThingsWriteManyParams, ThingsWriteManyResult, ThingsWriteParams,
 };
 use hodeco_contract::api::{ApiError, ErrorCode, Method};
-use hodeco_contract::catalog::{PROTOCOL_ZIGBEE, PROTOCOL_ZWAVE};
+use hodeco_contract::catalog::PROTOCOL_ZWAVE;
 use hodeco_contract::config::{SchedulesFile, ServiceConfig};
 use hodeco_contract::domain::{
     CommandDefinition, Message, MessageOrder, ParamDef, ParamValues, ServiceKey, ServiceRef,
@@ -336,13 +336,6 @@ async fn dispatch(
                 protocols.push(ProtocolCodecs {
                     protocol: PROTOCOL_ZWAVE,
                     codecs: zwave.to_vec(),
-                });
-            }
-            let zigbee = hodeco_zigbee::thing_codec_defs();
-            if !zigbee.is_empty() {
-                protocols.push(ProtocolCodecs {
-                    protocol: PROTOCOL_ZIGBEE,
-                    codecs: zigbee,
                 });
             }
             ok(ThingsCatalogResult {

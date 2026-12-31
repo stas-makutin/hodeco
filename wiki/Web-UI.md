@@ -9,18 +9,18 @@ The bundled egui frontend runs as a browser/WASM app served by the gateway at th
 
 ## Shell
 
-The top bar has eight tabs with number-key shortcuts:
+The top bar has eight tabs with number-key shortcuts using Ctrl/Cmd:
 
 | Key | Tab |
 | --- | --- |
-| `1` | Networks |
-| `2` | Messages |
-| `3` | Tasks |
-| `4` | Things |
-| `5` | States |
-| `6` | Configuration |
-| `7` | Server |
-| `8` | Console |
+| `Ctrl/Cmd+1` | Networks |
+| `Ctrl/Cmd+2` | Messages |
+| `Ctrl/Cmd+3` | Tasks |
+| `Ctrl/Cmd+4` | Things |
+| `Ctrl/Cmd+5` | States |
+| `Ctrl/Cmd+6` | Configuration |
+| `Ctrl/Cmd+7` | Server |
+| `Ctrl/Cmd+8` | Console |
 
 - Theme switch, connection banner, toasts, and restart banner.
 - Tab / Shift+Tab follow a visual focus chain with wrap-around. Lists continue through row controls before leaving the list.
@@ -78,7 +78,7 @@ Three sub-tabs: **Networks**, **Services**, **Discovery**.
 - Text is selectable; `Ctrl+C` copies the selection. Double-click opens the expanded message dialog.
 - **Use payload** menu: **Send again…**, **Add to filters…**, **Add to search options…**.
 - **Add to filters/search** opens the payload editor from the message bytes and falls back to raw bytes for unknown payloads.
-- Message IDs and trigger IDs in runs link back to the Messages list.
+- Message IDs in run detail and history link back to the Messages list; trigger IDs are shown as plain text.
 
 ### Find
 

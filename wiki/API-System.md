@@ -62,9 +62,9 @@ Empty `protocols` or `transports` selects all known components. Unknown IDs are 
 
 - **Params:** `{ protocol: ProtocolId | string, transport: TransportId | string, params?: { [name]: any } }`
 - **Result:** `{ id: uuid }`
-- **Errors:** `unknownProtocol`, `unknownTransport`, `unsupportedTransport`, `discoveryBusy`, `invalidParams`, `transportError`.
+- **Errors:** `unknownProtocol`, `unknownTransport`, `unsupportedTransport`, `discoveryBusy`, `invalidParams`.
 
-Starts a serial-port scan. `params` uses the same protocol/transport params as `services.add`. This is a port scan, not device pairing.
+Starts a serial-port scan. `params` uses the same protocol/transport params as `services.add`. This is a port scan, not device pairing. Probe and transport failures are reported asynchronously in `discovery.get` (`state: failed` and `error`) and the `discoveryFinished` notification.
 
 ## `discovery.get`
 

@@ -1,7 +1,8 @@
 use super::serial::{PortOpener, SerialSettings};
 use super::{
     Outgoing, READ_CHUNK, ReadStep, ServiceCore, ServiceError, ServiceTransportSettings,
-    StatusEvent, open_serial_port, purge, read_step, wait_for_deadline, write_with_timeout,
+    StatusEvent, open_serial_port, purge, read_step, sleep_or_cancel, wait_for_deadline,
+    write_with_timeout,
 };
 use crate::logging::{info, warn};
 use crate::messages::MessageStore;
@@ -1066,6 +1067,12 @@ async fn run(
         drop(reader);
         drop(writer);
         warn!(service = %key.entry, "reopening the serial port");
+        if !sleep_or_cancel(settings.open_attempts_interval, &cancel).await {
+            purge(&mut receiver, recorder.as_ref()).await;
+            callbacks.close();
+            update_status(&status, ServiceState::Stopped, None);
+            return;
+        }
     }
 }
 

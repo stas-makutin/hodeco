@@ -4,11 +4,9 @@
 //! match Reports, outgoing updates, and SendDataMulti frames. It stays in the
 //! protocol crate so the gateway contains no protocol byte matching logic.
 
-pub use crate::codec::build_send_data;
 use crate::codec::{CC_MULTI_CHANNEL, MULTI_CHANNEL_ENCAPSULATION};
 use crate::framing::{
-    FRAME_REQUEST, FRAME_SOF, SERIAL_APPLICATION_COMMAND_HANDLER, SERIAL_SEND_DATA,
-    SERIAL_SEND_DATA_MULTI,
+    SERIAL_APPLICATION_COMMAND_HANDLER, SERIAL_SEND_DATA, SERIAL_SEND_DATA_MULTI, serial_request,
 };
 use hodeco_contract::domain::{StateRequest, StateResponse};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -49,15 +47,6 @@ fn params_match(data: &[u8], expected: &[u8], mask: Option<&[u8]>) -> bool {
                 .all(|((actual, expected), mask)| (actual & mask) == (expected & mask))
         }
     }
-}
-
-/// True when `payload` is at least `min_len` bytes and is a Serial API request
-/// for `command`. Link-level bytes and responses fail this check.
-fn serial_request(payload: &[u8], min_len: usize, command: u8) -> bool {
-    payload.len() >= min_len
-        && payload[0] == FRAME_SOF
-        && payload[2] == FRAME_REQUEST
-        && payload[3] == command
 }
 
 /// Node addressed by an incoming `ApplicationCommandHandler` frame. Returns
@@ -235,7 +224,8 @@ pub fn response_parts(response: &StateResponse) -> (u8, u8, Option<&[u8]>, Optio
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::framing::{TX_OPTIONS, build_request, checksum};
+    use crate::codec::build_send_data;
+    use crate::framing::{FRAME_REQUEST, FRAME_SOF, TX_OPTIONS, build_request, checksum};
 
     #[test]
     fn builds_direct_send_data() {

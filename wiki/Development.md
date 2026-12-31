@@ -64,7 +64,7 @@ hodeco is an ordinary Rust workspace for the backend, contract, schedule engine,
 - Protocol definitions compile into static Rust descriptor tables (`&'static str` / `&'static [T]`).
 - Gateway links only default-feature protocol modules: framing, structural wire builders, Z-Wave Thing codecs and required catalog metadata, controller profiles.
 - UI descriptor tables, display strings, node-info helpers, builder presets, filters, and recognition support live behind the `ui` feature, enabled only by `hodeco-ui`.
-- `hodeco-codec` is UI-side only. See [Protocol Metadata](Data-Files).
+- `hodeco-codec` is UI-side only. The `demo` feature of `hodeco-contract` adds fixture-only HTTP/TCP catalog entries and is enabled only by `hodeco-ui`. See [Protocol Metadata](Data-Files).
 
 ## Build and test
 

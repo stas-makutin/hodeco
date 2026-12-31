@@ -483,6 +483,11 @@ async fn run(
         drop(reader);
         drop(writer);
         warn!(service = %key.entry, "reopening the zigbee serial port");
+        if !sleep_or_cancel(settings.open_attempts_interval, &cancel).await {
+            purge(&mut receiver, recorder.as_ref()).await;
+            update_status(&status, ServiceState::Stopped, None, None);
+            return;
+        }
     }
 }
 

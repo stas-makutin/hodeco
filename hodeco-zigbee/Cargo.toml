@@ -13,4 +13,3 @@ ui = ["dep:hodeco-codec"]
 
 [dependencies]
 hodeco-codec = { path = "../hodeco-codec", optional = true }
-hodeco-contract = { path = "../hodeco-contract" }

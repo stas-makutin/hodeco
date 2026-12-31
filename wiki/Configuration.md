@@ -175,7 +175,7 @@ There is no authentication or TLS. Exposing hodeco beyond the LAN requires a rev
 | `states.dir`, `states.segmentSize` | State history directory and segment target. |
 | `things.dir`, `things.segmentSize` | Thing history directory and segment target. |
 
-History shares one `.hseg` format. Message segments have rebuilable `.hidx` sparse row checkpoints; task/state/Thing segments have no sidecars. State and Thing collectors also persist atomically replaced `latest.bin` snapshots. Per-task, per-state, and per-Thing limits live in their definitions. See [Persistence](Persistence).
+History shares one `.hseg` format. Message segments have rebuildable `.hidx` sparse row checkpoints; task/state/Thing segments have no sidecars. State and Thing collectors also persist atomically replaced `latest.bin` snapshots. Per-task, per-state, and per-Thing limits live in their definitions. See [Persistence](Persistence).
 
 ### Catalog paths (`files`)
 

@@ -356,7 +356,7 @@ async fn read_frame(host: &mut tokio::io::DuplexStream) -> Vec<u8> {
 }
 
 fn send_data_callback(callback_id: u8, status: u8) -> Vec<u8> {
-    hodeco_zwave::framing::request(&[hodeco_zwave::codec::SERIAL_SEND_DATA, callback_id, status])
+    hodeco_zwave::framing::request(&[hodeco_zwave::framing::SERIAL_SEND_DATA, callback_id, status])
 }
 
 #[tokio::test]

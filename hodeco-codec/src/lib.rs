@@ -1,8 +1,9 @@
-//! Protocol-neutral codec primitives for Hodeco.
+//! UI-support codec primitives for Hodeco.
 //!
 //! This crate intentionally has no `egui` dependency and no protocol-specific
-//! strings or tables. It keeps shared hex helpers, semantic decode result
-//! types, and descriptor schema types used by the protocol crates and UI.
+//! strings or tables. It keeps hex helpers, semantic decode result types, and
+//! descriptor schema types used by the frontend and the protocol crates' `ui`
+//! features. The gateway never links it.
 
 pub mod hex;
 pub mod parsed;

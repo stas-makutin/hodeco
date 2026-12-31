@@ -6020,7 +6020,9 @@ fn build_run_payload(
     let payload = match dialog.payload_mode {
         PayloadMode::None => None,
         PayloadMode::Text => Some(Base64Bytes::from(dialog.payload.as_bytes())),
-        PayloadMode::Hex => Some(Base64Bytes::from(decode_hex(&dialog.payload)?)),
+        PayloadMode::Hex => Some(Base64Bytes::from(
+            hodeco_codec::parse_hex(&dialog.payload).map_err(|error| error.to_string())?,
+        )),
         PayloadMode::Base64 => Some(
             Base64Bytes::from_str(dialog.payload.trim())
                 .map_err(|error| format!("Invalid base64: {error}"))?,
@@ -6036,22 +6038,6 @@ fn build_run_payload(
             .ok_or_else(|| "Metadata must be a JSON object.".to_string())?
     };
     Ok((payload, metadata))
-}
-
-fn decode_hex(input: &str) -> Result<Vec<u8>, String> {
-    let compact: Vec<u8> = input
-        .bytes()
-        .filter(|byte| !byte.is_ascii_whitespace())
-        .collect();
-    if !compact.len().is_multiple_of(2) {
-        return Err("Hex payload must contain an even number of digits.".to_string());
-    }
-    let mut bytes = Vec::with_capacity(compact.len() / 2);
-    for pair in compact.chunks(2) {
-        let text = std::str::from_utf8(pair).map_err(|_| "Invalid hex payload.".to_string())?;
-        bytes.push(u8::from_str_radix(text, 16).map_err(|_| "Invalid hex payload.".to_string())?);
-    }
-    Ok(bytes)
 }
 
 #[cfg(test)]

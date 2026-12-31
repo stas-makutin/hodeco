@@ -165,9 +165,9 @@ Empty `properties` selects all properties. Per-property rows report `queued: tru
 
 - **Params:** `{ id: string, property: string, value: any, wait?: ms }`
 - **Result:** `{ id: string, property: string, value: any, messageId: uuid, time: timestamp, state: MessageState }`
-- **Errors:** `thingNotFound`, `thingCapabilityNotFound`, `thingOperationUnsupported`, `thingUnavailable`, `invalidParams`, `serviceNotReady`, `serviceSendFailed`.
+- **Errors:** `thingNotFound`, `thingCapabilityNotFound`, `thingOperationUnsupported`, `thingUnavailable`, `invalidParams`, `serviceSendFailed`.
 
-Validates against the codec schema, sends one frame, and applies the optimistic value synchronously before returning. `wait` waits up to that many milliseconds for a send transaction state; expiry returns the current `state`. The optimistic value is not rolled back on post-enqueue failure.
+Validates against the codec schema, sends one frame, and applies the optimistic value synchronously before returning. A service that is not ready returns `thingUnavailable`. `wait` waits up to that many milliseconds for a send transaction state; expiry returns the current `state`. The optimistic value is not rolled back on post-enqueue failure.
 
 ## `things.writeMany`
 
@@ -186,9 +186,9 @@ Targets are grouped by network, service, endpoint, and identical encoded command
 
 - **Params:** `{ id: string, action: string, input?: any, wait?: ms }`
 - **Result:** `{ id: string, action: string, messageId: uuid, time: timestamp, state: MessageState }`
-- **Errors:** `thingNotFound`, `thingCapabilityNotFound`, `thingOperationUnsupported`, `thingUnavailable`, `invalidParams`, `serviceNotReady`, `serviceSendFailed`.
+- **Errors:** `thingNotFound`, `thingCapabilityNotFound`, `thingOperationUnsupported`, `thingUnavailable`, `invalidParams`, `serviceSendFailed`.
 
-Validates `input` against the action input schema, sends the action frame, and returns after enqueue (or after `wait` for send state). Actions have no output and no synchronous optimistic property update.
+Validates `input` against the action input schema, sends the action frame, and returns after enqueue (or after `wait` for send state). A service that is not ready returns `thingUnavailable`. Actions have no output and no synchronous optimistic property update.
 
 ## `things.log`
 

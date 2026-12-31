@@ -46,7 +46,8 @@ the gateway over one WebSocket and covers:
   resizable key/value metadata columns, schema-typed action inputs with
   unit/range hints and separate unit labels, property log,
   navigation-tree form editor with typed codec parameters (including the
-  configuration Integer/Enum options editor) and labeled enum codes, node-info
+  configuration Integer/Enum options editor), labeled enum codes and enum
+  value labels in property values/logs, node-info
   filling with enum hints, Save that keeps the current editor position and
   scroll anchor, editable shared-location dropdown, scope picker, capability
   ordering, protocol-aware binding fields, an ordered **Metadata** section with
@@ -167,12 +168,12 @@ clients that accept neither encoding. Licenses are not copied into `dist/`;
 release packages include the application and third-party notices at the package
 level.
 
-Point the gateway at the output:
+Point the gateway at the output. Relative static paths resolve from `workingDir` (the executable directory by default on Windows), so use the absolute path to your build output:
 
 ```yaml
 httpServer:
   static:
-    dir: ..\hodeco-ui\dist
+    dir: C:\hodeco\hodeco-ui\dist
     index: index.html
     spaFallback: true
     precompressed: true

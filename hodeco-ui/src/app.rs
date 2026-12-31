@@ -971,7 +971,7 @@ fn encode_field_match_value(field: &FieldDef, text: &str) -> Result<Vec<u8>, Str
     }
 }
 
-pub(crate) fn parse_hex_u16(text: &str) -> Option<u16> {
+fn parse_hex_integer(text: &str) -> Option<u64> {
     let text = text
         .trim()
         .trim_start_matches("0x")
@@ -979,18 +979,15 @@ pub(crate) fn parse_hex_u16(text: &str) -> Option<u16> {
     if text.is_empty() {
         return None;
     }
-    u16::from_str_radix(&text, 16).ok()
+    u64::from_str_radix(&text, 16).ok()
+}
+
+pub(crate) fn parse_hex_u16(text: &str) -> Option<u16> {
+    u16::try_from(parse_hex_integer(text)?).ok()
 }
 
 fn parse_hex_value(text: &str, width: usize) -> Option<u64> {
-    let text = text
-        .trim()
-        .trim_start_matches("0x")
-        .replace([' ', ':', '-'], "");
-    if text.is_empty() {
-        return None;
-    }
-    let value = u64::from_str_radix(&text, 16).ok()?;
+    let value = parse_hex_integer(text)?;
     if width > 0 && width < 8 && value >= (1u64 << (width * 8)) {
         return None;
     }
@@ -1016,14 +1013,7 @@ fn semantic_leaf(field: ZigbeeFieldOffset, value: u64, label: &str) -> Result<Pa
 }
 
 pub(crate) fn parse_hex_u8(text: &str) -> Option<u8> {
-    let text = text
-        .trim()
-        .trim_start_matches("0x")
-        .replace([' ', ':', '-'], "");
-    if text.is_empty() {
-        return None;
-    }
-    u8::from_str_radix(&text, 16).ok()
+    u8::try_from(parse_hex_integer(text)?).ok()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

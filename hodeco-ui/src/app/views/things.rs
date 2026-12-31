@@ -2277,7 +2277,14 @@ pub(crate) fn display_property_value(
     schema: Option<&ValueSchema>,
     units: Option<&BTreeMap<String, UnitDef>>,
 ) -> String {
-    let mut text = format_value(value, schema);
+    let mut text = match schema {
+        Some(schema) => schema
+            .enum_labels
+            .get(&enum_option_text(value))
+            .cloned()
+            .unwrap_or_else(|| format_value(value, Some(schema))),
+        None => format_value(value, None),
+    };
     if let Some(unit) = schema.and_then(|schema| schema.unit.as_deref()) {
         let symbol = units
             .and_then(|units| units.get(unit))
@@ -11068,6 +11075,26 @@ mod tests {
             display_property_value(&json!(75), Some(&integer_schema), Some(&units)),
             "75 %"
         );
+    }
+
+    #[test]
+    fn displays_resolved_enum_labels_for_configuration_values() {
+        let params = BTreeMap::from([
+            ("parameter".to_string(), json!(14)),
+            (
+                "options".to_string(),
+                json!({"0": "White", "1": "Red", "2": "Green"}),
+            ),
+        ]);
+        let schema = hodeco_zwave::resolve_codec("configuration", &params, CodecKind::Property)
+            .unwrap()
+            .schema
+            .unwrap();
+        assert_eq!(
+            display_property_value(&json!(2), Some(&schema), None),
+            "Green"
+        );
+        assert_eq!(display_property_value(&json!(9), Some(&schema), None), "9");
     }
 
     #[test]

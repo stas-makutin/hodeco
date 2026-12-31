@@ -56,7 +56,7 @@ Removes the service from `services.yaml` and stops it. References in states, tas
 
 - **Params:** `{ service: ServiceRef, payload: base64, ttl?: ms }`
 - **Result:** `{ id: uuid, time: timestamp, state: MessageState }`
-- **Errors:** `serviceNotFound`, `serviceNotReady`, `serviceSendFailed`, `invalidParams`, `transportError`.
+- **Errors:** `serviceNotFound`, `serviceNotReady`, `serviceSendFailed`, `invalidParams`.
 
 `payload` is sent exactly as supplied. `ttl` is optional: omitted inherits the service's `outgoingMaxTTL` (default 30 s); `0` disables expiry. The gateway does not rewrite callback IDs or checksums.
 
