@@ -8,8 +8,9 @@ pub mod zigbee;
 pub mod zwave;
 
 use self::serial::{Port, PortOpener, SerialSettings};
-use crate::logging::warn;
+use crate::logging::{error, warn};
 use crate::messages::MessageStore;
+use futures_util::FutureExt;
 use hodeco_contract::domain::{
     Message, MessageState, ParamError, ParamValues, ServiceKey, ServiceState, ServiceStatus,
     param_duration,
@@ -17,6 +18,7 @@ use hodeco_contract::domain::{
 use parking_lot::Mutex;
 use std::future::Future;
 use std::io;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
@@ -106,7 +108,23 @@ impl ServiceCore {
             detail: None,
         });
         let cancel = parent_cancel.child_token();
-        let mut joins = vec![tokio::spawn(run(receiver, status_tx, cancel.clone()))];
+        let status_for_run = status_tx.clone();
+        let cancel_for_run = cancel.clone();
+        let run = run(receiver, status_tx, cancel_for_run);
+        let mut joins = vec![tokio::spawn(async move {
+            let result = AssertUnwindSafe(run).catch_unwind().await;
+            if result.is_err() {
+                error!("service task panicked");
+                update_status(
+                    &status_for_run,
+                    ServiceState::Error,
+                    Some("service task panicked".to_string()),
+                    None,
+                );
+            } else if status_for_run.borrow().state != ServiceState::Stopped {
+                update_status(&status_for_run, ServiceState::Stopped, None, None);
+            }
+        })];
 
         if let Some(status_events) = status_events {
             joins.push(forward_status(
@@ -307,6 +325,9 @@ pub(crate) async fn send_outgoing(
 
 /// Rejects every queued send after the service loop stops or reopens its port.
 pub(crate) async fn purge(receiver: &mut mpsc::Receiver<Outgoing>, recorder: &MessageStore) {
+    // Close before awaiting: a concurrent send_outgoing racing the shutdown
+    // must see a closed queue instead of enqueueing a message nobody drains.
+    receiver.close();
     while let Ok(outgoing) = receiver.try_recv() {
         recorder
             .record_state(outgoing.id, MessageState::OutgoingRejected)
@@ -322,7 +343,9 @@ pub(crate) async fn stop_tasks(mut joins: Vec<JoinHandle<()>>) {
     }
     if tokio::time::timeout(SERVICE_STOP_TIMEOUT, async {
         for join in &mut joins {
-            let _ = join.await;
+            if let Err(error) = join.await {
+                warn!(error = %error, "service task failed");
+            }
         }
     })
     .await
@@ -333,12 +356,85 @@ pub(crate) async fn stop_tasks(mut joins: Vec<JoinHandle<()>>) {
             join.abort();
         }
         for join in &mut joins {
-            let _ = join.await;
+            if let Err(error) = join.await {
+                warn!(error = %error, "service task failed");
+            }
         }
     }
 }
 
 /// Writes bytes to a serial stream with cancellation and an optional timeout.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hodeco_contract::catalog::{PROTOCOL_ZWAVE, TRANSPORT_SERIAL};
+
+    fn test_key() -> ServiceKey {
+        ServiceKey {
+            protocol: PROTOCOL_ZWAVE,
+            transport: TRANSPORT_SERIAL,
+            entry: "TEST".to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn purge_closes_queue_before_rejecting_queued_sends() {
+        let recorder = Arc::new(MessageStore::new(1024));
+        let message = recorder
+            .record(&test_key(), &[1, 2], MessageState::OutgoingPending)
+            .await;
+        let (sender, mut receiver) = mpsc::channel(2);
+        sender
+            .try_send(Outgoing {
+                id: message.id,
+                payload: vec![1, 2],
+                ttl: None,
+                created: Instant::now(),
+            })
+            .unwrap();
+        purge(&mut receiver, recorder.as_ref()).await;
+        assert_eq!(
+            recorder.get(message.id).map(|message| message.state),
+            Some(MessageState::OutgoingRejected)
+        );
+        assert!(matches!(
+            sender.try_send(Outgoing {
+                id: Uuid::new_v4(),
+                payload: vec![3],
+                ttl: None,
+                created: Instant::now(),
+            }),
+            Err(mpsc::error::TrySendError::Closed(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn service_core_reports_panics_as_error_status() {
+        let cancel = CancellationToken::new();
+        let recorder = Arc::new(MessageStore::new(1024));
+        let core = ServiceCore::start(
+            test_key(),
+            recorder,
+            &cancel,
+            None,
+            |_receiver, _status, _cancel| async move { panic!("service panic") },
+        );
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let status = core.status();
+                if status.state == ServiceState::Error {
+                    assert_eq!(status.error.as_deref(), Some("service task panicked"));
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("service should report its panic");
+        core.stop().await;
+    }
+}
+
 pub(crate) async fn write_with_timeout(
     writer: &mut (impl AsyncWrite + Unpin),
     payload: &[u8],

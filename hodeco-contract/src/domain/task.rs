@@ -220,6 +220,7 @@ impl TriggerType {
         Self::Thing,
     ];
 
+    #[cfg(feature = "ui")]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Message => "Message",
@@ -317,6 +318,7 @@ pub enum MessageTriggerWhen {
 impl MessageTriggerWhen {
     pub const ALL: [Self; 3] = [Self::Settled, Self::New, Self::StateChanged];
 
+    #[cfg(feature = "ui")]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Settled => "When settled",
@@ -495,6 +497,7 @@ pub enum OutputMode {
 impl OutputMode {
     pub const ALL: [Self; 2] = [Self::Ignore, Self::Capture];
 
+    #[cfg(feature = "ui")]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Ignore => "Ignore",
@@ -750,6 +753,7 @@ impl NextCondition {
         }
     }
 
+    #[cfg(feature = "ui")]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Always => "Always",
@@ -952,6 +956,7 @@ impl TryFrom<u8> for RunOutcome {
 impl RunOutcome {
     pub const ALL: [Self; 3] = [Self::Succeeded, Self::Failed, Self::Cancelled];
 
+    #[cfg(feature = "ui")]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Succeeded => "Succeeded",
@@ -1442,6 +1447,7 @@ impl TryFrom<u8> for NextSkipReason {
 }
 
 impl NextSkipReason {
+    #[cfg(feature = "ui")]
     pub const fn label(self) -> &'static str {
         match self {
             Self::TaskMissing => "task no longer exists",

@@ -64,7 +64,7 @@ hodeco is an ordinary Rust workspace for the backend, contract, schedule engine,
 - Protocol definitions compile into static Rust descriptor tables (`&'static str` / `&'static [T]`).
 - Gateway links only default-feature protocol modules: framing, structural wire builders, Z-Wave Thing codecs and required catalog metadata, controller profiles.
 - UI descriptor tables, display strings, node-info helpers, builder presets, filters, and recognition support live behind the `ui` feature, enabled only by `hodeco-ui`.
-- `hodeco-codec` is UI-side only. The `demo` feature of `hodeco-contract` adds fixture-only HTTP/TCP catalog entries and is enabled only by `hodeco-ui`. See [Protocol Metadata](Data-Files).
+- `hodeco-codec` is UI-side only. The `demo` feature of `hodeco-contract` adds fixture-only HTTP/TCP catalog entries, and its `ui` feature adds human-readable enum and schedule labels; both are enabled only by `hodeco-ui`. See [Protocol Metadata](Data-Files).
 
 ## Build and test
 
@@ -135,7 +135,7 @@ Scripts need `wasm-bindgen` matching `hodeco-ui/Cargo.lock`, optionally `wasm-op
 - Backend notices: [`THIRD-PARTY-LICENSES.md`](../blob/HEAD/THIRD-PARTY-LICENSES.md)
 - Frontend notices: [`hodeco-ui/THIRD-PARTY-LICENSES.md`](../blob/HEAD/hodeco-ui/THIRD-PARTY-LICENSES.md)
 
-Regenerate after dependency changes:
+Regenerate after dependency or workspace version changes:
 
 ```powershell
 .\scripts\generate-licenses.ps1
@@ -154,7 +154,7 @@ cargo deny --manifest-path hodeco-ui/Cargo.toml check licenses
 
 ## CI and releases
 
-Branch/PR pushes do not run build/test workflows; wiki sync still runs on `master`/`main` for wiki changes. The release workflow on `v*` tags runs formatting, backend/protocol-UI/UI clippy and tests, WASM contract check, web build, and cross-platform builds. It can be run manually without publishing.
+Branch/PR pushes do not run build/test workflows; wiki sync still runs on `master`/`main` for wiki changes. The release workflow on `v*` tags runs formatting, backend/protocol-UI/UI clippy and tests, a backend feature-boundary check, WASM contract check, web build, and cross-platform builds. It can be run manually without publishing.
 
 See [`RELEASING.md`](../blob/HEAD/RELEASING.md) for targets, artifacts, and wiki token setup.
 

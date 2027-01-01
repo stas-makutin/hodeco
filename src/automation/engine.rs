@@ -21,9 +21,14 @@ use hodeco_schedule::jitter;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use tokio_util::sync::CancellationToken;
+
+const RUN_CANCEL_GRACE: Duration = Duration::from_secs(2);
+use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 /// In-memory debounce/enter timers for Thing property triggers.
@@ -31,9 +36,25 @@ use uuid::Uuid;
 pub struct ThingTriggerTimers {
     next: AtomicU64,
     timers: Mutex<HashMap<(String, String), (u64, CancellationToken)>>,
+    tasks: TaskTracker,
 }
 
 impl ThingTriggerTimers {
+    fn spawn(&self, future: impl Future<Output = ()> + Send + 'static) {
+        self.tasks.spawn(future);
+    }
+
+    pub async fn shutdown(&self) {
+        self.clear();
+        self.tasks.close();
+        if tokio::time::timeout(Duration::from_secs(5), self.tasks.wait())
+            .await
+            .is_err()
+        {
+            warn!("thing trigger timers did not stop in time");
+        }
+    }
+
     fn replace(&self, key: &(String, String)) -> (u64, CancellationToken) {
         let mut timers = self.timers.lock();
         if let Some((_, old)) = timers.remove(key) {
@@ -294,7 +315,12 @@ async fn run_task(
             execution = &mut run => execution,
             _ = tokio::time::sleep(timeout) => {
                 control.cancel(RunCancelReason::Timeout);
-                run.await
+                tokio::select! {
+                    execution = &mut run => execution,
+                    _ = tokio::time::sleep(RUN_CANCEL_GRACE) => {
+                        cancelled_execution(&task, control.reason())
+                    }
+                }
             }
         }
     };
@@ -840,19 +866,26 @@ async fn execute_action(
             let (sent, service) = match state.registry.resolve(&message_action.message.service) {
                 Ok(key) => {
                     let service = ServiceRef::from(&key);
-                    (
-                        state.registry.send(&service, payload.clone(), ttl).await,
-                        service,
-                    )
+                    let sent = tokio::select! {
+                        _ = cancellation.cancelled() => None,
+                        result = state.registry.send(&service, payload.clone(), ttl) => Some(result),
+                    };
+                    (sent, service)
                 }
-                Err(error) => (Err(error), message_action.message.service.clone()),
+                Err(error) => (Some(Err(error)), message_action.message.service.clone()),
             };
             let (status, message_id, error) = match &sent {
-                Ok(message) => (ActionOutcome::Succeeded, Some(message.id), None),
-                Err(error) => (ActionOutcome::Failed, None, Some(error.to_string())),
+                Some(Ok(message)) => (ActionOutcome::Succeeded, Some(message.id), None),
+                Some(Err(error)) => (ActionOutcome::Failed, None, Some(error.to_string())),
+                None => (
+                    ActionOutcome::Failed,
+                    None,
+                    Some("run cancelled".to_string()),
+                ),
             };
             let recorded_payload = sent
                 .as_ref()
+                .and_then(|result| result.as_ref().ok())
                 .map(|message| message.payload.as_slice().to_vec())
                 .unwrap_or(payload);
             RunAction {
@@ -932,8 +965,17 @@ async fn execute_action(
             }
         }
         ActionKind::ThingWrite(writes) => {
-            let (record, succeeded) =
-                crate::things::service::execute_task_write(state, writes).await;
+            let Some((record, succeeded)) = (tokio::select! {
+                _ = cancellation.cancelled() => None,
+                result = crate::things::service::execute_task_write(state, writes) => Some(result),
+            }) else {
+                return failed_action(
+                    &action.id,
+                    action_started,
+                    Some("run cancelled".to_string()),
+                    None,
+                );
+            };
             let error = if succeeded {
                 None
             } else {
@@ -962,13 +1004,22 @@ async fn execute_action(
             }
         }
         ActionKind::ThingInvoke(thing_action) => {
-            let record = crate::things::service::execute_task_invoke(
-                state,
-                &thing_action.thing,
-                &thing_action.action,
-                thing_action.input.clone(),
-            )
-            .await;
+            let Some(record) = (tokio::select! {
+                _ = cancellation.cancelled() => None,
+                result = crate::things::service::execute_task_invoke(
+                    state,
+                    &thing_action.thing,
+                    &thing_action.action,
+                    thing_action.input.clone(),
+                ) => Some(result),
+            }) else {
+                return failed_action(
+                    &action.id,
+                    action_started,
+                    Some("run cancelled".to_string()),
+                    None,
+                );
+            };
             let succeeded = record.error_code.is_none();
             let error = record.error.clone();
             RunAction {
@@ -1001,7 +1052,10 @@ async fn set_task_enabled_for_action(
     if cancellation.is_cancelled() {
         return Err("run cancelled".to_string());
     }
-    let _guard = state.automation.lock().await;
+    let _guard = tokio::select! {
+        _ = cancellation.cancelled() => return Err("run cancelled".to_string()),
+        guard = state.automation.lock() => guard,
+    };
     if cancellation.is_cancelled() {
         return Err("run cancelled".to_string());
     }
@@ -1480,11 +1534,12 @@ fn schedule_thing_property_trigger(
 ) {
     let key = (task.id.clone(), trigger.id.clone());
     let (generation, token) = state.thing_timers.replace(&key);
+    let timers = state.thing_timers.clone();
     let state = state.clone();
     let task_id = task.id.clone();
     let trigger = trigger.clone();
     let change = change.clone();
-    tokio::spawn(async move {
+    timers.spawn(async move {
         tokio::select! {
             biased;
             _ = token.cancelled() => return,

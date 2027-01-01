@@ -4,6 +4,52 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The API version is listed separately
 because it can stay compatible across releases.
 
+## 0.8.7 - 2027-01-01
+
+The API stays at `1.0`.
+
+### Added
+
+- **Z-Wave notification events.** Thing definitions can declare a `notification`
+  event codec for Z-Wave Notification Reports (`0x71/0x05`). It exposes
+  `status`, `type`, `event`, `parameters`, and optional `sequence` fields for
+  event triggers, so tasks can react to alarms and other notification events.
+  Node-info fill also suggests a notification event for nodes supporting
+  COMMAND_CLASS_NOTIFICATION.
+
+### Changed
+
+- **Codec catalog metadata.** Removed the unused `suggestedKey` field from
+  codec entries returned by `things.catalog`.
+- **Frontend-only contract labels.** Human-readable enum and schedule labels in
+  `hodeco-contract` are now behind its `ui` feature, enabled only by
+  `hodeco-ui`, so backend builds no longer link those UI strings. The contract
+  also rejects enabling its UI-only `demo` feature together with the backend
+  `server-defaults` feature, and the release workflow checks the backend
+  feature boundary.
+- **Log writer batching.** Queued operational log records are written and
+  flushed in batches instead of paying two blocking-pool hops per line.
+- **Notification-backed binary sensors.** Z-Wave `binarySensor` properties now
+  observe Notification Report On/Off status in addition to Sensor Binary Report.
+  Water, smoke, and CO sensors that report alarms through notifications update
+  their boolean property and property triggers without definition changes;
+  other notification statuses are ignored and polling still uses Sensor Binary
+  Get.
+
+### Fixed
+
+- **Task timeout and shutdown races.** Task `runTimeout` cancellation now
+  interrupts message sends, Thing writes/invokes, and catalog lock waits with a
+  bounded grace period. Service stop/cancel closes the outgoing queue before
+  async cleanup so accepted sends cannot remain stuck pending, WebSocket
+  upgrades and pending Thing trigger timers are tracked through shutdown,
+  service task panics report an error status, and service join failures are
+  logged instead of discarded.
+- **Task command start errors.** Spawn failures now include the configured
+  `workingDir` alongside the executable, making inaccessible directories and
+  permissions problems clear (for example `/home/pi` with mode `0700` when the
+  service runs as another user).
+
 ## 0.8.6 - 2026-12-31
 
 The API stays at `1.0`.

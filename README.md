@@ -75,10 +75,12 @@ low-level layer behind Things.
 **It models devices as Things.** `things.yaml` describes devices with typed
 properties, actions, events, scopes, protocol bindings, and optional ordered
 metadata for service-specific data such as voice-assistant names and
-localizations. Things compile onto the state collector and task engine, expose
-write/writeMany/invoke APIs (with Z-Wave SendDataMulti batching and optimistic
-updates), and keep per-thing latest snapshots and opt-in property logs under
-the fourth `things` data root.
+localizations. Z-Wave `binarySensor` properties also understand Notification
+Report On/Off status, and the Z-Wave `notification` event codec exposes all
+notification types and events for task triggers. Things compile onto the state
+collector and task engine, expose write/writeMany/invoke APIs (with Z-Wave
+SendDataMulti batching and optimistic updates), and keep per-thing latest
+snapshots and opt-in property logs under the fourth `things` data root.
 
 **It streams events.** The UI and your own clients can subscribe over a
 WebSocket to messages, discovery, service state, task runs, state records, and
@@ -258,7 +260,7 @@ including timeouts, flow control, the open-attempt interval, `outgoingMaxTTL`,
 | Crate | What it does |
 | --- | --- |
 | `hodeco` | Backend server: HTTP/WebSocket API, service lifecycle, logging, message store, background state collectors, Things runtime, thing storage, and the serial services (Z-Wave and ZigBee EZSP). |
-| `hodeco-contract` | Shared wire types, method names, errors, configuration schema, parameter metadata, and the static protocol catalog. No Tokio or transport dependencies; builds for WASM. The UI enables its optional `demo` feature for fixture-only HTTP/TCP entries. |
+| `hodeco-contract` | Shared wire types, method names, errors, configuration schema, parameter metadata, and the static protocol catalog. No Tokio or transport dependencies; builds for WASM. The UI enables its optional `demo` feature for fixture-only HTTP/TCP entries and its `ui` feature for human-readable enum and schedule labels. |
 | `hodeco-schedule` | Pure calendar, solar, repeat, and jitter computation shared by the gateway scheduler and the UI preview/demo paths. |
 | `hodeco-ui` | egui admin and diagnostics frontend. Native and browser/WASM builds from the same code. |
 | `hodeco-codec` | UI-side codec primitives: hex helpers, semantic decode result types, and descriptor schema types. Linked only by the frontend and protocol `ui` features, never by the gateway. |
@@ -667,7 +669,7 @@ Third-party licenses and attribution notices are listed in
 frontend. Release packages include both as `THIRD-PARTY-LICENSES.md` and
 `THIRD-PARTY-LICENSES-UI.md`.
 
-Regenerate both after a dependency change:
+Regenerate both after a dependency or workspace version change:
 
 ```powershell
 .\scripts\generate-licenses.ps1

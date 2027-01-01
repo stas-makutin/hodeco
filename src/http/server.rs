@@ -290,8 +290,8 @@ pub async fn serve(state: AppState, cancel: CancellationToken) -> Result<(), App
     }
 
     let _ = shutdown_tx.send(true);
-    ws_runtime.tasks.close();
     drain_connections(&mut connections, SHUTDOWN_GRACE_PERIOD).await;
+    ws_runtime.tasks.close();
     if tokio::time::timeout(WEBSOCKET_SHUTDOWN_GRACE_PERIOD, ws_runtime.tasks.wait())
         .await
         .is_err()
@@ -489,6 +489,9 @@ async fn websocket_handler(
             }
             let task_shutdown = shutdown.clone();
             tasks.spawn(async move {
+                if state.is_shutting_down() || task_shutdown.is_cancelled() {
+                    return;
+                }
                 let _permit = permit;
                 tokio::select! {
                     _ = force_shutdown.cancelled() => {}

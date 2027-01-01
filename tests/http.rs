@@ -2227,6 +2227,53 @@ async fn task_enabled_action_persists_target_state() {
 }
 
 #[tokio::test]
+async fn run_timeout_cancels_actions_waiting_on_the_automation_lock() {
+    let (state, _cancel) = app(Config::default());
+    rpc_json(
+        &state,
+        "tasks.add",
+        json!({"task": {"id": "target", "name": "Target"}}),
+    )
+    .await;
+    rpc_json(
+        &state,
+        "tasks.add",
+        json!({"task": {
+            "id": "timeout-toggle",
+            "name": "Timeout toggle",
+            "runTimeout": 100,
+            "actions": [{
+                "id": "disable-target",
+                "taskEnabled": {"task": "target", "enabled": false}
+            }]
+        }}),
+    )
+    .await;
+
+    let guard = state.automation.lock().await;
+    let fired = rpc_json(&state, "tasks.fire", json!({"taskId": "timeout-toggle"})).await;
+    let run_id = fired["id"].as_str().unwrap().to_string();
+    let runs = tokio::time::timeout(Duration::from_secs(3), poll_feed(&state, 1))
+        .await
+        .expect("timed-out run should finish while the automation lock is held");
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let run = rpc_json(
+        &state,
+        "tasks.getRun",
+        json!({"taskId": "timeout-toggle", "runId": run_id}),
+    )
+    .await;
+    assert_eq!(run["outcome"], 2, "{run}");
+    assert!(
+        run["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("timed out")),
+        "{run}"
+    );
+    drop(guard);
+}
+
+#[tokio::test]
 async fn next_skips_record_disabled_targets() {
     let (state, _cancel) = app(Config::default());
     rpc_json(
@@ -3525,6 +3572,74 @@ async fn thing_incoming_report_decodes_to_latest_and_change() {
 }
 
 #[tokio::test]
+async fn binary_sensor_decodes_notification_report_to_latest_and_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let (state, _cancel) = app_with_config_path(Config::default(), path);
+    rpc_json(
+        &state,
+        "services.add",
+        json!({"alias": "ZW", "protocol": "zwave", "transport": "serial", "entry": "COM99"}),
+    )
+    .await;
+    rpc_json(
+        &state,
+        "things.add",
+        json!({
+            "id": "basement-water-leak",
+            "title": "Basement water leak",
+            "bindings": { "main": { "network": "ZW", "node": 5 } },
+            "properties": {
+                "waterLeak": { "binding": "main", "codec": "binarySensor" }
+            }
+        }),
+    )
+    .await;
+    let key = ServiceKey {
+        protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+        transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
+        entry: "COM99".to_string(),
+    };
+    let notification_frame = |status: u8| {
+        let mut payload = vec![
+            0x01, 0x00, 0x00, 0x04, 0x00, 5, 0x0a, 0x71, 0x05, 0x00, 0x00, 0x00, status, 0x05,
+            0x00, 0x01, 0x02,
+        ];
+        payload[1] = (payload.len() - 1) as u8;
+        payload.push(hodeco::services::zwave::checksum(&payload[1..]));
+        payload
+    };
+    let observe = |status: u8| {
+        let message = Message::from_key(
+            uuid::Uuid::new_v4(),
+            Utc::now(),
+            &key,
+            MessageState::Incoming,
+            notification_frame(status),
+        );
+        let records = state.state_runtime.observe_incoming(&key, &message);
+        assert_eq!(records.len(), 1, "waterLeak probe should match the report");
+        state.thing_runtime.observe_records(&state, &records)
+    };
+
+    let changes = observe(0xff);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].thing, "basement-water-leak");
+    assert_eq!(changes[0].property, "waterLeak");
+    assert_eq!(changes[0].value, json!(true));
+    assert_eq!(changes[0].source, StateSource::Unsolicited);
+    let latest = rpc_json(&state, "things.latest", json!({})).await;
+    assert_eq!(
+        latest["things"][0]["properties"]["waterLeak"]["value"],
+        json!(true)
+    );
+
+    let changes = observe(0x00);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].value, json!(false));
+}
+
+#[tokio::test]
 async fn thing_update_rejects_task_invalidating_schema_change() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.yaml");
@@ -3905,6 +4020,81 @@ async fn thing_central_scene_event_decodes_for_notifications() {
     assert_eq!(events[0].thing, "remote");
     assert_eq!(events[0].event, "scene");
     assert_eq!(events[0].data, json!({"scene": 2, "key": "pressed"}));
+}
+
+#[tokio::test]
+async fn notification_event_decodes_and_validates_task_trigger() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let (state, _cancel) = app_with_config_path(Config::default(), path);
+    rpc_json(
+        &state,
+        "services.add",
+        json!({"alias": "ZW", "protocol": "zwave", "transport": "serial", "entry": "COM99"}),
+    )
+    .await;
+    rpc_json(
+        &state,
+        "things.add",
+        json!({
+            "id": "basement-water-leak",
+            "title": "Basement water leak",
+            "bindings": { "main": { "network": "ZW", "node": 5 } },
+            "events": {
+                "notifications": { "binding": "main", "codec": "notification" }
+            }
+        }),
+    )
+    .await;
+    let key = ServiceKey {
+        protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
+        transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
+        entry: "COM99".to_string(),
+    };
+    let mut payload = vec![
+        0x01, 0x00, 0x00, 0x04, 0x00, 5, 0x0a, 0x71, 0x05, 0x00, 0x00, 0x00, 0xff, 0x05, 0x00,
+        0x01, 0x02,
+    ];
+    payload[1] = (payload.len() - 1) as u8;
+    payload.push(hodeco::services::zwave::checksum(&payload[1..]));
+    let message = Message::from_key(
+        uuid::Uuid::new_v4(),
+        Utc::now(),
+        &key,
+        MessageState::Incoming,
+        payload,
+    );
+    let events = state
+        .thing_runtime
+        .observe_incoming_messages(&state, &[StoreEvent::New { key, message }]);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].thing, "basement-water-leak");
+    assert_eq!(events[0].event, "notifications");
+    assert_eq!(
+        events[0].data,
+        json!({"status": "on", "type": 5, "event": 0, "parameters": [2]})
+    );
+
+    let task = rpc_json(
+        &state,
+        "tasks.add",
+        json!({
+            "id": "water-notification",
+            "name": "Water notification",
+            "triggers": [{
+                "type": "thing",
+                "id": "leak-event",
+                "thing": "basement-water-leak",
+                "event": "notifications",
+                "conditions": [
+                    { "field": "status", "op": "eq", "value": "on" },
+                    { "field": "type", "op": "eq", "value": 5 }
+                ]
+            }]
+        }),
+    )
+    .await;
+    assert!(task.get("e").is_none(), "{task}");
 }
 
 #[tokio::test]

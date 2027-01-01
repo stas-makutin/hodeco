@@ -17,7 +17,6 @@ use std::collections::BTreeMap;
 
 pub const SERIAL_REQUEST_NODE_INFO: u8 = 0x60;
 pub const SERIAL_APPLICATION_UPDATE: u8 = 0x49;
-pub const SERIAL_APPLICATION_COMMAND_HANDLER: u8 = 0x04;
 
 pub const CC_SWITCH_BINARY: u8 = 0x25;
 pub const CC_SWITCH_MULTILEVEL: u8 = 0x26;
@@ -32,6 +31,7 @@ pub const CC_THERMOSTAT_FAN_STATE: u8 = 0x45;
 pub const CC_ASSOCIATION_GRP_INFO: u8 = 0x59;
 pub const CC_CENTRAL_SCENE: u8 = 0x5B;
 pub const CC_CONFIGURATION: u8 = 0x70;
+pub const CC_NOTIFICATION: u8 = 0x71;
 pub const CC_PROTECTION: u8 = 0x75;
 pub const CC_BATTERY: u8 = 0x80;
 pub const CC_CLOCK: u8 = 0x81;
@@ -392,6 +392,9 @@ pub fn suggested_capabilities(supported_classes: &[u8]) -> Vec<NodeInfoCapabilit
     if has(CC_CENTRAL_SCENE) {
         push("centralScene", CodecKind::Event, "scene", &[]);
     }
+    if has(CC_NOTIFICATION) {
+        push("notification", CodecKind::Event, "notification", &[]);
+    }
     capabilities
 }
 
@@ -542,7 +545,7 @@ mod tests {
 
     #[test]
     fn suggested_capabilities_cover_properties_actions_and_events() {
-        let capabilities = suggested_capabilities(&[0x25, 0x26, 0x5B, 0x70, 0x75]);
+        let capabilities = suggested_capabilities(&[0x25, 0x26, 0x5B, 0x70, 0x71, 0x75]);
         assert!(capabilities.iter().any(|capability| {
             capability.codec_id == "onOff"
                 && capability.kind == CodecKind::Property
@@ -560,6 +563,11 @@ mod tests {
             capability.codec_id == "centralScene"
                 && capability.kind == CodecKind::Event
                 && capability.key == "scene"
+        }));
+        assert!(capabilities.iter().any(|capability| {
+            capability.codec_id == "notification"
+                && capability.kind == CodecKind::Event
+                && capability.key == "notification"
         }));
         let configuration = capabilities
             .iter()

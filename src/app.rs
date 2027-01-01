@@ -774,6 +774,7 @@ pub async fn run(
     state.registry.shutdown().await;
     state.discovery.shutdown().await;
     state.runtime.wait_for_runs(SHUTDOWN_TIMEOUT).await;
+    state.thing_timers.shutdown().await;
     let store = state.store.clone();
     let history = state.message_history.clone();
     match tokio::task::spawn_blocking(move || {

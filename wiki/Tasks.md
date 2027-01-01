@@ -182,7 +182,7 @@ actions:
     output: capture   # ignore | capture
 ```
 
-- Command must exist in `commands.yaml`; runs as the service account. The service account must be able to enter `workingDir` and execute the program (and read any script path passed in `args`); home directories are commonly `0700`. A spawn failure reports both the executable and `workingDir`.
+- Command must exist in `commands.yaml`; runs as the service account. The service account must be able to enter the service working directory, enter `workingDir` when set, and execute the program (and read any script path passed in `args`); home directories are commonly `0700`. A spawn failure reports the executable and the configured `workingDir` when set.
 - Arguments: catalog args first, then task args, each as separate argv entry.
 - Stdin: one JSON document `{ run: { id, taskId, trigger, parentRunId, chainId, depth, startedAt }, payload, payloadLength, metadata, actions }`. Thing triggers include full serialized trigger in `run.trigger`.
 - `output: capture` captures stdout up to **8 KiB per run** as raw bytes (Base64 in JSON). `stderr` is not captured.

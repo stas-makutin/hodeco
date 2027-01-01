@@ -213,6 +213,7 @@ pub enum StateSource {
 impl StateSource {
     pub const ALL: [Self; 3] = [Self::Polled, Self::Unsolicited, Self::Optimistic];
 
+    #[cfg(feature = "ui")]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Polled => "Polled",

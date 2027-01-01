@@ -6,7 +6,7 @@ Protocol definitions, decoding metadata, and UI helpers are compiled into Rust c
 
 | Crate | Responsibility |
 | --- | --- |
-| `hodeco-contract` | Wire types, methods, errors, config schema, parameter metadata, static catalog types; WASM-compatible, no Tokio or transport. The optional `demo` feature adds fixture-only HTTP/TCP entries and is enabled only by the UI. |
+| `hodeco-contract` | Wire types, methods, errors, config schema, parameter metadata, static catalog types; WASM-compatible, no Tokio or transport. The optional `demo` feature adds fixture-only HTTP/TCP entries and `ui` adds human-readable enum and schedule labels; both are enabled only by the UI. |
 | `hodeco-codec` | UI-side primitives: hex helpers, semantic decode result types, descriptor schema types; never linked into the gateway. |
 | `hodeco-zwave` | Z-Wave framing, wire builders, state frame matching, Thing codecs, codec catalog metadata, controller profiles; UI descriptors, decoders, filters, node-info helpers, and builder presets behind the `ui` feature. |
 | `hodeco-zigbee` | ZigBee framing; EZSP definitions, decoders, filters, and builder metadata behind the `ui` feature; Thing codec catalog is empty. |

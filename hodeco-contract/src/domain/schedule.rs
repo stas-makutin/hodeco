@@ -398,6 +398,7 @@ impl SolarEvent {
         Self::Nadir,
     ];
 
+    #[cfg(feature = "ui")]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Sunrise => "Sunrise",
@@ -462,6 +463,7 @@ impl AtSpec {
         }
     }
 
+    #[cfg(feature = "ui")]
     pub fn display(&self) -> String {
         match self {
             Self::Text(text) => text.clone(),
@@ -965,6 +967,7 @@ impl TryFrom<u8> for OccurrenceSkipReason {
 }
 
 impl OccurrenceSkipReason {
+    #[cfg(feature = "ui")]
     pub const fn label(self) -> &'static str {
         match self {
             Self::BeforeFrom => "before from",

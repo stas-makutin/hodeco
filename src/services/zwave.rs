@@ -951,6 +951,7 @@ async fn run(
                                 }
                             }
                             Err(_) if cancel.is_cancelled() => {
+                                receiver.close();
                                 recorder
                                     .record_state(outgoing.id, MessageState::OutgoingFailed)
                                     .await;

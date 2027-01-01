@@ -390,7 +390,6 @@ pub struct CodecVariant {
 pub struct CodecDef {
     pub id: String,
     pub kind: CodecKind,
-    pub suggested_key: String,
     pub title: String,
     pub description: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

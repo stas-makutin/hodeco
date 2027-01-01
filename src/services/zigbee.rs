@@ -326,6 +326,7 @@ async fn run(
 
             tokio::select! {
                 _ = cancel.cancelled() => {
+                    receiver.close();
                     if let Some(pending) = pending.take() {
                         recorder.record_state(pending.id, MessageState::OutgoingFailed).await;
                     }
@@ -362,6 +363,7 @@ async fn run(
                             {
                                 Ok(retried) => pending = Some(retried),
                                 Err(_) if cancel.is_cancelled() => {
+                                    receiver.close();
                                     recorder.record_state(id, MessageState::OutgoingFailed).await;
                                     purge(&mut receiver, recorder.as_ref()).await;
                                     update_status(&status, ServiceState::Stopped, None, None);
@@ -408,6 +410,7 @@ async fn run(
                         }
                         ReadStep::Reopen => reopen = true,
                         ReadStep::Stopped => {
+                            receiver.close();
                             if let Some(pending) = pending.take() {
                                 recorder
                                     .record_state(pending.id, MessageState::OutgoingFailed)
@@ -454,6 +457,7 @@ async fn run(
                             tx_seq = (tx_seq + 1) & 0x07;
                         }
                         Err(_) if cancel.is_cancelled() => {
+                            receiver.close();
                             recorder.record_state(outgoing.id, MessageState::OutgoingFailed).await;
                             purge(&mut receiver, recorder.as_ref()).await;
                             update_status(&status, ServiceState::Stopped, None, None);
@@ -529,6 +533,7 @@ async fn dispatch_frames(
                 if cancel.is_cancelled() {
                     // A frame can still be in flight here; record it before
                     // the purge marks every queued send as rejected.
+                    receiver.close();
                     if let Some(pending) = pending.take() {
                         recorder
                             .record_state(pending.id, MessageState::OutgoingFailed)

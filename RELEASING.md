@@ -50,7 +50,7 @@ UI. It runs on pushes to `master` or `main`; update the branch filter in
    (`wiki/Home.md`, `wiki/HTTP-API.md`) and the example in
    `packaging/nfpm.yaml`.
 2. Regenerate the third-party notices so the shipped files show the current
-   workspace versions:
+   workspace versions (both scripts require `cargo-about`):
 
    ```powershell
    .\scripts\generate-licenses.ps1
@@ -60,7 +60,8 @@ UI. It runs on pushes to `master` or `main`; update the branch filter in
    ./scripts/generate-licenses.sh
    ```
 
-3. Refresh the lock files and run the local checks:
+3. Refresh the lock files and run the local checks, including the `deny.toml`
+   license allow-list for both workspaces:
 
    ```sh
    cargo check --workspace
@@ -71,6 +72,8 @@ UI. It runs on pushes to `master` or `main`; update the branch filter in
    cargo clippy -p hodeco-zwave --features ui --all-targets -- -D warnings
    cargo clippy -p hodeco-zigbee --features ui --all-targets -- -D warnings
    cargo clippy --manifest-path hodeco-ui/Cargo.toml --all-targets -- -D warnings
+   cargo deny check licenses
+   cargo deny --manifest-path hodeco-ui/Cargo.toml check licenses
    cargo test --workspace
    cargo test -p hodeco-zwave --features ui
    cargo test -p hodeco-zigbee --features ui

@@ -1,8 +1,8 @@
 //! Z-Wave Thing codec resolution, validation, encoding, and decoding.
 
 use crate::catalog::{
-    FAN_MODES, FAN_STATES, OPERATING_STATES, PROTECTION_STATES, SCENE_KEYS, THERMOSTAT_MODES,
-    WEEKDAYS, find_codec, setpoint_type_code,
+    FAN_MODES, FAN_STATES, NOTIFICATION_STATUSES, OPERATING_STATES, PROTECTION_STATES, SCENE_KEYS,
+    THERMOSTAT_MODES, WEEKDAYS, find_codec, setpoint_type_code,
 };
 use crate::framing::{
     SERIAL_APPLICATION_COMMAND_HANDLER, SERIAL_SEND_DATA, SERIAL_SEND_DATA_MULTI, TX_OPTIONS,
@@ -618,6 +618,9 @@ pub fn compile_property(
         }
         "binarySensor" => {
             plan.responses.push(zw_response(0x30, 0x03, None));
+            // Notification Report is the modern replacement for Sensor Binary
+            // Report and is what many water/smoke/CO sensors send for alarms.
+            plan.responses.push(zw_response(0x71, 0x05, None));
             if read {
                 plan.request = Some(zw_request(0x30, 0x02, &[]));
             }
@@ -970,6 +973,11 @@ pub fn decode_property(
         | ("multilevelSwitch", 0x20, 0x03)
         | ("multilevelSwitch", 0x20, 0x01) => p.first().map(|v| json!((*v).min(99))),
         ("binarySensor", 0x30, 0x03) => p.first().map(|v| json!(*v != 0)),
+        ("binarySensor", 0x71, 0x05) => match parse_notification_report(p)?.status {
+            0x00 => Some(json!(false)),
+            0xff => Some(json!(true)),
+            _ => None,
+        },
         ("multilevelSensor", 0x31, 0x05) => {
             let sensor_type = params_u64(&resolved, "sensorType")? as u8;
             let scale_param = params_u64(&resolved, "scale")? as u8;
@@ -1166,12 +1174,56 @@ pub fn encode_action(
     }
 }
 
+struct NotificationReport<'a> {
+    status: u8,
+    notification_type: u8,
+    event: u8,
+    parameters: &'a [u8],
+    sequence: Option<u8>,
+}
+
+fn notification_status_name(status: u8) -> &'static str {
+    let index = match status {
+        0x00 => 0,
+        0xfe => 1,
+        0xff => 2,
+        _ => 3,
+    };
+    NOTIFICATION_STATUSES[index]
+}
+
+fn parse_notification_report(params: &[u8]) -> Option<NotificationReport<'_>> {
+    // Notification Report v2+: three legacy alarm bytes, status, type, event,
+    // event control (sequence-present bit + parameter length), parameters, and
+    // optional sequence number.
+    if params.len() < 6 {
+        return None;
+    }
+    let mut event_parameters = &[][..];
+    let mut sequence = None;
+    if let Some(control) = params.get(6) {
+        let length = usize::from(control & 0x1f);
+        let end = 7usize.checked_add(length)?;
+        event_parameters = params.get(7..end)?;
+        if control & 0x80 != 0 {
+            sequence = params.get(end).copied();
+        }
+    }
+    Some(NotificationReport {
+        status: params[3],
+        notification_type: params[4],
+        event: params[5],
+        parameters: event_parameters,
+        sequence,
+    })
+}
+
 pub fn decode_event(
     codec_id: &str,
     params: &BTreeMap<String, Value>,
     command: &ZWaveCommand,
 ) -> Option<Value> {
-    let _resolved = resolve_codec(codec_id, params, CodecKind::Event).ok()?;
+    resolve_codec(codec_id, params, CodecKind::Event).ok()?;
     match (codec_id, command.command_class, command.command) {
         ("centralScene", 0x5b, 0x03) => {
             // Central Scene Notification: sequence, key attributes, scene number.
@@ -1183,6 +1235,22 @@ pub fn decode_event(
             let scene = p[2] as u64;
             Some(json!({ "scene": scene, "key": key }))
         }
+        ("notification", 0x71, 0x05) => {
+            let report = parse_notification_report(&command.params)?;
+            let mut data = serde_json::Map::from_iter([
+                (
+                    "status".to_string(),
+                    json!(notification_status_name(report.status)),
+                ),
+                ("type".to_string(), json!(report.notification_type)),
+                ("event".to_string(), json!(report.event)),
+                ("parameters".to_string(), json!(report.parameters)),
+            ]);
+            if let Some(sequence) = report.sequence {
+                data.insert("sequence".to_string(), json!(sequence));
+            }
+            Some(Value::Object(data))
+        }
         _ => None,
     }
 }
@@ -1190,6 +1258,7 @@ pub fn decode_event(
 pub fn event_command(codec_id: &str) -> Option<(u8, u8)> {
     match codec_id {
         "centralScene" => Some((0x5b, 0x03)),
+        "notification" => Some((0x71, 0x05)),
         _ => None,
     }
 }
@@ -1650,12 +1719,82 @@ mod tests {
     }
 
     #[test]
+    fn decodes_notification_event() {
+        let params = BTreeMap::new();
+        assert_eq!(event_command("notification"), Some((0x71, 0x05)));
+        let live = ZWaveCommand {
+            command_class: 0x71,
+            command: 0x05,
+            params: vec![0x00, 0x00, 0x00, 0xff, 0x05, 0x00, 0x01, 0x02],
+        };
+        assert_eq!(
+            decode_event("notification", &params, &live).unwrap(),
+            json!({
+                "status": "on",
+                "type": 5,
+                "event": 0,
+                "parameters": [2]
+            })
+        );
+        let compliant = ZWaveCommand {
+            command_class: 0x71,
+            command: 0x05,
+            params: vec![0x00, 0x00, 0x00, 0x00, 0x05, 0x02, 0x00],
+        };
+        assert_eq!(
+            decode_event("notification", &params, &compliant).unwrap(),
+            json!({
+                "status": "off",
+                "type": 5,
+                "event": 2,
+                "parameters": []
+            })
+        );
+        let sequenced = ZWaveCommand {
+            command_class: 0x71,
+            command: 0x05,
+            params: vec![0x00, 0x00, 0x00, 0xfe, 0x08, 0x00, 0x81, 0x03, 0x07],
+        };
+        assert_eq!(
+            decode_event("notification", &params, &sequenced).unwrap(),
+            json!({
+                "status": "noPendingNotifications",
+                "type": 8,
+                "event": 0,
+                "parameters": [3],
+                "sequence": 7
+            })
+        );
+        assert!(
+            decode_event(
+                "notification",
+                &params,
+                &ZWaveCommand {
+                    command_class: 0x71,
+                    command: 0x05,
+                    params: vec![0x00, 0x00, 0x00, 0xff, 0x05],
+                }
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
     fn resolves_event_schema_and_scalar_and_object_variants() {
         let resolved = resolve_codec("centralScene", &BTreeMap::new(), CodecKind::Event).unwrap();
         let schema = resolved.schema.unwrap();
         assert_eq!(schema.kind, hodeco_contract::domain::SchemaType::Object);
         assert!(schema.properties.contains_key("scene"));
         assert!(schema.properties.contains_key("key"));
+
+        let resolved = resolve_codec("notification", &BTreeMap::new(), CodecKind::Event).unwrap();
+        let schema = resolved.schema.unwrap();
+        assert_eq!(schema.kind, hodeco_contract::domain::SchemaType::Object);
+        assert!(schema.properties.contains_key("status"));
+        assert!(schema.properties.contains_key("type"));
+        assert!(schema.properties.contains_key("event"));
+        assert!(schema.properties.contains_key("parameters"));
+        assert!(schema.properties.contains_key("sequence"));
 
         let params = BTreeMap::from([
             ("sensorType".to_string(), json!(1)),
@@ -1817,6 +1956,53 @@ mod tests {
         let (nodes, parsed) = outgoing_command(&frame).unwrap();
         assert_eq!(nodes, vec![5]);
         assert_eq!(parsed.params, vec![0xff]);
+    }
+
+    #[test]
+    fn binary_sensor_accepts_sensor_binary_and_notification_reports() {
+        let params = BTreeMap::new();
+        let plan = compile_property("binarySensor", &params).unwrap();
+        let responses: Vec<(u8, u8)> = plan
+            .responses
+            .iter()
+            .map(|response| {
+                let hodeco_contract::domain::StateResponse::ZWave(response) = response;
+                (response.command_class, response.command)
+            })
+            .collect();
+        assert_eq!(responses, vec![(0x30, 0x03), (0x71, 0x05)]);
+
+        let sensor_report = |value: u8| ZWaveCommand {
+            command_class: 0x30,
+            command: 0x03,
+            params: vec![value],
+        };
+        assert_eq!(
+            decode_property("binarySensor", &params, &sensor_report(0x00)),
+            Some(json!(false))
+        );
+        assert_eq!(
+            decode_property("binarySensor", &params, &sensor_report(0xff)),
+            Some(json!(true))
+        );
+
+        let notification = |status: u8| ZWaveCommand {
+            command_class: 0x71,
+            command: 0x05,
+            params: vec![0x00, 0x00, 0x00, status, 0x05, 0x00, 0x01, 0x02],
+        };
+        assert_eq!(
+            decode_property("binarySensor", &params, &notification(0xff)),
+            Some(json!(true))
+        );
+        assert_eq!(
+            decode_property("binarySensor", &params, &notification(0x00)),
+            Some(json!(false))
+        );
+        assert_eq!(
+            decode_property("binarySensor", &params, &notification(0xfe)),
+            None
+        );
     }
 
     #[test]

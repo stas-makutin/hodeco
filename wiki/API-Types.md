@@ -262,7 +262,6 @@ Scalar schemas use `type`, unit/precision/enum/min/max. Arrays add `items`, `min
 CodecDef = {
   id: string,
   kind: CodecKind,
-  suggestedKey: string,
   title: string,
   description: string,
   ops?: CodecOp[],

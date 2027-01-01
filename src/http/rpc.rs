@@ -506,7 +506,6 @@ async fn dispatch(
             // A schema change may invalidate existing task conditions or action
             // values that reference this thing. Reject the update before
             // touching the saved catalog.
-            let services_set = service_refs(state);
             let schedules = snapshot.schedule_ids();
             let commands = snapshot.command_ids();
             let all_tasks: Vec<&hodeco_contract::domain::TaskDefinition> =
@@ -518,14 +517,8 @@ async fn dispatch(
                 .collect();
             for task in snapshot.tasks.values() {
                 if used_tasks.contains(&task.id)
-                    && let Err(error) = validate_task(
-                        task,
-                        &all_tasks,
-                        &schedules,
-                        &commands,
-                        &services_set,
-                        &snapshot.things,
-                    )
+                    && let Err(error) =
+                        validate_task(task, &all_tasks, &schedules, &commands, &snapshot.things)
                 {
                     task_errors.push(format!("task '{}': {error}", task.id));
                 }
@@ -1613,14 +1606,12 @@ async fn dispatch(
             if snapshot.tasks.contains_key(&task.id) {
                 return Err(already_exists("task", &task.id));
             }
-            let services = service_refs(state);
             let others: Vec<&TaskDefinition> = snapshot.tasks.values().collect();
             validate_task(
                 &task,
                 &others,
                 &snapshot.schedule_ids(),
                 &snapshot.command_ids(),
-                &services,
                 &snapshot.things,
             )
             .map_err(validation_error)?;
@@ -1662,14 +1653,12 @@ async fn dispatch(
                     "a task ID cannot be changed",
                 ));
             }
-            let services = service_refs(state);
             let all_tasks: Vec<&TaskDefinition> = snapshot.tasks.values().collect();
             validate_task(
                 &task,
                 &all_tasks,
                 &snapshot.schedule_ids(),
                 &snapshot.command_ids(),
-                &services,
                 &snapshot.things,
             )
             .map_err(validation_error)?;
@@ -2319,11 +2308,6 @@ fn drop_feed_runs(state: &AppState, task_id: &str) {
     }
 }
 
-fn service_refs(state: &AppState) -> BTreeSet<ServiceRef> {
-    let services = state.services_store.snapshot();
-    crate::config::validate::service_references(&services).0
-}
-
 fn schedule_defaults(snapshot: &crate::automation::AutomationSnapshot) -> SchedulesFile {
     SchedulesFile {
         location: snapshot.location,
@@ -2424,8 +2408,8 @@ fn validate_state_definition(
     definition: &StateDefinition,
 ) -> Result<(), ApiError> {
     let services = state.services_store.snapshot();
-    let (refs, protocols) = crate::config::validate::service_references(&services);
-    validate_state(definition, &refs, &protocols).map_err(validation_error)
+    let protocols = crate::config::validate::service_references(&services);
+    validate_state(definition, &protocols).map_err(validation_error)
 }
 
 /// The API flattens action kinds into optional fields. Reject a combination

@@ -50,7 +50,7 @@ Detailed setup, serial-port discovery, and troubleshooting: [Getting Started](Ge
 | Piece | Role |
 | --- | --- |
 | `hodeco` | Gateway: HTTP/WebSocket API, service lifecycle, logging, message/task/state/Thing history, state collection, Things runtime, Z-Wave and ZigBee EZSP serial services. |
-| `hodeco-contract` | Shared wire types, method names, errors, config schema, parameter metadata, static catalog types; WASM-compatible. The optional `demo` feature adds fixture-only HTTP/TCP catalog entries for the UI demo server. |
+| `hodeco-contract` | Shared wire types, method names, errors, config schema, parameter metadata, static catalog types; WASM-compatible. The optional `demo` feature adds fixture-only HTTP/TCP catalog entries for the UI demo server, and `ui` adds human-readable enum and schedule labels; only the UI enables them. |
 | `hodeco-schedule` | Calendar, solar, repeat, and jitter computation shared by gateway and UI. |
 | `hodeco-ui` | egui admin and diagnostics frontend; native and browser/WASM from the same code. |
 | `hodeco-codec` | UI-side codec primitives: hex helpers, decode result types, descriptor schema types. |
@@ -109,7 +109,7 @@ Each controller is one `services.yaml` entry. New protocols are added behind the
 
 ## Project status
 
-Pre-1.0 (`0.8.6`). The wire API version is independent of the crate version and is `1.0`. Z-Wave and ZigBee EZSP over serial are supported.
+Pre-1.0 (`0.8.7`). The wire API version is independent of the crate version and is `1.0`. Z-Wave and ZigBee EZSP over serial are supported.
 
 ## Project links
 

@@ -318,6 +318,18 @@ pub fn emit_checked(
     });
 }
 
+const LOG_BATCH_BYTES: usize = 64 * 1024;
+
+fn append_log_line(batch: &mut Vec<u8>, time: chrono::DateTime<chrono::Utc>, bytes: &[u8]) {
+    let header = format!(
+        "{} ",
+        time.with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M:%S%.3f")
+    );
+    batch.extend_from_slice(header.as_bytes());
+    batch.extend_from_slice(bytes);
+}
+
 async fn run_writer(
     mut writer: rotation::RotatingWriter,
     mut receiver: mpsc::Receiver<LogCommand>,
@@ -325,15 +337,38 @@ async fn run_writer(
     while let Some(command) = receiver.recv().await {
         match command {
             LogCommand::Record { time, bytes } => {
-                let header = format!(
-                    "{} ",
-                    time.with_timezone(&chrono::Local)
-                        .format("%Y-%m-%d %H:%M:%S%.3f")
-                );
-                let mut line = Vec::with_capacity(header.len() + bytes.len());
-                line.extend_from_slice(header.as_bytes());
-                line.extend_from_slice(&bytes);
-                let _ = writer.write_all(&line).await;
+                let mut batch = Vec::new();
+                append_log_line(&mut batch, time, &bytes);
+                let mut flush_reply = None;
+                let mut shutdown = false;
+                while batch.len() < LOG_BATCH_BYTES {
+                    match receiver.try_recv() {
+                        Ok(LogCommand::Record { time, bytes }) => {
+                            append_log_line(&mut batch, time, &bytes);
+                        }
+                        Ok(LogCommand::Flush(reply)) => {
+                            flush_reply = Some(reply);
+                            break;
+                        }
+                        Ok(LogCommand::Shutdown) => {
+                            shutdown = true;
+                            break;
+                        }
+                        Err(mpsc::error::TryRecvError::Empty) => break,
+                        Err(mpsc::error::TryRecvError::Disconnected) => {
+                            shutdown = true;
+                            break;
+                        }
+                    }
+                }
+                let _ = writer.write_all(&batch).await;
+                if let Some(reply) = flush_reply {
+                    let _ = writer.flush().await;
+                    let _ = reply.send(());
+                }
+                if shutdown {
+                    break;
+                }
             }
             LogCommand::Flush(reply) => {
                 let _ = writer.flush().await;

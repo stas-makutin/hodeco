@@ -84,22 +84,6 @@ pub struct ZclFrameDef {
     pub manufacturer_code_endian: Endian,
 }
 
-impl Default for ZclFrameDef {
-    fn default() -> Self {
-        Self {
-            frame_type_mask: 0x03,
-            general_frame_type: 0,
-            cluster_frame_type: 1,
-            direction_to_client_bit: 0x08,
-            disable_default_response_bit: 0x10,
-            manufacturer_specific_bit: 0x04,
-            frame_control_mask: 0x1f,
-            manufacturer_code_length: 2,
-            manufacturer_code_endian: Endian::Little,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZclType {
     Bool,
@@ -258,14 +242,15 @@ impl ZigbeeDefinitions {
     }
 
     /// Byte offset of a semantic role in a canonical EZSP frame.
-    pub fn field_offset_by_role(&self, command_id: u16, role: FieldRole) -> Option<usize> {
+    #[cfg(test)]
+    pub(crate) fn field_offset_by_role(&self, command_id: u16, role: FieldRole) -> Option<usize> {
         self.field_layout_by_role(command_id, role)
             .map(|(offset, _)| offset)
     }
 
     /// First request field with a semantic role. Builder fields come from the
     /// request layout, never from a response layout.
-    pub fn request_field_by_role(&self, command_id: u16, role: FieldRole) -> Option<&FieldDef> {
+    fn request_field_by_role(&self, command_id: u16, role: FieldRole) -> Option<&FieldDef> {
         let command = self.command(command_id)?;
         layout_field_by_role(command.fields, role)
     }

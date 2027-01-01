@@ -176,7 +176,7 @@ pub fn validate_bundle(bundle: &ConfigBundle) -> Result<(), ConfigError> {
         .iter()
         .map(|command| command.id.clone())
         .collect();
-    let (service_keys, service_protocols) = service_references(&bundle.services.services);
+    let service_protocols = service_references(&bundle.services.services);
     check_unique(
         bundle.tasks.tasks.iter().map(|task| task.id.as_str()),
         "task",
@@ -225,14 +225,13 @@ pub fn validate_bundle(bundle: &ConfigBundle) -> Result<(), ConfigError> {
             &all_tasks,
             &schedule_ids,
             &command_ids,
-            &service_keys,
             &thing_defs,
             index,
             &mut errors,
         );
     }
     for (index, state) in bundle.states.states.iter().enumerate() {
-        validate_state_at(state, &service_keys, &service_protocols, index, &mut errors);
+        validate_state_at(state, &service_protocols, index, &mut errors);
     }
 
     if let Some(timezone) = &bundle.schedules.timezone
@@ -288,14 +287,10 @@ fn validate_services(file: &ServicesFile, errors: &mut Vec<String>) {
     }
 }
 
-/// Builds the key and alias references used by task and state validation.
+/// Builds the key and alias protocol lookup used by state validation.
 pub(crate) fn service_references(
     services: &[ServiceConfig],
-) -> (
-    BTreeSet<ServiceRef>,
-    BTreeMap<ServiceRef, hodeco_contract::catalog::ProtocolId>,
-) {
-    let mut keys = BTreeSet::new();
+) -> BTreeMap<ServiceRef, hodeco_contract::catalog::ProtocolId> {
     let mut protocols = BTreeMap::new();
     for service in services {
         let key = ServiceRef::Key {
@@ -303,32 +298,28 @@ pub(crate) fn service_references(
             transport: service.transport,
             entry: service.entry.clone(),
         };
-        keys.insert(key.clone());
         protocols.insert(key, service.protocol);
         if let Some(alias) = &service.alias {
             let reference = ServiceRef::Alias {
                 alias: alias.clone(),
             };
-            keys.insert(reference.clone());
             protocols.insert(reference, service.protocol);
         }
     }
-    (keys, protocols)
+    protocols
 }
 
 pub fn validate_state(
     state: &StateDefinition,
-    services: &BTreeSet<ServiceRef>,
     service_protocols: &BTreeMap<ServiceRef, hodeco_contract::catalog::ProtocolId>,
 ) -> Result<(), String> {
     let mut errors = Vec::new();
-    validate_state_at(state, services, service_protocols, 0, &mut errors);
+    validate_state_at(state, service_protocols, 0, &mut errors);
     finish_inline(errors)
 }
 
 fn validate_state_at(
     state: &StateDefinition,
-    service_keys: &BTreeSet<ServiceRef>,
     service_protocols: &BTreeMap<ServiceRef, hodeco_contract::catalog::ProtocolId>,
     index: usize,
     errors: &mut Vec<String>,
@@ -370,7 +361,6 @@ fn validate_state_at(
         if target.name.trim().is_empty() {
             errors.push(format!("{target_prefix}.name must not be empty"));
         }
-        validate_service_ref(&target.service, service_keys, &target_prefix, errors);
         match service_protocols.get(&target.service) {
             Some(protocol) if *protocol != crate::services::catalog::PROTOCOL_ZWAVE => {
                 errors.push(format!(
@@ -527,7 +517,6 @@ pub fn validate_task(
     other_tasks: &[&TaskDefinition],
     schedules: &BTreeSet<String>,
     commands: &BTreeSet<String>,
-    services: &BTreeSet<ServiceRef>,
     things: &BTreeMap<String, hodeco_contract::domain::ThingDefinition>,
 ) -> Result<(), String> {
     let mut errors = Vec::new();
@@ -536,7 +525,6 @@ pub fn validate_task(
         other_tasks,
         schedules,
         commands,
-        services,
         things,
         0,
         &mut errors,
@@ -559,13 +547,11 @@ pub fn validate_command(command: &CommandDefinition) -> Result<(), String> {
     finish_inline(errors)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn validate_task_at(
     task: &TaskDefinition,
     other_tasks: &[&TaskDefinition],
     schedule_ids: &BTreeSet<String>,
     command_ids: &BTreeSet<String>,
-    service_keys: &BTreeSet<ServiceRef>,
     things: &BTreeMap<String, hodeco_contract::domain::ThingDefinition>,
     index: usize,
     errors: &mut Vec<String>,
@@ -614,9 +600,6 @@ fn validate_task_at(
         }
         match trigger {
             TaskTrigger::Message(trigger) => {
-                for service in &trigger.services {
-                    validate_service_ref(service, service_keys, &trigger_prefix, errors);
-                }
                 for protocol in &trigger.protocols {
                     if hodeco_contract::catalog::protocol_id(protocol).is_none() {
                         errors.push(format!(
@@ -689,12 +672,6 @@ fn validate_task_at(
                 }
             }
             ActionKind::Message(action) => {
-                validate_service_ref(
-                    &action.message.service,
-                    service_keys,
-                    &action_prefix,
-                    errors,
-                );
                 if action.message.ttl.is_some_and(|ttl| ttl.as_std().is_zero()) {
                     errors.push(format!(
                         "{action_prefix}.message.ttl must be greater than 0"
@@ -824,16 +801,6 @@ fn check_unique<'a>(values: impl Iterator<Item = &'a str>, kind: &str, errors: &
             errors.push(format!("duplicate {kind} id '{value}'"));
         }
     }
-}
-
-fn validate_service_ref(
-    _service: &ServiceRef,
-    _services: &BTreeSet<ServiceRef>,
-    _prefix: &str,
-    _errors: &mut Vec<String>,
-) {
-    // Unresolved service references are accepted and become runtime/status
-    // issues that can be fixed later by editing the definition or service.
 }
 
 fn thing_property_schema(

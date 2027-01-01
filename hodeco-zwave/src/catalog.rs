@@ -146,14 +146,15 @@ const SETPOINT_TYPES: &[(&str, u64)] = &[
 ];
 
 pub(crate) const SCENE_KEYS: &[&str] = &["pressed", "released", "held", "pressed2", "pressed3"];
+pub(crate) const NOTIFICATION_STATUSES: &[&str] =
+    &["off", "noPendingNotifications", "on", "unknown"];
 pub(crate) const PROTECTION_STATES: &[&str] =
     &["unprotected", "protectedBySequence", "noOperationPossible"];
 
-fn mk(id: &str, kind: CodecKind, suggested_key: &str, title: &str, description: &str) -> CodecDef {
+fn mk(id: &str, kind: CodecKind, title: &str, description: &str) -> CodecDef {
     CodecDef {
         id: id.to_string(),
         kind,
-        suggested_key: suggested_key.to_string(),
         title: title.to_string(),
         description: description.to_string(),
         ops: Vec::new(),
@@ -172,7 +173,6 @@ fn build_catalog() -> Vec<CodecDef> {
     let mut c = mk(
         "onOff",
         CodecKind::Property,
-        "on",
         "On/off",
         "Binary switch state.",
     );
@@ -184,7 +184,6 @@ fn build_catalog() -> Vec<CodecDef> {
     let mut c = mk(
         "multilevelSwitch",
         CodecKind::Property,
-        "level",
         "Multilevel switch",
         "Dimmable level, 0-99% (99 represents full/100% on the Z-Wave wire).",
     );
@@ -201,9 +200,8 @@ fn build_catalog() -> Vec<CodecDef> {
     let mut c = mk(
         "binarySensor",
         CodecKind::Property,
-        "state",
         "Binary sensor",
-        "Binary sensor report state.",
+        "Binary sensor state from Sensor Binary Report (0x30) or Notification Report (0x71) On/Off status.",
     );
     c.ops = vec![CodecOp::Read, CodecOp::Observe];
     c.schema = Some(ValueSchema::boolean());
@@ -213,7 +211,6 @@ fn build_catalog() -> Vec<CodecDef> {
     let mut c = mk(
         "multilevelSensor",
         CodecKind::Property,
-        "sensor",
         "Multilevel sensor",
         "Numeric multilevel sensor report.",
     );
@@ -301,7 +298,6 @@ fn build_catalog() -> Vec<CodecDef> {
     let mut c = mk(
         "meter",
         CodecKind::Property,
-        "meter",
         "Meter",
         "Electric, gas, or water meter value.",
     );
@@ -433,7 +429,6 @@ fn build_catalog() -> Vec<CodecDef> {
     let mut c = mk(
         "battery",
         CodecKind::Property,
-        "battery",
         "Battery",
         "Battery level percentage.",
     );
@@ -450,7 +445,6 @@ fn build_catalog() -> Vec<CodecDef> {
     let mut c = mk(
         "clock",
         CodecKind::Property,
-        "clock",
         "Clock",
         "Device clock (weekday, hour, minute).",
     );
@@ -477,7 +471,6 @@ fn build_catalog() -> Vec<CodecDef> {
     let mut c = mk(
         "indicator",
         CodecKind::Property,
-        "indicator",
         "Indicator",
         "Device indicator value.",
     );
@@ -497,7 +490,6 @@ fn build_catalog() -> Vec<CodecDef> {
     let mut c = mk(
         "protection",
         CodecKind::Property,
-        "protection",
         "Protection",
         "Local protection state (COMMAND_CLASS_PROTECTION 0x75).",
     );
@@ -509,7 +501,6 @@ fn build_catalog() -> Vec<CodecDef> {
     let mut c = mk(
         "thermostatMode",
         CodecKind::Property,
-        "mode",
         "Thermostat mode",
         "Thermostat operating mode.",
     );
@@ -520,7 +511,6 @@ fn build_catalog() -> Vec<CodecDef> {
     let mut c = mk(
         "thermostatOperatingState",
         CodecKind::Property,
-        "operatingState",
         "Thermostat operating state",
         "Thermostat operating state.",
     );
@@ -531,7 +521,6 @@ fn build_catalog() -> Vec<CodecDef> {
     let mut c = mk(
         "thermostatFanMode",
         CodecKind::Property,
-        "fanMode",
         "Thermostat fan mode",
         "Thermostat fan mode.",
     );
@@ -542,7 +531,6 @@ fn build_catalog() -> Vec<CodecDef> {
     let mut c = mk(
         "thermostatFanState",
         CodecKind::Property,
-        "fanState",
         "Thermostat fan state",
         "Thermostat fan state.",
     );
@@ -554,7 +542,6 @@ fn build_catalog() -> Vec<CodecDef> {
     let mut c = mk(
         "thermostatSetpoint",
         CodecKind::Property,
-        "setpoint",
         "Thermostat setpoint",
         "Thermostat setpoint temperature.",
     );
@@ -596,7 +583,6 @@ fn build_catalog() -> Vec<CodecDef> {
     let mut c = mk(
         "configuration",
         CodecKind::Property,
-        "configuration",
         "Configuration parameter",
         "Z-Wave Configuration command class parameter.",
     );
@@ -663,7 +649,6 @@ fn build_catalog() -> Vec<CodecDef> {
     let mut c = mk(
         "association",
         CodecKind::Property,
-        "nodes",
         "Association group",
         "Node IDs associated with a group.",
     );
@@ -691,7 +676,6 @@ fn build_catalog() -> Vec<CodecDef> {
     let mut c = mk(
         "associationGroupName",
         CodecKind::Property,
-        "groupName",
         "Association group name",
         "Z-Wave association group name.",
     );
@@ -710,7 +694,6 @@ fn build_catalog() -> Vec<CodecDef> {
     let mut c = mk(
         "associationGroupCommands",
         CodecKind::Property,
-        "groupCommands",
         "Association group commands",
         "Command classes sent by an association group.",
     );
@@ -735,7 +718,6 @@ fn build_catalog() -> Vec<CodecDef> {
     let mut c = mk(
         "multilevelSwitchSet",
         CodecKind::Action,
-        "setLevel",
         "Set multilevel switch level",
         "Set a multilevel switch level, 0-99% (99 represents full/100% on the Z-Wave wire).",
     );
@@ -750,7 +732,6 @@ fn build_catalog() -> Vec<CodecDef> {
     let c = mk(
         "multilevelSwitchToggle",
         CodecKind::Action,
-        "toggle",
         "Toggle multilevel switch",
         "Toggle a multilevel switch between its last levels.",
     );
@@ -760,7 +741,6 @@ fn build_catalog() -> Vec<CodecDef> {
     let mut c = mk(
         "centralScene",
         CodecKind::Event,
-        "scene",
         "Central scene",
         "Central Scene Notification (COMMAND_CLASS_CENTRAL_SCENE 0x5B, NOTIFICATION 0x03).",
     );
@@ -774,6 +754,46 @@ fn build_catalog() -> Vec<CodecDef> {
             ("key".into(), enum_schema(SCENE_KEYS)),
         ]),
         required: vec!["scene".into(), "key".into()],
+        ..ValueSchema::new(SchemaType::Object)
+    });
+    codecs.push(c);
+
+    let mut c = mk(
+        "notification",
+        CodecKind::Event,
+        "Notification",
+        "Z-Wave Notification Report (COMMAND_CLASS_NOTIFICATION 0x71, REPORT 0x05).",
+    );
+    let mut parameters = ValueSchema::integer()
+        .with_min(0.0)
+        .with_max(255.0)
+        .array_of();
+    parameters.min_items = Some(0);
+    parameters.max_items = Some(31);
+    c.data = Some(ValueSchema {
+        kind: SchemaType::Object,
+        properties: BTreeMap::from([
+            ("status".into(), enum_schema(NOTIFICATION_STATUSES)),
+            (
+                "type".into(),
+                ValueSchema::integer().with_min(0.0).with_max(255.0),
+            ),
+            (
+                "event".into(),
+                ValueSchema::integer().with_min(0.0).with_max(255.0),
+            ),
+            ("parameters".into(), parameters),
+            (
+                "sequence".into(),
+                ValueSchema::integer().with_min(0.0).with_max(255.0),
+            ),
+        ]),
+        required: vec![
+            "status".into(),
+            "type".into(),
+            "event".into(),
+            "parameters".into(),
+        ],
         ..ValueSchema::new(SchemaType::Object)
     });
     codecs.push(c);

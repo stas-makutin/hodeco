@@ -115,6 +115,24 @@ jobs:
           cargo clippy -p hodeco-zigbee --features ui --all-targets --locked -- -D warnings
           cargo clippy --manifest-path hodeco-ui/Cargo.toml --all-targets --locked -- -D warnings
 
+      - name: Check backend feature boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          tree="$(cargo tree -p hodeco -e features --locked)"
+          for forbidden in \
+            'hodeco-zwave feature "ui"' \
+            'hodeco-zigbee feature "ui"' \
+            'hodeco-contract feature "demo"' \
+            'hodeco-contract feature "ui"' \
+            'hodeco-codec'
+          do
+            if grep -Fq "$forbidden" <<< "$tree"; then
+              echo "::error::Backend build includes UI-only feature or dependency: $forbidden"
+              exit 1
+            fi
+          done
+
       - name: Test
         run: |
           cargo test --workspace --locked
