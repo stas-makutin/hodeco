@@ -290,7 +290,7 @@ commands:
 | `timeout` | Optional per-command timeout; default 10s; must be > 0. |
 | `description` | Optional UI note. |
 
-Commands run as the service account. Stdin/stdout behavior is in [Tasks](Tasks#command).
+Commands run as the service account, which must be able to enter `workingDir` and execute `executable` (and read any script passed in `args`). Stdin/stdout behavior is in [Tasks](Tasks#command).
 
 ## Schedule catalog (`schedules.yaml`)
 

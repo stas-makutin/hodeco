@@ -70,7 +70,6 @@ pub async fn run(
     process.stderr(Stdio::null());
     process.kill_on_drop(true);
 
-    let executable = command.executable.display().to_string();
     let mut child = match tokio::task::spawn_blocking(move || process.spawn()).await {
         Ok(Ok(child)) => child,
         Ok(Err(error)) => {
@@ -78,7 +77,7 @@ pub async fn run(
                 exit_code: None,
                 stdout: None,
                 output_truncated: false,
-                error: Some(format!("failed to start '{executable}': {error}")),
+                error: Some(start_error(command, error)),
             };
         }
         Err(error) => {
@@ -86,9 +85,7 @@ pub async fn run(
                 exit_code: None,
                 stdout: None,
                 output_truncated: false,
-                error: Some(format!(
-                    "failed to start '{executable}': task failed: {error}"
-                )),
+                error: Some(start_error(command, format_args!("task failed: {error}"))),
             };
         }
     };
@@ -149,6 +146,18 @@ pub async fn run(
         stdout: capture.then_some(Base64Bytes::from(stdout)),
         output_truncated: budget.remaining() == 0 && stdout_truncated,
         error: None,
+    }
+}
+
+fn start_error(command: &CommandDefinition, detail: impl std::fmt::Display) -> String {
+    let executable = command.executable.display();
+    match &command.working_dir {
+        Some(working_dir) => format!(
+            "failed to start '{}' in '{}': {detail}",
+            executable,
+            working_dir.display()
+        ),
+        None => format!("failed to start '{executable}': {detail}"),
     }
 }
 
@@ -259,6 +268,40 @@ mod tests {
         assert_eq!(outcome.exit_code, Some(7));
         assert!(!outcome.succeeded());
         assert!(outcome.stdout.is_none());
+    }
+
+    #[tokio::test]
+    async fn reports_working_directory_when_spawn_fails() {
+        #[cfg(windows)]
+        let definition = command("cmd", &["/C", "exit /b 0"]);
+        #[cfg(not(windows))]
+        let definition = command("sh", &["-c", "exit 0"]);
+        let not_a_directory =
+            std::env::temp_dir().join(format!("hodeco-command-not-a-dir-{}", std::process::id()));
+        std::fs::write(&not_a_directory, b"x").expect("create temp file");
+        let mut definition = definition;
+        definition.working_dir = Some(not_a_directory.clone());
+
+        let mut budget = CaptureBudget::new();
+        let outcome = run(
+            &definition,
+            &[],
+            b"",
+            false,
+            &mut budget,
+            CancellationToken::new(),
+        )
+        .await;
+        let _ = std::fs::remove_file(&not_a_directory);
+        let error = outcome.error.expect("spawn error");
+        assert!(
+            error.contains(not_a_directory.to_string_lossy().as_ref()),
+            "{error}"
+        );
+        assert!(
+            error.contains(definition.executable.to_string_lossy().as_ref()),
+            "{error}"
+        );
     }
 
     #[tokio::test]
