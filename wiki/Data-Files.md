@@ -24,7 +24,7 @@ Device and Thing labels resolve from gateway Things bound to the network/node/ad
 
 ## Where metadata lives
 
-- Z-Wave: `hodeco-zwave/src/catalog.rs` (Thing codecs), `codec.rs` (encode/decode), `state.rs` (state-collector matching), `controller.rs` (multicast profiles), `framing.rs`.
+- Z-Wave: `hodeco-zwave/src/catalog.rs` (Thing codecs), `notification.rs` (notification type/event labels shared with the catalog and UI), `codec.rs` (encode/decode), `state.rs` (state-collector matching), `controller.rs` (multicast profiles), `framing.rs` (frame validation and builders).
 - Z-Wave UI metadata: `hodeco-zwave/src/definitions/`, `node_info.rs`, `ui/`.
 - ZigBee: `hodeco-zigbee/src/framing.rs`; definitions and UI helpers behind `ui`.
 - Shared UI primitives: `hodeco-codec/src/{hex,parsed,schema}.rs`.

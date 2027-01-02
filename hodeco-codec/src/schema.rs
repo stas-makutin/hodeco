@@ -5,6 +5,8 @@
 //! read-only data. This module owns the shared schema shapes, display labels
 //! carried by descriptors, and byte-order helpers used by the UI support layer.
 
+pub use hodeco_contract::domain::EnumValue;
+
 /// A field layout entry: either a normal field or a packed group of fields
 /// sharing one big-endian integer value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -300,20 +302,6 @@ pub enum FieldFormat {
     TxOptions,
     /// Z-Wave Plus installer/user icon type, rendered by name.
     ZWavePlusIcon,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EnumValue {
-    pub value: u8,
-    pub name: &'static str,
-    /// This enum value enables the known-device picker for a destination
-    /// type field.
-    pub direct: bool,
-    /// Wire length in bytes for enum values that select a field width.
-    pub length: Option<usize>,
-    /// Conditions on earlier fields. All listed fields must match one of their
-    /// listed values. Empty conditions always match.
-    pub when: &'static [(&'static str, &'static [u64])],
 }
 
 /// One source for a field built from earlier decoded values.

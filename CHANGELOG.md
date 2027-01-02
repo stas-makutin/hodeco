@@ -4,6 +4,38 @@ All notable changes to hodeco are recorded here. The project follows semantic
 versioning for the application release. The API version is listed separately
 because it can stay compatible across releases.
 
+## 0.8.8 - 2027-01-01
+
+The API stays at `1.0`.
+
+### Added
+
+- **Notification type/event options.** The Z-Wave `notification` event codec
+  now labels known notification types and, with its optional
+  `notificationType` param, exposes type-specific event choices and filters
+  decoding to that type. Codec schema and parameter definitions support
+  `allowCustom` so type/event/parameter integer values outside the known lists
+  remain accepted for newer protocol values. UI enum fields with custom values
+  keep the labeled choices and add a typed custom-value control.
+
+### Changed
+
+- **Protocol and boundary cleanup.** Serial API frame validation now lives in
+  `hodeco-zwave` alongside the frame builders, and UI-only notification status
+  labels moved behind the `ui` feature while catalog-required notification
+  metadata stays in the core crate. Thing binding validation helpers are shared,
+  and the state observation path avoids redundant cloning and key allocation.
+
+### Fixed
+
+- **Water sensor clear reports.** Z-Wave `binarySensor` now decodes Notification
+  Report idle/no-event events (`0x00` and `0xFE`) as `false` even when a device
+  keeps the notification status byte at `0xFF`. Neo Coolcam water leak sensors
+  send this clear form, so `waterLeak` now returns to `false` when the leak ends.
+- **Optimistic updates after reconfiguration.** A state catalog recompile can no
+  longer let a late optimistic update resurrect a removed point in runtime or
+  latest state.
+
 ## 0.8.7 - 2027-01-01
 
 The API stays at `1.0`.

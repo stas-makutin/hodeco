@@ -23,9 +23,10 @@ use uuid::Uuid;
 // crate; this module owns only the serial service state machine.
 pub use hodeco_zwave::framing::{
     FRAME_ACK, FRAME_CAN, FRAME_MAX_LENGTH, FRAME_MIN_LENGTH, FRAME_NAK, FRAME_REQUEST,
-    FRAME_RESPONSE, FRAME_SOF, SERIAL_SEND_DATA, SERIAL_SEND_DATA_BRIDGE, SERIAL_SEND_DATA_EX,
-    SERIAL_SEND_DATA_META, SERIAL_SEND_DATA_META_BRIDGE, SERIAL_SEND_DATA_MULTI,
-    SERIAL_SEND_DATA_MULTI_BRIDGE, SERIAL_SEND_DATA_MULTI_EX, checksum,
+    FRAME_RESPONSE, FRAME_SOF, FrameValidation, SERIAL_SEND_DATA, SERIAL_SEND_DATA_BRIDGE,
+    SERIAL_SEND_DATA_EX, SERIAL_SEND_DATA_META, SERIAL_SEND_DATA_META_BRIDGE,
+    SERIAL_SEND_DATA_MULTI, SERIAL_SEND_DATA_MULTI_BRIDGE, SERIAL_SEND_DATA_MULTI_EX, checksum,
+    response_payload as unpack_response, validate_data_frame,
 };
 
 pub const ZW_VERSION: u8 = hodeco_zwave::framing::SERIAL_GET_VERSION;
@@ -51,15 +52,6 @@ const SEND_DATA_ABORT_GRACE: Duration = Duration::from_secs(5);
 const CONTROLLER_RECOVERY_PAUSE: Duration = Duration::from_secs(1);
 const MAX_PENDING_BYTES: usize = 64 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FrameValidation {
-    Ok,
-    Incomplete,
-    NoSof,
-    WrongLength,
-    WrongChecksum,
-}
-
 pub fn data_request(body: &[u8]) -> Vec<u8> {
     hodeco_zwave::framing::request(body)
 }
@@ -83,35 +75,6 @@ pub fn unpack_request(frame: &[u8]) -> Option<&[u8]> {
         return None;
     }
     Some(&frame[3..frame.len() - 1])
-}
-
-pub fn unpack_response(frame: &[u8]) -> Option<&[u8]> {
-    if frame.len() <= 4 || frame[2] != FRAME_RESPONSE {
-        return None;
-    }
-    Some(&frame[3..frame.len() - 1])
-}
-
-pub fn validate_data_frame(frame: &[u8]) -> (FrameValidation, usize) {
-    if frame.first().is_some_and(|byte| *byte != FRAME_SOF) {
-        return (FrameValidation::NoSof, 0);
-    }
-    if frame.len() < 2 {
-        return (FrameValidation::Incomplete, 0);
-    }
-
-    let frame_length = frame[1] as usize;
-    if !(FRAME_MIN_LENGTH..=FRAME_MAX_LENGTH).contains(&frame_length) {
-        return (FrameValidation::WrongLength, 0);
-    }
-    if frame.len() < frame_length + 2 {
-        return (FrameValidation::Incomplete, 0);
-    }
-    if checksum(&frame[1..frame_length + 1]) != frame[frame_length + 1] {
-        return (FrameValidation::WrongChecksum, frame_length + 2);
-    }
-
-    (FrameValidation::Ok, frame_length + 2)
 }
 
 pub fn version_request() -> Vec<u8> {

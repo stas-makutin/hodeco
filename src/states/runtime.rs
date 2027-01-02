@@ -1000,8 +1000,13 @@ impl StateRuntime {
         message_id: Option<Uuid>,
     ) -> Option<StateRecord> {
         let compiled = self.compiled.read().clone();
-        let point = compiled.points.get(key)?.clone();
+        let point = compiled.points.get(key)?;
         let mut inner = self.inner.lock();
+        // A recompile can remove the point between the compiled read and this
+        // lock. Never resurrect runtime state for a point that no longer exists.
+        if !inner.points.contains_key(key) {
+            return None;
+        }
         let now = Utc::now();
         let base_nanos = now.timestamp_nanos_opt().unwrap_or_default();
         let time = if base_nanos > inner.last_record_time {
@@ -1025,7 +1030,7 @@ impl StateRuntime {
         if let Some(id) = message_id {
             inner.manual_optimistic.insert(point.key.clone(), id);
         }
-        Self::observe_point(&mut inner, &point, &record);
+        Self::observe_point(&mut inner, point, &record);
         Some(record)
     }
 
@@ -1058,14 +1063,16 @@ impl StateRuntime {
     }
 
     fn observe_point(inner: &mut RuntimeInner, point: &CompiledPoint, record: &StateRecord) {
-        inner.dirty_states.insert(record.state_id.clone());
-        let state = inner.points.entry(point.key.clone()).or_default();
+        let Some(state) = inner.points.get_mut(&point.key) else {
+            return;
+        };
         state.last_observed = Some(
             state
                 .last_observed
                 .map_or(record.time, |time| time.max(record.time)),
         );
         state.last_error = None;
+        inner.dirty_states.insert(record.state_id.clone());
         inner
             .latest
             .entry(point.key.clone())
@@ -2347,6 +2354,11 @@ mod tests {
         let key = &selection.keys[0];
         runtime.mark_failed(key, "late failure".to_string(), Utc::now());
         runtime.mark_sent(key, StatePollReason::Scheduled, Utc::now());
+        assert!(
+            runtime
+                .apply_optimistic(key, vec![0x26, 0x03, 0x00], None)
+                .is_none()
+        );
         assert!(!runtime.inner.lock().points.contains_key(key));
     }
 

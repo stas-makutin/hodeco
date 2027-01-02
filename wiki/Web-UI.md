@@ -72,7 +72,7 @@ Three sub-tabs: **Networks**, **Services**, **Discovery**.
 ### Message detail and actions
 
 - Context pane and expanded dialog share **Summary**, **Hex**, **Parsed**, and **JSON** views.
-- Z-Wave views decode serial API layouts, nested command classes, enums, flags, and length/count fields.
+- Z-Wave views decode serial API layouts, nested command classes, enums, flags, and length/count fields. Notification reports show known type and event labels while accepting newer custom numeric codes.
 - ZigBee views decode canonical EZSP frames, raw ASH link frames, nested ZCL clusters and attributes.
 - Device labels come from gateway Things bound to the address, otherwise raw addresses are shown.
 - Text is selectable; `Ctrl+C` copies the selection. Double-click opens the expanded message dialog.
@@ -170,6 +170,7 @@ Opened by **Edit** as a full-page view with a navigation-tree form:
 - All fields follow the Configuration field pattern: label, control, unit selector when applicable, `was:` hint after changes, and Reset.
 - Typed schema-parameter editors include the **configuration** Integer/Enum options editor with editable option values and labels.
 - Enumerated parameters are marked and the editor hints at adding options.
+- Enumerated schema/parameter fields that accept custom values show the known choices plus a typed custom-value control for newer protocol values.
 - The scope picker matches the task-label picker.
 - **Save** keeps the current editor position and scroll anchor.
 - Title-derived IDs are generated for new Things.

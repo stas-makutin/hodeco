@@ -262,18 +262,11 @@ pub fn validate_thing_definition(
                         "binding '{name}': eui64 is not valid for a Z-Wave network"
                     ));
                 }
-                if let Some(node) = binding.node {
-                    if !(1..=232).contains(&node) {
-                        errors.push(format!("binding '{name}': node must be in 1..232"));
-                    }
-                } else {
-                    errors.push(format!("binding '{name}': node is required"));
+                match binding.node {
+                    Some(node) => validate_node_id(name, node, &mut errors),
+                    None => errors.push(format!("binding '{name}': node is required")),
                 }
-                if let Some(endpoint) = binding.endpoint
-                    && endpoint > 127
-                {
-                    errors.push(format!("binding '{name}': endpoint must be in 0..127"));
-                }
+                validate_zwave_endpoint(name, binding.endpoint, &mut errors);
             }
             Some(hodeco_contract::catalog::PROTOCOL_ZIGBEE) => {
                 if binding.node.is_some() {
@@ -282,17 +275,10 @@ pub fn validate_thing_definition(
                     ));
                 }
                 match &binding.eui64 {
-                    Some(eui64) if is_eui64(eui64) => {}
-                    Some(_) => {
-                        errors.push(format!("binding '{name}': eui64 must be 16 hex digits"))
-                    }
+                    Some(eui64) => validate_eui64(name, eui64, &mut errors),
                     None => errors.push(format!("binding '{name}': eui64 is required")),
                 }
-                if let Some(endpoint) = binding.endpoint
-                    && !(1..=240).contains(&endpoint)
-                {
-                    errors.push(format!("binding '{name}': endpoint must be in 1..240"));
-                }
+                validate_zigbee_endpoint(name, binding.endpoint, &mut errors);
             }
             Some(other) => errors.push(format!(
                 "binding '{name}': protocol {other} is not supported by things"
@@ -308,24 +294,12 @@ pub fn validate_thing_definition(
                         "binding '{name}': an address (node or eui64) is required"
                     )),
                     (Some(node), None) => {
-                        if !(1..=232).contains(node) {
-                            errors.push(format!("binding '{name}': node must be in 1..232"));
-                        }
-                        if let Some(endpoint) = binding.endpoint
-                            && endpoint > 127
-                        {
-                            errors.push(format!("binding '{name}': endpoint must be in 0..127"));
-                        }
+                        validate_node_id(name, *node, &mut errors);
+                        validate_zwave_endpoint(name, binding.endpoint, &mut errors);
                     }
                     (None, Some(eui64)) => {
-                        if !is_eui64(eui64) {
-                            errors.push(format!("binding '{name}': eui64 must be 16 hex digits"));
-                        }
-                        if let Some(endpoint) = binding.endpoint
-                            && !(1..=240).contains(&endpoint)
-                        {
-                            errors.push(format!("binding '{name}': endpoint must be in 1..240"));
-                        }
+                        validate_eui64(name, eui64, &mut errors);
+                        validate_zigbee_endpoint(name, binding.endpoint, &mut errors);
                     }
                 }
             }
@@ -495,6 +469,34 @@ fn check_capability_name(
     }
     if !seen.insert(name.to_string()) {
         errors.push(format!("duplicate capability key '{name}'"));
+    }
+}
+
+fn validate_node_id(name: &str, node: u8, errors: &mut Vec<String>) {
+    if !(1..=232).contains(&node) {
+        errors.push(format!("binding '{name}': node must be in 1..232"));
+    }
+}
+
+fn validate_eui64(name: &str, eui64: &str, errors: &mut Vec<String>) {
+    if !is_eui64(eui64) {
+        errors.push(format!("binding '{name}': eui64 must be 16 hex digits"));
+    }
+}
+
+fn validate_zwave_endpoint(name: &str, endpoint: Option<u8>, errors: &mut Vec<String>) {
+    if let Some(endpoint) = endpoint
+        && endpoint > 127
+    {
+        errors.push(format!("binding '{name}': endpoint must be in 0..127"));
+    }
+}
+
+fn validate_zigbee_endpoint(name: &str, endpoint: Option<u8>, errors: &mut Vec<String>) {
+    if let Some(endpoint) = endpoint
+        && !(1..=240).contains(&endpoint)
+    {
+        errors.push(format!("binding '{name}': endpoint must be in 1..240"));
     }
 }
 

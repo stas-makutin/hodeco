@@ -1,35 +1,13 @@
 //! Z-Wave Notification Command Class (0x71 / 113) enum metadata.
 //!
-//! Kept separate from the generated descriptor table because the event list
-//! is conditional on the notification type and is large.
+//! The type and event tables are shared by the gateway's Thing codec catalog
+//! and the UI descriptor tables. The status labels are UI-only and live in
+//! the `definitions` module. Kept separate from the generated descriptor table
+//! because the event list is conditional on the notification type and is large.
 
-use super::EnumValue;
+use hodeco_contract::domain::EnumValue;
 
-pub(super) const NOTIFICATION_STATUSES: &[EnumValue] = &[
-    EnumValue {
-        value: 0,
-        name: "Off",
-        direct: false,
-        length: None,
-        when: &[],
-    },
-    EnumValue {
-        value: 254,
-        name: "No pending notifications",
-        direct: false,
-        length: None,
-        when: &[],
-    },
-    EnumValue {
-        value: 255,
-        name: "On",
-        direct: false,
-        length: None,
-        when: &[],
-    },
-];
-
-pub(super) const NOTIFICATION_TYPES: &[EnumValue] = &[
+pub(crate) const NOTIFICATION_TYPES: &[EnumValue] = &[
     EnumValue {
         value: 1,
         name: "Smoke alarm",
@@ -186,7 +164,7 @@ pub(super) const NOTIFICATION_TYPES: &[EnumValue] = &[
     },
 ];
 
-pub(super) const NOTIFICATION_EVENTS: &[EnumValue] = &[
+pub(crate) const NOTIFICATION_EVENTS: &[EnumValue] = &[
     EnumValue {
         value: 0,
         name: "Idle",

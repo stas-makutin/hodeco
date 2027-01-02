@@ -113,6 +113,17 @@ pub fn resolve_codec(
             .ok_or_else(|| "codec 'configuration' has no value schema".to_string())?;
         apply_configuration_options(options, schema)?;
     }
+    if expected_kind == CodecKind::Event
+        && codec_id == "notification"
+        && let Some(notification_type) = parsed
+            .get("notificationType")
+            .and_then(Value::as_u64)
+            .and_then(|value| u8::try_from(value).ok())
+        && let Some(schema) = schema.as_mut()
+        && let Some(event_schema) = schema.properties.get_mut("event")
+    {
+        *event_schema = crate::catalog::notification_event_schema(Some(notification_type));
+    }
     Ok(ResolvedCodec {
         def,
         params: parsed,
@@ -174,7 +185,10 @@ pub fn validate_value(schema: &ValueSchema, value: &Value) -> Result<(), String>
             if !n.is_finite() {
                 return Err("number must be finite".into());
             }
-            if !schema.enum_values.is_empty() && !schema.enum_values.contains(value) {
+            if !schema.allow_custom
+                && !schema.enum_values.is_empty()
+                && !schema.enum_values.contains(value)
+            {
                 return Err("number is not an allowed enum value".into());
             }
             if let Some(min) = schema.minimum
@@ -211,7 +225,10 @@ pub fn validate_value(schema: &ValueSchema, value: &Value) -> Result<(), String>
             if !ok {
                 return Err("expected an integer in range".into());
             }
-            if !schema.enum_values.is_empty() && !schema.enum_values.contains(value) {
+            if !schema.allow_custom
+                && !schema.enum_values.is_empty()
+                && !schema.enum_values.contains(value)
+            {
                 return Err("integer is not an allowed enum value".into());
             }
             Ok(())
@@ -220,7 +237,8 @@ pub fn validate_value(schema: &ValueSchema, value: &Value) -> Result<(), String>
             let Some(s) = value.as_str() else {
                 return Err("expected a string".into());
             };
-            if !schema.enum_values.is_empty()
+            if !schema.allow_custom
+                && !schema.enum_values.is_empty()
                 && !schema.enum_values.iter().any(|v| v.as_str() == Some(s))
             {
                 return Err(format!("string '{s}' is not an allowed value"));
@@ -973,11 +991,20 @@ pub fn decode_property(
         | ("multilevelSwitch", 0x20, 0x03)
         | ("multilevelSwitch", 0x20, 0x01) => p.first().map(|v| json!((*v).min(99))),
         ("binarySensor", 0x30, 0x03) => p.first().map(|v| json!(*v != 0)),
-        ("binarySensor", 0x71, 0x05) => match parse_notification_report(p)?.status {
-            0x00 => Some(json!(false)),
-            0xff => Some(json!(true)),
-            _ => None,
-        },
+        ("binarySensor", 0x71, 0x05) => {
+            let report = parse_notification_report(p)?;
+            // Some devices (for example Neo Coolcam water sensors) send a
+            // clear report with the idle/no-event value while keeping the
+            // notification status byte at On.
+            if matches!(report.event, 0x00 | 0xfe) {
+                return Some(json!(false));
+            }
+            match report.status {
+                0x00 => Some(json!(false)),
+                0xff => Some(json!(true)),
+                _ => None,
+            }
+        }
         ("multilevelSensor", 0x31, 0x05) => {
             let sensor_type = params_u64(&resolved, "sensorType")? as u8;
             let scale_param = params_u64(&resolved, "scale")? as u8;
@@ -1223,7 +1250,7 @@ pub fn decode_event(
     params: &BTreeMap<String, Value>,
     command: &ZWaveCommand,
 ) -> Option<Value> {
-    resolve_codec(codec_id, params, CodecKind::Event).ok()?;
+    let resolved = resolve_codec(codec_id, params, CodecKind::Event).ok()?;
     match (codec_id, command.command_class, command.command) {
         ("centralScene", 0x5b, 0x03) => {
             // Central Scene Notification: sequence, key attributes, scene number.
@@ -1237,6 +1264,11 @@ pub fn decode_event(
         }
         ("notification", 0x71, 0x05) => {
             let report = parse_notification_report(&command.params)?;
+            if let Some(expected) = params_u64(&resolved, "notificationType")
+                && u64::from(report.notification_type) != expected
+            {
+                return None;
+            }
             let mut data = serde_json::Map::from_iter([
                 (
                     "status".to_string(),
@@ -1765,6 +1797,32 @@ mod tests {
                 "sequence": 7
             })
         );
+        let type_params = BTreeMap::from([("notificationType".to_string(), json!(5))]);
+        assert_eq!(
+            decode_event("notification", &type_params, &live).unwrap(),
+            json!({
+                "status": "on",
+                "type": 5,
+                "event": 0,
+                "parameters": [2]
+            })
+        );
+        let wrong_type = BTreeMap::from([("notificationType".to_string(), json!(1))]);
+        assert!(decode_event("notification", &wrong_type, &live).is_none());
+        let unknown = ZWaveCommand {
+            command_class: 0x71,
+            command: 0x05,
+            params: vec![0x00, 0x00, 0x00, 0xff, 0xfa, 0xf0, 0x00],
+        };
+        assert_eq!(
+            decode_event("notification", &params, &unknown).unwrap(),
+            json!({
+                "status": "on",
+                "type": 250,
+                "event": 240,
+                "parameters": []
+            })
+        );
         assert!(
             decode_event(
                 "notification",
@@ -1795,6 +1853,38 @@ mod tests {
         assert!(schema.properties.contains_key("event"));
         assert!(schema.properties.contains_key("parameters"));
         assert!(schema.properties.contains_key("sequence"));
+        let type_schema = &schema.properties["type"];
+        assert!(type_schema.allow_custom);
+        assert_eq!(type_schema.enum_values.len(), 22);
+        assert_eq!(
+            type_schema.enum_labels.get("5").map(String::as_str),
+            Some("Water alarm")
+        );
+        assert!(validate_value(type_schema, &json!(250)).is_ok());
+        let event_schema = &schema.properties["event"];
+        assert!(event_schema.allow_custom);
+        assert_eq!(
+            event_schema.enum_labels.get("0").map(String::as_str),
+            Some("Idle")
+        );
+        assert!(validate_value(event_schema, &json!(240)).is_ok());
+
+        let water = BTreeMap::from([("notificationType".to_string(), json!(5))]);
+        let resolved = resolve_codec("notification", &water, CodecKind::Event).unwrap();
+        let schema = resolved.schema.unwrap();
+        let event_schema = &schema.properties["event"];
+        assert!(event_schema.enum_values.contains(&json!(2)));
+        assert_eq!(
+            event_schema.enum_labels.get("2").map(String::as_str),
+            Some("Water leak detected")
+        );
+        assert_eq!(
+            event_schema.enum_labels.get("5").map(String::as_str),
+            Some("Replace water filter")
+        );
+        assert!(validate_value(event_schema, &json!(200)).is_ok());
+        let future = BTreeMap::from([("notificationType".to_string(), json!(200))]);
+        assert!(resolve_codec("notification", &future, CodecKind::Event).is_ok());
 
         let params = BTreeMap::from([
             ("sensorType".to_string(), json!(1)),
@@ -1986,21 +2076,44 @@ mod tests {
             Some(json!(true))
         );
 
-        let notification = |status: u8| ZWaveCommand {
+        let notification = |status: u8, event: u8, event_control: u8, parameter: u8| ZWaveCommand {
             command_class: 0x71,
             command: 0x05,
-            params: vec![0x00, 0x00, 0x00, status, 0x05, 0x00, 0x01, 0x02],
+            params: vec![
+                0x00,
+                0x00,
+                0x00,
+                status,
+                0x05,
+                event,
+                event_control,
+                parameter,
+            ],
         };
+        let active = notification(0xff, 0x02, 0x00, 0x00);
         assert_eq!(
-            decode_property("binarySensor", &params, &notification(0xff)),
+            decode_property("binarySensor", &params, &active),
             Some(json!(true))
         );
+        let cleared = notification(0xff, 0x00, 0x01, 0x02);
         assert_eq!(
-            decode_property("binarySensor", &params, &notification(0x00)),
+            decode_property("binarySensor", &params, &cleared),
             Some(json!(false))
         );
         assert_eq!(
-            decode_property("binarySensor", &params, &notification(0xfe)),
+            decode_property(
+                "binarySensor",
+                &params,
+                &notification(0x00, 0x02, 0x00, 0x00)
+            ),
+            Some(json!(false))
+        );
+        assert_eq!(
+            decode_property(
+                "binarySensor",
+                &params,
+                &notification(0xfe, 0x02, 0x00, 0x00)
+            ),
             None
         );
     }

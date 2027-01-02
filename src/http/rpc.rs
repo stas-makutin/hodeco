@@ -2987,6 +2987,8 @@ fn protocols_catalog(params: ProtocolsCatalogParams) -> ProtocolsCatalogResult {
 }
 
 fn api_param_def(mut param: ParamDef) -> ParamDef {
+    // `allowCustom` is serialized directly; keep the helper for duration/size
+    // conversions only.
     if param.kind == hodeco_contract::domain::ParamType::Duration {
         param.default = param.default.and_then(|value| duration_json(&value));
         param.min = param.min.and_then(|value| duration_json(&value));

@@ -2515,17 +2515,19 @@ fn parse_field_text(schema: &ValueSchema, text: &str) -> Result<Value, String> {
         {
             return Ok(value.clone());
         }
-        if trimmed.is_empty() {
-            return Err("choose a value".to_string());
+        if !schema.allow_custom {
+            if trimmed.is_empty() {
+                return Err("choose a value".to_string());
+            }
+            let options = schema
+                .enum_values
+                .iter()
+                .take(8)
+                .map(enum_option_text)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!("must be one of: {options}"));
         }
-        let options = schema
-            .enum_values
-            .iter()
-            .take(8)
-            .map(enum_option_text)
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(format!("must be one of: {options}"));
     }
     match schema.kind {
         SchemaType::Boolean => match trimmed.to_ascii_lowercase().as_str() {
@@ -2668,9 +2670,14 @@ pub(crate) fn schema_description(
             .collect::<Vec<_>>()
             .join(", ");
         parts.push(format!(
-            "one of: {values}{}",
+            "one of: {values}{}{}",
             if schema.enum_values.len() > 8 {
                 ", ..."
+            } else {
+                ""
+            },
+            if schema.allow_custom {
+                " or a custom value"
             } else {
                 ""
             }
@@ -2730,7 +2737,11 @@ fn schema_field_hint(schema: &ValueSchema, units: &BTreeMap<String, UnitDef>) ->
         } else {
             parts.push(format!("one of {} values", schema.enum_values.len()));
         }
-        return parts.join(" · ");
+        if schema.allow_custom {
+            parts.push("or a custom value".to_string());
+        } else {
+            return parts.join(" · ");
+        }
     }
     if schema.kind == SchemaType::Array {
         if let Some(item) = schema.items.as_deref() {
@@ -2775,8 +2786,14 @@ fn schema_control_ui(
                 .enum_values
                 .iter()
                 .find(|option| enum_option_text(option) == current)
-                .map(|option| enum_option_label(schema, option))
-                .unwrap_or_else(|| current.clone())
+                .map(|option| enum_option_summary(schema, option))
+                .unwrap_or_else(|| {
+                    if schema.allow_custom {
+                        format!("Custom ({current})")
+                    } else {
+                        enum_option_label(schema, &Value::String(current.clone()))
+                    }
+                })
         };
         let mut selected_option = false;
         let response = egui::ComboBox::from_id_salt(("schema-enum", id_salt))
@@ -2785,7 +2802,7 @@ fn schema_control_ui(
             .show_ui(ui, |ui| {
                 for option in &schema.enum_values {
                     let raw = enum_option_text(option);
-                    let text = enum_option_label(schema, option);
+                    let text = enum_option_summary(schema, option);
                     if ui.selectable_label(current == raw, text).clicked() {
                         *value = raw;
                         selected_option = true;
@@ -2800,9 +2817,29 @@ fn schema_control_ui(
             // from the write control.
             response.request_focus();
         }
+        if schema.allow_custom
+            && matches!(
+                schema.kind,
+                SchemaType::Integer | SchemaType::Number | SchemaType::String
+            )
+        {
+            let custom_salt = format!("{id_salt}-custom");
+            schema_scalar_control_ui(ui, palette, &custom_salt, schema, value, units);
+        }
         widgets::scroll_on_focus(&response);
         return response.id;
     }
+    schema_scalar_control_ui(ui, palette, id_salt, schema, value, units)
+}
+
+fn schema_scalar_control_ui(
+    ui: &mut Ui,
+    palette: &crate::theme::Palette,
+    id_salt: &str,
+    schema: &ValueSchema,
+    value: &mut String,
+    units: &BTreeMap<String, UnitDef>,
+) -> egui::Id {
     match schema.kind {
         SchemaType::Boolean => {
             let current = if value.eq_ignore_ascii_case("true") {
@@ -5491,7 +5528,11 @@ struct EventFieldRow {
 
 fn event_field_type(schema: &ValueSchema) -> String {
     if !schema.enum_values.is_empty() {
-        "enum".to_string()
+        if schema.allow_custom {
+            format!("{} enum or custom", schema_type_label(schema))
+        } else {
+            "enum".to_string()
+        }
     } else {
         schema_type_label(schema)
     }
@@ -5506,11 +5547,15 @@ fn event_field_constraints(schema: &ValueSchema, units: &BTreeMap<String, UnitDe
             .map(|value| enum_option_summary(schema, value))
             .collect::<Vec<_>>()
             .join(", ");
-        return if schema.enum_values.len() > 8 {
+        let mut constraints = if schema.enum_values.len() > 8 {
             format!("{values}, ...")
         } else {
             values
         };
+        if schema.allow_custom {
+            constraints.push_str(&format!("; custom {}", schema_type_label(schema)));
+        }
+        return constraints;
     }
     let mut parts = Vec::new();
     if schema.kind == SchemaType::Array {
@@ -6447,6 +6492,69 @@ fn param_editor_row(
                                 }
                             }
                         });
+                    if def.allow_custom {
+                        match def.kind {
+                            ParamType::Uint => {
+                                let minimum = def.min.as_ref().and_then(Value::as_u64).unwrap_or(0);
+                                let maximum =
+                                    def.max.as_ref().and_then(Value::as_u64).unwrap_or(u64::MAX);
+                                let mut custom = selected
+                                    .as_ref()
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(minimum)
+                                    .clamp(minimum, maximum);
+                                let response = ui.add(
+                                    egui::DragValue::new(&mut custom)
+                                        .range(minimum..=maximum)
+                                        .speed(1.0),
+                                );
+                                widgets::record_auto_focus_response(ui, &response);
+                                widgets::scroll_on_focus(&response);
+                                if response.changed() {
+                                    *selected = Some(Value::from(custom));
+                                }
+                            }
+                            ParamType::Int => {
+                                let minimum =
+                                    def.min.as_ref().and_then(Value::as_i64).unwrap_or(i64::MIN);
+                                let maximum =
+                                    def.max.as_ref().and_then(Value::as_i64).unwrap_or(i64::MAX);
+                                let mut custom = selected
+                                    .as_ref()
+                                    .and_then(Value::as_i64)
+                                    .unwrap_or(minimum)
+                                    .clamp(minimum, maximum);
+                                let response = ui.add(
+                                    egui::DragValue::new(&mut custom)
+                                        .range(minimum..=maximum)
+                                        .speed(1.0),
+                                );
+                                widgets::record_auto_focus_response(ui, &response);
+                                widgets::scroll_on_focus(&response);
+                                if response.changed() {
+                                    *selected = Some(Value::from(custom));
+                                }
+                            }
+                            ParamType::String => {
+                                let mut custom = selected
+                                    .as_ref()
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                let response = ui.add(
+                                    egui::TextEdit::singleline(&mut custom)
+                                        .hint_text("custom")
+                                        .desired_width(120.0),
+                                );
+                                widgets::record_auto_focus_response(ui, &response);
+                                widgets::scroll_on_focus(&response);
+                                if response.changed() {
+                                    *selected = Some(Value::String(custom));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                 },
             );
             new_value = selected;
@@ -11752,6 +11860,20 @@ mod tests {
         assert_eq!(flag.to_value(&flagged).unwrap(), json!(true));
         *flag.field_mut("") = "maybe".to_string();
         assert!(flag.to_value(&flagged).is_err());
+
+        let custom_enum = ValueSchema::integer()
+            .with_min(0.0)
+            .with_max(255.0)
+            .with_enum([json!(1), json!(5)])
+            .with_allow_custom(true);
+        let description = schema_description(&custom_enum, &units);
+        assert!(description.contains("or a custom value"), "{description}");
+        let mut custom_input = SchemaInput::from_schema(&custom_enum);
+        assert_eq!(custom_input.to_value(&custom_enum).unwrap(), json!(1));
+        *custom_input.field_mut("") = "99".to_string();
+        assert_eq!(custom_input.to_value(&custom_enum).unwrap(), json!(99));
+        *custom_input.field_mut("") = "256".to_string();
+        assert!(custom_input.to_value(&custom_enum).is_err());
 
         let mode = ValueSchema::string().with_enum([json!("heat"), json!("cool")]);
         let mut mode_input = SchemaInput::from_schema(&mode);

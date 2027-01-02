@@ -411,7 +411,10 @@ requests can also be restored from a decoded frame.
   fields; and explicit truncation issues. Notification Command Class (0x71)
   reports decode notification status, notification type, and type-specific event
   names (for example Water alarm / Water leak detected) and include them in the
-  frame summary.
+  frame summary. Known enum fields that accept custom values keep the labeled
+  choices and add a typed custom-value control for newer protocol codes; the
+  optional `notificationType` codec param narrows event labels and decoding to
+  one alarm type.
 - ZigBee decoding covers canonical EZSP frames, raw ASH link frames, and nested
   ZCL clusters/attributes. Known sender/destination addresses are labelled from
   gateway Things when bound, otherwise shown as raw addresses.

@@ -1316,10 +1316,6 @@ async fn run_selector(
 // Message triggers
 // ---------------------------------------------------------------------------
 
-pub fn handle_store_event(state: &AppState, event: &StoreEvent) {
-    handle_store_events(state, std::slice::from_ref(event));
-}
-
 pub fn handle_store_events(state: &AppState, events: &[StoreEvent]) {
     let snapshot = state.automation.snapshot();
     for event in events {

@@ -85,7 +85,7 @@ A binding has no protocol field; its network determines the protocol.
 
 Schema forms:
 
-- Scalar: `type` (`number`/`integer`/`string`/`boolean`), optional `unit`, `precision` (`0..7`, numbers only), `enum`, `enumLabels`, `minimum`, `maximum`.
+- Scalar: `type` (`number`/`integer`/`string`/`boolean`), optional `unit`, `precision` (`0..7`, numbers only), `enum`, `enumLabels`, `allowCustom`, `minimum`, `maximum`. With `allowCustom: true`, `enum`/`enumLabels` list known choices and labels, while other values of the schema type within the range are still accepted.
 - Array: `type: "array"`, `items` scalar schema, optional `minItems`/`maxItems`.
 - Flat object: `type: "object"`, `properties` of scalar/array schemas, optional `required`; unknown fields rejected; no nested objects.
 
@@ -118,14 +118,14 @@ Units: `percent` (%), `celsius` (°C), `fahrenheit` (°F), `kelvin` (K), `watt` 
 | `multilevelSwitchSet` | action | none | input integer 0..99 `%` |
 | `multilevelSwitchToggle` | action | none | no input |
 | `centralScene` | event | none | object `{scene: integer 1..255, key: pressed \| released \| held \| pressed2 \| pressed3}`, both required |
-| `notification` | event | none | object `{status: off \| noPendingNotifications \| on \| unknown, type: integer 0..255, event: integer 0..255, parameters: integer 0..255[] with 0..31 items, sequence?: integer 0..255}`; `status`, `type`, `event`, and `parameters` are required |
+| `notification` | event | `notificationType` optional (known types 1..22, custom integer allowed) | object `{status: off \| noPendingNotifications \| on \| unknown, type: integer 0..255 with known type labels, event: integer 0..255 with known labels for the selected type, parameters: integer 0..255[] with 0..31 items, sequence?: integer 0..255}`; `status`, `type`, `event`, and `parameters` are required. `type`, `event`, and `notificationType` accept custom integer values for newer codes |
 
 Supported mappings:
 
 - `onOff` and `multilevelSwitch` accept Basic Report (0x20/0x03) as a response and match outgoing Basic Set (0x20/0x01) as optimistic updates.
-- `binarySensor` accepts Sensor Binary Report (0x30/0x03) and Notification Report (0x71/0x05); Notification status `0xFF` decodes `true`, `0x00` decodes `false`, and other statuses are ignored. Polling still requests Sensor Binary Get; Notification Reports are observed as responses or unsolicited reports.
+- `binarySensor` accepts Sensor Binary Report (0x30/0x03) and Notification Report (0x71/0x05); Notification status `0xFF` decodes `true`, `0x00` decodes `false`, and other statuses are ignored. Notification events `0x00` and `0xFE` (idle/no event) decode `false` even when a device keeps the status byte at `0xFF`, as Neo Coolcam water sensors do when the leak clears. Polling still requests Sensor Binary Get; Notification Reports are observed as responses or unsolicited reports.
 - `centralScene` subscribes to COMMAND_CLASS_CENTRAL_SCENE (0x5B) NOTIFICATION (0x03).
-- `notification` subscribes to COMMAND_CLASS_NOTIFICATION (0x71) REPORT (0x05) and exposes all notification types/events for event triggers. Status maps `0x00` to `off`, `0xFE` to `noPendingNotifications`, `0xFF` to `on`, and other values to `unknown`; `type`, `event`, and `parameters` stay raw numeric values instead of decoded type-specific names.
+- `notification` subscribes to COMMAND_CLASS_NOTIFICATION (0x71) REPORT (0x05) and exposes all notification types/events for event triggers. `type` has labels for known notification types; setting the optional `notificationType` codec param narrows both decoding and the `event` label list to that type (for example `params: { notificationType: 5 }` for Water alarm). Status maps `0x00` to `off`, `0xFE` to `noPendingNotifications`, `0xFF` to `on`, and other values to `unknown`; `type`, `event`, and `parameters` stay raw numeric values instead of decoded type-specific names, and unknown numeric type/event values are always accepted.
 - `multilevelSensor` parameter `enumLabels`: numeric values carry labels in `things.catalog`.
 - `thermostatSetpoint` default `celsius` keeps the Celsius schema; omitting `unit` resolves to Celsius.
 

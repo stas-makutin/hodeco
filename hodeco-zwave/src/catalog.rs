@@ -16,6 +16,7 @@ fn param(name: &str, kind: ParamType, required: bool) -> ParamDef {
         is_const: false,
         enum_values: Vec::new(),
         enum_labels: BTreeMap::new(),
+        allow_custom: false,
         min: None,
         max: None,
         description: None,
@@ -80,6 +81,67 @@ fn number_unit(unit: &str) -> ValueSchema {
 
 fn enum_schema(values: &[&str]) -> ValueSchema {
     ValueSchema::string().with_enum(values.iter().map(|v| json!(v)))
+}
+
+fn notification_type_schema() -> ValueSchema {
+    let mut schema = ValueSchema::integer()
+        .with_min(0.0)
+        .with_max(255.0)
+        .with_allow_custom(true);
+    for notification_type in crate::notification::NOTIFICATION_TYPES {
+        schema.enum_values.push(json!(notification_type.value));
+        schema.enum_labels.insert(
+            notification_type.value.to_string(),
+            notification_type.name.to_string(),
+        );
+    }
+    schema
+}
+
+pub(crate) fn notification_event_schema(notification_type: Option<u8>) -> ValueSchema {
+    let mut schema = ValueSchema::integer()
+        .with_min(0.0)
+        .with_max(255.0)
+        .with_allow_custom(true);
+    let mut events = BTreeMap::new();
+    for event in crate::notification::NOTIFICATION_EVENTS {
+        let matches = event.when.is_empty()
+            || notification_type.is_some_and(|notification_type| {
+                event.when.iter().all(|(field, values)| {
+                    *field == "notificationType" && values.contains(&u64::from(notification_type))
+                })
+            });
+        if matches {
+            events.entry(event.value).or_insert(event.name);
+        }
+    }
+    for (value, name) in events {
+        schema.enum_values.push(json!(value));
+        schema
+            .enum_labels
+            .insert(value.to_string(), name.to_string());
+    }
+    schema
+}
+
+fn notification_type_param() -> ParamDef {
+    let mut param = uint_param(
+        "notificationType",
+        None,
+        false,
+        1,
+        255,
+        "Optional notification type filter; narrows event choices to that type. Integer values outside the known list are accepted.",
+    );
+    for notification_type in crate::notification::NOTIFICATION_TYPES {
+        param.enum_values.push(json!(notification_type.value));
+        param.enum_labels.insert(
+            notification_type.value.to_string(),
+            notification_type.name.to_string(),
+        );
+    }
+    param.allow_custom = true;
+    param
 }
 
 pub(crate) const WEEKDAYS: &[&str] = &[
@@ -764,6 +826,7 @@ fn build_catalog() -> Vec<CodecDef> {
         "Notification",
         "Z-Wave Notification Report (COMMAND_CLASS_NOTIFICATION 0x71, REPORT 0x05).",
     );
+    c.params = vec![notification_type_param()];
     let mut parameters = ValueSchema::integer()
         .with_min(0.0)
         .with_max(255.0)
@@ -774,14 +837,8 @@ fn build_catalog() -> Vec<CodecDef> {
         kind: SchemaType::Object,
         properties: BTreeMap::from([
             ("status".into(), enum_schema(NOTIFICATION_STATUSES)),
-            (
-                "type".into(),
-                ValueSchema::integer().with_min(0.0).with_max(255.0),
-            ),
-            (
-                "event".into(),
-                ValueSchema::integer().with_min(0.0).with_max(255.0),
-            ),
+            ("type".into(), notification_type_schema()),
+            ("event".into(), notification_event_schema(None)),
             ("parameters".into(), parameters),
             (
                 "sequence".into(),

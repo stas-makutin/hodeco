@@ -1,4 +1,5 @@
 pub mod command;
+pub mod descriptor;
 pub mod discovery;
 pub mod message;
 pub mod params;
@@ -12,6 +13,7 @@ pub mod thing;
 pub mod transport;
 
 pub use command::*;
+pub use descriptor::EnumValue;
 pub use discovery::{DiscoveryEntry, DiscoveryInfo, DiscoveryState};
 pub use message::{Message, MessageDirection, MessageOrder, MessageState};
 pub use params::{

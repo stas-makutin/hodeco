@@ -36,6 +36,48 @@ pub fn checksum(source: &[u8]) -> u8 {
     source.iter().fold(0xff, |result, byte| result ^ byte)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameValidation {
+    Ok,
+    Incomplete,
+    NoSof,
+    WrongLength,
+    WrongChecksum,
+}
+
+/// Validates one Serial API data frame prefix and returns the frame length
+/// consumed when a complete frame is recognized.
+pub fn validate_data_frame(frame: &[u8]) -> (FrameValidation, usize) {
+    if frame.first().is_some_and(|byte| *byte != FRAME_SOF) {
+        return (FrameValidation::NoSof, 0);
+    }
+    if frame.len() < 2 {
+        return (FrameValidation::Incomplete, 0);
+    }
+
+    let frame_length = frame[1] as usize;
+    if !(FRAME_MIN_LENGTH..=FRAME_MAX_LENGTH).contains(&frame_length) {
+        return (FrameValidation::WrongLength, 0);
+    }
+    if frame.len() < frame_length + 2 {
+        return (FrameValidation::Incomplete, 0);
+    }
+    if checksum(&frame[1..frame_length + 1]) != frame[frame_length + 1] {
+        return (FrameValidation::WrongChecksum, frame_length + 2);
+    }
+
+    (FrameValidation::Ok, frame_length + 2)
+}
+
+/// Returns the body after the frame type (excluding its checksum) when the
+/// frame is a response.
+pub fn response_payload(frame: &[u8]) -> Option<&[u8]> {
+    if frame.len() <= 4 || frame[2] != FRAME_RESPONSE {
+        return None;
+    }
+    Some(&frame[3..frame.len() - 1])
+}
+
 /// True when `payload` is at least `min_len` bytes and is a Serial API request
 /// for `command`. Link-level bytes and responses fail this check.
 pub(crate) fn serial_request(payload: &[u8], min_len: usize, command: u8) -> bool {
@@ -212,4 +254,51 @@ fn send_data_params(
     params.push(tx_options);
     params.push(callback_id);
     Ok(params)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_complete_incomplete_and_corrupt_frames() {
+        let frame = response(&[SERIAL_GET_VERSION, 1, 2, 3]);
+        assert_eq!(
+            validate_data_frame(&frame),
+            (FrameValidation::Ok, frame.len())
+        );
+        assert_eq!(
+            response_payload(&frame),
+            Some([SERIAL_GET_VERSION, 1, 2, 3].as_slice())
+        );
+        assert_eq!(
+            validate_data_frame(&frame[..frame.len() - 1]).0,
+            FrameValidation::Incomplete
+        );
+        assert_eq!(validate_data_frame(&[]).0, FrameValidation::Incomplete);
+        assert_eq!(validate_data_frame(&[0x02]).0, FrameValidation::NoSof);
+        assert_eq!(
+            validate_data_frame(&[FRAME_SOF, 2]).0,
+            FrameValidation::WrongLength
+        );
+
+        let mut corrupted = frame;
+        let last = corrupted.len() - 1;
+        corrupted[last] ^= 0xff;
+        assert_eq!(
+            validate_data_frame(&corrupted).0,
+            FrameValidation::WrongChecksum
+        );
+    }
+
+    #[test]
+    fn extracts_only_response_payloads() {
+        let frame = response(&[SERIAL_GET_VERSION, 5]);
+        assert_eq!(
+            response_payload(&frame),
+            Some([SERIAL_GET_VERSION, 5].as_slice())
+        );
+        assert_eq!(response_payload(&[FRAME_SOF, 3, FRAME_REQUEST, 0]), None);
+        assert_eq!(response_payload(&[FRAME_SOF, 3, FRAME_RESPONSE]), None);
+    }
 }

@@ -8,12 +8,36 @@
 //! does not link display metadata and full descriptor tables.
 
 mod data;
-mod notification;
 
 pub use hodeco_codec::schema::{
     CombineSource, Endian, EnumValue, FieldDef, FieldDefExt, FieldFormat, FieldRole, FieldType,
     FilterSlot, LayoutField, PackedGroupDef, range_hint,
 };
+
+/// UI-only Notification Command Class status labels.
+const NOTIFICATION_STATUSES: &[EnumValue] = &[
+    EnumValue {
+        value: 0,
+        name: "Off",
+        direct: false,
+        length: None,
+        when: &[],
+    },
+    EnumValue {
+        value: 254,
+        name: "No pending notifications",
+        direct: false,
+        length: None,
+        when: &[],
+    },
+    EnumValue {
+        value: 255,
+        name: "On",
+        direct: false,
+        length: None,
+        when: &[],
+    },
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ZWaveDefinitions {

@@ -3330,7 +3330,7 @@ async fn message_trigger_fires_for_switch_report() {
         frame,
     );
     let event = StoreEvent::New { key, message };
-    automation_engine::handle_store_event(&state, &event);
+    automation_engine::handle_store_events(&state, std::slice::from_ref(&event));
 
     let runs = poll_feed(&state, 1).await;
     assert_eq!(runs.len(), 1, "{runs:?}");
@@ -3600,29 +3600,44 @@ async fn binary_sensor_decodes_notification_report_to_latest_and_change() {
         transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
         entry: "COM99".to_string(),
     };
-    let notification_frame = |status: u8| {
+    let notification_frame = |status: u8, event: u8, event_control: u8, parameter: u8| {
         let mut payload = vec![
-            0x01, 0x00, 0x00, 0x04, 0x00, 5, 0x0a, 0x71, 0x05, 0x00, 0x00, 0x00, status, 0x05,
-            0x00, 0x01, 0x02,
+            0x01,
+            0x00,
+            0x00,
+            0x04,
+            0x00,
+            5,
+            0x0a,
+            0x71,
+            0x05,
+            0x00,
+            0x00,
+            0x00,
+            status,
+            0x05,
+            event,
+            event_control,
+            parameter,
         ];
         payload[1] = (payload.len() - 1) as u8;
         payload.push(hodeco::services::zwave::checksum(&payload[1..]));
         payload
     };
-    let observe = |status: u8| {
+    let observe = |status: u8, event: u8, event_control: u8, parameter: u8| {
         let message = Message::from_key(
             uuid::Uuid::new_v4(),
             Utc::now(),
             &key,
             MessageState::Incoming,
-            notification_frame(status),
+            notification_frame(status, event, event_control, parameter),
         );
         let records = state.state_runtime.observe_incoming(&key, &message);
         assert_eq!(records.len(), 1, "waterLeak probe should match the report");
         state.thing_runtime.observe_records(&state, &records)
     };
 
-    let changes = observe(0xff);
+    let changes = observe(0xff, 0x02, 0x00, 0x00);
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].thing, "basement-water-leak");
     assert_eq!(changes[0].property, "waterLeak");
@@ -3634,7 +3649,8 @@ async fn binary_sensor_decodes_notification_report_to_latest_and_change() {
         json!(true)
     );
 
-    let changes = observe(0x00);
+    // Neo Coolcam clear report: status stays On but event is Idle with one parameter.
+    let changes = observe(0xff, 0x00, 0x01, 0x02);
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].value, json!(false));
 }
@@ -4041,11 +4057,34 @@ async fn notification_event_decodes_and_validates_task_trigger() {
             "title": "Basement water leak",
             "bindings": { "main": { "network": "ZW", "node": 5 } },
             "events": {
-                "notifications": { "binding": "main", "codec": "notification" }
+                "notifications": { "binding": "main", "codec": "notification" },
+                "water_notifications": {
+                    "binding": "main",
+                    "codec": "notification",
+                    "params": { "notificationType": 5 }
+                }
             }
         }),
     )
     .await;
+    let thing = rpc_json(&state, "things.get", json!({"id": "basement-water-leak"})).await;
+    let water_event_schema = &thing["events"]["water_notifications"]["data"]["properties"]["event"];
+    assert!(
+        water_event_schema["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(2)),
+        "{thing}"
+    );
+    assert_eq!(
+        water_event_schema["enumLabels"]["2"], "Water leak detected",
+        "{thing}"
+    );
+    assert_eq!(
+        thing["events"]["notifications"]["data"]["properties"]["type"]["enumLabels"]["5"],
+        "Water alarm",
+        "{thing}"
+    );
     let key = ServiceKey {
         protocol: hodeco_contract::catalog::PROTOCOL_ZWAVE,
         transport: hodeco_contract::catalog::TRANSPORT_SERIAL,
@@ -4067,12 +4106,19 @@ async fn notification_event_decodes_and_validates_task_trigger() {
     let events = state
         .thing_runtime
         .observe_incoming_messages(&state, &[StoreEvent::New { key, message }]);
-    assert_eq!(events.len(), 1, "{events:?}");
-    assert_eq!(events[0].thing, "basement-water-leak");
-    assert_eq!(events[0].event, "notifications");
-    assert_eq!(
-        events[0].data,
-        json!({"status": "on", "type": 5, "event": 0, "parameters": [2]})
+    assert_eq!(events.len(), 2, "{events:?}");
+    for event in &events {
+        assert_eq!(event.thing, "basement-water-leak");
+        assert_eq!(
+            event.data,
+            json!({"status": "on", "type": 5, "event": 0, "parameters": [2]})
+        );
+    }
+    assert!(events.iter().any(|event| event.event == "notifications"));
+    assert!(
+        events
+            .iter()
+            .any(|event| event.event == "water_notifications")
     );
 
     let task = rpc_json(
@@ -4095,6 +4141,26 @@ async fn notification_event_decodes_and_validates_task_trigger() {
     )
     .await;
     assert!(task.get("e").is_none(), "{task}");
+    let future_task = rpc_json(
+        &state,
+        "tasks.add",
+        json!({
+            "id": "future-notification",
+            "name": "Future notification",
+            "triggers": [{
+                "type": "thing",
+                "id": "future-event",
+                "thing": "basement-water-leak",
+                "event": "notifications",
+                "conditions": [
+                    { "field": "type", "op": "eq", "value": 250 },
+                    { "field": "event", "op": "eq", "value": 240 }
+                ]
+            }]
+        }),
+    )
+    .await;
+    assert!(future_task.get("e").is_none(), "{future_task}");
 }
 
 #[tokio::test]

@@ -8,4 +8,5 @@ description = "UI-side hex, semantic decode, and descriptor schema primitives"
 publish = false
 
 [dependencies]
+hodeco-contract = { path = "../hodeco-contract" }
 thiserror.workspace = true

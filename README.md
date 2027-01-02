@@ -76,8 +76,11 @@ low-level layer behind Things.
 properties, actions, events, scopes, protocol bindings, and optional ordered
 metadata for service-specific data such as voice-assistant names and
 localizations. Z-Wave `binarySensor` properties also understand Notification
-Report On/Off status, and the Z-Wave `notification` event codec exposes all
-notification types and events for task triggers. Things compile onto the state
+Report On/Off status, including clear reports that keep the status byte at On.
+The Z-Wave `notification` event codec labels known notification types and
+events, accepts newer custom type/event values, and its optional
+`notificationType` param focuses the event labels and decoding on one alarm
+type. Things compile onto the state
 collector and task engine, expose write/writeMany/invoke APIs (with Z-Wave
 SendDataMulti batching and optimistic updates), and keep per-thing latest
 snapshots and opt-in property logs under the fourth `things` data root.

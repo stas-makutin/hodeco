@@ -44,6 +44,10 @@ pub struct ParamDef {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub enum_labels: BTreeMap<String, String>,
+    /// Known enum values are suggestions/labels, and any value within the
+    /// parameter type/range is accepted (for newer protocol values).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_custom: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -77,6 +81,7 @@ impl ParamDef {
             is_const: false,
             enum_values: Vec::new(),
             enum_labels: BTreeMap::new(),
+            allow_custom: false,
             min: None,
             max: None,
             description: Some(description.to_string()),
@@ -86,7 +91,10 @@ impl ParamDef {
     pub fn validate_value(&self, value: &Value) -> Result<Value, ParamError> {
         let normalized = normalize(self.kind, value).ok_or_else(|| self.invalid(value))?;
 
-        if !self.enum_values.is_empty() && !self.enum_values.contains(&normalized) {
+        if !self.allow_custom
+            && !self.enum_values.is_empty()
+            && !self.enum_values.contains(&normalized)
+        {
             return Err(self.invalid(&normalized));
         }
 
@@ -329,6 +337,16 @@ mod tests {
                 .get("mode"),
             Some(&json!("b"))
         );
+    }
+
+    #[test]
+    fn allow_custom_accepts_values_outside_known_enum() {
+        let mut definition = uint_def();
+        definition.enum_values = vec![json!(1), json!(5)];
+        definition.allow_custom = true;
+        let values = ParamValues::from([("count".to_string(), json!(99))]);
+        let parsed = parse_param_values(&[definition], &values).unwrap();
+        assert_eq!(parsed.get("count"), Some(&json!(99)));
     }
 
     #[test]

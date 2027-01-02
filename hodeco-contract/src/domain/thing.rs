@@ -272,6 +272,10 @@ pub struct ValueSchema {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub enum_labels: BTreeMap<String, String>,
+    /// Known enum values are suggestions/labels, and any value within the
+    /// schema type/range is accepted (for newer protocol values not yet known).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_custom: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minimum: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -296,6 +300,7 @@ impl ValueSchema {
             precision: None,
             enum_values: Vec::new(),
             enum_labels: BTreeMap::new(),
+            allow_custom: false,
             minimum: None,
             maximum: None,
             properties: BTreeMap::new(),
@@ -344,6 +349,11 @@ impl ValueSchema {
 
     pub fn with_enum(mut self, values: impl IntoIterator<Item = Value>) -> Self {
         self.enum_values = values.into_iter().collect();
+        self
+    }
+
+    pub fn with_allow_custom(mut self, allow_custom: bool) -> Self {
+        self.allow_custom = allow_custom;
         self
     }
 

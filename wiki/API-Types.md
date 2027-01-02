@@ -227,13 +227,14 @@ ParamDef = {
   const?: boolean,
   enum?: any[],
   enumLabels?: { [value: string]: string },
+  allowCustom?: boolean,
   min?: any,
   max?: any,
   description?: string
 }
 ```
 
-For `duration` and `size` params in `protocols.catalog`, `default`/`min`/`max` are integer ms/bytes.
+For `duration` and `size` params in `protocols.catalog`, `default`/`min`/`max` are integer ms/bytes. With `allowCustom: true`, the listed `enum` values are known choices/labels while other values of the parameter type within `min`/`max` are accepted.
 
 ## ValueSchema
 
@@ -244,6 +245,7 @@ ValueSchema = {
   precision?: integer,
   enum?: any[],
   enumLabels?: { [value: string]: string },
+  allowCustom?: boolean,
   minimum?: number,
   maximum?: number,
   properties?: { [name]: ValueSchema },
@@ -254,7 +256,7 @@ ValueSchema = {
 }
 ```
 
-Scalar schemas use `type`, unit/precision/enum/min/max. Arrays add `items`, `minItems`, `maxItems`. Flat objects add `properties` and `required`; nested objects are not used.
+Scalar schemas use `type`, unit/precision/enum/min/max. `allowCustom: true` means the listed `enum` values are known choices/labels, while other values of the schema type within the range are still accepted. Arrays add `items`, `minItems`, `maxItems`. Flat objects add `properties` and `required`; nested objects are not used.
 
 ## CodecDef
 

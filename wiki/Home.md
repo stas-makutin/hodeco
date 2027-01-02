@@ -109,7 +109,7 @@ Each controller is one `services.yaml` entry. New protocols are added behind the
 
 ## Project status
 
-Pre-1.0 (`0.8.7`). The wire API version is independent of the crate version and is `1.0`. Z-Wave and ZigBee EZSP over serial are supported.
+Pre-1.0 (`0.8.8`). The wire API version is independent of the crate version and is `1.0`. Z-Wave and ZigBee EZSP over serial are supported.
 
 ## Project links
 

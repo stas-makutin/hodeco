@@ -10,6 +10,7 @@ pub mod catalog;
 pub mod codec;
 pub mod controller;
 pub mod framing;
+pub(crate) mod notification;
 pub mod state;
 pub use controller::ControllerProfile;
 
